@@ -1,0 +1,20 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# macOS
+.DS_Store
+
+# Logs and runtime recaps
+*.log
+logs/
+STS2 Losses Recap/
+
+# Online learned/adaptive strategy parameters
+strategy_params.json

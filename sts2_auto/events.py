@@ -1,0 +1,908 @@
+import os
+import re
+import time
+from .config import STATUS_AND_CURSE_IDS
+from .combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack
+from .state import log, api_post, run_history, get_current_deck
+from .cards import evaluate_card, evaluate_card_upgrade, evaluate_retain_target, evaluate_potion_quality, evaluate_deck_card_retention, get_card_energy_cost
+from .adaptive import (
+    get_macro_param,
+    get_adaptive_ancient_adjustment,
+    get_adaptive_event_adjustment,
+    compute_deck_relic_synergy,
+    compute_event_synergy_adjustment,
+)
+
+
+def handle_rewards(state):
+    rewards = state.get("rewards", {})
+    items = rewards.get("items", [])
+    player = state.get("player", {})
+    character = player.get("character", run_history.get("character", ""))
+    potions = player.get("potions", [])
+    max_potions = player.get("max_potion_slots", 2)
+    potions_full = len(potions) >= max_potions
+    cur_floor = run_history.get("floor", -2)
+    skipped_pot_floor = run_history.get("skipped_potion_on_floor", -1)
+
+    if run_history.get("skipped_card_rewards_floor", -1) != cur_floor:
+        run_history["skipped_card_rewards_floor"] = cur_floor
+        run_history["skipped_card_rewards_count"] = 0
+        run_history["last_claimed_card_items_count"] = None
+        run_history["rerolled_pack_sigs"] = []
+        run_history["sacrificed_pack_sigs"] = []
+
+    card_items = [it for it in items if it.get("type") in ["card", "special_card"]]
+    last_card_cnt = run_history.get("last_claimed_card_items_count")
+    if last_card_cnt is not None:
+        # Returning from card_reward screen:
+        # If the reward button was NOT removed (i.e. normal Skip rather than Pick or Pael's Wing Sacrifice),
+        # len(card_items) is still >= last_card_cnt, so advance past this skipped pack.
+        if len(card_items) >= last_card_cnt:
+            run_history["skipped_card_rewards_count"] = run_history.get("skipped_card_rewards_count", 0) + 1
+        run_history["last_claimed_card_items_count"] = None
+
+    skipped_card_cnt = max(0, int(run_history.get("skipped_card_rewards_count", 0)))
+
+    non_card_claimable = []
+    for it in items:
+        itype = it.get("type")
+        if itype in ["card", "special_card"]:
+            continue
+        if itype == "potion":
+            if skipped_pot_floor == cur_floor:
+                continue
+            if potions_full:
+                new_q = evaluate_potion_quality(it, character)
+                worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character)) if potions else None
+                worst_q = evaluate_potion_quality(worst_pot, character) if worst_pot else 100
+                if worst_pot and new_q >= worst_q + 12:
+                    slot = worst_pot.get("slot", 0)
+                    d_res = api_post({"action": "discard_potion", "slot": slot})
+                    log(f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name')}' (q={new_q}) -> {d_res.get('status')}")
+                    time.sleep(0.4)
+                    non_card_claimable.append(it)
+                else:
+                    run_history["skipped_potion_on_floor"] = cur_floor
+                continue
+        non_card_claimable.append(it)
+
+    if non_card_claimable:
+        item = non_card_claimable[0]
+        idx = item.get("index", 0)
+        itype = item.get("type")
+        res = api_post({"action": "claim_reward", "index": idx})
+        log(f"Claimed reward {itype} (idx {idx}) -> {res.get('status')}")
+        time.sleep(0.6)
+        return
+
+    unvisited_card_items = card_items[skipped_card_cnt:]
+    if unvisited_card_items:
+        item = unvisited_card_items[0]
+        idx = item.get("index", 0)
+        itype = item.get("type")
+        run_history["last_claimed_card_items_count"] = len(card_items)
+        run_history["current_pack_rerolled"] = False
+        res = api_post({"action": "claim_reward", "index": idx})
+        log(f"Claimed reward {itype} (idx {idx}, pack {skipped_card_cnt + 1}/{len(card_items)}) -> {res.get('status')}")
+        time.sleep(0.6)
+    elif rewards.get("can_proceed"):
+        run_history["skipped_card_rewards_count"] = 0
+        run_history["last_claimed_card_items_count"] = None
+        res = api_post({"action": "proceed"})
+        log(f"Proceeding from rewards -> {res.get('status')}")
+        time.sleep(0.8)
+
+
+def _trigger_card_reward_alternative(card_reward, option_id):
+    """
+    Triggers a card reward alternative ("REROLL" for Driftwood, "SACRIFICE" for Pael's Wing, or "Skip").
+    Uses the native MCP option parameter when available, and falls back to the game's built-in
+    alternative hotkey ('x', macOS key code 7) if running against an older in-memory STS2_MCP.dll.
+    """
+    if option_id.upper() in ["REROLL", "SACRIFICE"] and "alternatives" not in card_reward and "can_reroll" not in card_reward:
+        os.system(
+            "osascript -e 'tell application \"SlayTheSpire2\" to activate' "
+            "-e 'delay 0.12' "
+            "-e 'tell application \"System Events\" to key code 7'"
+        )
+        return {"status": "ok", "option_id": option_id, "via": "hotkey_x"}
+    return api_post({"action": "skip_card_reward", "option": option_id})
+
+
+def handle_card_reward(state):
+    card_reward = state.get("card_reward", {})
+    cards = card_reward.get("cards", [])
+    if not cards:
+        run_history["skipped_card_on_floor"] = run_history.get("floor", 0)
+        api_post({"action": "skip_card_reward"})
+        time.sleep(0.6)
+        return
+
+    player = state.get("player", {})
+    character = player.get("character", run_history.get("character", ""))
+    relics = player.get("relics", []) or []
+    deck = get_current_deck(state)
+    deck_size = len(deck)
+    skip_thresholds = get_macro_param("card_skip_thresholds", [54, 62, 70, 76])
+    if not isinstance(skip_thresholds, list) or len(skip_thresholds) < 4:
+        skip_thresholds = [54, 62, 70, 76]
+
+    if deck_size <= 14:
+        min_score = skip_thresholds[0]
+    elif deck_size <= 18:
+        min_score = skip_thresholds[1]
+    elif deck_size <= 23:
+        min_score = skip_thresholds[2]
+    else:
+        min_score = skip_thresholds[3]
+
+    paels_wing = next(
+        (
+            r for r in relics
+            if "PAELS_WING" in str(r.get("id", "")).upper()
+            or "PAEL'S WING" in str(r.get("name", "")).upper()
+            or "PAELS WING" in str(r.get("name", "")).upper()
+        ),
+        None,
+    )
+    has_driftwood = any(
+        "DRIFTWOOD" in str(r.get("id", "")).upper() or "DRIFTWOOD" in str(r.get("name", "")).upper()
+        for r in relics
+    )
+
+    pack_sig = "|".join(f"{c.get('id', c.get('name', ''))}:{int(bool(c.get('is_upgraded')))}" for c in cards)
+    rerolled_sigs = run_history.setdefault("rerolled_pack_sigs", [])
+    sacrificed_sigs = run_history.setdefault("sacrificed_pack_sigs", [])
+
+    already_rerolled = bool(run_history.get("current_pack_rerolled", False)) or (pack_sig in rerolled_sigs)
+    if "can_reroll" in card_reward:
+        can_reroll = bool(card_reward.get("can_reroll")) and not already_rerolled
+    else:
+        can_reroll = has_driftwood and bool(card_reward.get("can_skip", True)) and not already_rerolled
+    if "can_sacrifice" in card_reward:
+        can_sacrifice = bool(card_reward.get("can_sacrifice"))
+    else:
+        can_sacrifice = (paels_wing is not None) and bool(card_reward.get("can_skip", True))
+
+    # Pael's Wing opportunity cost: sacrificing 2 card rewards grants a Relic.
+    # Raise the pick threshold slightly so mediocre filler cards are sacrificed for a Relic instead.
+    pael_bonus = 0
+    if can_sacrifice or paels_wing is not None:
+        pw_counter = paels_wing.get("counter") if isinstance(paels_wing, dict) else None
+        if pw_counter == 1 and deck_size >= 14:
+            pael_bonus = 8
+        else:
+            pael_bonus = 5
+    effective_min_score = min_score + pael_bonus
+
+    best_card = None
+    best_score = -999
+    for c in cards:
+        score = evaluate_card(c, deck=deck, character=character)
+        if score > best_score:
+            best_score = score
+            best_card = c
+
+    # Driftwood reroll strategy: if no card meets effective_min_score, or the best card is only
+    # borderline filler (< max(effective_min_score + 6, 68)), use our free reroll to see 3 new cards!
+    reroll_satisfied_score = max(effective_min_score + 6, 68)
+    if can_reroll and best_score < reroll_satisfied_score:
+        run_history["current_pack_rerolled"] = True
+        rerolled_sigs.append(pack_sig)
+        res = _trigger_card_reward_alternative(card_reward, "REROLL")
+        log(
+            f"[Driftwood] Rerolled card reward (best was {best_card.get('name') if best_card else 'None'} "
+            f"score {best_score:.1f} < reroll target {reroll_satisfied_score}) -> {res.get('status')}"
+        )
+        time.sleep(0.6)
+        return
+
+    if best_card and best_score >= effective_min_score:
+        res = api_post({"action": "select_card_reward", "card_index": best_card["index"]})
+        log(f"Selected card reward: {best_card['name']} (score {best_score}, thresh {effective_min_score}) -> {res.get('status')}")
+        run_history["picked_cards"].append(best_card["name"])
+        run_history["tracked_deck"].append(best_card)
+    elif can_sacrifice and pack_sig not in sacrificed_sigs:
+        sacrificed_sigs.append(pack_sig)
+        res = _trigger_card_reward_alternative(card_reward, "SACRIFICE")
+        log(
+            f"[Pael's Wing] Sacrificed card reward to Pael (best was {best_card.get('name') if best_card else 'None'} "
+            f"score {best_score}, threshold {effective_min_score}) -> {res.get('status')}"
+        )
+    else:
+        run_history["skipped_card_on_floor"] = run_history.get("floor", 0)
+        res = api_post({"action": "skip_card_reward", "option": "Skip"})
+        log(f"Skipped card reward (best was {best_card.get('name') if best_card else 'None'} score {best_score}, threshold {effective_min_score}) -> {res.get('status')}")
+    time.sleep(0.6)
+
+
+def evaluate_ancient_option(opt, event_id, act, character, player):
+    relic_name = opt.get("relic_name", "").upper().replace(" ", "_").replace("-", "_")
+    desc = opt.get("description", "").lower()
+    hp_pct = player.get("hp", 50) / max(1, player.get("max_hp", 75))
+    score = 50
+
+    if "NEOW" in event_id or act == 1:
+        if "ARCANE_SCROLL" in relic_name:
+            score = 132
+        elif "SMALL_CAPSULE" in relic_name:
+            score = 128
+        elif "LARGE_CAPSULE" in relic_name:
+            score = 126
+        elif "NEW_LEAF" in relic_name:
+            score = 124
+        elif "LEAFY_POULTICE" in relic_name:
+            score = 122
+        elif "SCROLL_BOXES" in relic_name:
+            score = 120
+        elif "HEFTY_TABLET" in relic_name:
+            score = 118
+        elif "LOST_COFFER" in relic_name:
+            score = 116
+        elif "SILVER_CRUCIBLE" in relic_name:
+            score = 114
+        elif "NEOWS_TALISMAN" in relic_name:
+            score = 112
+        elif "GOLDEN_PEARL" in relic_name:
+            score = 110
+        elif "WINGED_BOOTS" in relic_name:
+            score = 108
+        elif "POMANDER" in relic_name:
+            score = 105
+        elif "LEAD_PAPERWEIGHT" in relic_name:
+            score = 102
+        elif "BOOMING_CONCH" in relic_name:
+            score = 100
+        elif "FISHING_ROD" in relic_name:
+            score = 96
+        elif "PRECISE_SCISSORS" in relic_name:
+            score = 88
+        elif "PRECARIOUS_SHEARS" in relic_name:
+            score = 86 if hp_pct >= 0.75 else -30
+        elif "CURSED_PEARL" in relic_name:
+            score = 85
+        elif "STONE_HUMIDIFIER" in relic_name:
+            score = 82
+        elif "NUTRITIOUS_OYSTER" in relic_name:
+            score = 78
+        elif "DOWSING_ROD" in relic_name:
+            score = 76
+        elif "NEOWS_TORMENT" in relic_name:
+            score = 74
+        elif "PHIAL_HOLSTER" in relic_name:
+            score = 58
+        elif "KALEIDOSCOPE" in relic_name:
+            score = 52
+        elif "NEOWS_BONES" in relic_name:
+            score = 45
+        elif "LAVA_ROCK" in relic_name:
+            score = 20
+        elif "NEOWS_SACRIFICE" in relic_name:
+            score = 15
+        elif "SILKEN_TRESS" in relic_name:
+            score = 15
+
+    elif "OROBAS" in event_id:
+        if "TOUCH_OF_OROBAS" in relic_name:
+            score = 135
+        elif "ALCHEMICAL_COFFER" in relic_name:
+            score = 120
+        elif "SAND_CASTLE" in relic_name:
+            score = 115
+        elif "PRISMATIC_GEM" in relic_name:
+            score = 110
+        elif "DRIFTWOOD" in relic_name:
+            score = 95
+        elif "RADIANT_PEARL" in relic_name:
+            score = 90
+        elif "ELECTRIC_SHRYMP" in relic_name:
+            score = 85
+        elif "GLASS_EYE" in relic_name:
+            score = 80
+        elif "SEA_GLASS" in relic_name:
+            score = 70
+        elif "ARCHAIC_TOOTH" in relic_name:
+            score = 75
+
+    elif "PAEL" in event_id:
+        is_necro = "necro" in character.lower()
+        if "PAELS_LEGION" in relic_name:
+            score = 125 if is_necro else 105
+        elif "PAELS_GROWTH" in relic_name:
+            score = 115
+        elif "PAELS_WING" in relic_name:
+            score = 105
+        elif "PAELS_BLOOD" in relic_name:
+            score = 100
+        elif "PAELS_EYE" in relic_name:
+            score = 95
+        elif "PAELS_CLAW" in relic_name:
+            score = 85
+        elif "PAELS_TEARS" in relic_name:
+            score = 80
+        elif "PAELS_FLESH" in relic_name:
+            score = 75
+        elif "PAELS_TOOTH" in relic_name:
+            score = 70
+        elif "PAELS_HORN" in relic_name:
+            score = 65
+
+    elif "TEZCATARA" in event_id:
+        if "YUMMY_COOKIE" in relic_name:
+            score = 125
+        elif "VERY_HOT_COCOA" in relic_name:
+            score = 120
+        elif "NUTRITIOUS_SOUP" in relic_name:
+            score = 115
+        elif "SEAL_OF_GOLD" in relic_name:
+            score = 105
+        elif "PUMPKIN_CANDLE" in relic_name:
+            score = 100
+        elif "BIIIG_HUG" in relic_name:
+            score = 95
+        elif "GOLDEN_COMPASS" in relic_name:
+            score = 90
+        elif "STORYBOOK" in relic_name:
+            score = 85
+        elif "TOASTY_MITTENS" in relic_name:
+            score = 80
+        elif "TOY_BOX" in relic_name:
+            score = 75
+
+    elif "TANX" in event_id:
+        if "WAR_HAMMER" in relic_name:
+            score = 120
+        elif "TRI_BOOMERANG" in relic_name:
+            score = 115
+        elif "IRON_CLUB" in relic_name:
+            score = 110
+        elif "CROSSBOW" in relic_name:
+            score = 105
+        elif "SAI" in relic_name:
+            score = 100
+        elif "CLAWS" in relic_name:
+            score = 95
+        elif "THROWING_AXE" in relic_name:
+            score = 90
+        elif "SPIKED_GAUNTLETS" in relic_name:
+            score = 80
+        else:
+            score = 80
+
+    elif "NONUPEIPE" in event_id:
+        if "SIGNET_RING" in relic_name:
+            score = 125
+        elif "LOOMING_FRUIT" in relic_name:
+            score = 120
+        elif "BEAUTIFUL_BRACELET" in relic_name:
+            score = 115
+        elif "JEWELRY_BOX" in relic_name:
+            score = 110
+        elif "DIAMOND_DIADEM" in relic_name:
+            score = 105
+        elif "GLITTER" in relic_name:
+            score = 95
+        elif "BLESSED_ANTLER" in relic_name:
+            score = 90
+        else:
+            score = 80
+
+    elif "VAKUU" in event_id:
+        if "PRESERVED_FOG" in relic_name:
+            score = 115
+        elif "CHOICES_PARADOX" in relic_name:
+            score = 110
+        elif "MUSIC_BOX" in relic_name:
+            score = 100
+        elif "BLOOD_SOAKED_ROSE" in relic_name:
+            score = 95 if hp_pct >= 0.70 else 40
+        elif "SERE_TALON" in relic_name:
+            score = 65
+        elif "DISTINGUISHED_CAPE" in relic_name:
+            score = 60
+        else:
+            score = 70
+
+    elif "DARV" in event_id:
+        if "RUNIC_PYRAMID" in relic_name:
+            score = 130
+        elif "BLACK_STAR" in relic_name:
+            score = 120
+        elif "ASTROLABE" in relic_name:
+            score = 115
+        elif "EMPTY_CAGE" in relic_name:
+            score = 110
+        elif "PANDORAS_BOX" in relic_name:
+            score = 105
+        elif "SNECKO_EYE" in relic_name:
+            score = 100
+        elif "DUSTY_TOME" in relic_name:
+            score = 95
+        elif "CALLING_BELL" in relic_name:
+            score = 90
+        elif "PHILOSOPHERS_STONE" in relic_name:
+            score = 85
+        elif "SOZU" in relic_name:
+            score = 80
+        elif "VELVET_CHOKER" in relic_name:
+            score = 75
+        elif "ECTOPLASM" in relic_name:
+            score = 70
+        else:
+            score = 80
+
+    if score == 50:
+        if "gold" in desc:
+            score += 35
+        if "relic" in desc or opt.get("relic_name"):
+            score += 30
+        if "remove" in desc or "purge" in desc:
+            score += 25
+        if "max hp" in desc and "lose" not in desc:
+            score += 20
+        if "curse" in desc:
+            score -= 50
+        if ("lose" in desc and "hp" in desc) or ("take" in desc and "damage" in desc):
+            score -= 30
+
+    score += get_adaptive_ancient_adjustment(relic_name or opt.get("title", ""))
+    if act >= 2 or "DARV" in event_id or "OROBAS" in event_id or "PAEL" in event_id:
+        deck = get_current_deck({"player": player}) if player else get_current_deck()
+        score += compute_deck_relic_synergy(opt, deck, held_relics=player.get("relics", []), character=character)
+    return score
+
+
+def handle_event(state):
+    event_data = state.get("event", {})
+    if event_data.get("in_dialogue"):
+        api_post({"action": "advance_dialogue"})
+        log("Advanced event dialogue")
+        time.sleep(0.6)
+        return
+
+    options = event_data.get("options", [])
+    if not options:
+        time.sleep(0.5)
+        return
+
+    proceed_opt = next((o for o in options if o.get("is_proceed")), None)
+    if proceed_opt:
+        api_post({"action": "choose_event_option", "index": proceed_opt["index"]})
+        log("Event: Proceeding")
+        time.sleep(0.8)
+        return
+
+    unlocked_options = [o for o in options if not o.get("is_locked")]
+    if not unlocked_options:
+        unlocked_options = options
+
+    is_ancient = event_data.get("is_ancient", False)
+    event_id = event_data.get("event_id", "").upper()
+    act = run_history.get("act", 1)
+    character = run_history.get("character", "")
+    player = state.get("player", {})
+
+    if is_ancient or any(a in event_id for a in ["NEOW", "OROBAS", "PAEL", "TEZCATARA", "TANX", "NONUPEIPE", "VAKUU", "DARV"]):
+        best_opt = max(unlocked_options, key=lambda o: evaluate_ancient_option(o, event_id, act, character, player))
+        choice_name = best_opt.get("relic_name") or best_opt.get("title") or "Unknown"
+        run_history["ancient_choice"] = choice_name
+        log(f"Ancient Choice ({event_id} Act {act}): Picked '{best_opt.get('title')}' (Relic: {best_opt.get('relic_name')})")
+    else:
+        recent_events = [e.lower() for e in run_history.get("events", [])[-6:]]
+        caution_scale = float(get_macro_param("event_hp_loss_caution_scale", 1.0))
+
+        def score_event_option(opt):
+            title = opt.get("title", "").lower()
+            desc = opt.get("description", "").lower()
+            hp = player.get("hp", 50)
+            max_hp = max(1, player.get("max_hp", 75))
+            hp_pct = hp / max_hp
+
+            score = 50
+            if "COLORFUL_PHILOSOPHERS" in event_id:
+                combined_opt = f"{title} {desc}"
+                if any(w in combined_opt for w in ["green", "silent"]):
+                    score += 28
+                elif any(w in combined_opt for w in ["red", "ironclad"]):
+                    score += 24
+                elif any(w in combined_opt for w in ["blue", "defect"]):
+                    score += 14
+                elif any(w in combined_opt for w in ["gold", "orange", "yellow", "white", "regent"]):
+                    score += 4
+                elif any(w in combined_opt for w in ["pink", "purple", "necrobinder"]):
+                    score -= 12
+
+            if opt.get("is_proceed") or any(w in title for w in ["leave", "proceed", "exit", "abstain", "overcome", "extract", "walk away", "ignore", "decline"]):
+                score += 18
+            if "heal" in desc:
+                if hp_pct >= 0.88:
+                    score += 0
+                else:
+                    score += 35 if hp_pct < 0.70 else 15
+            if "DENSE_VEGETATION" in event_id and "rest" in title:
+                score -= 45
+            if "gold" in desc or "gold" in title or "250" in desc or "150" in desc:
+                score += 40
+            if "relic" in desc or "relic" in title or opt.get("relic_name"):
+                score += 35
+            if "remove" in desc or "transform" in desc or "purge" in desc:
+                score += 30
+            if "upgrade" in desc or "enchant" in desc:
+                score += 25
+            if "rare card" in desc or "rare cards" in desc:
+                score += 28
+            elif any(w in desc for w in ["card reward", "add a card", "obtain a card", "choose a card", "colorless card", "cards to your deck", "3 card"]):
+                score += 22
+            if "potion" in desc and "lose" not in desc:
+                score += 22
+            if "max hp" in desc:
+                if "lose" in desc or "reduce" in desc or "-" in desc:
+                    score -= (120 if hp_pct <= 0.50 else 45) * caution_scale
+                else:
+                    score += 20
+            if "curse" in desc or "injury" in desc or "regret" in desc or "writhe" in desc:
+                score -= 60
+            dmg_match = re.search(r"(?:lose|take|suffer)\s+(\d+)\s+(?:hp|damage|health)", desc)
+            dmg_val = int(dmg_match.group(1)) if dmg_match else 0
+            is_repeatable_self_harm = any(w in title for w in ["linger", "hold on", "reach deeper", "immerse"])
+            is_hp_loss = (
+                dmg_val > 0
+                or ("lose" in desc and "hp" in desc and "max hp" not in desc)
+                or ("take" in desc and "damage" in desc)
+                or is_repeatable_self_harm
+            )
+
+            if is_hp_loss:
+                est_dmg = dmg_val if dmg_val > 0 else (8 if is_repeatable_self_harm else 10)
+                if est_dmg >= hp or (hp - est_dmg) <= 10:
+                    score -= 9999
+                elif hp <= 20 or hp_pct <= 0.35 or (hp - est_dmg) <= 18:
+                    score -= 300 * caution_scale
+                elif hp_pct <= 0.55 or (hp - est_dmg) <= 28:
+                    score -= 80 * caution_scale
+                else:
+                    score -= 30 * caution_scale
+
+                if (
+                    est_dmg >= 6
+                    and hp_pct < 0.80
+                    and not ("relic" in desc or "relic" in title or opt.get("relic_name"))
+                    and not ("remove" in desc or "transform" in desc or "purge" in desc)
+                ):
+                    score -= 35 * caution_scale
+
+                if is_repeatable_self_harm:
+                    repeat_cnt = sum(1 for e in recent_events if any(w in e for w in ["linger", "immerse", "hold on", "reach deeper"]))
+                    score -= repeat_cnt * 25
+                    if repeat_cnt >= 2 or hp <= 38 or hp_pct <= 0.55:
+                        score -= 300
+
+            deck = get_current_deck(state)
+            score += compute_event_synergy_adjustment(
+                opt, event_id, deck=deck, held_relics=player.get("relics", []), player=player, character=character
+            )
+            score += get_adaptive_event_adjustment(event_id, title)
+            return score
+
+        best_opt = max(unlocked_options, key=score_event_option)
+        log(f"Event Choice ({event_id}): Picked '{best_opt.get('title')}' (HP: {player.get('hp')}/{player.get('max_hp')})")
+
+    run_history["skipped_card_rewards_count"] = 0
+    run_history["last_claimed_card_items_count"] = None
+    api_post({"action": "choose_event_option", "index": best_opt["index"]})
+    run_history["events"].append(best_opt.get("title", "EventOption"))
+    time.sleep(0.8)
+
+
+def handle_bundle_select(state):
+    bundle_data = state.get("bundle_select", {})
+    if bundle_data.get("preview_showing") or bundle_data.get("can_confirm"):
+        res = api_post({"action": "confirm_bundle_selection"})
+        log(f"Confirmed bundle selection -> {res.get('status')}")
+        time.sleep(1.0)
+        return
+
+    bundles = bundle_data.get("bundles", [])
+    if not bundles:
+        api_post({"action": "proceed"})
+        time.sleep(0.8)
+        return
+
+    player = state.get("player", {})
+    character = player.get("character", run_history.get("character", ""))
+    deck = get_current_deck(state)
+
+    def score_bundle(b):
+        bcards = b.get("cards", [])
+        if not bcards:
+            return 0
+        return sum([evaluate_card(c, deck=deck, character=character) for c in bcards]) / len(bcards)
+
+    best_bundle = max(bundles, key=score_bundle)
+    b_idx = best_bundle.get("index", 0)
+    card_names = [c.get("name", "Card") for c in best_bundle.get("cards", [])]
+    log(f"Selected card bundle {b_idx}: {', '.join(card_names)}")
+    api_post({"action": "select_bundle", "index": b_idx})
+    time.sleep(0.6)
+    res2 = api_post({"action": "confirm_bundle_selection"})
+    log(f"Confirmed bundle {b_idx} -> {res2.get('status')}")
+    for c in best_bundle.get("cards", []):
+        run_history["picked_cards"].append(c.get("name", "Card"))
+        run_history["tracked_deck"].append(c)
+    time.sleep(1.0)
+
+
+def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=False):
+    """战斗内从弃牌堆/奖励中选牌：按本回合能否打出、斩杀价值与实际伤害/格挡打分，绝不沿用静态 evaluate_card！"""
+    player = state.get("player", {}) or {}
+    energy = int(player.get("energy") or 0)
+    hand = player.get("hand", []) or []
+    battle = state.get("battle", {}) or {}
+    alive_enemies = [e for e in battle.get("enemies", []) if e.get("hp", 0) > 0]
+    orbs = player.get("orbs", [])
+    round_num = int(battle.get("round", 1))
+    stars = int(player.get("stars", 0) or 0)
+    unblocked = int(state.get("unblocked", 0) or 0)
+
+    cid = c.get("id", "").upper()
+    c_cost = get_card_energy_cost(c, energy)
+    desc = (c.get("description") or "").lower()
+
+    if is_to_draw_pile:
+        ctype = c.get("type", "")
+        if ctype in ["Status", "Curse"]:
+            return -1000
+        if cid.startswith("STRIKE_") or cid.startswith("DEFEND_"):
+            return -1000
+        return evaluate_card(c, deck=deck, character=character) + (15 if c.get("is_upgraded") else 0)
+
+    score = 0.0
+    if c_cost > energy and "retain" not in desc and not is_to_draw_pile:
+        score -= 500
+
+    fetch_played = any(
+        x.get("index") != c.get("index") and x.get("id", "").upper() == "FETCH"
+        for x in (player.get("discard_pile", []) or [])
+    )
+    if cid == "FETCH" and fetch_played:
+        score -= 60
+
+    hand_plus = hand + [c]
+    is_lethal_any = False
+    lethal_dmg = 0
+    for e in alive_enemies:
+        is_l, _, dmg, _, _ = solve_lethal_knapsack(
+            hand_plus, energy, stars, e, orbs=orbs, alive_enemy_count=len(alive_enemies),
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,
+        )
+        if is_l:
+            is_lethal_any = True
+            lethal_dmg = max(lethal_dmg, dmg)
+    if is_lethal_any:
+        return 2000 + lethal_dmg
+
+    dmg = 0
+    for e in alive_enemies:
+        dmg = max(dmg, estimate_card_damage(c, current_energy=energy, enemy=e, player=player))
+    blk = estimate_card_block(c, current_energy=energy, player=player)
+    if c_cost <= energy or is_to_draw_pile:
+        w_blk = 4.0 if unblocked > 0 else 2.5
+        score += dmg * 3.5 + blk * w_blk
+    else:
+        score += (dmg * 3.5 + blk * 2.5) * 0.5
+    return score
+
+
+def handle_card_select(state):
+    card_select = state.get("card_select", {})
+    cards = card_select.get("cards", [])
+    if not cards:
+        api_post({"action": "confirm_selection"})
+        time.sleep(0.5)
+        return
+
+    if card_select.get("can_confirm"):
+        api_post({"action": "confirm_selection"})
+        log("Confirmed card selection")
+        time.sleep(0.8)
+        return
+
+    prompt = (card_select.get("prompt") or "").lower()
+    is_to_draw_pile = ("draw pile" in prompt or "on top of" in prompt)
+    screen_type = (card_select.get("screen_type") or "").lower()
+    selected_cards = card_select.get("selected_cards") or []
+    selected_indices = {c.get("index") for c in selected_cards}
+
+    target_count = 1
+    match = re.search(r"(?:choose|select)\s+(\d+)", prompt)
+    if match:
+        target_count = int(match.group(1))
+
+    unselected = [c for c in cards if c.get("index") not in selected_indices]
+    if not unselected:
+        api_post({"action": "confirm_selection"})
+        time.sleep(0.8)
+        return
+
+    deck = get_current_deck(state)
+    character = state.get("player", {}).get("character", run_history.get("character", ""))
+
+    if "upgrade" in prompt or "smith" in prompt or screen_type == "upgrade":
+        unselected_upg = [c for c in unselected if not c.get("is_upgraded")]
+        pool = unselected_upg if unselected_upg else unselected
+        best_card = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
+        upg_score = evaluate_card_upgrade(best_card, deck=deck, character=character)
+        api_post({"action": "select_card", "index": best_card["index"]})
+        log(f"Selected card to upgrade: {best_card.get('name')} (upgrade score {upg_score:.1f})")
+        time.sleep(0.4)
+    elif any(w in prompt for w in ["remove", "purge", "transform", "turn ", "replace", "sacrifice"]) or screen_type in ["transform", "remove", "purge"]:
+        is_transform = ("transform" in prompt or "turn " in prompt or screen_type == "transform")
+        target_card = min(
+            unselected,
+            key=lambda c: evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=is_transform),
+        )
+        ret_score = evaluate_deck_card_retention(target_card, deck=deck, character=character, is_transform=is_transform)
+        api_post({"action": "select_card", "index": target_card["index"]})
+        log(f"Selected card to {'transform' if is_transform else 'remove'}: {target_card.get('name')} (retention score {ret_score})")
+        time.sleep(0.4)
+    elif "retain" in prompt or "steady" in prompt:
+        best_card = max(unselected, key=lambda c: evaluate_retain_target(c, deck=deck, character=character))
+        api_post({"action": "select_card", "index": best_card["index"]})
+        log(f"Selected card for Retain/Steady: {best_card.get('name')}")
+        time.sleep(0.4)
+    else:
+        if state.get("battle"):
+            best_card = max(unselected, key=lambda c: combat_card_select_score(c, state, deck=deck, character=character, is_to_draw_pile=is_to_draw_pile))
+            log(f"Selected card (combat): {best_card.get('name')}")
+        else:
+            best_card = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character))
+            run_history["tracked_deck"].append(best_card)
+            log(f"Selected card: {best_card.get('name')}")
+        api_post({"action": "select_card", "index": best_card["index"]})
+        time.sleep(0.4)
+
+    if screen_type != "choose" and len(selected_indices) + 1 >= target_count:
+        api_post({"action": "confirm_selection"})
+        log("Confirmed card selection")
+        time.sleep(0.8)
+
+
+def handle_hand_select(state):
+    hand_select = state.get("hand_select", {})
+    cards = hand_select.get("cards", [])
+    prompt = (hand_select.get("prompt") or "").lower()
+    mode = (hand_select.get("mode") or "").lower()
+    selected_cards = hand_select.get("selected_cards") or []
+    can_confirm = hand_select.get("can_confirm", False)
+
+    if can_confirm and (selected_cards or mode == "upgrade_select"):
+        api_post({"action": "combat_confirm_selection"})
+        log("Confirmed hand selection")
+        time.sleep(0.5)
+        return
+
+    if cards:
+        deck = get_current_deck(state)
+        character = state.get("player", {}).get("character", run_history.get("character", ""))
+        if mode == "upgrade_select" or "upgrade" in prompt:
+            unupgraded = [c for c in cards if not c.get("is_upgraded")]
+            pool = unupgraded if unupgraded else cards
+            target = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
+        elif any(w in prompt for w in ["exhaust", "discard", "recycle", "put", "transform", "turn ", "replace"]) or "transform" in mode:
+            is_discard = "discard" in prompt
+
+            battle = state.get("battle", {})
+            player_st = state.get("player", {})
+            incoming_now = 0
+            for e in (battle.get("enemies") or []):
+                if e.get("hp", 0) > 0:
+                    for intent in e.get("intents", []):
+                        itype = str(intent.get("type", ""))
+                        label = str(intent.get("label", ""))
+                        if ("attack" in itype.lower() or "blow" in itype.lower()) and any(ch.isdigit() for ch in label):
+                            try:
+                                if "x" in label:
+                                    base, mult = label.split("x")
+                                    incoming_now += int(base) * int(mult)
+                                else:
+                                    incoming_now += int(label)
+                            except Exception:
+                                incoming_now += 6
+            facing_damage = incoming_now > (player_st.get("block", 0) or 0)
+
+            def discard_priority(c):
+                ctype = c.get("type", "")
+                cid = c.get("id", "").upper()
+                cname = c.get("name", "")
+                cdesc = (c.get("description") or "").lower()
+                kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
+                is_upg = bool(c.get("is_upgraded") or cname.endswith("+"))
+                # BEGONE! / transform 保护：优先变形未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡
+                if "transform" in prompt or "transform" in mode:
+                    ec = evaluate_card(c, deck=deck, character=character)
+                    if ec >= 70:
+                        return ec + 300
+                    if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
+                        return -300 if not is_upg else -180
+                    if cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend":
+                        return -240 if facing_damage else -200
+                    return ec
+
+                # 1. Sly / discard-triggered cards: ALWAYS discard first when discarding!
+                if is_discard and (
+                    "sly" in kw_names
+                    or "sly." in cdesc
+                    or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK"]
+                ):
+                    return -5000
+                # 2. Never discard Ethereal Curses/Statuses (like Ascender's Bane / Dazed / Clumsy) into the Discard Pile!
+                if is_discard and ("ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"])):
+                    return 500
+                if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+                    return -1000
+                if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
+                    return -220 if not is_upg else -140
+                if cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend":
+                    base = -160 if not is_upg else -60
+                    if facing_damage:
+                        base += 40
+                    return base
+                return evaluate_card(c, deck=deck, character=character)
+
+            target = min(cards, key=discard_priority)
+        elif "retain" in prompt:
+            target = max(cards, key=lambda c: evaluate_retain_target(c, deck=deck, character=character))
+        else:
+            target = max(cards, key=lambda c: evaluate_card(c, deck=deck, character=character))
+
+        idx = target.get("index", 0)
+        api_post({"action": "combat_select_card", "card_index": idx})
+        log(f"Hand select ({prompt or mode}): picked {target.get('name')} (idx {idx})")
+        time.sleep(0.4)
+
+    api_post({"action": "combat_confirm_selection"})
+    log("Confirmed hand selection")
+    time.sleep(0.5)
+
+
+def handle_relic_select(state):
+    relic_select = state.get("relic_select", {})
+    relics = relic_select.get("relics", [])
+    if not relics:
+        api_post({"action": "skip_relic_selection"})
+        time.sleep(0.8)
+        return
+    player = state.get("player", {})
+    act = run_history.get("act", 1)
+    character = run_history.get("character", "")
+    best_relic = max(
+        relics,
+        key=lambda r: evaluate_ancient_option(
+            {"relic_name": r.get("id") or r.get("name", ""), "title": r.get("name", ""), "description": r.get("description", "")},
+            "DARV",
+            act,
+            character,
+            player,
+        ),
+    )
+    idx = best_relic.get("index", 0)
+    res = api_post({"action": "select_relic", "index": idx})
+    log(f"Selected Boss relic: {best_relic.get('name')} (idx {idx}) -> {res.get('status')}")
+    time.sleep(1.0)
+
+
+def handle_crystal_sphere(state):
+    cs = state.get("crystal_sphere", {})
+    clickable = cs.get("clickable_cells", [])
+    if cs.get("can_proceed") or not clickable:
+        api_post({"action": "crystal_sphere_proceed"})
+        log("Crystal Sphere: proceeding")
+        time.sleep(0.8)
+        return
+    mid_x = cs.get("grid_width", 5) / 2.0
+    mid_y = cs.get("grid_height", 5) / 2.0
+    cell = min(clickable, key=lambda c: abs(c.get("x", 0) - mid_x) + abs(c.get("y", 0) - mid_y))
+    api_post({"action": "crystal_sphere_click_cell", "x": cell["x"], "y": cell["y"]})
+    log(f"Crystal Sphere: clicked cell ({cell['x']}, {cell['y']})")
+    time.sleep(0.5)

@@ -1,0 +1,501 @@
+import json
+import os
+import re
+import time
+import urllib.parse
+import urllib.request
+from .config import BASE_URL, WIKI_URL, RECAP_DIR, LOG_DIR, STEAM_HISTORY_BASE, STARTER_CARD_IDS
+from .adaptive import (
+    update_from_run_telemetry,
+    evolve_macro_strategy_on_batch_complete,
+)
+
+# Force direct localhost connection bypassing macOS system proxy
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+urllib.request.install_opener(opener)
+
+run_history = {
+    "start_time": "",
+    "character": "",
+    "seed": "",
+    "act": 1,
+    "floor": 1,
+    "picked_cards": [],
+    "events": [],
+    "ancient_choice": "",
+    "last_enemy": "未知敌人",
+    "death_cause": "",
+    "tracked_deck": [],
+    "tracked_relics": [],
+    "skipped_card_on_floor": -1,
+    "skipped_card_rewards_count": 0,
+    "skipped_card_rewards_floor": -1,
+    "last_claimed_card_items_count": None,
+    "rerolled_pack_sigs": [],
+    "sacrificed_pack_sigs": [],
+    "next_node_forced_elite": False,
+}
+
+WIKI_CARD_CACHE = {}
+
+
+def get_active_batch_info():
+    """Returns (batch_num, current_count_in_batch) based on recap_batch_*.md files (10 runs per batch)."""
+    os.makedirs(RECAP_DIR, exist_ok=True)
+    existing_files = sorted(
+        [f for f in os.listdir(RECAP_DIR) if f.startswith("recap_batch_") and f.endswith(".md")],
+        key=lambda name: int(name.replace("recap_batch_", "").replace(".md", "")) if name.replace("recap_batch_", "").replace(".md", "").isdigit() else 1
+    )
+    batch_num = 1
+    current_count = 0
+    if existing_files:
+        latest = existing_files[-1]
+        num_str = latest.replace("recap_batch_", "").replace(".md", "")
+        batch_num = int(num_str) if num_str.isdigit() else len(existing_files)
+        with open(os.path.join(RECAP_DIR, latest), "r", encoding="utf-8") as f:
+            content = f.read()
+            current_count = content.count("### 对局")
+        if current_count >= 10:
+            batch_num += 1
+            current_count = 0
+    return batch_num, current_count
+
+
+def log(msg):
+    t = time.strftime("%H:%M:%S")
+    line = f"[{t}] {msg}"
+    print(line, flush=True)
+    try:
+        batch_num, _ = get_active_batch_info()
+        os.makedirs(LOG_DIR, exist_ok=True)
+        log_path = os.path.join(LOG_DIR, f"log_batch_{batch_num}.log")
+        with open(log_path, "a", encoding="utf-8") as fp:
+            fp.write(line + "\n")
+    except Exception:
+        pass
+
+
+def api_get():
+    req = urllib.request.Request(BASE_URL, headers={"User-Agent": "STS2-AutoPlayer"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def api_post(data):
+    body = json.dumps(data).encode("utf-8")
+    req = urllib.request.Request(
+        BASE_URL,
+        data=body,
+        headers={"Content-Type": "application/json", "User-Agent": "STS2-AutoPlayer"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        log(f"[API ERROR] Post {data.get('action')} failed: {e}")
+        return {"status": "error", "error": str(e)}
+
+
+def get_wiki_card(cid, cname=""):
+    key = (cid or cname).upper()
+    if key in WIKI_CARD_CACHE:
+        return WIKI_CARD_CACHE[key]
+    q = urllib.parse.quote(cname or cid.replace("_", " "))
+    url = f"{WIKI_URL}?query={q}&item_type=card&limit=3"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "STS2-AutoPlayer"})
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for item in data.get("results", []):
+            if item.get("id", "").upper() == cid.upper() or item.get("name", "").lower() == cname.lower():
+                WIKI_CARD_CACHE[key] = item
+                return item
+        if data.get("results"):
+            WIKI_CARD_CACHE[key] = data["results"][0]
+            return data["results"][0]
+    except Exception:
+        pass
+    WIKI_CARD_CACHE[key] = None
+    return None
+
+
+def reset_run_history():
+    run_history["start_time"] = ""
+    run_history["character"] = ""
+    run_history["seed"] = ""
+    run_history["act"] = 1
+    run_history["floor"] = 1
+    run_history["picked_cards"] = []
+    run_history["events"] = []
+    run_history["ancient_choice"] = ""
+    run_history["last_enemy"] = "未知敌人"
+    run_history["death_cause"] = ""
+    run_history["tracked_deck"] = []
+    run_history["tracked_relics"] = []
+    run_history["skipped_card_on_floor"] = -1
+    run_history["skipped_card_rewards_count"] = 0
+    run_history["skipped_card_rewards_floor"] = -1
+    run_history["last_claimed_card_items_count"] = None
+    run_history["rerolled_pack_sigs"] = []
+    run_history["sacrificed_pack_sigs"] = []
+    run_history["next_node_forced_elite"] = False
+
+def init_tracked_deck(character):
+    c = character.lower()
+    if "ironclad" in c:
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "BASH", "name": "Bash", "type": "Attack", "description": "Deal 8 damage. Apply 2 Vulnerable."},
+        ]
+    elif "silent" in c:
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack"},
+            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "NEUTRALIZE", "name": "Neutralize", "type": "Attack", "description": "Deal 3 damage. Apply 1 Weak."},
+            {"id": "SURVIVOR", "name": "Survivor", "type": "Skill", "description": "Gain 8 block. Discard a card."},
+        ]
+    elif "defect" in c:
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_DEFECT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_DEFECT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_DEFECT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_DEFECT", "name": "Strike", "type": "Attack"},
+            {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "ZAP", "name": "Zap", "type": "Skill", "description": "Channel 1 Lightning."},
+            {"id": "DUALCAST", "name": "Dualcast", "type": "Skill", "description": "Evoke your next Orb twice."},
+        ]
+    elif "regent" in c:
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_REGENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_REGENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_REGENT", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_REGENT", "name": "Strike", "type": "Attack"},
+            {"id": "DEFEND_REGENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_REGENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_REGENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_REGENT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "FALLING_STAR", "name": "Falling Star", "type": "Attack", "description": "Deal 7 damage. Apply 1 Weak."},
+            {"id": "VENERATE", "name": "Venerate", "type": "Skill", "description": "Gain 2 stars."},
+        ]
+    elif "necro" in c:
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_NECROBINDER", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_NECROBINDER", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_NECROBINDER", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_NECROBINDER", "name": "Strike", "type": "Attack"},
+            {"id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "BODYGUARD", "name": "Bodyguard", "type": "Skill", "description": "Summon Osty and gain block."},
+            {"id": "UNLEASH", "name": "Unleash", "type": "Attack", "description": "Deal damage."},
+        ]
+
+
+def get_current_deck(state=None):
+    if state:
+        player = state.get("player", {})
+        if player.get("relics"):
+            run_history["tracked_relics"] = player.get("relics", [])
+        deck = player.get("deck", [])
+        if deck:
+            run_history["tracked_deck"] = deck
+            return deck
+        draw = player.get("draw_pile", [])
+        discard = player.get("discard_pile", [])
+        exhaust = player.get("exhaust_pile", [])
+        hand = player.get("hand", [])
+        if draw or discard or hand:
+            combined = list(hand) + list(draw) + list(discard) + list(exhaust)
+            if combined:
+                run_history["tracked_deck"] = combined
+                return combined
+    return run_history.get("tracked_deck", [])
+
+
+def get_latest_run_data():
+    all_runs = []
+    if os.path.exists(STEAM_HISTORY_BASE):
+        for root, _, files in os.walk(STEAM_HISTORY_BASE):
+            if "history" in root:
+                for f in files:
+                    if f.endswith(".run"):
+                        all_runs.append(os.path.join(root, f))
+    if not all_runs:
+        return None
+    latest = max(all_runs, key=os.path.getmtime)
+    try:
+        with open(latest, "r", encoding="utf-8") as fp:
+            return json.load(fp)
+    except Exception as e:
+        log(f"Failed to read run file {latest}: {e}")
+        return None
+
+
+def _extract_telemetry_from_run_file(run_file_data):
+    char_map = {
+        "CHARACTER.DEFECT": "故障机器人 (The Defect)",
+        "CHARACTER.IRONCLAD": "铁甲战士 (The Ironclad)",
+        "CHARACTER.SILENT": "静默猎手 (The Silent)",
+        "CHARACTER.REGENT": "The Regent",
+        "CHARACTER.NECROBINDER": "The Necrobinder",
+    }
+    seed = run_file_data.get("seed", run_history["seed"] or "UNKNOWN")
+    start_ts = run_file_data.get("start_time", 0)
+    start_time_str = (
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(start_ts))
+        if start_ts
+        else (run_history["start_time"] or time.strftime("%Y-%m-%d %H:%M"))
+    )
+    raw_char = run_file_data.get("players", [{}])[0].get("character", "")
+    character = char_map.get(raw_char, run_history["character"] or "未知职业")
+    all_acts = run_file_data.get("map_point_history", [[]])
+    floors = [pt for act_pts in all_acts for pt in act_pts] if all_acts else []
+    total_floor = len(floors) if floors else run_history["floor"]
+
+    damage_events = []
+    picked_cards = []
+    event_notes = []
+    structured_events = []
+    floor_records = []
+    ancient_relic = ""
+
+    for idx, pt in enumerate(floors, 1):
+        pstats = pt.get("player_stats", [{}])[0]
+        dmg = pstats.get("damage_taken", 0)
+        anc = [a.get("TextKey", "") for a in pstats.get("ancient_choice", []) if a.get("was_chosen")]
+        if anc and not ancient_relic:
+            ancient_relic = anc[0]
+        gained_raw = [c.get("id", "").replace("CARD.", "") for c in pstats.get("cards_gained", [])]
+        gained_clean = []
+        for c in gained_raw:
+            if c not in STARTER_CARD_IDS:
+                cname = c.replace("_", " ").title()
+                picked_cards.append(cname)
+                gained_clean.append(c)
+        rooms = pt.get("rooms", [{}])
+        enc_id = rooms[0].get("model_id") if rooms else pt.get("map_point_type")
+        enc_name = (
+            enc_id.replace("ENCOUNTER.", "")
+            .replace("EVENT.", "")
+            .replace("_NORMAL", "")
+            .replace("_WEAK", "")
+            .replace("_ELITE", "")
+            .replace("_", " ")
+            .title()
+            if enc_id
+            else pt.get("map_point_type", "未知")
+        )
+        mtype = str(pt.get("map_point_type", "")).lower()
+        is_combat = mtype in ["monster", "elite", "boss"] or "ENCOUNTER." in str(enc_id or "")
+        floor_records.append({
+            "floor": idx,
+            "is_combat": is_combat,
+            "damage_taken": dmg,
+            "cards_gained": gained_clean,
+            "encounter": enc_name,
+        })
+        ev_choices = pstats.get("event_choices", [])
+        if ev_choices and idx > 1:
+            raw_title_obj = ev_choices[-1].get("title", "")
+            if isinstance(raw_title_obj, dict):
+                raw_title_str = str(raw_title_obj.get("key", ""))
+            else:
+                raw_title_str = str(raw_title_obj or "")
+            if ".options." in raw_title_str:
+                ev_title = raw_title_str.split(".options.")[-1].split(".")[0].replace("_", " ").title()
+            else:
+                ev_title = raw_title_str.split(".")[0].replace("_", " ").title()
+            event_notes.append(f"第{idx}层【{enc_name}:{ev_title}】" + (f"(-{dmg}血)" if dmg > 0 else ""))
+            structured_events.append((enc_name, ev_title, dmg))
+        if dmg >= 10 and idx < total_floor:
+            damage_events.append((dmg, f"第{idx}层【{enc_name}】(-{dmg}血)"))
+
+    final_pt = floors[-1] if floors else {}
+    final_pstats = final_pt.get("player_stats", [{}])[0]
+    final_dmg = final_pstats.get("damage_taken", 0)
+    final_rooms = final_pt.get("rooms", [{}])
+    killed_event = run_file_data.get("killed_by_event")
+    killed_enc = run_file_data.get("killed_by_encounter")
+    if killed_event and killed_event != "NONE.NONE":
+        killer_raw = killed_event
+    elif killed_enc and killed_enc != "NONE.NONE":
+        killer_raw = killed_enc
+    else:
+        killer_raw = final_rooms[0].get("model_id") if final_rooms else run_history["last_enemy"]
+    killer_name = (
+        killer_raw.replace("ENCOUNTER.", "")
+        .replace("EVENT.", "")
+        .replace("_NORMAL", "")
+        .replace("_WEAK", "")
+        .replace("_ELITE", "")
+        .replace("_", " ")
+        .title()
+    )
+    ancient_name = ancient_relic.replace("_", " ").title() if ancient_relic else run_history.get("ancient_choice", "")
+    relics_obtained = [
+        str(r.get("id", "")).replace("RELIC.", "")
+        for r in run_file_data.get("players", [{}])[0].get("relics", [])
+        if isinstance(r, dict) and r.get("id")
+    ]
+    return {
+        "seed": seed,
+        "start_time_str": start_time_str,
+        "character": character,
+        "total_floor": total_floor,
+        "damage_events": damage_events,
+        "picked_cards": picked_cards,
+        "event_notes": event_notes,
+        "structured_events": structured_events,
+        "floor_records": floor_records,
+        "killer_name": killer_name,
+        "final_dmg": final_dmg,
+        "ancient_name": ancient_name,
+        "relics_obtained": relics_obtained,
+    }
+
+
+def record_victory_telemetry():
+    """Calibrates strategy_params.json on a winning run as well."""
+    time.sleep(1.0)
+    run_file_data = get_latest_run_data()
+    if run_file_data:
+        t = _extract_telemetry_from_run_file(run_file_data)
+        raw_dmgs = [(d, re.sub(r"第\d+层【([^】]+)】.*", r"\1", s)) for d, s in t["damage_events"]]
+        update_from_run_telemetry(
+            seed=t["seed"],
+            character=t["character"],
+            total_floor=t["total_floor"],
+            is_win=True,
+            picked_cards=t["picked_cards"],
+            ancient_relic=t["ancient_name"],
+            damage_events=raw_dmgs,
+            event_choices=t["structured_events"],
+            killer_name="",
+            killer_dmg=0,
+            floor_records=t["floor_records"],
+            relics_obtained=t.get("relics_obtained", []),
+        )
+        log(f"[Adaptive AI] Calibrated victory telemetry for seed {t['seed']} ({t['character']}, Floor {t['total_floor']}).")
+    else:
+        update_from_run_telemetry(
+            seed=run_history["seed"] or "UNKNOWN",
+            character=run_history["character"] or "UNKNOWN",
+            total_floor=run_history["floor"],
+            is_win=True,
+            picked_cards=run_history["picked_cards"],
+            ancient_relic=run_history.get("ancient_choice", ""),
+        )
+
+
+def write_loss_recap():
+    os.makedirs(RECAP_DIR, exist_ok=True)
+    time.sleep(1.2)
+    run_file_data = get_latest_run_data()
+
+    if run_file_data:
+        t = _extract_telemetry_from_run_file(run_file_data)
+        seed = t["seed"]
+        start_time_str = t["start_time_str"]
+        character = t["character"]
+        total_floor = t["total_floor"]
+        killer_name = t["killer_name"]
+        final_dmg = t["final_dmg"]
+        ancient_name = t["ancient_name"]
+        picked_cards = t["picked_cards"]
+        damage_events = t["damage_events"]
+        event_notes = t["event_notes"]
+
+        top_damage = [e[1] for e in sorted(damage_events, key=lambda x: x[0], reverse=True)[:3]]
+        damage_str = "、".join(top_damage) if top_damage else "无"
+        cards_str = "、".join(picked_cards) if picked_cards else ("、".join(run_history["picked_cards"]) if run_history["picked_cards"] else "无")
+        events_str = "、".join(event_notes) if event_notes else "无"
+        killer_str = f"【{killer_name}】(-{final_dmg}血)"
+        ancient_str = ancient_name or "无"
+        act = len(run_file_data.get("map_point_history", [])) or run_history["act"]
+        floor = total_floor
+
+        raw_dmgs = [(d, re.sub(r"第\d+层【([^】]+)】.*", r"\1", s)) for d, s in damage_events]
+        update_from_run_telemetry(
+            seed=seed,
+            character=character,
+            total_floor=total_floor,
+            is_win=False,
+            picked_cards=picked_cards,
+            ancient_relic=ancient_name,
+            damage_events=raw_dmgs,
+            event_choices=t["structured_events"],
+            killer_name=killer_name,
+            killer_dmg=final_dmg,
+            floor_records=t["floor_records"],
+            relics_obtained=t.get("relics_obtained", []),
+        )
+    else:
+        start_time_str = run_history["start_time"] or time.strftime("%Y-%m-%d %H:%M")
+        seed = run_history["seed"] or "UNKNOWN"
+        character = run_history["character"] or "未知职业"
+        act = run_history["act"]
+        floor = run_history["floor"]
+        cards_str = "、".join(run_history["picked_cards"]) if run_history["picked_cards"] else "无"
+        last_enemy = run_history["last_enemy"]
+        ancient_pick = run_history.get("ancient_choice", "")
+        killer_str = f"【{last_enemy}】"
+        ancient_str = ancient_pick or "无"
+        events_str = "、".join(run_history.get("events", [])) if run_history.get("events") else "无"
+        damage_str = "无"
+        update_from_run_telemetry(
+            seed=seed,
+            character=character,
+            total_floor=floor,
+            is_win=False,
+            picked_cards=run_history["picked_cards"],
+            ancient_relic=ancient_pick,
+            killer_name=last_enemy,
+        )
+
+    batch_num, current_count = get_active_batch_info()
+    filename = f"recap_batch_{batch_num}.md"
+    filepath = os.path.join(RECAP_DIR, filename)
+
+    entry = f"""### 对局 {current_count + 1}
+- **开始时间**：{start_time_str}
+- **职业**：{character}
+- **种子**：`{seed}`
+- **止步层数**：第 {act} 幕 第 {floor} 层
+- **战败原因**：{killer_str}
+- **开局遗物**：{ancient_str}
+- **抓牌记录**：{cards_str}
+- **事件选择**：{events_str}
+- **道中大战损**：{damage_str}
+---
+"""
+    if not os.path.exists(filepath):
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(f"# Slay the Spire 2 对局记录 (批次 {batch_num})\n\n")
+    with open(filepath, "a", encoding="utf-8") as f:
+        f.write(entry)
+    log(f"Loss recap written to {filepath} successfully.")
+
+    if current_count + 1 >= 10:
+        _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)
+        log(f"[Adaptive AI] Batch {batch_num} (10 runs) macro evolution completed: {note}")
