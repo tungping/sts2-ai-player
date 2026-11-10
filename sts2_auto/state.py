@@ -34,6 +34,9 @@ run_history = {
     "rerolled_pack_sigs": [],
     "sacrificed_pack_sigs": [],
     "next_node_forced_elite": False,
+    "route_context": {"has_shop_ahead": False, "has_rest_ahead": False, "shop_distance": 99, "rest_distance": 99},
+    "next_node_is_boss": False,
+    "last_combat_state": {},
 }
 
 WIKI_CARD_CACHE = {}
@@ -140,6 +143,9 @@ def reset_run_history():
     run_history["rerolled_pack_sigs"] = []
     run_history["sacrificed_pack_sigs"] = []
     run_history["next_node_forced_elite"] = False
+    run_history["route_context"] = {"has_shop_ahead": False, "has_rest_ahead": False, "shop_distance": 99, "rest_distance": 99}
+    run_history["next_node_is_boss"] = False
+    run_history["last_combat_state"] = {}
 
 def init_tracked_deck(character):
     c = character.lower()

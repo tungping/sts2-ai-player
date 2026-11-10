@@ -61,6 +61,55 @@ def get_card_star_cost(card):
     return 0
 
 
+def get_card_replay_count(card):
+    """
+    Returns the number of extra Replay triggers on `card` (0 if none, >=1 if enchanted with Spiral/Glam or granted Replay).
+    A card with replay_count == N executes (1 + N) times for a single cost!
+    """
+    if not isinstance(card, dict):
+        return 0
+    enc = card.get("enchantment")
+    if isinstance(enc, dict):
+        enc_id = str(enc.get("id", "")).upper()
+        if "SPIRAL" in enc_id or "GLAM" in enc_id or "REPLAY" in enc_id:
+            return max(1, int(enc.get("amount") or 1))
+    elif isinstance(enc, str):
+        enc_up = enc.upper()
+        if "SPIRAL" in enc_up or "GLAM" in enc_up or "REPLAY" in enc_up:
+            return 1
+
+    for kw in (card.get("keywords") or []):
+        kname = str(kw.get("name", "") if isinstance(kw, dict) else kw).lower()
+        if "replay" in kname or "spiral" in kname:
+            m_k = re.search(r"(\d+)", kname)
+            return int(m_k.group(1)) if m_k else 1
+
+    desc = str(card.get("description") or "").lower()
+    if "replay" in desc and "add replay" not in desc:
+        m_r = re.search(r"replay\s+(\d+)", desc)
+        return int(m_r.group(1)) if m_r else 1
+    return 0
+
+
+def get_card_enchantment_bonus(card):
+    """
+    Evaluates the extra value conferred by an Enchantment or Replay modifier on `card`.
+    """
+    if not isinstance(card, dict):
+        return 0.0
+    replay_cnt = get_card_replay_count(card)
+    bonus = 0.0
+    if replay_cnt > 0:
+        bonus += 55.0 * replay_cnt
+    enc = card.get("enchantment")
+    enc_id = str(enc.get("id", "") if isinstance(enc, dict) else (enc or "")).upper()
+    if enc_id and "SPIRAL" not in enc_id and "GLAM" not in enc_id:
+        if any(k in enc_id for k in ["SHARP", "NIMBLE", "SWIFT", "ADROIT", "SOWN", "MOMENTUM", "VIGOROUS", "IMBUED", "STEADY", "ROYALLY_APPROVED", "CLONE", "INSTINCT", "SOULS_POWER"]):
+            bonus += 24.0
+        elif "CORRUPTED" not in enc_id and "GOOPY" not in enc_id:
+            bonus += 14.0
+    return bonus
+
 def is_block_card(card):
     if card.get("type") == "Power":
         return False
@@ -69,9 +118,13 @@ def is_block_card(card):
     desc = card.get("description", "").lower()
     # Dynamic text check first so reworked cards that lost Block are never misclassified as block cards!
     if desc:
-        if "block" in desc and card.get("type") in ["Skill", "Attack"] and "unblocked" not in desc:
+        if (
+            (("block" in desc and card.get("type") in ["Skill", "Attack"]) or ("summon " in desc and card.get("type") == "Skill"))
+            and "unblocked" not in desc
+            and "next turn, summon" not in desc
+        ):
             return True
-        if "block" not in desc and "shield" not in name and "defend" not in name:
+        if "block" not in desc and ("summon " not in desc or card.get("type") != "Skill") and "shield" not in name and "defend" not in name:
             return False
     if any(k in cid for k in [
         "DEFEND", "DEFY", "CHARGE_BATTERY", "BOOT_SEQUENCE", "LEAP", "GLACIER",
@@ -195,8 +248,8 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         score -= 10.0
     if cost >= 3 and "energy" not in desc:
         score -= 8.0
-
-    return round(max(15.0, min(96.0, score)), 1)
+    score += get_card_enchantment_bonus(c)
+    return round(max(15.0, min(115.0, score)), 1)
 
 
 def analyze_deck_archetype(deck, character=""):
@@ -204,14 +257,23 @@ def analyze_deck_archetype(deck, character=""):
         "total_cards": len(deck),
         "attacks": 0,
         "non_starter_attacks": 0,
+        "tempo_attacks": 0,
         "blocks": 0,
         "powers": 0,
+        "power_synergy_cards": 0,
         "draw_energy": 0,
         "poison_appliers": 0,
         "discard_enablers": 0,
         "create_enablers": 0,
         "status_creators": 0,
         "necro_debuffers": 0,
+        "self_hp_loss_enablers": 0,
+        "vuln_enablers": 0,
+        "ethereal_cards": 0,
+        "high_cost_cards": 0,
+        "zero_cost_cards": 0,
+        "frost_cards": 0,
+        "lightning_cards": 0,
         "star_generators": 0,
         "non_starter_star_gen": 0,
         "star_gen_total": 0,
@@ -232,20 +294,43 @@ def analyze_deck_archetype(deck, character=""):
         if card_id and card_id != card_name:
             analysis["card_counts"][card_id] = analysis["card_counts"].get(card_id, 0) + 1
 
+        c_cost = get_card_energy_cost(card, 3)
+        if c_cost >= 2:
+            analysis["high_cost_cards"] += 1
+        elif str(card.get("cost", "1")).strip() == "0":
+            analysis["zero_cost_cards"] += 1
+
+        if "ethereal" in desc or card_id in {"DEFILE", "CALL_OF_THE_VOID", "DEMESNE", "LETHALITY", "VOID_FORM", "ECHO_FORM"}:
+            analysis["ethereal_cards"] += 1
+
         if card_type == "Attack":
             analysis["attacks"] += 1
             if "STRIKE_" not in card_id and card_name != "Strike":
                 analysis["non_starter_attacks"] += 1
+                if c_cost <= 2 and card_id not in {"FEED", "HAND_OF_GREED"}:
+                    analysis["tempo_attacks"] += 1
         elif card_type == "Power":
-            if card_id not in ["SUBROUTINE", "STORM"]:
+            if card_id in ["SUBROUTINE", "STORM"]:
+                analysis["power_synergy_cards"] += 1
+            else:
                 analysis["powers"] += 1
 
-        if "block" in desc or (not desc and any(k in card_id for k in ["DEFEND", "DEFY", "GLACIER", "BLUR", "PARRY", "BULWARK"])):
+        if "block" in desc or "summon " in desc or (not desc and any(k in card_id for k in ["DEFEND", "DEFY", "GLACIER", "BLUR", "PARRY", "BULWARK", "BODYGUARD"])):
             analysis["blocks"] += 1
 
         if any(w in desc for w in ["draw", "energy", "gain [star", "retain"]):
             analysis["draw_energy"] += 1
 
+        if card_id not in {"BASH"} and (applies_vulnerable(card) or "vulnerable" in desc):
+            analysis["vuln_enablers"] += 1
+
+        if (re.search(r"lose\s+\d+\s+hp", desc) or any(w in card_id for w in ["BLOODLETTING", "OFFERING", "HEMOKINESIS", "BREAKTHROUGH", "INFERNO", "BRAND", "CRIMSON_MANTLE", "SPITE"])):
+            analysis["self_hp_loss_enablers"] += 1
+
+        if "frost" in desc or any(w in card_id for w in ["GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "RAINBOW"]):
+            analysis["frost_cards"] += 1
+        if "lightning" in desc or any(w in card_id for w in ["ZAP", "BALL_LIGHTNING", "TEMPEST", "RAINBOW"]):
+            analysis["lightning_cards"] += 1
         # True Poison appliers (driven by description when present so reworked cards are accurately counted)
         if ("poison" in desc and "apply" in desc) or (not desc and any(w in card_id for w in ["DEADLY_POISON", "POISONED_STAB", "BOUNCING_FLASK", "NOXIOUS_FUMES", "HAZE", "OUTBREAK", "SNAKEBITE", "ENVENOM", "CORROSIVE_WAVE"])):
             analysis["poison_appliers"] += 1
@@ -328,7 +413,7 @@ def analyze_deck_archetype(deck, character=""):
     return analysis
 
 
-def evaluate_card(c, deck=None, character="", relics=None):
+def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_penalty=True):
     cid = c.get("id", "").upper().replace("CARD.", "").strip()
     cname = c.get("name", "")
     cname_key = cname.upper().replace(" ", "_").strip()
@@ -364,7 +449,7 @@ def evaluate_card(c, deck=None, character="", relics=None):
 
     if c.get("is_upgraded"):
         score += 15
-
+    score += get_card_enchantment_bonus(c)
     cand_star_cost = get_card_star_cost(c)
     if cand_star_cost == 0 and not is_reworked:
         if cid == "ROYAL_GAMBLE":
@@ -446,14 +531,69 @@ def evaluate_card(c, deck=None, character="", relics=None):
             return -150
         score += 28
 
-    if not is_reworked and cid in ["SMOKESTACK", "TRASH_TO_TREASURE", "ROCKET_PUNCH"]:
-        if arch.get("status_creators", 0) < 2:
+    if not is_reworked and cid in ["SMOKESTACK", "TRASH_TO_TREASURE", "ROCKET_PUNCH", "ITERATION"]:
+        min_sc = 1 if cid == "ITERATION" else 2
+        if arch.get("status_creators", 0) < min_sc:
             return -120
         score += 25
 
+    if not is_reworked and cid == "PHANTOM_BLADES":
+        if "SILENT_SHIV" not in synergies:
+            return -150
+        score += 32
+
+    if not is_reworked and cid == "RUPTURE":
+        if arch.get("self_hp_loss_enablers", 0) < 1:
+            return -150
+        score += 24 + min(16, arch.get("self_hp_loss_enablers", 0) * 6)
+
+    if not is_reworked and cid == "PAGESTORM":
+        if arch.get("ethereal_cards", 0) < 2:
+            return -150
+        score += 28
+
+    if not is_reworked and cid == "DANSE_MACABRE":
+        if arch.get("high_cost_cards", 0) < 3:
+            return -120
+        score += 26
+
+    if not is_reworked and cid in ["PALE_BLUE_DOT", "PANACHE"]:
+        spam_cnt = arch.get("zero_cost_cards", 0) + arch.get("create_enablers", 0)
+        if spam_cnt < 3:
+            return -120
+        score += 26
+
+    if not is_reworked and cid == "SHROUD":
+        if "NECRO_DOOM" not in synergies:
+            return -120
+        score += 22
+
+    if not is_reworked and cid == "HAILSTORM":
+        if arch.get("frost_cards", 0) < 1:
+            return -120
+        score += 20
+
+    if not is_reworked and cid in ["THUNDER", "VOLTAIC"]:
+        if arch.get("lightning_cards", 0) < 2:
+            score -= 35
+        else:
+            score += 18
+
+    if not is_reworked and cid == "HOWL_FROM_BEYOND":
+        if "IRONCLAD_EXHAUST" not in synergies:
+            score -= 35
+        else:
+            score += 24
+
+    if not is_reworked and cid in ["COLOSSUS", "CRUELTY", "VICIOUS", "MOLTEN_FIST", "BULLY"]:
+        vuln_cnt = arch.get("vuln_enablers", 0)
+        if vuln_cnt == 0:
+            score -= 22
+        elif vuln_cnt >= 2:
+            score += 20
+
     if not is_reworked and cid == "EXPECT_A_FIGHT":
         score += 30 if "IRONCLAD_STRENGTH" in synergies else -30
-
     # === ONLINE SELF-CALIBRATED TELEMETRY ADJUSTMENT (EMA + UCB) ===
     score += get_adaptive_card_adjustment(cid or cname_key, include_ucb=True)
     # === CROSS-DOMAIN RELIC <-> CARD SYNERGY (Zero-shot Semantic Tags + Online Pairwise EMA) ===
@@ -543,23 +683,78 @@ def evaluate_card(c, deck=None, character="", relics=None):
             if arch.get("forge_cards", 0) >= 1:
                 score += 18
 
-    # === DECK BALANCE & ACT 1 ATTACK DENSITY ===
-    non_starter_atks = arch.get("non_starter_attacks", 0)
-    if non_starter_atks < 2 and ctype == "Attack" and score >= 52:
-        score += 22
-    elif non_starter_atks < 4 and ctype == "Attack" and score >= 55:
-        score += 15
-    elif non_starter_atks >= 6 and ctype == "Attack":
-        score -= 16
+    # === DIMENSION 1: TEMPO (TRANSITION) VS. SCALING (CEILING) & SATURATION CURVE ===
+    cur_floor = int(run_history.get("floor", 1) or 1)
+    cur_act = int(run_history.get("act", 1) or 1)
+    c_cost = get_card_energy_cost(c, 3)
+    act1_tempo_w = float(get_macro_param("act1_tempo_weight", 1.25))
+    tempo_sat_cnt = int(get_macro_param("tempo_saturation_count", 2))
+    scaling_pivot = int(get_macro_param("scaling_pivot_floor", 9))
 
-    if non_starter_atks < 3 and ctype == "Skill" and "block" in desc and "draw" not in desc:
-        score -= 12
+    non_starter_atks = arch.get("non_starter_attacks", 0)
+    tempo_atks = arch.get("tempo_attacks", 0)
+
+    # 1A. Early Act 1 Slow/High-Cost Scaling Penalty: never brick early deck before basic tempo is online!
+    is_slow_scaling = (
+        (c_cost >= 3 and (ctype == "Power" or cid in {"REAPER_FORM", "ECHO_FORM", "SERPENT_FORM", "DEMESNE", "VOID_FORM", "END_OF_DAYS", "VOLTAIC", "OUTBREAK", "HOWL_FROM_BEYOND", "REANIMATE"}))
+        or (c_cost == 2 and ctype == "Power" and cid not in {"BUFFER", "NECRO_MASTERY", "PYRE", "FAN_OF_KNIVES"})
+    )
+    if is_slow_scaling and cur_act == 1:
+        if cur_floor <= 5 and tempo_atks < tempo_sat_cnt:
+            score -= round(42.0 * act1_tempo_w, 1)
+        elif cur_floor < scaling_pivot or tempo_atks < tempo_sat_cnt:
+            score -= round(26.0 * act1_tempo_w, 1)
+
+    # 1B. Tempo Attack Boost (0..1 cards) & Strict Saturation Cutoff (>= tempo_saturation_count)
+    is_tempo_filler_atk = (
+        ctype == "Attack"
+        and c_cost <= 2
+        and cid not in {"FEED", "HAND_OF_GREED"}
+        and "draw" not in desc
+    )
+    if ctype == "Attack" and score >= 52:
+        if tempo_atks == 0:
+            score += round(20.0 * act1_tempo_w, 1)
+        elif tempo_atks < tempo_sat_cnt:
+            score += round(11.0 * act1_tempo_w, 1)
+        elif is_tempo_filler_atk and tempo_atks > tempo_sat_cnt:
+            # Already have enough transition attacks! Penalize extra filler attacks so they don't bloat the deck.
+            excess_tempo = tempo_atks - tempo_sat_cnt
+            score -= 12.0 * excess_tempo + (8.0 if excess_tempo >= 2 else 0.0)
+
+    if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and c_cost >= 1:
+        score -= 10
+
+    # === DIMENSION 2: POWER STARTUP DENSITY CAP (Unlocked by Power Relics / Synergies) ===
+    if ctype == "Power":
+        relic_ids_up = {
+            str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
+            for r in (relics or [])
+        }
+        has_power_relic_or_syn = (
+            arch.get("power_synergy_cards", 0) >= 1
+            or any(
+                any(pk in rid for pk in ["MUMMIFIED_HAND", "FROZEN_EGG", "BIRD_FACED_URN", "PERMAFROST", "LOST_WISP"])
+                for rid in relic_ids_up
+            )
+        )
+        power_soft_cap = int(get_macro_param("power_base_soft_cap", 2))
+        if has_power_relic_or_syn:
+            power_soft_cap += 3
+        cur_powers = arch.get("powers", 0)
+        if cur_powers >= power_soft_cap and cid not in {"APOTHEOSIS", "SUBROUTINE", "STORM"}:
+            over_cap = cur_powers - power_soft_cap + 1
+            score -= 15.0 * over_cap + (10.0 if c_cost >= 2 else 0.0)
 
     if arch["total_cards"] >= 19:
-        score -= (arch["total_cards"] - 18) * 3
+        score -= (arch["total_cards"] - 18) * 3.5
     # === STRICT DUPLICATE PENALTY (Scaled by macro duplicate_penalty_scale) ===
-    dup_scale = float(get_macro_param("duplicate_penalty_scale", 1.0))
-    card_count = max(arch["card_counts"].get(cname, 0), arch["card_counts"].get(cid, 0))
+    if include_duplicate_penalty:
+        dup_scale = float(get_macro_param("duplicate_penalty_scale", 1.0))
+        card_count = max(arch["card_counts"].get(cname, 0), arch["card_counts"].get(cid, 0))
+    else:
+        dup_scale = 0.0
+        card_count = 0
     if card_count >= 1:
         if ctype == "Power":
             if cid in ["DEFRAGMENT", "FOOTWORK", "CAPACITOR", "LOOP", "INFLAME", "ACCURACY"]:
@@ -592,11 +787,11 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     ctype = c.get("type", "")
     if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
         return -1000
+    replay_cnt = get_card_replay_count(c)
     if "STRIKE_" in cid or cname == "Strike":
-        return 12
+        return 44 if replay_cnt > 0 else 12
     if "DEFEND_" in cid or cname == "Defend":
-        return 10
-
+        return 48 if replay_cnt > 0 else 10
     base_tier = CARD_PRIORITIES.get(cid, CARD_PRIORITIES.get(cname.upper().replace(" ", "_"), 55))
     delta_score = base_tier * 0.55
 
@@ -655,39 +850,94 @@ def evaluate_card_upgrade(c, deck=None, character=""):
             else:
                 delta_score += total_num_diff * 6
 
+    if replay_cnt > 0:
+        delta_score *= (1.0 + 0.65 * replay_cnt)
     return delta_score
 
 
-def evaluate_retain_target(c, deck=None, character=""):
+def evaluate_retain_target(c, deck=None, character="", state=None):
     """
     Evaluates which card in hand/deck should receive Retain (e.g., Snap, Well-Laid Plans, Steady enchantment).
-    Strictly excludes Ethereal cards (Retain does nothing on Ethereal!), Statuses, Curses, and cards that already Retain.
+    Strictly excludes Quest cards (Spoils Map), Ethereal cards, Statuses, Curses, Powers, and cards that already Retain.
+    In combat, accounts for remaining energy, unblocked damage, and avoids wasting Retain on 0-cost cards about to be played
+    or unplayable 3-cost situational bricks (like End of Days with 0 Doom).
     """
     cid = c.get("id", "").upper().replace("CARD.", "").strip()
     cname = c.get("name", "")
     ctype = c.get("type", "")
+    crarity = c.get("rarity", "")
     desc = (c.get("description") or "").lower()
     kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
 
-    if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
-        return -1000
+    if (
+        ctype in ["Status", "Curse", "Quest"]
+        or crarity == "Quest"
+        or "quest" in kw_names
+        or any(w in cid for w in STATUS_AND_CURSE_IDS)
+        or any(q in cid for q in ["SPOILS_MAP", "DOWSING", "BYRDONIS_EGG", "LANTERN_KEY"])
+    ):
+        return -2000
     if "ethereal" in desc or any("ethereal" in k for k in kw_names):
         return -1000
     if "retain" in desc or any("retain" in k for k in kw_names):
         return -500
     if ctype == "Power":
-        return -100
+        return -200
 
+    c_cost = get_card_energy_cost(c, 3)
     base_tier = CARD_PRIORITIES.get(cid, CARD_PRIORITIES.get(cname.upper().replace(" ", "_"), 50))
-    bonus = 15 if is_block_card(c) or applies_weak_or_str_down(c) or applies_vulnerable(c) else 0
+    is_defensive = is_block_card(c) or applies_weak_or_str_down(c) or cid in ["BODYGUARD", "DELAY", "GLACIER", "CLOAK_OF_STARS", "LEG_SWEEP", "PIERCING_WAIL"]
+    bonus = 20 if is_defensive else (12 if applies_vulnerable(c) else 0)
     if cid in ["DEFEND", "DEFEND_IRONCLAD", "DEFEND_SILENT", "DEFEND_DEFECT", "DEFEND_REGENT", "DEFEND_NECROBINDER"] or cname == "Defend":
-        bonus = 25
+        bonus = 32
+    elif cid == "BODYGUARD":
+        bonus = 40
+    elif cid in ["UNLEASH", "RATTLE"]:
+        bonus = 36
+    elif cid == "END_OF_DAYS":
+        # End of Days (3-cost Doom execute) is a brick to hold in hand early unless an enemy has meaningful Doom!
+        bonus = -45
     if (cid in ["STRIKE", "STRIKE_IRONCLAD", "STRIKE_SILENT", "STRIKE_DEFECT", "STRIKE_REGENT", "STRIKE_NECROBINDER"] or cname == "Strike") and not c.get("is_upgraded"):
-        bonus = -15
+        bonus = -25
     if c.get("is_upgraded"):
         bonus += 10
-    return base_tier + bonus
+    bonus += get_card_enchantment_bonus(c)
 
+    # Combat-specific context adjustments when selecting a card in hand (e.g. Snap)
+    if isinstance(state, dict):
+        player = state.get("player", {}) or {}
+        rem_energy = int(player.get("energy") or 0)
+        # Avoid putting Retain on a 0-cost card (e.g. Squeeze / Fetch) when it can and will be played immediately this turn!
+        if c_cost == 0 and str(c.get("cost", "")).strip() == "0" and c.get("can_play", True) and cid not in {"DEFLECT", "FINESSE"}:
+            bonus -= 65
+        # If we still have energy to play this card this turn and it's a basic Attack, deprioritize retaining it
+        if rem_energy >= c_cost and ctype == "Attack" and cid not in {"UNLEASH", "RATTLE"}:
+            bonus -= 20
+        # Check if we are currently taking unblocked damage this turn
+        battle = state.get("battle", {}) or {}
+        inc_dmg = 0
+        for en in (battle.get("enemies") or []):
+            if en.get("hp", 0) > 0:
+                for intent in (en.get("intents") or []):
+                    lbl = str(intent.get("label", ""))
+                    if any(ch.isdigit() for ch in lbl):
+                        try:
+                            if "x" in lbl:
+                                b_v, m_v = lbl.split("x")
+                                inc_dmg += int(b_v) * int(m_v)
+                            else:
+                                inc_dmg += int(lbl)
+                        except Exception:
+                            pass
+        cur_blk = int(player.get("block") or 0) + sum(p.get("hp", 0) for p in (player.get("pets") or []) if p.get("alive"))
+        if inc_dmg <= cur_blk:
+            # Safe this turn -> strongly prefer retaining Block / Summon cards or scaling finishers for next turn!
+            if is_defensive:
+                bonus += 28
+            elif cid in ["UNLEASH", "RATTLE", "BUBBLE_BUBBLE"]:
+                bonus += 22
+
+    return base_tier + bonus
 
 def evaluate_potion_quality(pot, character=""):
     """
@@ -773,21 +1023,28 @@ def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False)
     cur_floor = run_history.get("floor", 1)
     is_upg = bool(c.get("is_upgraded") or cname.endswith("+"))
 
-    # 5. Basic Strike: lower efficiency the further the run goes & as non-starter attacks are added
+    enc_bonus = get_card_enchantment_bonus(c)
+    replay_cnt = get_card_replay_count(c)
+
+    # 5. Basic Strike: lower efficiency the further the run goes & as non-starter attacks are added (UNLESS enchanted/Replay!)
     if cid.startswith("STRIKE_") or cname_clean == "Strike":
+        if replay_cnt > 0 or enc_bonus > 0:
+            return (65 if is_upg else 52) + enc_bonus
         base = 20 if is_upg else 8
         decay = arch.get("non_starter_attacks", 0) * 4 + cur_floor
         return base - decay
 
-    # 6. Basic Defend: kept above basic Strike unless we have excessive block cards
+    # 6. Basic Defend: kept above basic Strike unless we have excessive block cards (PROTECTED if enchanted/Replay!)
     if cid.startswith("DEFEND_") or cname_clean == "Defend":
+        if replay_cnt > 0 or enc_bonus > 0:
+            return (78 if is_upg else 65) + enc_bonus
         base = 30 if is_upg else 18
         excess_block_decay = max(0, arch.get("blocks", 4) - 5) * 3
         return base - excess_block_decay
 
     # 7. All other cards: evaluate efficiency + synergy with the rest of the deck (excluding duplicate penalty)
     other_cards = [x for x in (deck or []) if x is not c]
-    raw_score = evaluate_card(c, deck=other_cards, character=character)
+    raw_score = evaluate_card(c, deck=other_cards, character=character, include_duplicate_penalty=False)
     if raw_score < 0:
         return -50
     return raw_score + (12 if is_upg else 0)

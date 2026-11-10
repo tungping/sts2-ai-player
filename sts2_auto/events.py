@@ -4,7 +4,18 @@ import time
 from .config import STATUS_AND_CURSE_IDS
 from .combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack
 from .state import log, api_post, run_history, get_current_deck
-from .cards import evaluate_card, evaluate_card_upgrade, evaluate_retain_target, evaluate_potion_quality, evaluate_deck_card_retention, get_card_energy_cost
+from .cards import (
+    evaluate_card,
+    evaluate_card_upgrade,
+    evaluate_retain_target,
+    evaluate_potion_quality,
+    evaluate_deck_card_retention,
+    get_card_energy_cost,
+    get_card_star_cost,
+    get_card_replay_count,
+    get_card_enchantment_bonus,
+    is_block_card,
+)
 from .adaptive import (
     get_macro_param,
     get_adaptive_ancient_adjustment,
@@ -237,7 +248,7 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         elif "SCROLL_BOXES" in relic_name:
             score = 120
         elif "HEFTY_TABLET" in relic_name:
-            score = 118
+            score = 68
         elif "LOST_COFFER" in relic_name:
             score = 116
         elif "SILVER_CRUCIBLE" in relic_name:
@@ -490,31 +501,62 @@ def handle_event(state):
         log(f"Ancient Choice ({event_id} Act {act}): Picked '{best_opt.get('title')}' (Relic: {best_opt.get('relic_name')})")
     else:
         recent_events = [e.lower() for e in run_history.get("events", [])[-6:]]
-        caution_scale = float(get_macro_param("event_hp_loss_caution_scale", 1.0))
+        caution_scale = float(get_macro_param("event_hp_loss_caution_scale", 0.95))
+        high_reward_hp_scale = float(get_macro_param("event_high_reward_hp_trade_scale", 0.70))
+        card_loss_exchange = float(get_macro_param("card_loss_hp_exchange_rate", 2.50))
+        route_context = run_history.get("route_context", {}) or {}
+        deck = get_current_deck(state)
+
+        # Pre-inspect Slippery Bridge Overcome card if in SLIPPERY_BRIDGE
+        bridge_lost_ret_score = None
+        if "SLIPPERY_BRIDGE" in event_id:
+            for uo in unlocked_options:
+                utitle = (uo.get("title") or "").lower()
+                udesc = (uo.get("description") or "")
+                if "overcome" in utitle or ("lose" in udesc.lower() and "hp" not in udesc.lower()):
+                    udesc_low = udesc.lower()
+                    matched_c = None
+                    for dc in (deck or []):
+                        dc_name = (dc.get("name") or "").strip()
+                        dc_clean = dc_name.replace("+", "").strip()
+                        if dc_clean and dc_clean.lower() in udesc_low:
+                            matched_c = dc
+                            break
+                    if matched_c is not None:
+                        bridge_lost_ret_score = evaluate_deck_card_retention(matched_c, deck=deck, character=character, is_transform=False)
+                    elif "strike" in udesc_low:
+                        bridge_lost_ret_score = -5
+                    elif "defend" in udesc_low:
+                        bridge_lost_ret_score = 15
+                    else:
+                        bridge_lost_ret_score = 72
+                    break
 
         def score_event_option(opt):
             title = opt.get("title", "").lower()
             desc = opt.get("description", "").lower()
-            hp = player.get("hp", 50)
-            max_hp = max(1, player.get("max_hp", 75))
+            hp = int(player.get("hp", 50))
+            max_hp = max(1, int(player.get("max_hp", 75)))
             hp_pct = hp / max_hp
 
-            score = 50
+            score = 50.0
             if "COLORFUL_PHILOSOPHERS" in event_id:
                 combined_opt = f"{title} {desc}"
-                if any(w in combined_opt for w in ["green", "silent"]):
+                if re.search(r"\b(?:green|silent)\b", combined_opt):
                     score += 28
-                elif any(w in combined_opt for w in ["red", "ironclad"]):
+                elif re.search(r"\b(?:red|ironclad)\b", combined_opt):
                     score += 24
-                elif any(w in combined_opt for w in ["blue", "defect"]):
+                elif re.search(r"\b(?:blue|defect)\b", combined_opt):
                     score += 14
-                elif any(w in combined_opt for w in ["gold", "orange", "yellow", "white", "regent"]):
+                elif re.search(r"\b(?:gold|orange|yellow|white|regent)\b", combined_opt):
                     score += 4
-                elif any(w in combined_opt for w in ["pink", "purple", "necrobinder"]):
-                    score -= 12
+                elif re.search(r"\b(?:pink|purple|necrobinder)\b", combined_opt):
+                    score -= 18
 
-            if opt.get("is_proceed") or any(w in title for w in ["leave", "proceed", "exit", "abstain", "overcome", "extract", "walk away", "ignore", "decline"]):
-                score += 18
+            # Note: "overcome" is intentionally excluded here because Slippery Bridge Overcome loses a card from deck!
+            if opt.get("is_proceed") or any(w in title for w in ["leave", "proceed", "exit", "abstain", "extract", "walk away", "ignore", "decline"]):
+                score += 14
+
             if "heal" in desc:
                 if hp_pct >= 0.88:
                     score += 0
@@ -522,27 +564,69 @@ def handle_event(state):
                     score += 35 if hp_pct < 0.70 else 15
             if "DENSE_VEGETATION" in event_id and "rest" in title:
                 score -= 45
-            if "gold" in desc or "gold" in title or "250" in desc or "150" in desc:
-                score += 40
-            if "relic" in desc or "relic" in title or opt.get("relic_name"):
-                score += 35
+            m_gold_ev = re.search(r"(\d+)\s+gold", desc)
+            if m_gold_ev and "lose" not in desc:
+                g_amt = int(m_gold_ev.group(1))
+                score += min(72.0, max(22.0, g_amt * 0.26))
+            elif ("gold" in desc or "gold" in title) and "lose" not in desc:
+                score += 32
+
+            grants_relic = (
+                "relic" in desc
+                or "relic" in title
+                or bool(opt.get("relic_name"))
+                or any(rk in desc for rk in [
+                    "fresnel lens", "chosen cheese", "sword of stone", "dream catcher",
+                    "whetstone", "war paint", "reptile trinket", "mr. struggles",
+                    "daughter of the wind", "bing bong", "potion belt"
+                ])
+            )
+            if grants_relic:
+                score += 48
+                if "DOLL_ROOM" in event_id:
+                    if "take some time" in title or "2 " in desc:
+                        score += 18
+                    elif "examine" in title or "3 " in desc or "all " in desc:
+                        score += 26 if hp >= 45 else 8
+
             if "remove" in desc or "transform" in desc or "purge" in desc:
-                score += 30
+                score += 32
             if "upgrade" in desc or "enchant" in desc:
-                score += 25
-            if "rare card" in desc or "rare cards" in desc:
+                score += 26
+
+            is_colorless_choice = ("colorless" in desc or ("BRAIN_LEECH" in event_id and "rip" in title))
+            if is_colorless_choice:
+                score += 44
+            elif "rare card" in desc or "rare cards" in desc:
                 score += 28
-            elif any(w in desc for w in ["card reward", "add a card", "obtain a card", "choose a card", "colorless card", "cards to your deck", "3 card"]):
+            elif "random card" in desc and "choose" not in desc:
+                # Uncontrolled random card added directly to deck (e.g. Trash Heap: Grab Random Junk) risks deck bloat
+                score -= 6
+            elif any(w in desc for w in ["card reward", "add a card", "obtain a card", "choose a card", "cards to your deck", "3 card"]):
                 score += 22
+
+            if "THE_LEGENDS_WERE_TRUE" in event_id:
+                if "nab" in title or "map" in title or "spoils map" in desc:
+                    # Spoils Map is a dead-draw unplayable Quest card throughout Act 1!
+                    score -= 32 if (hp >= 36 and hp_pct >= 0.50) else 12
+                elif "exit" in title or "potion" in desc:
+                    score += 18
+
             if "potion" in desc and "lose" not in desc:
                 score += 22
             if "max hp" in desc:
                 if "lose" in desc or "reduce" in desc or "-" in desc:
-                    score -= (120 if hp_pct <= 0.50 else 45) * caution_scale
+                    if grants_relic and hp_pct > 0.45:
+                        # Trading small Max HP for a permanent Relic (e.g., Drowning Beacon: Climb -> Fresnel Lens) is high EV!
+                        score -= 18 * high_reward_hp_scale
+                    else:
+                        score -= (120 if hp_pct <= 0.50 else 45) * caution_scale
                 else:
-                    score += 20
-            if "curse" in desc or "injury" in desc or "regret" in desc or "writhe" in desc:
+                    score += 24
+
+            if "curse" in desc or "injury" in desc or "regret" in desc or "writhe" in desc or "clumsy" in desc:
                 score -= 60
+
             dmg_match = re.search(r"(?:lose|take|suffer)\s+(\d+)\s+(?:hp|damage|health)", desc)
             dmg_val = int(dmg_match.group(1)) if dmg_match else 0
             is_repeatable_self_harm = any(w in title for w in ["linger", "hold on", "reach deeper", "immerse"])
@@ -553,40 +637,69 @@ def handle_event(state):
                 or is_repeatable_self_harm
             )
 
+            # === SLIPPERY BRIDGE DYNAMIC CARD-RETENTION VS. HP EVALUATION ===
+            if "SLIPPERY_BRIDGE" in event_id and bridge_lost_ret_score is not None:
+                safe_hp_floor = 16 if route_context.get("has_rest_ahead") else 22
+                if "overcome" in title:
+                    if bridge_lost_ret_score <= 22:
+                        # Free removal of a Curse, Status, or basic Strike/Defend!
+                        score += 95
+                    else:
+                        card_val_delta = max(0.0, bridge_lost_ret_score - 15.0)
+                        score -= card_val_delta * 0.95
+                elif "hold on" in title:
+                    est_hold_dmg = dmg_val if dmg_val > 0 else 3
+                    if bridge_lost_ret_score <= 22:
+                        # Never pay HP to reroll when Overcome already removes a basic Strike/Defend/Curse!
+                        score -= 120
+                    else:
+                        card_val_delta = max(0.0, bridge_lost_ret_score - 15.0)
+                        max_willing_dmg = max(4.0, min(9.0, card_val_delta / max(1.0, card_loss_exchange * 3.5)))
+                        if (hp - est_hold_dmg) >= safe_hp_floor and est_hold_dmg <= max_willing_dmg:
+                            score += 68
+                        else:
+                            score -= 250
+                return score + get_adaptive_event_adjustment(event_id, title)
+
             if is_hp_loss:
-                est_dmg = dmg_val if dmg_val > 0 else (8 if is_repeatable_self_harm else 10)
+                est_dmg = dmg_val if dmg_val > 0 else (5 if ("BRAIN_LEECH" in event_id and "rip" in title) else (8 if is_repeatable_self_harm else 10))
+                is_high_reward_trade = grants_relic or is_colorless_choice or ("max hp" in desc and "gain" in desc) or bool(route_context.get("has_rest_ahead"))
+                eff_scale = high_reward_hp_scale if is_high_reward_trade else caution_scale
+                safe_floor = 14 if route_context.get("has_rest_ahead") else 18
+
                 if est_dmg >= hp or (hp - est_dmg) <= 10:
                     score -= 9999
-                elif hp <= 20 or hp_pct <= 0.35 or (hp - est_dmg) <= 18:
+                elif hp <= 20 or hp_pct <= 0.32 or (hp - est_dmg) <= safe_floor:
                     score -= 300 * caution_scale
-                elif hp_pct <= 0.55 or (hp - est_dmg) <= 28:
-                    score -= 80 * caution_scale
+                elif hp_pct <= 0.50 or (hp - est_dmg) <= 25:
+                    score -= (42 if is_high_reward_trade else 75) * eff_scale
                 else:
-                    score -= 30 * caution_scale
+                    score -= (18 if is_high_reward_trade else 28) * eff_scale
 
                 if (
-                    est_dmg >= 6
-                    and hp_pct < 0.80
-                    and not ("relic" in desc or "relic" in title or opt.get("relic_name"))
+                    est_dmg >= 7
+                    and hp_pct < 0.72
+                    and not is_high_reward_trade
                     and not ("remove" in desc or "transform" in desc or "purge" in desc)
                 ):
-                    score -= 35 * caution_scale
+                    score -= 28 * caution_scale
 
                 if is_repeatable_self_harm:
                     repeat_cnt = sum(1 for e in recent_events if any(w in e for w in ["linger", "immerse", "hold on", "reach deeper"]))
                     score -= repeat_cnt * 25
-                    if repeat_cnt >= 2 or hp <= 38 or hp_pct <= 0.55:
+                    if repeat_cnt >= 2 or hp <= 36 or hp_pct <= 0.52:
                         score -= 300
+                    elif "ABYSSAL_BATHS" in event_id and repeat_cnt == 0 and hp >= 48 and hp_pct >= 0.68:
+                        score += 28
 
-            deck = get_current_deck(state)
             score += compute_event_synergy_adjustment(
-                opt, event_id, deck=deck, held_relics=player.get("relics", []), player=player, character=character
+                opt, event_id, deck=deck, held_relics=player.get("relics", []), player=player, character=character, route_context=route_context
             )
             score += get_adaptive_event_adjustment(event_id, title)
             return score
 
         best_opt = max(unlocked_options, key=score_event_option)
-        log(f"Event Choice ({event_id}): Picked '{best_opt.get('title')}' (HP: {player.get('hp')}/{player.get('max_hp')})")
+        log(f"Event Choice ({event_id}): Picked '{best_opt.get('title')}' (HP: {player.get('hp')}/{player.get('max_hp')}, RouteShop={route_context.get('has_shop_ahead')}, RouteRest={route_context.get('has_rest_ahead')})")
 
     run_history["skipped_card_rewards_count"] = 0
     run_history["last_claimed_card_items_count"] = None
@@ -634,32 +747,47 @@ def handle_bundle_select(state):
 
 
 def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=False):
-    """战斗内从弃牌堆/奖励中选牌：按本回合能否打出、斩杀价值与实际伤害/格挡打分，绝不沿用静态 evaluate_card！"""
-    player = state.get("player", {}) or {}
-    energy = int(player.get("energy") or 0)
-    hand = player.get("hand", []) or []
-    battle = state.get("battle", {}) or {}
-    alive_enemies = [e for e in battle.get("enemies", []) if e.get("hp", 0) > 0]
-    orbs = player.get("orbs", [])
+    """战斗内从弃牌堆/抽牌堆/药水奖励中选牌：按本回合剩余能量能否打出、斩杀价值与实际伤害/格挡打分，且绝不触发同名卡重复惩罚！"""
+    last_combat = run_history.get("last_combat_state", {}) or {}
+    player = state.get("player") or last_combat.get("player") or {}
+    battle = state.get("battle") or last_combat.get("battle") or {}
+    energy = int(player.get("energy") if player.get("energy") is not None else last_combat.get("energy", 0))
+    hand = player.get("hand") or last_combat.get("hand") or []
+    alive_enemies = [e for e in (battle.get("enemies") or []) if e.get("hp", 0) > 0]
+    orbs = player.get("orbs") or last_combat.get("orbs") or []
     round_num = int(battle.get("round", 1))
-    stars = int(player.get("stars", 0) or 0)
-    unblocked = int(state.get("unblocked", 0) or 0)
+    stars = int(player.get("stars") if player.get("stars") is not None else last_combat.get("stars", 0))
+    unblocked = int(state.get("unblocked") if state.get("unblocked") is not None else last_combat.get("unblocked", 0))
 
-    cid = c.get("id", "").upper()
+    cid = c.get("id", "").upper().replace("CARD.", "").strip()
+    cname = c.get("name", "")
+    ctype = c.get("type", "")
     c_cost = get_card_energy_cost(c, energy)
+    s_cost = get_card_star_cost(c)
     desc = (c.get("description") or "").lower()
+    replay_mult = 1 + get_card_replay_count(c)
+
+    if ctype in ["Status", "Curse", "Quest"] or any(w in cid for w in STATUS_AND_CURSE_IDS) or "SPOILS_MAP" in cid:
+        return -2000
 
     if is_to_draw_pile:
-        ctype = c.get("type", "")
-        if ctype in ["Status", "Curse"]:
-            return -1000
-        if cid.startswith("STRIKE_") or cid.startswith("DEFEND_"):
-            return -1000
-        return evaluate_card(c, deck=deck, character=character) + (15 if c.get("is_upgraded") else 0)
+        if (cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike") and replay_mult == 1:
+            return -300
+        if (cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend") and replay_mult == 1:
+            return -200 if unblocked == 0 else 15
+        # Pass deck=[] so cards already in our deck NEVER suffer draft duplicate penalties when retrieved by Headbutt!
+        return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + (15 if c.get("is_upgraded") else 0) + get_card_enchantment_bonus(c)
 
     score = 0.0
-    if c_cost > energy and "retain" not in desc and not is_to_draw_pile:
-        score -= 500
+    can_afford_now = (c_cost <= energy and s_cost <= stars)
+    if not can_afford_now and "retain" not in desc:
+        # Cannot play this card this turn! Still rank by intrinsic card quality (without duplicate penalty) so if all choices cost > energy, we pick the best card rather than Strike!
+        base_q = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
+        if cid.startswith("STRIKE_") and replay_mult == 1:
+            base_q = 5
+        elif cid.startswith("DEFEND_") and replay_mult == 1:
+            base_q = 12
+        return -400 + base_q * 0.5
 
     fetch_played = any(
         x.get("index") != c.get("index") and x.get("id", "").upper() == "FETCH"
@@ -668,29 +796,39 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
     if cid == "FETCH" and fetch_played:
         score -= 60
 
-    hand_plus = hand + [c]
-    is_lethal_any = False
-    lethal_dmg = 0
-    for e in alive_enemies:
-        is_l, _, dmg, _, _ = solve_lethal_knapsack(
-            hand_plus, energy, stars, e, orbs=orbs, alive_enemy_count=len(alive_enemies),
-            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,
-        )
-        if is_l:
-            is_lethal_any = True
-            lethal_dmg = max(lethal_dmg, dmg)
-    if is_lethal_any:
-        return 2000 + lethal_dmg
+    if cid == "COLOSSUS" and not any(
+        any("VULNERABLE" in str(st.get("id", "")).upper() for st in (en.get("status") or []))
+        for en in alive_enemies
+    ):
+        score -= 45
+
+    if alive_enemies and can_afford_now:
+        hand_plus = list(hand) + [c]
+        is_lethal_any = False
+        lethal_dmg = 0
+        for e in alive_enemies:
+            is_l, _, dmg, _, _ = solve_lethal_knapsack(
+                hand_plus, energy, stars, e, orbs=orbs, alive_enemy_count=len(alive_enemies),
+                alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,
+            )
+            if is_l:
+                is_lethal_any = True
+                lethal_dmg = max(lethal_dmg, dmg)
+        if is_lethal_any:
+            return 2000 + lethal_dmg
 
     dmg = 0
-    for e in alive_enemies:
+    for e in (alive_enemies or [None]):
         dmg = max(dmg, estimate_card_damage(c, current_energy=energy, enemy=e, player=player))
     blk = estimate_card_block(c, current_energy=energy, player=player)
-    if c_cost <= energy or is_to_draw_pile:
-        w_blk = 4.0 if unblocked > 0 else 2.5
-        score += dmg * 3.5 + blk * w_blk
-    else:
-        score += (dmg * 3.5 + blk * 2.5) * 0.5
+    intrinsic = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) * 0.35
+    if cid.startswith("STRIKE_") and replay_mult == 1:
+        intrinsic = 2.0
+    elif cid.startswith("DEFEND_") and replay_mult == 1:
+        intrinsic = 4.0
+
+    w_blk = 4.2 if unblocked > 0 else 2.0
+    score += dmg * 3.5 + blk * w_blk + intrinsic + get_card_enchantment_bonus(c) * 0.5
     return score
 
 
@@ -709,7 +847,7 @@ def handle_card_select(state):
         return
 
     prompt = (card_select.get("prompt") or "").lower()
-    is_to_draw_pile = ("draw pile" in prompt or "on top of" in prompt)
+    is_to_draw_pile = ("draw pile" in prompt and "from your draw pile" not in prompt) or ("on top of" in prompt)
     screen_type = (card_select.get("screen_type") or "").lower()
     selected_cards = card_select.get("selected_cards") or []
     selected_indices = {c.get("index") for c in selected_cards}
@@ -725,8 +863,16 @@ def handle_card_select(state):
         time.sleep(0.8)
         return
 
+    player = state.get("player", {}) or {}
     deck = get_current_deck(state)
-    character = state.get("player", {}).get("character", run_history.get("character", ""))
+    character = player.get("character", run_history.get("character", ""))
+    is_in_combat = (
+        bool(state.get("battle"))
+        or bool(player.get("hand"))
+        or bool(player.get("draw_pile"))
+        or bool(player.get("discard_pile"))
+        or any(w in prompt for w in ["hand", "draw pile", "discard pile", "exhaust pile", "this turn"])
+    )
 
     if "upgrade" in prompt or "smith" in prompt or screen_type == "upgrade":
         unselected_upg = [c for c in unselected if not c.get("is_upgraded")]
@@ -735,6 +881,29 @@ def handle_card_select(state):
         upg_score = evaluate_card_upgrade(best_card, deck=deck, character=character)
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card to upgrade: {best_card.get('name')} (upgrade score {upg_score:.1f})")
+        time.sleep(0.4)
+    elif any(w in prompt for w in ["exhaust", "recycle"]) or screen_type == "exhaust":
+        # Combat draw/discard pile Exhaust (e.g. Cleanse): exhaust Statuses/Curses/Spoils Map/unenchanted Strikes FIRST, NEVER Reaper Form!
+        def combat_exhaust_priority(c):
+            ctype = c.get("type", "")
+            cid = c.get("id", "").upper().replace("CARD.", "").strip()
+            cname = c.get("name", "").replace("+", "").strip()
+            if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+                return -2000
+            if ctype == "Quest" or "SPOILS_MAP" in cid:
+                return -1500
+            enc_b = get_card_enchantment_bonus(c)
+            rep_c = get_card_replay_count(c)
+            if cid.startswith("STRIKE_") or cname == "Strike":
+                return (-300 if not c.get("is_upgraded") else -180) + enc_b + rep_c * 140
+            if cid.startswith("DEFEND_") or cname == "Defend":
+                return (-200 if not c.get("is_upgraded") else -90) + enc_b + rep_c * 140
+            return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + enc_b + rep_c * 140
+
+        target_card = min(unselected, key=combat_exhaust_priority)
+        ex_score = combat_exhaust_priority(target_card)
+        api_post({"action": "select_card", "index": target_card["index"]})
+        log(f"Selected card to exhaust: {target_card.get('name')} (exhaust priority {ex_score:.1f})")
         time.sleep(0.4)
     elif any(w in prompt for w in ["remove", "purge", "transform", "turn ", "replace", "sacrifice"]) or screen_type in ["transform", "remove", "purge"]:
         is_transform = ("transform" in prompt or "turn " in prompt or screen_type == "transform")
@@ -747,21 +916,27 @@ def handle_card_select(state):
         log(f"Selected card to {'transform' if is_transform else 'remove'}: {target_card.get('name')} (retention score {ret_score})")
         time.sleep(0.4)
     elif "retain" in prompt or "steady" in prompt:
-        best_card = max(unselected, key=lambda c: evaluate_retain_target(c, deck=deck, character=character))
+        best_card = max(unselected, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card for Retain/Steady: {best_card.get('name')}")
         time.sleep(0.4)
+    elif "enchant" in prompt or "spiral" in prompt or screen_type == "enchant":
+        # Enchanting an existing card in deck (e.g. Spiraling Whirlpool / Self Help Book): evaluate without duplicate penalty and do NOT append to tracked_deck!
+        best_card = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + (25 if is_block_card(c) else 0))
+        api_post({"action": "select_card", "index": best_card["index"]})
+        log(f"Selected card to enchant: {best_card.get('name')}")
+        time.sleep(0.4)
     else:
-        if state.get("battle"):
+        if is_in_combat:
             best_card = max(unselected, key=lambda c: combat_card_select_score(c, state, deck=deck, character=character, is_to_draw_pile=is_to_draw_pile))
             log(f"Selected card (combat): {best_card.get('name')}")
         else:
             best_card = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character))
-            run_history["tracked_deck"].append(best_card)
+            if not any(w in prompt for w in ["deck", "enchant", "upgrade"]):
+                run_history["tracked_deck"].append(best_card)
             log(f"Selected card: {best_card.get('name')}")
         api_post({"action": "select_card", "index": best_card["index"]})
         time.sleep(0.4)
-
     if screen_type != "choose" and len(selected_indices) + 1 >= target_count:
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
@@ -818,15 +993,19 @@ def handle_hand_select(state):
                 cdesc = (c.get("description") or "").lower()
                 kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
                 is_upg = bool(c.get("is_upgraded") or cname.endswith("+"))
-                # BEGONE! / transform 保护：优先变形未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡
+                enc_bonus = get_card_enchantment_bonus(c)
+                replay_cnt = get_card_replay_count(c)
+                replay_protect = replay_cnt * 150.0 + enc_bonus
+
+                # BEGONE! / transform 保护：优先变形未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡或附魔/Replay卡
                 if "transform" in prompt or "transform" in mode:
-                    ec = evaluate_card(c, deck=deck, character=character)
-                    if ec >= 70:
+                    ec = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
+                    if ec >= 70 or replay_cnt > 0:
                         return ec + 300
                     if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
-                        return -300 if not is_upg else -180
+                        return (-300 if not is_upg else -180) + replay_protect
                     if cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend":
-                        return -240 if facing_damage else -200
+                        return (-240 if facing_damage else -200) + replay_protect
                     return ec
 
                 # 1. Sly / discard-triggered cards: ALWAYS discard first when discarding!
@@ -837,22 +1016,30 @@ def handle_hand_select(state):
                 ):
                     return -5000
                 # 2. Never discard Ethereal Curses/Statuses (like Ascender's Bane / Dazed / Clumsy) into the Discard Pile!
-                if is_discard and ("ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"])):
-                    return 500
+                #    Conversely, when EXHAUSTING (not is_discard), gladly exhaust them first!
+                if "ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"]):
+                    return 500 if is_discard else -1500
                 if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
                     return -1000
+                if ctype == "Quest" or "SPOILS_MAP" in cid:
+                    return -600
+                # 3. Protect Replay / Enchanted starter cards so Replay Defend/Strike is NEVER discarded/exhausted as fodder!
                 if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
+                    if replay_cnt > 0 or enc_bonus > 0:
+                        return (80 if is_upg else 65) + replay_protect
                     return -220 if not is_upg else -140
                 if cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend":
+                    if replay_cnt > 0 or enc_bonus > 0:
+                        return (95 if is_upg else 80) + replay_protect + (30 if facing_damage else 0)
                     base = -160 if not is_upg else -60
                     if facing_damage:
                         base += 40
                     return base
-                return evaluate_card(c, deck=deck, character=character)
+                return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
 
             target = min(cards, key=discard_priority)
         elif "retain" in prompt:
-            target = max(cards, key=lambda c: evaluate_retain_target(c, deck=deck, character=character))
+            target = max(cards, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
         else:
             target = max(cards, key=lambda c: evaluate_card(c, deck=deck, character=character))
 

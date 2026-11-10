@@ -18,6 +18,7 @@ def handle_map(state):
     run_history["last_claimed_card_items_count"] = None
     run_history["rerolled_pack_sigs"] = []
     run_history["sacrificed_pack_sigs"] = []
+    run_history["last_combat_state"] = {}
     player = state.get("player", {})
     hp = player.get("hp", 50)
     max_hp = max(1, player.get("max_hp", 75))
@@ -30,6 +31,11 @@ def handle_map(state):
     potions = player.get("potions", [])
     good_potions = sum(1 for p in potions if evaluate_potion_quality(p, character) >= 48)
 
+    deck = get_current_deck(state)
+    has_removable_curse = any(
+        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) <= -500
+        for c in deck
+    )
     elite_min_hp_pct = float(get_macro_param("elite_min_hp_pct", 0.72))
     elite_min_deck_power = int(get_macro_param("elite_min_deck_power", 3))
     rest_hp_thresh = float(get_macro_param("rest_hp_threshold", 0.48))
@@ -65,19 +71,22 @@ def handle_map(state):
         if ntype == "Boss":
             return 0 if is_lookahead else 1000
         if ntype == "RestSite":
+            if hp <= 22 or hp_pct <= 0.35:
+                return 260
             return 140 if hp_pct < rest_hp_thresh else 98
         if ntype == "Shop":
-            # Shop is a 0-damage combat-avoidance floor, potion stop, and early deck-power spike when holding >=115 gold!
+            # Shop is a 0-damage combat-avoidance floor, Curse purge stop, potion stop, and early deck-power spike!
             safety_bonus = 35 if hp_pct < 0.58 else (18 if hp_pct < 0.70 else 0)
             hungry_bonus = 18 if (gold >= shop_hungry_gold and deck_power <= 3 and not is_lookahead) else 0
+            curse_purge_bonus = 50 if (has_removable_curse and gold >= 80) else 0
             if gold >= 200:
-                return 105 + safety_bonus + hungry_bonus
+                return 105 + safety_bonus + hungry_bonus + curse_purge_bonus
             if gold >= 140:
-                return 88 + safety_bonus + hungry_bonus
+                return 88 + safety_bonus + hungry_bonus + curse_purge_bonus
             if gold >= 95:
-                return 70 + safety_bonus + hungry_bonus
+                return 70 + safety_bonus + hungry_bonus + curse_purge_bonus
             if gold >= 50:
-                return 55 + safety_bonus
+                return 55 + safety_bonus + curse_purge_bonus
             return 68 if hp_pct < 0.55 else 20
         if ntype == "Treasure":
             return 85
@@ -150,7 +159,7 @@ def handle_map(state):
                 cnode = node_lookup.get((cc, cr))
                 ctype = cnode.get("type", "") if cnode else ""
                 child_types.append(ctype)
-                campfire_bonus = 32.0 if ctype == "RestSite" else 0.0
+                campfire_bonus = 32.0 if ctype == "RestSite" else (26.0 if (ctype == "Shop" and has_removable_curse and gold >= 75) else 0.0)
                 step_val = (base_node_score(ctype, cr, is_lookahead=True) * 0.30) + campfire_bonus + (0.88 * future_path_score(cc, cr, depth + 1))
                 if step_val > best_child_val:
                     best_child_val = step_val
@@ -172,7 +181,9 @@ def handle_map(state):
         lookahead = future_path_score(col, row, 0)
 
         forced_elites = min_elites_to_boss(col, row, 0)
-        if forced_elites > 0:
+        # If we are critically low HP and this node IS a RestSite, healing +30% Max HP first is mandatory to survive!
+        is_critical_rest = (ntype == "RestSite" and (hp <= 24 or hp_pct <= 0.36))
+        if forced_elites > 0 and not is_critical_rest:
             if hp_pct < 0.65:
                 immediate -= 180 * forced_elites
             elif not ready_for_elite:
@@ -181,7 +192,7 @@ def handle_map(state):
                 immediate -= 65 * (forced_elites - 1)
 
         leads = opt.get("leads_to", [])
-        if leads and all(l.get("type") == "Elite" for l in leads):
+        if leads and all(l.get("type") == "Elite" for l in leads) and not is_critical_rest:
             immediate -= 150 if not ready_for_elite else 30
         if curr_pos.get("type") == "Monster" and ntype == "Monster" and leads and all(l.get("type") == "Monster" for l in leads):
             immediate -= 22
@@ -197,6 +208,41 @@ def handle_map(state):
     run_history["next_node_forced_elite"] = bool(leads and all(l.get("type") == "Elite" for l in leads))
     run_history["next_node_is_boss"] = bool(leads and any(l.get("type") == "Boss" for l in leads))
 
+    # Compute 1..3 floor route lookahead from the chosen node so Event decisions know if a Shop or RestSite is ahead!
+    def _min_type_dist(start_col, start_row, target_type, max_steps=3):
+        frontier = [(start_col, start_row, 0)]
+        seen = {(start_col, start_row)}
+        while frontier:
+            cc, cr, dist = frontier.pop(0)
+            if dist >= max_steps:
+                continue
+            nd = node_lookup.get((cc, cr))
+            if not nd:
+                continue
+            for ch in nd.get("children", []):
+                if isinstance(ch, (list, tuple)) and len(ch) >= 2:
+                    nc, nr = ch[0], ch[1]
+                    cnode = node_lookup.get((nc, nr))
+                    if cnode and cnode.get("type") == target_type:
+                        return dist + 1
+                    if (nc, nr) not in seen:
+                        seen.add((nc, nr))
+                        frontier.append((nc, nr, dist + 1))
+        return 99
+
+    b_col, b_row = best_opt.get("col", 0), best_opt.get("row", current_floor)
+    shop_dist = _min_type_dist(b_col, b_row, "Shop", max_steps=3)
+    rest_dist = _min_type_dist(b_col, b_row, "RestSite", max_steps=2)
+    if shop_dist == 99 and any(l.get("type") == "Shop" for l in leads):
+        shop_dist = 1
+    if rest_dist == 99 and any(l.get("type") == "RestSite" for l in leads):
+        rest_dist = 1
+    run_history["route_context"] = {
+        "has_shop_ahead": shop_dist <= 3,
+        "has_rest_ahead": rest_dist <= 2,
+        "shop_distance": shop_dist,
+        "rest_distance": rest_dist,
+    }
     opts_str = ", ".join([f"{o.get('type')}({o.get('col')},{o.get('row')}): {score_node(o)}" for o in next_options])
     log(f"Map decision [{act_biome}->{boss_id or 'BOSS'}]: picked {best_opt.get('type')} at ({best_opt.get('col')},{best_opt.get('row')}) [Score {score_node(best_opt)}, MinElites={min_elites_to_boss(best_opt.get('col',0), best_opt.get('row',0))}]. Available: [{opts_str}], HP: {hp}/{max_hp}, Gold: {gold}")
     res = api_post({"action": "choose_map_node", "index": idx})
@@ -351,19 +397,66 @@ def handle_shop(state):
     best_relic_score = scored_relics[0][0] if scored_relics else -1
     best_pot_score = scored_potions[0][0] if scored_potions else -1
 
-    if scored_potions and hp_pct < 0.55 and best_pot_score >= 85 and len(potions) < max_potions:
+    hp = int(player.get("hp", 50))
+    has_removable_curse = any(
+        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) <= -500
+        for c in deck
+    )
+    basic_strikes = [
+        c for c in deck
+        if (c.get("id", "").upper().startswith("STRIKE_") or c.get("name", "").replace("+", "").strip() == "Strike")
+        and not c.get("enchantment")
+    ]
+    removal_item = next(
+        (
+            it for it in items
+            if (it.get("category") == "card_removal" or it.get("type") == "card_removal")
+            and it.get("is_stocked", True)
+            and it.get("can_afford", False)
+        ),
+        None,
+    )
+
+    # 1. CRITICAL SURVIVAL POTION FIRST: When at critical HP (<=22 HP or <=35% HP) or moderate HP (<58%) with open slots,
+    #    buy any combat-saving / healing / block / scaling potion BEFORE spending gold on cards!
+    min_emergency_pot_q = 50 if (hp <= 22 or hp_pct <= 0.35) else (70 if hp_pct < 0.58 else 85)
+    if scored_potions and hp_pct < 0.58 and best_pot_score >= min_emergency_pot_q and len(potions) < max_potions:
         best_pot = scored_potions[0][1]
         res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
         pname = best_pot.get("potion_name") or best_pot.get("name", "Potion")
-        log(f"Purchased emergency S-tier potion from shop: {pname} (q={best_pot_score}) -> {res.get('status')}")
+        log(f"Purchased emergency survival potion from shop: {pname} (q={best_pot_score}, HP={hp}) -> {res.get('status')}")
         time.sleep(1.0)
         return
 
+    # 2. CURSE REMOVAL PRIORITY: Always purge Curses (Clumsy, Injury, Regret, etc.) before buying normal cards/relics!
+    if removal_item and has_removable_curse:
+        res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
+        log(f"Purchased priority card removal (Curse purge) -> {res.get('status')}")
+        time.sleep(1.0)
+        return
+
+    # 3. S-Tier Relics & S-Tier Core Cards (score >= 86)
     if best_relic_score >= 84 and best_relic_score >= best_card_score - 5:
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
         log(f"Purchased high-tier relic: {rname} (score {best_relic_score}) -> {res.get('status')}")
+        time.sleep(1.0)
+        return
+
+    if best_card_score >= 86:
+        sc, it, c = scored_cards[0]
+        res = api_post({"action": "shop_purchase", "index": it["index"]})
+        log(f"Purchased high-tier card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
+        run_history["picked_cards"].append(c["name"])
+        run_history["tracked_deck"].append(c)
+        time.sleep(1.0)
+        return
+
+    # 4. DECK THINNING BEFORE MEDIOCRE CARDS: If deck has >=3 unenchanted Strikes and >=14 cards, remove a Strike before buying 68..85 filler cards!
+    if removal_item and len(basic_strikes) >= 3 and len(deck) >= 14:
+        res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
+        log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}) -> {res.get('status')}")
         time.sleep(1.0)
         return
 
@@ -384,7 +477,7 @@ def handle_shop(state):
         time.sleep(1.0)
         return
 
-    if scored_cards and best_card_score >= 68:
+    if scored_cards and best_card_score >= 70 and len(deck) <= 21:
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased good card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
@@ -411,16 +504,8 @@ def handle_shop(state):
                 log(f"Replaced potion '{worst_pot.get('name')}' with shop potion '{pname}' (q={best_pot_score}) -> {res.get('status')}")
                 time.sleep(1.0)
                 return
-    has_removable_curse = any(
-        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) <= -500
-        for c in deck
-    )
-    basic_strikes = [
-        c for c in deck
-        if c.get("id", "").upper().startswith("STRIKE_") or c.get("name", "").replace("+", "").strip() == "Strike"
-    ]
-    removal_item = next((it for it in items if (it.get("category") == "card_removal" or it.get("type") == "card_removal") and it.get("is_stocked", True) and it.get("can_afford", False)), None)
-    if removal_item and (has_removable_curse or (len(basic_strikes) >= 2 and len(deck) >= 13)):
+
+    if removal_item and len(basic_strikes) >= 2 and len(deck) >= 12:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
         log(f"Purchased card removal -> {res.get('status')}")
         time.sleep(1.0)

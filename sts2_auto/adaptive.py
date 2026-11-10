@@ -19,7 +19,14 @@ MACRO_BOUNDS = {
     "duplicate_penalty_scale": (0.75, 1.35),
     "acceptable_chip_normal": (1, 4),
     "acceptable_chip_dps_race": (2, 6),
-    "event_hp_loss_caution_scale": (0.80, 1.45),
+    "event_hp_loss_caution_scale": (0.70, 1.40),
+    "event_high_reward_hp_trade_scale": (0.45, 1.15),
+    "shop_ahead_gold_synergy_scale": (1.00, 2.00),
+    "card_loss_hp_exchange_rate": (1.50, 4.00),
+    "act1_tempo_weight": (0.90, 1.65),
+    "tempo_saturation_count": (1, 4),
+    "scaling_pivot_floor": (6, 13),
+    "power_base_soft_cap": (1, 4),
     "shop_hungry_gold_threshold": (100, 150),
     "ucb_exploration_weight": (0.0, 5.0),
     "ema_alpha": (0.08, 0.35),
@@ -42,7 +49,14 @@ DEFAULT_STRATEGY_PARAMS = {
         "duplicate_penalty_scale": 1.0,
         "acceptable_chip_normal": 2,
         "acceptable_chip_dps_race": 4,
-        "event_hp_loss_caution_scale": 1.0,
+        "event_hp_loss_caution_scale": 0.95,
+        "event_high_reward_hp_trade_scale": 0.70,
+        "shop_ahead_gold_synergy_scale": 1.45,
+        "card_loss_hp_exchange_rate": 2.50,
+        "act1_tempo_weight": 1.25,
+        "tempo_saturation_count": 2,
+        "scaling_pivot_floor": 9,
+        "power_base_soft_cap": 2,
         "shop_hungry_gold_threshold": 115,
         "ucb_exploration_weight": 2.2,
         "ema_alpha": 0.18,
@@ -175,6 +189,8 @@ def compute_card_semantic_signature(card):
         tags.append("ethereal")
     if "transform" in full_text:
         tags.append("transform")
+    if "replay" in full_text:
+        tags.append("replay")
     if re.search(r"(?:lose|take)\s+\d+\s+(?:hp|damage)", desc) or "damage to yourself" in desc:
         tags.append("self_dmg")
 
@@ -294,6 +310,10 @@ def extract_entity_mechanic_tags(item, item_kind="card"):
 
     if any(w in eid for w in ["PAELS_WING", "DRIFTWOOD", "PRAYER_WHEEL", "WHITE_STAR", "ORRERY", "DREAM_CATCHER"]) or any(w in text for w in ["sacrifice card reward", "reroll each card reward"]):
         tags.add("reward_manipulation")
+    enc = item.get("enchantment")
+    enc_id = str(enc.get("id", "") if isinstance(enc, dict) else (enc or "")).upper()
+    if "replay" in text or "SPIRAL" in enc_id or "GLAM" in enc_id:
+        tags.add("replay")
     return tags
 
 def check_and_handle_card_rework(card, expected_static_role=None):
@@ -667,10 +687,10 @@ def compute_deck_relic_synergy(relic_item, deck, held_relics=None, character="")
     return round(clamp(score_adj + learned_bonus, -35.0, 30.0), 2)
 
 
-def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None, player=None, character=""):
+def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None, player=None, character="", route_context=None):
     """
-    Lightweight cross-domain synergy scorer (Deck + Held Relics <-> Event Option):
-    Evaluates how an event option interacts with the player's current relics and deck state.
+    Cross-domain synergy scorer (Deck + Held Relics + Route Lookahead + Player State <-> Event Option):
+    Evaluates how an event option interacts with the player's current relics, deck state, and upcoming map nodes.
     """
     if not opt:
         return 0.0
@@ -722,12 +742,13 @@ def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None,
         if "BOOK_OF_FIVE_RINGS" in relic_ids or "BING_BONG" in relic_ids or "create_card" in relic_tags:
             adj += 14.0
 
-    if any(w in text for w in ["curse", "injury", "regret", "writhe", "doubt", "shame"]):
+    has_curse = any(w in text for w in ["curse", "injury", "regret", "writhe", "doubt", "shame", "clumsy", "greed"])
+    if has_curse:
         if "curse_mitigation" in relic_tags:
             adj += 25.0
     if any(w in text for w in ["remove", "purge"]):
         if curse_cnt >= 1:
-            adj += 20.0 * min(2, curse_cnt)
+            adj += 24.0 * min(2, curse_cnt)
         if starter_strikes >= 4:
             adj += 10.0
     elif "transform" in text:
@@ -736,10 +757,42 @@ def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None,
     if ("upgrade" in text or "enchant" in text) and unupgraded_core >= 3:
         adj += 12.0
 
-    hp_pct = (player.get("hp", 50) / max(1, player.get("max_hp", 75))) if isinstance(player, dict) else 0.7
-    if hp_pct >= 0.70 and any(r in relic_ids for r in ["BLOOD_VIAL", "MEAT_ON_THE_BONE", "ETERNAL_FEATHER", "MEAL_TICKET", "BOOK_OF_FIVE_RINGS"]):
+    hp = int(player.get("hp", 50)) if isinstance(player, dict) else 50
+    max_hp = max(1, int(player.get("max_hp", 75))) if isinstance(player, dict) else 75
+    gold = int(player.get("gold", 0)) if isinstance(player, dict) else 0
+    hp_pct = hp / max_hp
+    if hp_pct >= 0.65 and any(r in relic_ids for r in ["BLOOD_VIAL", "MEAT_ON_THE_BONE", "ETERNAL_FEATHER", "MEAL_TICKET", "BOOK_OF_FIVE_RINGS", "BURNING_BLOOD"]):
         if re.search(r"(?:lose|take|suffer)\s+\d+\s+(?:hp|damage)", desc):
-            adj += 10.0
+            adj += 12.0
+
+    # === ROUTE LOOKAHEAD <-> EVENT REWARD <-> PLAYER STATE SYNERGY ===
+    route_ctx = route_context or {}
+    has_shop_ahead = bool(route_ctx.get("has_shop_ahead", False))
+    has_rest_ahead = bool(route_ctx.get("has_rest_ahead", False))
+    shop_gold_scale = float(get_macro_param("shop_ahead_gold_synergy_scale", 1.45))
+    hp_trade_scale = float(get_macro_param("event_high_reward_hp_trade_scale", 0.70))
+
+    m_gold = re.search(r"(?:gain|obtain|find)\s+(\d+)\s+gold", text)
+    gold_gained = int(m_gold.group(1)) if m_gold else (250 if "250" in text else (150 if "150" in text else (100 if "100" in text else (65 if "gold" in text else 0))))
+    m_dmg = re.search(r"(?:lose|take|suffer)\s+(\d+)\s+(?:hp|damage|health)", desc)
+    dmg_val = int(m_dmg.group(1)) if m_dmg else 0
+
+    if has_shop_ahead and gold_gained >= 90 and "lose all" not in text:
+        # 1. Taking <=12 HP loss for big gold (>=90g) when Shop is ahead and HP remains safe
+        if 0 < dmg_val <= 12 and (hp - dmg_val) >= 24:
+            adj += round(18.0 * shop_gold_scale, 1)
+        elif dmg_val == 0 and not has_curse:
+            adj += round(12.0 * shop_gold_scale, 1)
+        # 2. Taking a Curse for big gold (>=150g) when Shop is ahead and total gold covers Curse removal (85g) + surplus!
+        if has_curse and gold_gained >= 150 and (gold + gold_gained) >= 160 and curse_cnt == 0:
+            adj += round(32.0 * shop_gold_scale, 1)
+    elif has_shop_ahead and has_curse and ("relic" in text or opt.get("relic_name")) and gold >= 100 and curse_cnt == 0:
+        # Taking a Curse for a Relic (e.g. This or That: Ornate) when we ALREADY have >=100g and a Shop is ahead to immediately purge the Curse!
+        adj += round(28.0 * shop_gold_scale, 1)
+
+    if has_rest_ahead and 0 < dmg_val <= 15 and (hp - dmg_val) >= 20:
+        # Campfire is within 1-2 floors ahead: safe to trade moderate HP for permanent upgrades/relics/colorless cards/gold
+        adj += round(16.0 / max(0.5, hp_trade_scale), 1)
 
     params = load_strategy_params()
     syn_map = params.get("learned_synergy_deltas", {})
@@ -749,7 +802,7 @@ def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None,
             if ev_syn:
                 adj += float(ev_syn.get("delta", 0.0)) * 0.5
 
-    return round(clamp(adj, -25.0, 35.0), 2)
+    return round(clamp(adj, -30.0, 50.0), 2)
 
 
 def update_from_run_telemetry(
@@ -1127,22 +1180,37 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
             }
             action_notes.append(f"New best batch fitness achieved ({fitness})")
 
-        if early_hallway_deaths / n >= 0.45 or avg_major_dmg >= 38.0:
+        if early_hallway_deaths / n >= 0.40 or avg_major_dmg >= 38.0:
             macro["rest_hp_threshold"] = round(
                 clamp(macro["rest_hp_threshold"] + 0.03, *MACRO_BOUNDS["rest_hp_threshold"]), 2
             )
             macro["act2_rest_hp_threshold"] = round(
                 clamp(macro["act2_rest_hp_threshold"] + 0.03, *MACRO_BOUNDS["act2_rest_hp_threshold"]), 2
             )
-            action_notes.append(
-                f"High hallway attrition ({early_hallway_deaths}/{n} early deaths) -> raised rest_hp_threshold to {macro['rest_hp_threshold']}"
+            macro["act1_tempo_weight"] = round(
+                clamp(macro.get("act1_tempo_weight", 1.25) + 0.08, *MACRO_BOUNDS["act1_tempo_weight"]), 2
             )
-        elif early_hallway_deaths / n <= 0.20 and boss_deaths / n >= 0.35:
+            macro["scaling_pivot_floor"] = int(
+                clamp(macro.get("scaling_pivot_floor", 9) + 1, *MACRO_BOUNDS["scaling_pivot_floor"])
+            )
+            action_notes.append(
+                f"High hallway attrition ({early_hallway_deaths}/{n} early deaths) -> raised rest_hp_threshold to {macro['rest_hp_threshold']} & act1_tempo_weight to {macro['act1_tempo_weight']}"
+            )
+        elif early_hallway_deaths / n <= 0.25 and boss_deaths / n >= 0.30:
             macro["rest_hp_threshold"] = round(
                 clamp(macro["rest_hp_threshold"] - 0.02, *MACRO_BOUNDS["rest_hp_threshold"]), 2
             )
+            macro["scaling_pivot_floor"] = int(
+                clamp(macro.get("scaling_pivot_floor", 9) - 1, *MACRO_BOUNDS["scaling_pivot_floor"])
+            )
+            macro["event_hp_loss_caution_scale"] = round(
+                clamp(macro.get("event_hp_loss_caution_scale", 0.95) - 0.06, *MACRO_BOUNDS["event_hp_loss_caution_scale"]), 2
+            )
+            macro["event_high_reward_hp_trade_scale"] = round(
+                clamp(macro.get("event_high_reward_hp_trade_scale", 0.70) - 0.05, *MACRO_BOUNDS["event_high_reward_hp_trade_scale"]), 2
+            )
             action_notes.append(
-                f"Low hallway deaths but high Boss losses ({boss_deaths}/{n}) -> tuned rest_hp_threshold to {macro['rest_hp_threshold']} for more Smith upgrades"
+                f"Low hallway deaths but high Boss losses ({boss_deaths}/{n}) -> lowered scaling_pivot_floor to {macro['scaling_pivot_floor']} & event caution for stronger Boss scaling"
             )
 
         if heavy_deck_runs / n >= 0.30 and boss_deaths / n >= 0.25:
@@ -1151,18 +1219,24 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
             macro["duplicate_penalty_scale"] = round(
                 clamp(macro.get("duplicate_penalty_scale", 1.0) + 0.08, *MACRO_BOUNDS["duplicate_penalty_scale"]), 2
             )
+            macro["tempo_saturation_count"] = int(
+                clamp(macro.get("tempo_saturation_count", 2) - 1, *MACRO_BOUNDS["tempo_saturation_count"])
+            )
             action_notes.append(
-                f"Deck bloat detected ({heavy_deck_runs}/{n} heavy decks) -> raised card_skip_thresholds to {macro['card_skip_thresholds']}"
+                f"Deck bloat detected ({heavy_deck_runs}/{n} heavy decks) -> raised card_skip_thresholds to {macro['card_skip_thresholds']} & tightened tempo_saturation_count to {macro['tempo_saturation_count']}"
             )
 
         if event_self_harm_runs / n >= 0.25:
             macro["event_hp_loss_caution_scale"] = round(
-                clamp(macro.get("event_hp_loss_caution_scale", 1.0) + 0.12, *MACRO_BOUNDS["event_hp_loss_caution_scale"]), 2
+                clamp(macro.get("event_hp_loss_caution_scale", 0.95) + 0.10, *MACRO_BOUNDS["event_hp_loss_caution_scale"]), 2
             )
             action_notes.append(
                 f"Event HP loss attrition ({event_self_harm_runs}/{n}) -> increased event_hp_loss_caution_scale to {macro['event_hp_loss_caution_scale']}"
             )
-
+        elif event_self_harm_runs == 0 and macro.get("event_hp_loss_caution_scale", 0.95) > 0.90:
+            macro["event_hp_loss_caution_scale"] = round(
+                clamp(macro.get("event_hp_loss_caution_scale", 0.95) - 0.04, *MACRO_BOUNDS["event_hp_loss_caution_scale"]), 2
+            )
     summary = {
         "batch_num": batch_num,
         "runs_count": n,
