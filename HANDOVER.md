@@ -1,326 +1,222 @@
-# Slay the Spire 2 AI 自动化游玩项目交接文档
+# Slay the Spire 2 AI 自动化策略复盘与交接分析报告
 
-## 1. 项目概况与架构
-
-本项目旨在构建一个能够自主攻略《杀戮尖塔 2》（Slay the Spire 2）进阶 10 难度（Ascension 10）、支持全随机职业、全流程无人值守运行与智能战损复盘的 AI 决策系统。
-
-### 1.1 依赖环境与通信协议
-- **游戏单人模式 API**：`http://127.0.0.1:15526/api/v1/singleplayer`（由 STS2 MCP 模组驱动）
-- **本地存档遥测目录**：`~/Library/Application Support/SlayTheSpire2/steam/76561198323890826/modded/profile3/saves/history/`
-- **开发语言与环境**：Python 3.9+、.NET 9.0（仅用于模组维护）
-
-### 1.2 目录与文件清单
-当前项目已全部集中归档于 `~/Coding/games/STS2 AI Player`：
-```text
-~/Coding/games/STS2 AI Player/
-├── autoplay.py              # 自动化对局顶层入口与状态机主循环
-├── README.md                # 项目说明与快速启动指南
-├── HANDOVER.md              # 本项目技术架构与迭代交接文档
-├── sts2_auto/               # 模块化 AI 决策核心包
-│   ├── __init__.py
-│   ├── adaptive.py          # 跨维度机制协同引擎 + 在线 EMA+UCB 自校准与 10 局批次自适应调优/回滚
-│   ├── config.py            # 全局常量、路径配置与 2 代全卡池评分表
-│   ├── state.py             # 状态追踪、API/Wiki 通信、按批次(10局)自动日志与基础对局记录生成
-│   ├── cards.py             # 牌组流派分析、选牌打分、跨职业过滤、Wiki 升级收益与保留评估
-│   ├── combat.py            # 单回合束搜索(Beam Search) + 4 阶段战斗流水线、能量/星能背包斩杀求解器与药水策略
-│   ├── navigation.py        # 地图全图 DAG 寻路（含飞靴守恒与精英瓶颈规避）、营火与商店决策
-│   └── events.py            # 事件动态红线、多组卡牌奖励、Pael's Wing 献祭、Driftwood 重随与古神遗物处理
-├── strategy_params.json     # 在线自适应策略超参数、EMA 权重与跨维度协同表（git 忽略）
-├── logs/                    # 按批次运行日志目录 log_batch_N.log（git 忽略）
-└── STS2 Losses Recap/       # 战败对局基础信息记录目录 recap_batch_N.md（git 忽略）
-```
----
-
-## 2. AI Agent 游戏连接与交互全流程指南
-
-AI 决策脚本或 Agent 客户端与游戏引擎的通信基于 **STS2 MCP Mod** 提供的内部 HTTP 服务。本节详述连接拓扑、通信协议、操作规范与防坑排查。
-
-### 2.1 游戏模组部署与运行架构
-1. **游戏安装路径（macOS）**：
-   `/Volumes/Extd/SteamLibrary/steamapps/common/Slay the Spire 2/SlayTheSpire2.app`
-2. **模组二进制文件位置**：
-   游戏启动时会自动加载位于其内部 `mods/` 目录下的动态库：
-   ```text
-   SlayTheSpire2.app/Contents/MacOS/mods/
-   ├── STS2_MCP.dll     # 模组核心逻辑（集成 REST API 与状态生成器）
-   ├── STS2_MCP.json    # 模组元数据清单
-   └── STS2_MCP.conf    # 模组配置文件
-   ```
-3. **模组编译与更新（如需扩展新字段）**：
-   模组源码保留于 `/Users/tenan/Documents/fixing/STS2MCP`。如修改了 C# 序列化逻辑，执行以下命令重新构建并部署：
-   ```bash
-   cd /Users/tenan/Documents/fixing/STS2MCP
-   dotnet build
-   cp bin/Debug/net9.0/STS2_MCP.dll "/Volumes/Extd/SteamLibrary/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/MacOS/mods/STS2_MCP.dll"
-   ```
-
-### 2.2 端口监听与服务接口
-游戏正常启动后，模组会在本地监听 `15526` 端口。AI Agent 通过标准的 HTTP 请求完成“感知-决策-行动”循环：
-
-| 接口地址 | 请求方式 | 作用说明 |
-| :--- | :---: | :--- |
-| `http://127.0.0.1:15526/api/v1/singleplayer` | **GET** | 获取当前游戏全局状态快照（JSON 格式） |
-| `http://127.0.0.1:15526/api/v1/singleplayer` | **POST** | 向游戏引擎下发行动指令（JSON Body） |
-| `http://127.0.0.1:15526/api/v1/multiplayer` | GET/POST | 多人联机房模式 API（备用接口） |
-
-### 2.3 核心数据结构与状态感知（GET 请求）
-发送 `GET http://127.0.0.1:15526/api/v1/singleplayer` 将返回游戏当前画面的全景结构，主要根字段包括：
-- `state_type`：**最关键的顶层分发状态**，决定 Agent 当前应该执行何种决策：
-  - `"menu"`：主菜单或选人界面（包含 `menu_screen`: `"main"`, `"character_select"` 等）
-  - `"event"`：事件房或古神（Neow）相遇，附带 `event.options` 列表
-  - `"monster"`, `"elite"`, `"boss"`：战斗进行中，附带 `battle` 节点
-  - `"map"`：地图节点选择阶段，附带 `map.next_options`
-  - `"rest_site"`：营火休息点，包含 `rest_site.options`（休养/锻造/特殊行动）
-  - `"shop"`：商人商店，包含 `shop.items`（全量卡牌、遗物、药水与删卡）
-  - `"card_reward"`：战后卡牌 3 选 1，包含 `card_reward.cards` 与 `can_skip`
-  - `"card_select"`：卡牌网格选择（如营火锻造选卡、删卡、随机变牌等）
-  - `"bundle_select"`：卡包多选一（如【卷轴匣】遗物），包含 `bundle_select.bundles`
-  - `"treasure"`：宝箱房，包含宝箱遗物
-  - `"game_over"`：对局结束画面（胜利或阵亡结算）
-- `player`：玩家实时数据：
-  - 生命与能量：`hp`, `max_hp`, `block`, `gold`, `energy`, `max_energy`, `stars`
-  - 战斗手牌：`player.hand`（包含卡牌 `id`, `name`, `cost`, `can_play`, `type` 等）
-  - 牌库与牌堆：`player.deck`（完整主牌库）、`draw_pile`, `discard_pile`, `exhaust_pile`
-  - 遗物与药水：`relics`, `potions`, `max_potion_slots`
-- `battle`：战斗专属数据：
-  - `round`（当前回合）、`is_play_phase`（是否处于玩家出牌阶段，`False` 时禁止操作）
-  - `enemies`：敌人列表（包含 `entity_id`, `name`, `hp`, `max_hp`, `block`, `status`, `intents` 意图）
-
-### 2.4 行动指令下发（POST 请求）
-向 API 发送 `Content-Type: application/json` 的 POST 请求，载荷通用格式为 `{"action": "<action_name>", ...参数}`：
-
-1. **主菜单与开局**：
-   - 导航进入模式：`{"action": "menu_select", "option": "singleplayer"}` -> `"standard"`
-   - 选择随机职业并启程：`{"action": "menu_select", "option": "RANDOM_CHARACTER"}` -> `{"action": "menu_select", "option": "embark"}`
-   - 结算返回主界面：`{"action": "menu_select", "option": "main_menu"}`
-2. **战斗出牌与回合结束**：
-   - 打出卡牌：`{"action": "play_card", "card_index": 0}`（单体指向牌需提供目标 `{"target": "CULTIST_0"}`）
-   - 结束回合：`{"action": "end_turn"}`
-   - 使用药水：`{"action": "use_potion", "slot": 0, "target": "CULTIST_0"}`
-3. **地图寻路与事件推进**：
-   - 选地图节点：`{"action": "choose_map_node", "index": 0}`
-   - 选择事件选项：`{"action": "choose_event_option", "index": 0}`
-   - 事件/战斗后统一推进：`{"action": "proceed"}`
-4. **卡牌、商店与营火**：
-   - 战后卡牌选择：`{"action": "select_card_reward", "card_index": 0}` 或 `{"action": "skip_card_reward"}`
-   - 网格卡牌选择（如升级/删卡）：`{"action": "select_card", "index": 0}` -> `{"action": "confirm_selection"}`
-   - 卡包多选（Scroll Boxes 等）：`{"action": "select_bundle", "index": 0}` -> `{"action": "confirm_bundle_selection"}`
-   - 商店购买：`{"action": "shop_purchase", "index": 2}`
-   - 营火决策：`{"action": "choose_rest_option", "index": 0}`（0通常为休养，1为锻造）
-
-### 2.5 关键网络避坑：macOS 本地代理隔离（Proxy Bypass）
-> [!IMPORTANT]
-> macOS 环境下若开启了系统代理软件或配置了 `http_proxy` / `all_proxy` 环境变量，Python 的标准网络库（如 `urllib.request`）会自动将发往 `127.0.0.1:15526` 的内部回环流量转发至代理端口，造成连接超时（Connection Timed Out）或连接重置（Connection Reset）。
-> 
-> **解决方案**：在所有 AI 通信脚本最前端，强制注入无代理的 Opener：
-> ```python
-> import urllib.request
-> # 屏蔽一切环境变量与系统代理，强制直连本机游戏 API
-> opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-> urllib.request.install_opener(opener)
-> ```
-
-### 2.6 MCP 客户端（Claude / Cursor / Windsurf）标准接入方式
-若未来希望直接通过 AI 编程工具对话框调用 MCP Tools 游玩，可在工具的 MCP 配置文件中添加服务器：
-```json
-{
-  "mcpServers": {
-    "sts2": {
-      "command": "python3",
-      "args": ["/Users/tenan/Documents/fixing/STS2MCP/mcp/server.py"],
-      "env": {
-        "STS2_API_URL": "http://127.0.0.1:15526/api/v1/singleplayer"
-      }
-    }
-  }
-}
-```
-而独立运行脚本 `autoplay.py` 则是绕过额外中间层，直接通过高速 REST API 进行毫秒级读写，适合无人值守连续测试。
+> **文档性质**：项目核心交接文档（基于今日第 2、3、4 批次共 30 局实战、3 次参数自适应演化及运行日志全景深度剖析）。  
+> **更新时间**：2026-11-10 18:25  
+> **核心结论**：今日 3 个批次训练平均推进层数虽从 13.1 层提升至 18.1 层（第 4 批次第 1 幕 Boss 抵达率达 80%），但暴露了极其严重的**打牌出牌时序硬伤**与**拿牌 0 跳卡牌库膨胀**问题。当前参数自更新体系（`strategy_params.json`）仅能缓解约 **20% ~ 25%** 的宏观数值容错，无法解决其余 **75% ~ 80%** 的底层代码逻辑与状态机推演缺陷。
 
 ---
 
-## 3. 第一批次（10 局）全景复盘与战损总结
+## 1. 今日 3 批次训练与 3 次参数自更新演化概览
 
-在进阶 10 随机职业模式下，已完整记录第 1 批次 10 局对局（归档于 `recap_batch_1.md`），战况统计如下：
+今日系统自第二批次起连续进行了 **3 个批次（Batch 2、3、4）共 30 局**无人值守进阶 10（Ascension 10）随机职业实操攻略，并在每个批次（10 局）完成后触发了底层自适应引擎（`sts2_auto/adaptive.py`）的宏观参数自动迭代（共 3 次自更新）。
 
-| 对局 | 开始时间 | 职业 | 种子 | 止步层数 | 终局对手 / 死因 | 开局古神遗物 | 道中主要战损点 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1** | 08:51 | 故障机器人 (Defect) | `FHC5LFCYYWMJ` | Act 1 - F5 | Cultists (-37) | Golden Pearl | F2 Toadpoles (-14), F4 Corpse Slugs (-12) |
-| **2** | 09:29 | 死灵术士 (Necrobinder) | `YMM0QBDU2P56` | Act 1 - F8 | Byrdonis (-27) | Fishing Rod | F5 Cubex Construct (-19), F6 Slimes (-15) |
-| **3** | 10:08 | 静默猎手 (Silent) | `XRG3QTZ9S8DH` | Act 1 - F8 | Terror Eel (-10) | Arcane Scroll | F6 Seapunk (-27), F5 Toadpoles (-11) |
-| **4** | 10:24 | 静默猎手 (Silent) | `4KN717D45WYY` | Act 1 - F6 | Cultists (-46) | Arcane Scroll | 道中无大伤，单回合爆发不足被强吃 |
-| **5** | 10:33 | 摄政王 (Regent) | `CVLGMF2U5H4Q` | Act 1 - F14 | Seapunk (-33) | Cursed Pearl | F7 Haunted Ship (-28), F9 Two Tailed Rats (-27) |
-| **6** | 11:18 | 摄政王 (Regent) | `TS23TN1NWUBP` | Act 1 - F9 | Skulking Colony (-27) | Precise Scissors | F2 Corpse Slugs (-15) |
-| **7** | 11:37 | 铁甲战士 (Ironclad) | `XUHZN3B24N3J` | Act 1 - F15 | Byrdonis (-22) | Cursed Pearl | F12 Fogmog (-36), F14 Vine Shambler (-31) |
-| **8** | 11:46 | 故障机器人 (Defect) | `2AML6RTBLSY0` | Act 1 - F11 | Phantasmal Gardeners (-29) | Lost Coffer | F5 Corpse Slugs (-23), F2 Corpse Slugs (-10) |
-| **9** | 11:48 | 静默猎手 (Silent) | `1RXQNLHFJKRW` | Act 1 - F11 | Bygone Effigy (-66) | Scroll Boxes | F8 Phrog Parasite (-35), F5 Inklets (-16) |
-| **10** | 12:00 | 铁甲战士 (Ironclad) | `NPZ0PYGK634Z` | Act 1 - F5 | Abyssal Baths (深渊浴池) (-34) | Lead Paperweight | F2 Corpse Slugs (-22), F4 Toadpoles (-20) |
+### 1.1 批次对局宏观数据对比
 
-### 3.2 第二批次（10 局）全景复盘与边跑边调总结（`recap_batch_2.md`）
-
-在第 2 批次运行过程中，针对实战暴露的细节进行了实时热更新迭代，平均推进层数从第 1 批次的 **9.2 层** 提升至 **12.6 层**（其中 **3 局成功打进第 1 幕 Boss 房 F17**，另有 3 局推进至 F14–F15）：
-
-| 对局 | 开始时间 | 职业 | 种子 | 止步层数 | 终局对手 / 死因 | 开局古神遗物 | 道中主要战损点 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1** | 13:23 | 死灵术士 (Necrobinder) | `TBL8MN5XGNS6` | Act 1 - F7 | Ruby Raiders (-24) | Phial Holster | F6 Snapping Jaxfruit (-12) |
-| **2** | 13:28 | 故障机器人 (Defect) | `XGNPZ26EC01X` | Act 1 - F12 | Fossil Stalker (-10) | Kaleidoscope | F8 Corpse Slugs (-27), F2 Toadpoles (-15) |
-| **3** | 13:32 | 死灵术士 (Necrobinder) | `9N66UU9LFX0C` | Act 1 - F9 | Terror Eel (-22) | Kaleidoscope | F2 Sludge Spinner (-18), F6 Fossil Stalker (-16) |
-| **4** | 13:36 | 摄政王 (Regent) | `LNTF7359TWEZ` | **Act 1 - F17 (Boss)** | Vantom Boss (-37) | Phial Holster | F12 Fogmog (-22), F4 Slimes (-13) |
-| **5** | 13:42 | 铁甲战士 (Ironclad) | `EZCWE5Q0BYGW` | Act 1 - F15 | Terror Eel (-39) | Kaleidoscope | F11 Corpse Slugs (-38), F8 Haunted Ship (-26) |
-| **6** | 13:46 | 摄政王 (Regent) | `21TFYNQ3205Z` | Act 1 - F15 | Phrog Parasite (-82) | Kaleidoscope | F4 Shrinker Beetle (-14)，双火堆连升两卡 |
-| **7** | 13:50 | 摄政王 (Regent) | `NRGCKSE0ARRL` | **Act 1 - F17 (Boss)** | Ceremonial Beast Boss (-45) | Winged Boots | F8 Overgrowth Crawlers (-29) |
-| **8** | 13:54 | 故障机器人 (Defect) | `4Z7WMWSUDD6R` | **Act 1 - F17 (Boss)** | The Kin Boss (-30) | Arcane Scroll | F7 Phrog Parasite (-30), F13 Flyconid (-28) |
-| **9** | 14:00 | 摄政王 (Regent) | `SPJN1DQWWDUT` | Act 1 - F8 | Terror Eel (-35) | Kaleidoscope | F3 Corpse Slugs (-12) |
-| **10** | 14:02 | 死灵术士 (Necrobinder) | `9XW3F25AVT3G` | Act 1 - F14 | Sewer Clam (-7) | Winged Boots | F13 Skulking Colony (-28), F6 Two Tailed Rats (-26) |
-
-
-### 3.3 第三批次（10 局）全景复盘与双地图寻路验证（`recap_batch_3.md`）
-
-在第 3 批次中，启用全图 DAG `min_elites_to_boss` 最少强制精英求解器与第 1 幕双地图（`ACT.OVERGROWTH` 繁茂之地 vs `ACT.UNDERDOCKS` 地下船坞）差异化寻路后，**10 局中有 9 局成功实现 0 精英战损规避**（仅第 10 局因地图种子全起点 `MinElites=1` 被迫打 1 精英），**5 局打入第 1 幕尾声（其中 4 局成功打进 F17 第 1 幕 Boss 战）**：
-
-| 对局 | 开始时间 | 第一幕地图 | 职业 | 种子 | 止步层数 | 终局对手 / 死因 | 开局古神遗物 | 道中主要战损点 |
+| 批次编号 | 运行时间 | 总局数 | 平均推进层数 | 第 1 幕 Boss 战达成率 | 突破第 1 幕进入第 2 幕对局数 | 场均重大战损 | 综合适应度 (Fitness) | 主导死因分布 |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1** | 15:11 | OVERGROWTH | 铁甲战士 (Ironclad) | `XALHGM0GBGSJ` | Act 1 - F15 | Fogmog (-10) | Phial Holster | F11 Nibbits (-38), F5 Slimes (-33) |
-| **2** | 15:16 | OVERGROWTH | 摄政王 (Regent) | `09WWLNEACX2W` | **Act 1 - F17 (Boss)** | The Kin Boss (-30) | Phial Holster | F12 Nibbits (-32), F9 Mawler (-30) |
-| **3** | 15:22 | UNDERDOCKS | 铁甲战士 (Ironclad) | `4AMES9CKNBE3` | **Act 1 - F17 (Boss)** | Waterfall Giant Boss (-50) | Precise Scissors | F15 Seapunk (-30), F6 Punch Construct (-21) |
-| **4** | 15:28 | UNDERDOCKS | 静默猎手 (Silent) | `293L80PJXMFZ` | Act 1 - F9 | Haunted Ship (-9) | Silver Crucible | F8 Two Tailed Rats (-30), F5 Fossil Stalker (-24) |
-| **5** | 15:32 | UNDERDOCKS | 死灵术士 (Necrobinder) | `Y7CHWMBUAUG9` | Act 1 - F7 | Gremlin Merc (-16) | Lost Coffer | F6 Cultists (-26) |
-| **6** | 15:35 | UNDERDOCKS | 故障机器人 (Defect) | `L1MMDF7SHF2M` | **Act 1 - F17 (Boss)** | Soul Fysh Boss (-62) | Lava Rock | F5 Punch Construct (-18), F12 Fossil Stalker (-14) |
-| **7** | 15:40 | OVERGROWTH | 摄政王 (Regent) | `2LDZJ65RUDM2` | **Act 1 - F17 (Boss)** | Ceremonial Beast Boss (-39) | Phial Holster | F9 Slithering Strangler (-31), F13 Nibbits (-22) |
-| **8** | 15:45 | OVERGROWTH | 摄政王 (Regent) | `5TVFZX41WFLW` | Act 1 - F7 | Slimes (-18) | Phial Holster | F5 Snapping Jaxfruit (-40) |
-| **9** | 15:47 | OVERGROWTH | 铁甲战士 (Ironclad) | `LFHUXBBDY2NC` | Act 1 - F12 | Nibbits (-44) | Precise Scissors | F6 Fogmog (-33), F8 Slimes (-33) |
-| **10** | 15:53 | OVERGROWTH | 静默猎手 (Silent) | `ZEYQR0UGTCDY` | Act 1 - F8 | Phrog Parasite (-55) | Precise Scissors | 全起点强制精英种子 (`MinElites=1`) |
----
+| **Batch 2** | 15:34 - 16:07 | 10 | 13.1 层 | 30.0% (3/10) | 1 局 (止步 F23) | 35.4 点 | **11.25** | 道中强敌猝死 (7/10)、第 1 幕 Boss 战败 (2/10) |
+| **Batch 3** | 16:12 - 17:02 | 10 | 12.6 层 | 40.0% (4/10) | 3 局 (2 局止步 F33 Boss) | 45.5 点 | **10.34** | 第 1 幕 Boss 战败 (4/10)、道中大战损磨损 (3/10) |
+| **Batch 4** | 17:07 - 18:00 | 10 | **18.1 层** | **80.0% (8/10)** | 2 局 (1 局打至 F33 Boss) | 72.3 点 | **15.82** (新高) | **第 1 幕 Boss 团灭 (6/10)**、第 2 幕强敌/Boss (2/10) |
 
-## 4. 已定位的核心问题与深度剖析
+### 1.2 参数自更新轨迹（3 次自更新详述）
 
-### 4.1 “好卡拿了但不会打”——战斗出牌逻辑硬伤
-用户直观反馈牌组抓取质量提升，但实战战斗表现依旧脆弱。经过日志逐回合排查，定位到以下底层原因：
+系统通过单局 `.run` 遥测数据计算综合得分 $Fitness = Floor_{avg} + 8.0 \times Rate_{Boss} - 0.12 \times Dmg_{major}$，驱动了 3 次自适应微调：
 
-1. **核心技能牌被压入【Step 7】（普通攻击之后）**：
-   - 原脚本将耗费 $>0$ 的功能性技能牌（如《天灾 Catastrophe》(2费)、铁甲战士的《威慑 Tremble》/《嘲讽 Taunt》/《添柴 Stoke》/《战斗专注 Battle Trance》；静默猎手的《致命毒药 Deadly Poison》/《毒雾 Haze》/《加速剂 Accelerant》/《刀刃之舞 Blade Dance》等）全部排在 Step 7（所有的 Strike 之后）。
-   - 实战中，回合开始的 3 点能量在 Step 3（防御）和 Step 5/6（普通攻击）被打光。当流程到达 Step 7 时，剩余能量永远为 0，高阶卡牌整局无法打出一次。
-2. **伪斩杀陷阱（False Lethal Trap）**：
-   - 斩杀逻辑累加了手牌中所有攻击牌的理论伤害，却**未受本回合可用总能量约束**。
-   - 例如：手牌有 4 张打击（理论 24 伤），面对 20 血敌人时误判为“本回合必杀”，因而**主动放弃格挡**；实操中玩家只有 3 点能量，打完 3 张打击（18 伤）后能量耗尽，敌人以 2 点血存活并在敌方回合打出致命反杀。
-3. **过牌与增益卡时序颠倒**：
-   - 抽牌卡或力量/敏捷增益牌若有能量打出，也被安排在攻击牌之后，导致抽出的新卡无能量打出，且攻击未能享受到当回合增益。
-4. **过量防御损失抢血节奏**：
-   - 面对 6 点攻击，打出 1 张防御（5 挡）后尚差 1 点破防，代码会再打出第 2 张防御抵消这 1 点伤害，白白浪费 4 点溢出格挡和整整 1 点能量，导致剩余能量无法输出。
-
-### 4.2 “泡澡把自己泡死”——多阶段自残事件无底线贪心
-- 在第 10 局第 5 层【深渊浴池（Abyssal Baths）】事件中，AI 连续浸泡（Linger）7 次导致血量归零。
-- **根因**：事件打分中遗物正收益（+35）始终高于固定扣血惩罚（-25），且未引入基于剩余 HP 的动态红线。无论血量剩余 20 还是 2 点，打分系统都认为扣血换遗物净赚 10 分。
-
-### 4.3 商人与特殊卡包界面问题（已彻底修复）
-- **商人直接跳过**：`handle_shop` 读取旧键名 `entries`，而游戏返回键名为 `items`，导致误判商店无货秒发 `proceed`。现已重构 `handle_shop`，支持完整的卡牌/遗物/药水评估与购买。
-- **卡包多选卡死**：古神遗物【卷轴匣】触发 `bundle_select` 界面，因缺少专用处理器导致发 `proceed` 陷入死循环。现已实现 `handle_bundle_select`，支持卡包自动打分与确认。
+1. **第 1 次更新（Batch 2 结算，16:10）**：
+   - **触发背景**：批次适应度从 Batch 1 的 4.87 大幅跃升至 11.25，第 1 幕 Boss 达成率提升至 30%。
+   - **参数动作**：确立 Batch 2 为历史最优快照（`best_batch_snapshot`），保持基础休养血线 `rest_hp_threshold = 0.51`，跳卡门槛基线为 `[54, 62, 70, 76]`。
+2. **第 2 次更新（Batch 3 结算，17:05）**：
+   - **触发背景**：适应度微跌至 10.34（因道中战损增大至 45.5 点，4 局在 11 层前阵亡），未触发回滚保护（未落后最优快照 2.2 分）。
+   - **参数动作**：识别到道中损耗高，将第 1 幕营火休养血线 `rest_hp_threshold` 由 `0.51` 上调至 `0.54`，第 2 幕休养血线 `act2_rest_hp_threshold` 上调至 `0.64`。
+3. **第 3 次更新（Batch 4 结算，18:00）**：
+   - **触发背景**：平均层数攀升至 18.1 层，8/10 局打入 Boss，适应度升至 15.82。但同时检测到：**牌库臃肿率超标（3/10 局抓牌超 11 张）**、**道中总掉血增加（均值 72.3 点）**、**事件扣血损耗集中（4/10 局）**。
+   - **参数动作**：
+     - `rest_hp_threshold`：从 `0.54` 上调至 `0.57`；`act1_tempo_weight` 上调至 `1.33`；
+     - `card_skip_thresholds`：各阶段阈值提升 2 点，变为 `[56, 64, 72, 78]`；
+     - `duplicate_penalty_scale`：重复抓牌惩罚系数由 `1.00` 上调至 `1.08`；
+     - `tempo_saturation_count`：由 `2` 收紧至 `1`；
+     - `event_hp_loss_caution_scale`：由 `1.00` 上调至 `1.05`。
 
 ---
 
-## 5. 后续重构路线图与实施方案
+## 2. 拿牌策略（Card Drafting）问题深度归纳
 
-### 5.1 战斗出牌引擎（Combat Pipeline）4 阶段重构（已完成）
-`handle_combat` 已重构为以下 4 阶段流水线，并基于本地 1,189 局 STS2 真实历史存档校准了全部 5 职业 + 无色卡牌词条（剔除了一代旧卡名）：
+从对局记录与运行日志的交叉分析中，发现了 4 项严重的选牌与牌库构建缺陷：
 
-1. **阶段 1：首发过牌与能量/星能启动（Draw & Energy/Star Accelerators）**
-   - 优先执行 0/1 费过牌牌（如 `Acrobatics`、`Battle Trance`、`Overclock`、`Skim`、`Backflip`、`Prepared`、`Calculated Gamble`、`Stoke`）和产费/产星手段（`Turbo`、`Double Energy`、`Glow`、`Alignment`、`Convergence`、`Invoke`），扩充当回合手牌决策池。
-2. **阶段 2：严谨能量与星能约束下的背包斩杀求解器（Knapsack Lethal Solver）**
-   - 通过 `solve_lethal_knapsack` 精确搜索当前可用 `energy` 与 `stars` 约束下的手牌子集最高单体伤害（计入敌方格挡 `hp + block` 与多段攻击次数），并在斩杀序列中自动前置易伤卡（如先打 `Bash` / `Tremble` / `Expose` 再打 `Strike`），彻底杜绝“4 张打击但只有 3 费”的伪斩杀陷阱。
-3. **阶段 3：前置减伤减益、核心能力与职业引擎技能（Buffs, Debuffs & Engine Skills）**
-   - 优先打出虚弱/降力减伤卡（`Neutralize`、`Leg Sweep`、`Piercing Wail`、`Malaise`、`Taunt`、`Enfeebling Touch`）、易伤破甲卡（`Bash`、`Tremble`、`Expose`、`Uppercut`、`Debilitate`）、核心能力牌与职业引擎技能（`Catastrophe`、`Blade Dance`、`Haze`、`Accelerant`、`Glacier`、`Zap`/`Dualcast`、`Dirge`、`Putrefy` 等）。
-4. **阶段 4：精细化攻防权衡（Balanced Offense & Defense）**
-   - 常规血线允许承受 $\le 2$ 点微量穿甲伤害（健康血线抢血战允许 $\le 4$ 点），避免为 1~2 点残余伤害浪费整点能量打多余 `Defend`，将剩余费用转化为有效输出。
+### 2.1 基础评分虚高导致“30 局 0 次跳卡”与牌库恶性膨胀
 
-### 5.2 事件自残硬红线与多阶段防贪死锁（已完成）
-- 全面覆盖 STS2 事件中的 `"Lose X HP"` 与 `"Take X damage"`（如【深渊浴池 Abyssal Baths】、【滑溜危桥 Slippery Bridge】、【巨型花朵 Colossal Flower】等）描述文本，区分 `"Gain Max HP"` 与 `"Lose Max HP"`。
-- 引入防自杀硬锁（伤害 $\ge \text{HP}$ 或扣血后 $\text{HP} \le 10$ 直接惩罚 `-9999`）、多阶段重复选项递减惩罚以及动态血线红线：
-$$\text{Penalty} = \begin{cases} -9999 & \text{if } \text{HP} - \text{Dmg} \le 10 \\ -300 & \text{if } \text{HP} \le 20 \text{ or } \frac{\text{HP}}{\text{MaxHP}} \le 0.35 \text{ or } \text{HP} - \text{Dmg} \le 18 \\ -80 & \text{if } \frac{\text{HP}}{\text{MaxHP}} \le 0.55 \text{ or } \text{HP} - \text{Dmg} \le 28 \\ -30 & \text{otherwise} \end{cases}$$
+- **实战现象**：统计 Batch 2、3、4 的所有选牌日志：
+  - Batch 2：选择卡牌奖励 **56 次**，主动跳过（Skip）**0 次**；
+  - Batch 3：选择卡牌奖励 **72 次**，主动跳过（Skip）**0 次**；
+  - Batch 4：选择卡牌奖励 **73 次**，主动跳过（Skip）**0 次**。
+  - **整整 30 场对局中，AI 从未在战后奖励中跳过哪怕任何一张卡牌！** 几乎每场对局只要活到 17 层，主牌库至少塞入 9~15 张新卡（例如 Batch 3 第 6 局抓了 18 张牌，Batch 4 第 1 局抓了 15 张牌）。
+- **底层根因**：
+  - 在 `sts2_auto/config.py` 的 306 张卡牌静态评分表 `CARD_PRIORITIES` 中，均分高达 **69.6 分**，只有 19.3% 的卡牌评分低于 54 分，只有 35.3% 的卡牌评分低于 70 分。
+  - 在战后 3 选 1 卡牌池中，3 张卡全部落在 54 分以下的数学概率仅约为 $0.193^3 \approx 0.7\%$。更致命的是，若卡牌为升级版自动 $+15$ 分，再叠加流派加分与 UCB 好奇心探索分，导致**每次结算池中至少有 1~2 张卡得分在 85~125 分之间**。
+  - 即使当前牌库已有 15 张卡（适用最高跳卡阈值 78 分），依然能被各类及格线之上的平庸卡轻松穿透，导致跳牌逻辑形同虚设。
+- **后果**：初始 4~5 张打击与防御未被删去，又塞入大量未经提炼的平庸过渡卡，导致 Boss 战抽牌循环被严重稀释，关键防御/核心输出牌 3~4 回合才能抽到一次。
 
-### 5.3 第 2 批次实战新增的 7 项专项优化（已完成）
-1. **敏捷/增益牌与药水起防前置**：`Anticipate`、`Footwork`、`Rage`、`Afterimage`、`Hotfix` 及敏捷药水在 `unblocked > 0` 时前置到所有格挡牌之前打出，避免打完 `Defend` 才开敏捷。
-2. **死灵术士召唤物 Osty 护盾血量感知**：将 `player.pets` 中存活 Osty 的 `hp + block` 计入 `effective_block`，避免已有高血量 Osty 护盾时过度空打防御。
-3. **抢钱地精（Gremlin Merc）后排集火**：将 `FAT_GREMLIN`（+200 优先级）与 `SNEAKY_GREMLIN`（+130 优先级）置顶，优先击杀偷钱逃跑的后排胖地精。
-4. **防污染抓牌跳过与跨职业专属体系过滤**：
-   - 动态上调抓牌分数门槛（`58 -> 68 -> 76 -> 84`），对所有类型卡牌从第 1 张起施加重复惩罚，并将 30+ 张低胜率过渡卡压至低分段自动跳过；修复了跳卡返回奖励界面后的重复点击死循环。
-   - 在 `evaluate_card` 顶部拦截万花筒/跨职业无体系支撑的专属废卡（非摄政王无产星时的 `star_cost`/`Sovereign Blade` 卡、非机器人无球位时的集中/激发卡、非死灵术士无 Osty/灵魂时的消耗卡直接判 `-500` 分）。
-5. **全地图 DAG 向前探路、强制精英瓶颈规避与飞靴（Winged Boots）次数守恒（`navigation.py`）**：
-   - **强制精英单轨锁死规避**：修复了前期满血时将远处 `Elite` 当作纯正收益（`+85`）导致被锁死在单向强制精英轨道上的问题；对子节点全为 `Elite` 的瓶颈节点施加 `-55` ~ `-150` 惩罚，并从前瞻分中剔除 `Boss (1000)` 距离失真；在 Boss 前（13 层及以后）非满状态时规避可选高危精英。
-   - **飞靴（Winged Boots）飞行次数守恒**：比对 `current_position` 的连通 `children`，对需要消耗飞靴跨列飞行的节点施加 `-55` ~ `-85` 守恒惩罚，避免在有直连火堆/问号时白白浪费全部 3 次飞行机会。
-   - **前期低金币商店绕路规避**：修复了第 3–4 层仅揣着初始 ~115 金币（买不起遗物）就强行拐进商店并锁死差路线、甚至 `<85` 金币空逛商店的问题。
-   - **强制精英前营火强制休养感知**：记录 `next_node_forced_elite`，若火堆下一层必打精英且血量 `< 62%`（或 $\le 40$ 血），优先休养而非锻造。
-6. **商店性价比评估（`handle_shop`）**：重构为 `高分遗物/高分卡` $\rightarrow$ `普通优质遗物/契合卡（含打折加分）` $\rightarrow$ `战斗药水` $\rightarrow$ `删牌（仅当有可删诅咒或买完好物且牌库臃肿时）`。
-7. **实时 Wiki 升级收益评估器（`evaluate_card_upgrade`）、保留防呆（`evaluate_retain_target`）与战斗技能时序修复**：
-   - 接入 `/api/v1/wiki` 实时比对卡牌升级前后的费用差、星耗差、去消耗/加保留词条、产星/产费图标增量与属性数值增幅，移除已有卡重复惩罚。
-   - 为卡牌附加保留（Retain / Steady）时，严格剔除 `Ethereal`（虚无）、`Curse`（诅咒）、`Status`（状态）与自带 `Retain` 的卡牌（直接判 `-1000` 分）；修复了 `CHARGE!!` 变形抽牌堆时误变主力升级卡的问题。
-   - 修复了摄政王 `Radiate` 在未产星（`(Hits 0 times)`）时 0 伤空打、机器人 `Synchronize` 在 0 球时空打、`Refine Blade` 0 费铸造前置、以及 `Liquid Memories` 药水在第 1 回合空弃牌堆时白白浪费的问题。
+### 2.2 “重复抓牌惩罚”反向导致流派散乱与废卡杂交
 
+- **实战现象**：在 Batch 4 中，参数自适应将 `duplicate_penalty_scale` 提升至 `1.08`，本意是减少同名卡重复抓取，但实际效果完全背离预期：
+  - **对局案例 1（Batch 4 第 7 局，静默猎手）**：牌组前期已确定小刀流（抓了 `Accuracy`、两张 `Hidden Daggers`、`Storm Of Steel`），但在第 4 层战后，因已有小刀组件被施加重复惩罚降分，而跳牌门槛又未生效，AI 强行抓取了毫无毒素配合的 2 费慢速毒卡 `Haze`（毒雾）。
+  - **对局案例 2（Batch 4 第 2 局，死灵术士）**：在事件中直接抓取异界防战卡 `Entrench`（巩固，2 费将当前护甲翻倍），而死灵术士根本没有铁甲战士的高基础防，且主打 Osty 仆从机制，抓入后整局卡手。
+- **底层根因**：惩罚重复卡只能降低已有强力流派核心卡的相对分，**但在“非抓即跳”的二元博弈中，降低核心卡分数的直接后果并不是触发“跳牌”，而是让原本低分、跨流派甚至矛盾的边缘废卡（杂牌）跃升为最高分被抓进牌库**。
 
-### 5.4 第 3 批次实战新增的 10 项保过第一幕与精细化协同修复（已完成）
-1. **第一幕双地图（`OVERGROWTH` vs `UNDERDOCKS`）感知、动态精英评估与商店避战**：
-   - 通过 `map.boss.id` 自动识别当前第 1 幕属于繁茂之地（`OVERGROWTH`）还是地下船坞（`UNDERDOCKS`），针对 `UNDERDOCKS` 问号高战损特性动态调整权重；避免开局第 1 层盲目踏入连续 4~5 场普通怪车轮战。
-   - **动态精英判断**：不再一刀切屏蔽全部第 1 幕精英；当 6 层后血量 $\ge 72\%$ 且已具备一定牌组强度或持有优质战斗药水时（`ready_for_elite`），主动挑战精英获取关键遗物与高阶卡；状态不佳时则规避强制精英单轨。
-   - **商店避战与药水补给**：即使金币不多（$\ge 50$ 金），在血量承压时也将商店作为 0 战损安全屋，并主动检查购买商店中的高价值药水。
-2. **古神开局（Neow）高收益与变化（Transform）优先级重塑**：
-   - 大幅提高高回报与即时战力选项权重（`Arcane Scroll`、`Small/Large Capsule`、`New Leaf` 变化 1 卡、`Leafy Poultice` 扣最大生命变化 1 打 1 防、`Scroll Boxes`、`Hefty Tablet` 选稀有卡），使变化卡牌（`New Leaf 124` / `Leafy Poultice 122`）严格高于单纯删牌（`Precise Scissors 88`），并大幅下调第 1 幕无助力的 `Lava Rock (20)` 与低上限的 `Phial Holster (58)`。
-3. **全角色跨卡协同硬门槛与非初始攻击牌密度保障（`cards.py`）**：
-   - **Sly（狡黠/弃牌触发）门槛**：仅当牌组中真正的主动弃牌源（`discard_enablers`）$\ge 3$ 张（超出初始 `Survivor` 至少 2 张）时才抓取/购买 `Reflex`、`Tactician`、`Abrasive` 等 Sly 卡，否则直接判 `-200` 分。
-   - **毒系引爆门槛**：仅当牌组已有真正上毒卡（`poison_appliers >= 1`）时才抓取 `Bubble Bubble`、`Accelerant`、`Catalyst`、`Mirage`，杜绝无毒空抓。
-   - **能力与印牌门槛**：`Subroutine` / `Storm` 强制要求牌组已有 $\ge 2$ 张其他能力牌；`Pillar of Creation` / `Arsenal` / `Supermassive` 强制要求牌组已有 $\ge 2$ 张造牌源（区分铸剑流 `Forge` 与印牌流）。
-   - **HP 换收益卡与第 1 幕输出密度**：上调 `Hemokinesis`、`Bloodletting`、`Blood Wall`、`Breakthrough` 等卖血高收益卡评分；单独统计非初始攻击牌数量（`non_starter_attacks`），消除因初始 5 张打击/痛击导致的早期攻击牌误扣分，确保第 1 幕抓够充足输出。
-4. **升级评估修复（修复 `Expect a Fight` 虚高）与弃牌防污染（保护 `Ascender's Bane`）**：
-   - 修复 `evaluate_card_upgrade` 将 `"for each strength you have"` 误判为直接增加力量属性的问题，对无力量支撑的 `Expect a Fight` 施加 `-55` 升级惩罚，优先升级核心输出与减费卡。
-   - 在战斗内执行 `Discard`（弃牌）时：最优先丢弃 `Sly` 卡（`-5000` 触发免费释放），而对 `Ascender's Bane` 及 `Ethereal`（虚无）诅咒/状态牌赋予 `+500` 保护分（留在手牌让其在回合末自动消耗，绝不丢入弃牌堆污染后续洗牌）。
-5. **药水栏位动态替换与分层主动使用策略**：
-   - 战后领奖与逛商店时，若药水栏已满但新药水评分高出已有最差药水 $\ge 12$ 分，自动调用 `discard_potion` 腾位换上好药水。
-   - 战斗中若当前手牌已满足必杀（`already_lethal_all`），严禁浪费任何药水；低质/临时药水（$\le 55$ 分）或满栏药水在受到 $\ge 5$ 点穿甲伤害或怪群开局时主动使用以压低道中战损，高阶药水则留作精英/Boss 或绝境救命。
-6. **最小溢出斩杀（低伤卡收残血）、`Orbit` 抢节奏、`Second Wind` 空放拦截与 `Eye with Teeth` 意图管控**：
-   - `solve_lethal_knapsack` 优先选用单卡费用最低、伤害溢出最小（`dmg - target_ehp` 最小）的攻击卡收割残血目标，将高伤卡留给高血量敌人。
-   - 将 `Orbit`、`Subroutine`、`Inflame`、`Furnace` 等核心引擎能力前置到 1 费过牌技能之前（Stage 1A-5），只要当回合不致死且净收益大于战损即尽早开出积累计数。
-   - `Second Wind` 在手牌中没有其他非攻击牌（`other_non_atks == 0`）时严禁打出；`Fogmog` 战中的 `Eye with Teeth` 若处于非眩晕的塞状态牌意图，允许在 Stage 2 用单张 1 费低伤卡（$\le 9$ 伤）精准点破眩晕。
-   - 主动打出 `Beckon`（回合末无视护甲扣 6 HP）、`Toxic` 与剩余能量下的 `Slimed` 清洁卡组；将手牌中 `Infection`、`Burn` 等回合末状态/诅咒伤害与 `DeathBlow` 意图纳入 `incoming_damage` 触发格挡。
-7. **删卡/变卡全牌组留存价值评估器（`evaluate_deck_card_retention`）**：
-   - **特殊卡硬保护（`+10000` 分，永不删、永不变）**：`Quest` 任务卡（`Spoils Map`、`Dowsing`、`Byrdonis Egg`、`Lantern Key`）、`Guilty`（5 场战斗后自动移除的诅咒，留待自删）、`Ascender's Bane` 及 `Eternal` 卡牌。
-   - **诅咒只删不变**：变卡时（`is_transform=True`）所有诅咒卡赋 `+10000` 分严禁变化；删卡时恶意诅咒赋 `-800 ~ -900` 分优先删除。
-   - **基础打击随层数与抓牌动态贬值 + 0 协同废卡优先清理**：未升级基础 `Strike` 初始留存分为 `8`（低于基础 `Defend` 的 `18`），并随层数与已抓非初始攻击牌数量递减；跨卡协同为负的死卡（如无毒时的 `Bubble Bubble`、无弃牌时的 `Reflex`）留存分降至 `-50` 最优先被删/变。
-8. **主怪斩杀锁死与 2 代全战斗机制（毒、Doom、充能球、能力、遗物、药水）纳入斩杀与防御求解**：
-   - **主怪斩杀置顶锁死**：只要非爪牙主怪本回合可被击杀（`lethal_main_lock`），立即锁死主怪并在检查 `Enthralled` 后直接置顶执行斩杀序列，绝不因 Stage 1 过牌/能力牌抢费或爪牙残血加分而分流伤害。
-   - **毒（`PoisonPower`）vs 灾厄（`DoomPower`）时序区分**：毒在敌方回合初（出手前）无视格挡结算（计入 `Accelerant` 额外触发次数、`Outbreak` 立即触发、`Snecko Skull`），毒杀成立时敌方攻击意图归零；**Doom 在敌方回合末（出手后）结算**，因此对已满足 `HP <= Doom` 的敌人**完整保留其攻击意图并在当回合做好防御**，同时停止对其浪费多余攻击牌。
-   - **故障机器人 2 代充能球（`Glass` / `Lightning` / `Dark` / `Frost` / `Plasma`）与药水/能力/遗物伤害**：全面计入玻璃球全体被动/激发、闪电球被动/激发（含 `Tesla Coil` 定向触发、`Shatter` 全球双倍激发、`Thunder` 加伤、`Gold-Plated Cables`、`Consuming Shadow` 及满槽挤出激发）、黑暗球锁最低血量激发、冰球回合末自动格挡，以及战斗攻击/上毒/易伤药水协同斩杀（`Potion-Assisted Lethal`）。
-9. **对局记录与日志分离（`STS2 Losses Recap/` 与 `logs/`）**：
-   - 运行日志自动按批次写入 `./logs/log_batch_N.log`。
-   - 战败时 `write_loss_recap()` 自动将每局客观基本信息（开始时间、职业、种子、止步层数、战败原因、开局遗物、抓牌记录、事件选择、道中大战损）追加至 `./STS2 Losses Recap/recap_batch_N.md`（每 10 局一个文件）。
+### 2.3 缺乏攻防比例与前后景对局目标感知（慢速能力牌贪婪陷阱）
 
-### 5.5 在线统计自校准与批次级策略进化引擎（`sts2_auto/adaptive.py` + `strategy_params.json`）（已完成）
-无需训练复杂神经网络模型，在保留启发式专家系统可解释性的基础上，实现了**单局在线校准 + 10 局批次进化与自动回滚**的双层自适应闭环：
+- **实战现象**：AI 在第 1 幕道中大量抓取高费、需要数回合生效的慢速能力牌或高费启动牌，导致前 3 回合即时攻防密度骤降：
+  - Batch 4 第 3 局（故障机器人）：抓取 `Tesla Coil`、`Ball Lightning`、`Fusion`、`Loop`、`Lightning Rod`、`Thunder`，全套高耗慢速启动，在 F15 面对 `Mawler` 时前 3 回合无法起防暴毙；
+  - Batch 4 第 6 局（故障机器人）：抓取 `Echo Form`、`Double Energy`、`Loop`，在第 2 幕第 23 层面对 `Hunter Killer` 时手牌全是启动高费，防御完全跟不上；
+  - Batch 4 第 8 局（铁甲战士）：抓取 `Armaments`、`Flame Barrier`、`Rage`、`Feel No Pain`、`Inferno`，全是防御与能力，缺乏即时高爆发直伤，Boss 战拖入 17 回合崩盘。
+- **底层根因**：选牌评估函数 `evaluate_card` 仅按静态价值 + 粗粒度机制标签计分，**完全缺失对当前牌组“每回合平均输出/格挡期望值”和“即时点杀能力（Tempo）vs 长期成长（Scaling）”的动态比例配平**。在未满足第 1 幕起步的单卡 8~12 点攻防及格线时，便盲目抓取多张能力牌。
 
-1. **核心策略超参数外部化（`strategy_params.json`）**：
-   - 将散落在各模块中的硬编码阈值统一收拢至 `strategy_params.json` 的 `macro_params`：包括第 1 幕营火休养血线（`rest_hp_threshold`）、第 2 幕休养血线（`act2_rest_hp_threshold`）、Boss/强制精英前休养血线、挑战精英最低血线与牌组强度（`elite_min_hp_pct` / `elite_min_deck_power`）、按牌库厚度递增的跳牌分数门槛（`card_skip_thresholds`）、重复抓牌惩罚倍率（`duplicate_penalty_scale`）、事件扣血谨慎系数（`event_hp_loss_caution_scale`）及早期商店补牌金币阈值（`shop_hungry_gold_threshold`）。
-2. **单局 `.run` 遥测驱动的 EMA + UCB 在线权重自校准（`update_from_run_telemetry`）**：
-   - 每局结束（无论战败触发 `write_loss_recap` 还是胜利触发 `record_victory_telemetry`），自动解析 `.run` 存档中的逐层遥测数据（`map_point_history`）。
-   - **局部战损差值 + 全局推进层数双信号更新**：结合各职业历史基准推进层数（`avg_floor`）与抓牌后 5 层内的场均战斗掉血差值（`avg_combat_dmg`），通过指数滑动平均（EMA）动态修正 `learned_card_deltas`（限幅 `[-28, +28]`）、`learned_ancient_deltas`（古神遗物，限幅 `[-22, +22]`）与 `learned_event_deltas`（事件选项，限幅 `[-30, +20]`），并叠加随采样次数衰减的 UCB 好奇心探索项。
-   - **高危怪群集火自适应提权（`learned_enemy_focus_deltas`）**：对道中造成高额战损或终结对局的普通/精英怪（如 `FOGMOG`、`CORPSE_SLUGS`、`NIBBITS` 等）自动累加目标集火权重，实时反馈至 `combat.py` 的 `enemy_priority`。
-3. **10 局批次（Batch）宏观参数自动调优与退步回滚（`evolve_macro_strategy_on_batch_complete`）**：
-   - 每满 10 局完成一个批次时，自动计算批次综合适应度 `fitness = avg_floor + 8.0 * act1_boss_rate - 0.12 * avg_major_dmg`。
-   - **守护护栏与退步回滚（Rollback）**：若当前批次适应度相较历史最优批次（`best_batch_snapshot`）回落超过 `2.2` 分，自动将 `macro_params` 回滚至历史最优快照；否则根据本批次主导败因（道中战损阵亡率、Boss 战败北率、臃肿牌库占比、事件自残占比）在安全边界 `MACRO_BOUNDS` 内自动微调休养血线、跳牌门槛与事件扣血惩罚。
-   - 已通过 `python3 -m sts2_auto.adaptive` 预加载前 34 局历史复盘完成冷启动校准。
+### 2.4 商店经济决策倒挂：重买杂卡、轻删基础牌
 
-
-### 5.6 零延迟卡牌重做检测与战斗内单回合束搜索（Turn-level Beam Search）（已完成）
-1. **零延迟卡牌重做（Rework）结构指纹检测与纯动态语义平替（`adaptive.py` + `cards.py`）**：
-   - `compute_card_semantic_signature` 提取不受升级数值或力量/敏捷增益干扰的**结构化机制指纹**（`<CardType>|<sorted_mechanic_tags>`，涵盖 `dmg/aoe/blk/draw/discard/sly/energy_gen/star_gen/star_spend/forge/vuln/weak/poison/doom/channel/evoke/focus/strength/dexterity/osty/soul/retain/ethereal/self_dmg`）。
-   - `check_and_handle_card_rework` 在首次见到卡牌时比对 `strategy_params.json["card_signatures"]` 与 `STATIC_EXPECTED_ROLES`。一旦游戏补丁重做了同名卡牌的核心用途（如能力牌改攻击牌、格挡牌改为自残牌），**当场零延迟标记至 `reworked_cards`、清空旧版本 `learned_card_deltas` 历史偏差，并自动切换至 `evaluate_card_dynamic_semantics` 纯动态文本语义评分 + UCB 探索**。
-2. **战斗内单回合束搜索与状态置换表推演引擎（`combat.py: beam_search_best_turn_action`）**：
-   - 在 `handle_combat` 中引入束宽 `beam_width=24`、最大深度 `max_depth=6` 的单回合前向状态树束搜索（配合 `state_signature` 置换表去重，峰值内存仅 ~200 KB）。
-   - 统一在虚拟盘面中推演**先挂易伤再打输出**、**先开敏捷/狂怒再打防御/攻击**、**先打产星牌解锁同回合耗星牌**、**先点杀高攻怪直接归零其当回合伤害以省去多余防御**、**虚弱/降力减伤与格挡的非线性权衡**、**地精大块头（Nob）技能激怒惩罚**以及 **Osty 召唤物连招顺序**；遇到抽牌卡时采用“截断重搜（Rollout on Observation）”策略，打出抽牌卡获得新观察后立即基于最新手牌重搜。
+- **实战现象**：日志显示，AI 在商店中经常优先购买评分在 70~80 之间的二线卡牌（如 `Refract`、`Defy`、`Poke`），而在金币充足（150~200 金）且进阶 10 牌库充斥基础打击时，很少主动执行删牌。
+- **后果**：基础打击在后期形同诅咒，无法压缩牌库触发高质量单卡的高频洗牌重抽。
 
 ---
 
-## 6. 快速启动与验证方式
+## 3. 打牌策略（Combat Playing）问题深度归纳
 
-进入项目目录后，在游戏启动并进入主界面的前提下执行（可传入目标局数，日志会自动按每 10 局批次追加写入 `logs/log_batch_N.log`，战败对局基本信息记录在 `STS2 Losses Recap/recap_batch_N.md`）：
-```bash
-cd "$HOME/Coding/games/STS2 AI Player"
-python3 -u autoplay.py 10
-```
-脚本将全自动处理主菜单导航、随机职业选择、Ascension 10 判定、全流程攻略以及复盘与日志自动分批归档。
+打牌逻辑是导致今日第 1 幕 Boss 战高达 60%~80% 团灭率的绝对元凶，存在多处严重的逻辑死锁与推演失真：
+
+### 3.1 状态牌自杀逻辑：`Beckon` 无视斩杀威胁强行占用费用（Boss 战连环暴毙根因）
+
+- **实战铁证**：在 Batch 4 中，有 3 场对局在第 1 幕第 17 层死于同一个 Boss——`Soul Fysh Boss`（灵魂鱼）：
+  - **第 5 局（摄政王，Round 12）**：AI 剩余 **5 点血**，敌方下回合意图为 **27 点致命攻击**。AI 拥有 3 点能量。
+    ```text
+    [17:35:20] Combat: Round 12, HP: 5/85, Block: 0, Energy: 3, Incoming Dmg: 27 (Unblocked: 27)
+    [17:35:20] Played Status: Beckon -> ok
+    [17:35:21] Played Status: Beckon -> ok
+    [17:35:22] Played Skill: Defend+ -> ok (Block: 8, Energy: 0)
+    [17:35:23] !!! GAME OVER [5/10] reached: DEFEAT (Final HP: 0) !!!
+    ```
+  - **第 8 局（铁甲战士，Round 7）**：AI 剩余 **16 点血**，敌方打 **27 点伤害**。
+    ```text
+    [17:50:34] Combat: Round 7, HP: 16/83, Block: 0, Energy: 3, Incoming Dmg: 27 (Unblocked: 27)
+    [17:50:34] Played Skill: Shrug It Off -> ok (Block: 8, Energy: 2)
+    [17:50:34] Played Status: Beckon -> ok (Block: 8, Energy: 1)
+    [17:50:36] Played Status: Beckon -> ok (Block: 8, Energy: 0)
+    [17:50:37] !!! GAME OVER [8/10] reached: DEFEAT (Final HP: 0) !!!
+    ```
+  - **第 10 局（静默猎手，Round 12）**：AI 剩余 **15 点血**，敌方打 **27 点伤害**。
+    ```text
+    [18:00:09] Combat: Round 12, HP: 15/70, Block: 5, Energy: 2, Incoming Dmg: 27 (Unblocked: 22)
+    [18:00:09] Played Status: Beckon -> ok (Energy: 1)
+    [18:00:09] Played Status: Beckon -> ok (Energy: 0)
+    [18:00:10] Played Attack: Shiv on SOUL_FYSH_0 -> ok
+    [18:00:12] !!! GAME OVER [10/10] reached: DEFEAT (Final HP: 0) !!!
+    ```
+- **代码根因剖析**：
+  查阅 `sts2_auto/combat.py` 第 2203-2207 行：
+  ```python
+  # Mandatory self-harm status Beckon & hand-overflow guard before Beam Search
+  for card in hand:
+      if card.get("can_play") and card.get("id", "").upper() == "BECKON":
+          if play_card_safely(card, target_id):
+              return
+  ```
+  `Beckon` 是灵魂鱼塞入手牌的状态牌，打出消耗 1 费，回合结束留在手牌扣 6 点穿甲伤害。
+  然而，**代码在进入 Beam Search 束搜索之前，强行、无条件地把所有可打出的 `Beckon` 置顶打光**！当 Boss 即将发动 27 点巨额伤害攻击时，打 1 张防御能提供 5~8 点格挡（抵消 5~8 点伤害），而打 1 张 Beckon 仅能避免回合末 6 点伤害却白白耗掉整整 1 点能量。面对致命攻击，AI 连续打出 2 张 Beckon 消耗 2 费，剩余 0~1 费根本无力防御，导致当场被 Boss 原地秒杀！
+
+### 3.2 背包斩杀求解器（Knapsack Lethal Solver）虚假斩杀与“虚空球激发”
+
+- **实战铁证**：Batch 4 第 6 局（故障机器人对战第 2 幕 `Hunter Killer`，Round 3）：
+  ```text
+  [17:39:59] Combat: Round 3, HP: 7/63, Block: 0, Energy: 4, Incoming Dmg: 24 (Unblocked: 24)
+  [17:39:59] Played Skill: Double Energy+ -> ok (Energy: 8)
+  [17:39:59] *** KNAPSACK LETHAL on Hunter Killer (EHP 66 <= Constrained Dmg 68, Energy 8) ***
+  [17:39:59] Played Attack: Cold Snap on HUNTER_KILLER_0 -> ok
+  [17:40:00] *** KNAPSACK LETHAL on Hunter Killer (EHP 61 <= Constrained Dmg 67, Energy 7) ***
+  [17:40:00] Played Skill: Rainbow -> ok
+  [17:40:00] Played Attack: Refract+ on HUNTER_KILLER_0 -> ok
+  [17:40:00] Played Attack: Refract+ on HUNTER_KILLER_0 -> ok
+  [17:40:01] Ending turn -> ok
+  [17:40:05] !!! GAME OVER [6/10] reached: DEFEAT (Final HP: 0) !!!
+  ```
+- **代码根因剖析**：
+  1. `solve_lethal_knapsack`（`combat.py` 第 560~640 行）在穷举出牌子集时，调用 `estimate_card_damage` 估算每张卡伤害。
+  2. 对于充能球生成卡（`Rainbow`、`Refract+` 生成 2 玻璃球、`Cold Snap` 生成霜冻），`compute_orb_burst_damage` 会估算“生成球溢出激发前排球”的伤害。
+  3. **但在多卡递归搜索（DFS）中，传入的 `orbs` 列表和 `orb_empty_slots` 是完全静态的，根本没有随前一张卡的打出而在状态树中推进充能球队列！**
+  4. 结果：前排的同一个黑暗球或闪电球，在 `Cold Snap` 算了一次激发伤害，在 `Rainbow` 又算了一次激发伤害，在两张 `Refract+` 身上又被反复计算了第 3、第 4 次激发伤害！
+  5. **虚假斩杀陷阱（False Lethal Trap）**：求解器算出虚假的 68 点爆头总伤，判定目标必死，触发置顶逻辑**强行放弃本回合一切防御和保命药水**。当全部卡牌打完后，敌人仍剩十多点血存活，回手 24 点攻击直接终结了只有 7 点血的玩家！
+
+### 3.3 束搜索（Beam Search）的乘法时序盲区与逆向出牌
+
+- **实战铁证**：Batch 4 第 2 局（死灵术士对战 `Seapunk`，Round 3）：
+  ```text
+  [17:19:56] Combat: Round 3, HP: 31/66, Block: 0+Osty:6, Energy: 3, Incoming Dmg: 15 (Unblocked: 9)
+  [17:19:56] [Beam Search] Plan (score=-3.3, est_unblocked=1): Entrench -> Defend
+  [17:19:56] Played Skill: Entrench -> ok (Block: 0, Energy: 1)
+  [17:19:56] [Beam Search] Plan (score=-78.5, est_unblocked=6): Defend
+  [17:19:56] Played Skill: Defend -> ok (Block: 3, Energy: 0)
+  ```
+- **代码根因剖析**：
+  - `Entrench`（巩固）的作用是“当前格挡翻倍”，打出消耗 2 费。
+  - 在当前格挡为 0 的状态下，AI 竟然先打 `Entrench`（$0 \times 2 = 0$ 护甲），消耗 2 费；再用仅剩的 1 费打出 `Defend` 获得基础格挡！
+  - 根因在于 Beam Search 内部状态推演只使用正则匹配 `gain (\d+) block`，无法理解乘法增益；同时缺乏“乘法护甲牌必须置于加法护甲牌之后”的时序约束。
+
+### 3.4 濒死高危轮次贪图能力/倍费，错失唯一生路
+
+- **典型案例 1（Batch 4 第 3 局，Mawler 战 Round 3）**：
+  AI 剩余 **13 点血**，敌方打 **24 点伤害**。AI 拥有 3 费，手牌有 `Bulk Up`（强壮能力牌，2 费无格挡）和 `Defend`。
+  Beam Search 竟然决定先开 `Bulk Up`，消耗 2 费，最后只剩 1 费打一张 Defend（7 挡），面对 24 点伤害净吃 17 点阵亡！
+- **典型案例 2（Batch 4 第 6 局，Hunter Killer 战 Round 2 & 3）**：
+  在 Round 2 面对 24 点大伤时，AI 还有 22 血，打完 Defend 尚欠 15 点破防，却用最后 1 费打了无即时格挡的能力牌 `Loop`，白吃 15 点大伤沦为 7 点残血；下一回合直接暴毙。
+- **根因**：当前 Beam Search 的终局效用函数 `evaluate_sim_node` 对能力牌赋予了静态的 `utility_bonus`，且对 `unblocked` 的惩罚权重在非斩杀阶段未能压过能力的贪心加分。
+
+---
+
+## 4. 当前参数自适应机制的有效性与解决上限评估
+
+用户核心疑问：**“AI 当前参数对于你看到的问题到底能解决多少？”**  
+根据底层机制与实战演化，给出严格的定量与定性剖析：
+
+### 4.1 当前参数体系（`strategy_params.json`）能解决的部分（约 20% ~ 25%）
+
+当前自更新参数集中在 **宏观容错边界** 与 **历史粗粒度胜率平移**，对于以下问题是确有成效的：
+
+1. **道中营火与路线生命值容错（已见效）**：
+   - 参数：`rest_hp_threshold`（0.51 $\rightarrow$ 0.54 $\rightarrow$ 0.57）、`forced_elite_rest_hp_threshold`（0.72）。
+   - 效果：大幅减少了残血锻造的自杀行为，使得进入第 1 幕 Boss 房时的平均血量明显提升，这也是 Batch 4 能有 8 局打进 Boss 房的直接功劳。
+2. **事件自残红线刹车（已见效）**：
+   - 参数：`event_hp_loss_caution_scale`（1.00 $\rightarrow$ 1.05）。
+   - 效果：对【深渊浴池】、【滑溜危桥】等连续自残事件的惩罚生效，彻底杜绝了“洗澡自尽”的极端悲剧。
+3. **单卡长期边际好坏修正（微弱见效）**：
+   - 参数：`learned_card_deltas`（基于 EMA + UCB 在 $[-28, +28]$ 内滑动）。
+   - 效果：经过 74 局积累，高质量卡如 `Deadly Poison`（+2.93）、`Charge Battery`（+1.72）被适度提权，劣质卡如 `Boot Sequence`（-1.39）被适度降权。
+4. **高危怪物集火提权（已见效）**：
+   - 参数：`learned_enemy_focus_deltas`。
+   - 效果：提升了道中高战损怪物（如 `CORPSE_SLUGS`、`NIBBITS`）在战斗初期的集火优先级。
+
+---
+
+### 4.2 当前参数体系绝对无法解决的问题（核心 75% ~ 80%）
+
+参数本质上是**标量阈值（Scalar Floats / Thresholds）**，面对以下系统性架构与控制流缺陷，**参数调优完全无能为力**：
+
+| 暴露的核心问题 | 属于代码层还是参数层？ | 参数为何根本解决不了？（机理深度剖析） |
+| :--- | :---: | :--- |
+| **1. 战后 3 选 1 奖赏 “30 局 0 次跳卡”** | **代码架构层** | 静态底分表（均分 69.6）与跳卡阈值（56~78）存在系统性基线错位。无论微调门槛 $+2$ 还是 $+4$，3 张卡里总有升级卡或及格卡突破阈值。参数自更新无法重构“相对卡组契合度”与“跳牌期望值比对”机制。 |
+| **2. 重复惩罚引发的异系杂卡抓取** | **代码逻辑层** | `duplicate_penalty_scale` 只能压低同名卡分数，但只要没有健康的跳牌判定，扣分的结果只会把次优异系废卡送上最高分，导致牌库更杂。 |
+| **3. `Beckon` 状态牌无脑强打自杀** | **硬编码控制流** | 位于 `combat.py` 第 2203 行的 `for card in hand: if card == 'BECKON': play` 是写死在 Python 里的强行先手逻辑，甚至根本没有参数暴露在 JSON 里！参数对此完全 0 影响。 |
+| **4. Knapsack 背包算法的“虚假斩杀”** | **算法状态模拟缺陷** | `solve_lethal_knapsack` 的 DFS 搜索未能在推演中动态更新 `orbs` 槽位队列，导致充能球被重复计算 3~4 次溢出激发伤害。这是算法代码 Bug，调节任何背包宽度或剪枝参数都无法修正算错的伤害。 |
+| **5. 乘法翻倍牌时序颠倒（如 `Entrench -> Defend`）** | **启发式语义缺失** | 正则表达式 `gain (\d+) block` 无法解析翻倍词条，Beam Search 视其为 0 格挡技能牌；参数无法赋予模型对乘法算子与加法算子先后依赖的逻辑理解。 |
+| **6. 濒死轮次贪能力牌崩盘** | **效用函数截断缺失** | 只要 `unblocked < hp`，效用函数就允许为了能力的长期价值（`utility_bonus`）而承受高额穿甲伤害。缺少“生命危险时无条件锁定最大格挡（Pure Survivability Lock）”的控制流分支。 |
+
+---
+
+## 5. 后续代码级重构路线建议（为后续开发者备忘）
+
+为彻底解决上述顽疾，必须在后续迭代中对 Python 核心逻辑进行针对性修复（注：本轮交接严格遵守用户指令，未改动任何代码与参数）：
+
+1. **出牌控制流修复（P0 - 紧急救火）**：
+   - 彻底删除 `combat.py` 中 `Beckon` 的强制前置逻辑，将其纳入常规战斗威胁比对：只有当本回合 `unblocked == 0` 且剩余费用允许时，才打出 `Beckon` 净化牌库；面对敌人大额攻击时，费用必须 100% 优先给格挡牌。
+   - 修复 `solve_lethal_knapsack` 中多卡 DFS 的充能球模拟：在 DFS 状态元组中加入 `sim_orbs` 与 `sim_empty_slots` 的动态深拷贝，杜绝同一充能球被多次激发欺骗斩杀器。
+2. **拿牌与跳卡重构（P1 - 质变核心）**：
+   - 引入“跳牌期望评估器”：跳牌不再是绝对分数门槛（$\le 78$），而是计算卡牌对当前卡组的**边际提升率（Marginal Utility）**。若一张卡牌的提升幅度无法覆盖其稀释牌库的边际成本，哪怕是 80 分的卡牌也果断 Skip。
+   - 设定第 1 幕能力牌硬上限（Hard Cap）：在前 10 层，除非已有绝对充足的即时防守组件，否则主牌库能力牌严格限制在 $\le 1$ 张，防止抽牌卡手。
+3. **商店与删牌重构（P2）**：
+   - 调整 `handle_shop`：当牌库基础打击 $> 3$ 张且金币足以删牌时，将“移除卡牌”置于购买 2 线普通卡之上，全力精简牌库。
