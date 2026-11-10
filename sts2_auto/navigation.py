@@ -329,6 +329,19 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
     rid = (it.get("relic_id") or it.get("id") or "").upper()
     rdesc = (it.get("relic_description") or it.get("description") or "").lower()
     score = 72
+
+    if "CHEMICAL_X" in rid:
+        deck_x_cnt = sum(
+            1 for c in (deck or [])
+            if str(c.get("cost", "")).upper() == "X"
+            or "costs x" in str(c.get("description", "")).lower()
+            or " x " in str(c.get("description", "")).lower()
+            or str(c.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "SKIM", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+        )
+        if deck_x_cnt >= 1:
+            return 115.0
+        return -50.0
+
     if any(k in rid for k in [
         "VAJRA", "ODDLY_SMOOTH_STONE", "ANCHOR", "BAG_OF_PREPARATION", "LANTERN",
         "BLOOD_VIAL", "HAPPY_FLOWER", "CENTENNIAL_PUZZLE", "BRONZE_SCALES",
@@ -442,8 +455,14 @@ def handle_shop(state):
         time.sleep(1.0)
         return
 
-    # 3. S-Tier Relics & S-Tier Core Cards (score >= 86)
-    if best_relic_score >= 84 and best_relic_score >= best_card_score - 5:
+    floor_key = str(run_history.get("floor", 1))
+    shop_cards_bought = run_history.setdefault("shop_cards_bought_on_floor", {})
+    cards_bought_this_floor = shop_cards_bought.get(floor_key, 0)
+    # Dynamic card buy threshold: floor goes up with deck size, and if already bought 1 card this shop, only God-tier (>=94) is allowed!
+    min_shop_card_score = (72.0 + max(0, len(deck) - 16) * 2.5) if cards_bought_this_floor == 0 else 94.0
+
+    # 3. S-Tier Relics: Core relics (score >= 84) decoupled from card score!
+    if best_relic_score >= 84:
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
@@ -451,31 +470,36 @@ def handle_shop(state):
         time.sleep(1.0)
         return
 
-    if best_card_score >= 86:
+    # 4. God-Tier Cards (score >= 90)
+    if best_card_score >= 90 and best_card_score >= min_shop_card_score:
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
-        log(f"Purchased high-tier card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
+        log(f"Purchased god-tier card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
         run_history["picked_cards"].append(c["name"])
         run_history["tracked_deck"].append(c)
+        shop_cards_bought[floor_key] = cards_bought_this_floor + 1
         time.sleep(1.0)
         return
 
-    # 4. DECK THINNING BEFORE MEDIOCRE CARDS: If deck has >=3 unenchanted Strikes and >=14 cards, remove a Strike before buying 68..85 filler cards!
-    if removal_item and len(basic_strikes) >= 3 and len(deck) >= 14:
+    # 5. Strike Thinning Before Mediocre Cards: Remove Strike if >=2 unenchanted Strikes and >=11 cards
+    if removal_item and len(basic_strikes) >= 2 and len(deck) >= 11:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
         log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}) -> {res.get('status')}")
         time.sleep(1.0)
         return
 
-    if best_card_score >= 80:
+    # 6. High-tier cards (score >= 80) subject to quota and min score
+    if best_card_score >= 80 and best_card_score >= min_shop_card_score:
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased high-tier card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
         run_history["picked_cards"].append(c["name"])
         run_history["tracked_deck"].append(c)
+        shop_cards_bought[floor_key] = cards_bought_this_floor + 1
         time.sleep(1.0)
         return
 
+    # 7. Good Relics (score >= 70)
     if scored_relics and best_relic_score >= 70:
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
@@ -484,12 +508,14 @@ def handle_shop(state):
         time.sleep(1.0)
         return
 
-    if scored_cards and best_card_score >= 70 and len(deck) <= 21:
+    # 8. Regular good cards (score >= min_shop_card_score) subject to single-card limit
+    if scored_cards and best_card_score >= min_shop_card_score and len(deck) <= 21:
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased good card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
         run_history["picked_cards"].append(c["name"])
         run_history["tracked_deck"].append(c)
+        shop_cards_bought[floor_key] = cards_bought_this_floor + 1
         time.sleep(1.0)
         return
 

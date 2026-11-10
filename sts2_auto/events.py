@@ -7,6 +7,7 @@ from .state import log, api_post, run_history, get_current_deck
 from .cards import (
     evaluate_card,
     evaluate_card_upgrade,
+    evaluate_enchant_target_gain,
     evaluate_retain_target,
     evaluate_potion_quality,
     evaluate_deck_card_retention,
@@ -489,7 +490,7 @@ def handle_event(state):
         unlocked_options = options
 
     is_ancient = event_data.get("is_ancient", False)
-    event_id = event_data.get("event_id", "").upper()
+    event_id = str(event_data.get("event_id") or event_data.get("id") or "").upper()
     act = run_history.get("act", 1)
     character = run_history.get("character", "")
     player = state.get("player", {})
@@ -504,7 +505,7 @@ def handle_event(state):
         caution_scale = float(get_macro_param("event_hp_loss_caution_scale", 0.95))
         high_reward_hp_scale = float(get_macro_param("event_high_reward_hp_trade_scale", 0.70))
         card_loss_exchange = float(get_macro_param("card_loss_hp_exchange_rate", 2.50))
-        route_context = run_history.get("route_context", {}) or {}
+        route_context = state.get("route_context") or state.get("map", {}).get("route_lookahead") or run_history.get("route_context", {}) or {}
         deck = get_current_deck(state)
 
         # Pre-inspect Slippery Bridge Overcome card if in SLIPPERY_BRIDGE
@@ -552,6 +553,55 @@ def handle_event(state):
                     score += 4
                 elif re.search(r"\b(?:pink|purple|necrobinder)\b", combined_opt):
                     score -= 18
+
+            # === TWO-STAGE ENCHANTMENT MARGINAL GAIN & EVENT MODEL ===
+            if "WOOD_CARVINGS" in event_id:
+                if any(w in title for w in ["snake", "slither"]):
+                    gains = [evaluate_enchant_target_gain(c, "SLITHER", deck=deck, character=character) for c in (deck or [])]
+                    max_gain = max(gains) if gains else -500.0
+                    if max_gain >= 80:
+                        score += 95.0
+                    elif max_gain >= 40:
+                        score += 50.0
+                    else:
+                        score -= 100.0  # Prohibit polluting low-cost decks
+                elif any(w in title for w in ["bird", "peck"]):
+                    score += 28.0
+                elif any(w in title for w in ["torus", "toric"]):
+                    score += 26.0
+
+            if "SELF_HELP_BOOK" in event_id:
+                if "sharp" in title or "sharp" in desc:
+                    gains = [evaluate_enchant_target_gain(c, "SHARP", deck=deck, character=character) for c in (deck or [])]
+                    score += max(gains) if gains else 0.0
+                elif "nimble" in title or "nimble" in desc:
+                    gains = [evaluate_enchant_target_gain(c, "NIMBLE", deck=deck, character=character) for c in (deck or [])]
+                    score += max(gains) if gains else 0.0
+                elif "swift" in title or "swift" in desc:
+                    gains = [evaluate_enchant_target_gain(c, "SWIFT", deck=deck, character=character) for c in (deck or [])]
+                    score += max(gains) if gains else 0.0
+
+            if "SPIRALING_WHIRLPOOL" in event_id:
+                if any(w in title for w in ["observe", "spiral"]):
+                    gains = [evaluate_enchant_target_gain(c, "SPIRAL", deck=deck, character=character) for c in (deck or [])]
+                    max_spiral = max(gains) if gains else 0.0
+                    if hp_pct >= 0.45 or route_context.get("has_rest_ahead"):
+                        score += 45.0 + max_spiral * 0.2
+                    else:
+                        score -= 20.0
+                elif any(w in title for w in ["drink", "heal"]):
+                    score += 55.0 if hp_pct < 0.45 else 15.0
+
+            if "MORPHIC_GROVE" in event_id:
+                gold_cnt = int(player.get("gold", 0))
+                if any(w in title for w in ["group", "all gold"]):
+                    # Explicit gold opportunity cost: -min(110.0, gold * 0.35)
+                    gold_loss_cost = min(110.0, gold_cnt * 0.35)
+                    score -= gold_loss_cost
+                    if route_context.get("has_shop_ahead"):
+                        score -= 35.0
+                elif any(w in title for w in ["loner", "max hp"]):
+                    score += 35.0
 
             # Note: "overcome" is intentionally excluded here because Slippery Bridge Overcome loses a card from deck!
             if opt.get("is_proceed") or any(w in title for w in ["leave", "proceed", "exit", "abstain", "extract", "walk away", "ignore", "decline"]):
@@ -700,6 +750,26 @@ def handle_event(state):
 
         best_opt = max(unlocked_options, key=score_event_option)
         log(f"Event Choice ({event_id}): Picked '{best_opt.get('title')}' (HP: {player.get('hp')}/{player.get('max_hp')}, RouteShop={route_context.get('has_shop_ahead')}, RouteRest={route_context.get('has_rest_ahead')})")
+
+        # Record pending enchant type for phase 2 card selection
+        b_title = (best_opt.get("title") or "").lower()
+        b_desc = (best_opt.get("description") or "").lower()
+        b_text = f"{b_title} {b_desc}"
+        if "WOOD_CARVINGS" in event_id and any(w in b_title for w in ["snake", "slither"]):
+            run_history["pending_enchant_type"] = "SLITHER"
+        elif "SELF_HELP_BOOK" in event_id:
+            if "sharp" in b_text:
+                run_history["pending_enchant_type"] = "SHARP"
+            elif "nimble" in b_text:
+                run_history["pending_enchant_type"] = "NIMBLE"
+            elif "swift" in b_text:
+                run_history["pending_enchant_type"] = "SWIFT"
+        elif "SPIRALING_WHIRLPOOL" in event_id and any(w in b_title for w in ["observe", "spiral"]):
+            run_history["pending_enchant_type"] = "SPIRAL"
+        elif "WATERLOGGED_SCRIPTORIUM" in event_id and any(w in b_text for w in ["steady", "retain"]):
+            run_history["pending_enchant_type"] = "STEADY"
+        elif "SYMBIOTE" in event_id and "corrupted" in b_text:
+            run_history["pending_enchant_type"] = "CORRUPTED"
 
     run_history["skipped_card_rewards_count"] = 0
     run_history["last_claimed_card_items_count"] = None
@@ -920,11 +990,21 @@ def handle_card_select(state):
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card for Retain/Steady: {best_card.get('name')}")
         time.sleep(0.4)
-    elif "enchant" in prompt or "spiral" in prompt or screen_type == "enchant":
-        # Enchanting an existing card in deck (e.g. Spiraling Whirlpool / Self Help Book): evaluate without duplicate penalty and do NOT append to tracked_deck!
-        best_card = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + (25 if is_block_card(c) else 0))
+    elif "enchant" in prompt or "spiral" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
+        enchant_type = run_history.get("pending_enchant_type")
+        if not enchant_type:
+            p_up = prompt.upper()
+            for et in ["SLITHER", "SHARP", "NIMBLE", "SWIFT", "SPIRAL", "STEADY", "CORRUPTED", "PERFECT_FIT", "SOULS_POWER"]:
+                if et in p_up:
+                    enchant_type = et
+                    break
+        best_card = max(
+            unselected,
+            key=lambda c: evaluate_enchant_target_gain(c, enchant_type or "GENERAL", deck=deck, character=character),
+        )
+        run_history["pending_enchant_type"] = None
         api_post({"action": "select_card", "index": best_card["index"]})
-        log(f"Selected card to enchant: {best_card.get('name')}")
+        log(f"Selected card to enchant with {enchant_type}: {best_card.get('name')}")
         time.sleep(0.4)
     else:
         if is_in_combat:

@@ -748,6 +748,34 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
 
     if arch["total_cards"] >= 19:
         score -= (arch["total_cards"] - 18) * 3.5
+    # === X-COST CARD & CHEMICAL X COUPLING ===
+    is_x_cost = (
+        str(c.get("cost", "")).upper() == "X"
+        or "costs x" in desc
+        or " x " in desc
+        or cid in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "SKIM", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+    )
+    if is_x_cost:
+        has_chem_x = any(
+            "CHEMICAL_X" in str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
+            for r in (relics or [])
+        )
+        if not has_chem_x:
+            deck_x_cnt = sum(
+                1 for dc in (deck or [])
+                if str(dc.get("cost", "")).upper() == "X"
+                or "costs x" in (dc.get("description") or "").lower()
+                or (dc.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "SKIM", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+            )
+            if deck_x_cnt >= 1:
+                score -= 30.0
+
+    # === ACT BOSS TARGETED DRAFTING ===
+    boss_id = str(run_history.get("act_boss") or run_history.get("boss_id") or "").upper()
+    if cur_floor >= 5 and "SOUL_FYSH" in boss_id:
+        if "discard" in desc or "exhaust" in desc:
+            score += 14.0
+
     # === STRICT DUPLICATE PENALTY (Scaled by macro duplicate_penalty_scale) ===
     if include_duplicate_penalty:
         dup_scale = float(get_macro_param("duplicate_penalty_scale", 1.0))
@@ -793,7 +821,9 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     if "DEFEND_" in cid or cname == "Defend":
         return 48 if replay_cnt > 0 else 10
     base_tier = CARD_PRIORITIES.get(cid, CARD_PRIORITIES.get(cname.upper().replace(" ", "_"), 55))
-    delta_score = base_tier * 0.55
+    
+    # 1. Base anchor reduced to base_tier * 0.20 (prioritizing marginal upgrade improvements)
+    delta_score = base_tier * 0.20
 
     arch = analyze_deck_archetype(deck or [], character)
     if cid == "PREPARED" and "SILENT_DISCARD" not in arch["synergies"]:
@@ -805,7 +835,17 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     if arch.get("non_starter_attacks", 0) <= 3 and ctype == "Attack":
         delta_score += 18
 
+    # 2. Semantic qualitative leaps (Armaments all-upgrade, True Grit targeted exhaust, Apparition non-ethereal)
+    if cid == "ARMAMENTS":
+        delta_score += 60.0
+    elif cid == "TRUE_GRIT":
+        delta_score += 38.0
+    elif cid == "APPARITION":
+        delta_score += 55.0
+
     wiki_entry = get_wiki_card(cid, cname)
+    b_desc = ""
+    u_desc = ""
     if wiki_entry and wiki_entry.get("base") and wiki_entry.get("upgraded"):
         b = wiki_entry["base"]
         u = wiki_entry["upgraded"]
@@ -829,6 +869,19 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         if "innate" in u_desc and "innate" not in b_desc:
             delta_score += 25
 
+        # Semantic leaps from wiki description
+        if cid != "ARMAMENTS" and ("a card" in b_desc or "1 card" in b_desc) and "all cards" in u_desc:
+            delta_score += 60.0
+        if cid != "TRUE_GRIT" and "random" in b_desc and "random" not in u_desc:
+            delta_score += 38.0
+        if cid != "APPARITION" and "ethereal" in b_desc and "ethereal" not in u_desc:
+            delta_score += 55.0
+
+        m_bd = re.search(r"draw\s+(\d+)", b_desc)
+        m_ud = re.search(r"draw\s+(\d+)", u_desc)
+        if m_bd and m_ud and int(m_ud.group(1)) > int(m_bd.group(1)):
+            delta_score += 26.0 * (int(m_ud.group(1)) - int(m_bd.group(1)))
+
         star_gen_diff = u_desc.count("[star_icon.png]") - b_desc.count("[star_icon.png]")
         if star_gen_diff > 0:
             delta_score += 32 * star_gen_diff
@@ -850,9 +903,18 @@ def evaluate_card_upgrade(c, deck=None, character=""):
             else:
                 delta_score += total_num_diff * 6
 
+    # 3. Single-combat cycle frequency multiplier
+    c_desc_low = (c.get("description") or "").lower()
+    is_exhaust_card = ("exhaust" in u_desc or "exhaust" in c_desc_low) and cid not in ["APOTHEOSIS", "APPARITION"]
+    raw_cost = get_card_energy_cost(c, 3)
+    if is_exhaust_card:
+        delta_score *= 0.68
+    elif raw_cost <= 1 and ctype != "Power":
+        delta_score *= 1.28
+
     if replay_cnt > 0:
         delta_score *= (1.0 + 0.65 * replay_cnt)
-    return delta_score
+    return round(delta_score, 1)
 
 
 def evaluate_retain_target(c, deck=None, character="", state=None):
@@ -938,6 +1000,129 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
                 bonus += 22
 
     return base_tier + bonus
+
+
+def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
+    """
+    Evaluates the net marginal gain delta V(enchant, c) of applying `enchant_type` to card `c`.
+    Used in Phase 1 (Event option evaluation across valid deck targets) and
+    Phase 2 (Card selection screen for applying the enchantment).
+    Strictly follows STS2 mechanics from Spire Codex / slaythespire2.net.
+    """
+    cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+    cname = str(c.get("name") or "")
+    ctype = str(c.get("type") or "Skill")
+    desc = (c.get("description") or "").lower()
+    cost_str = str(c.get("cost", "1")).strip().upper()
+    is_x_cost = (cost_str == "X" or "costs x" in desc or " x " in desc)
+    raw_cost = 0 if cost_str == "0" else (int(cost_str) if cost_str.isdigit() else 1)
+
+    etype = str(enchant_type or "").upper().strip()
+
+    # Existing enchantment check: cannot re-enchant an already enchanted card
+    if c.get("enchantment") or c.get("is_enchanted"):
+        return -1000.0
+    # Statuses / Curses cannot be enchanted
+    if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+        return -1000.0
+
+    # 1. SLITHER (Wood Carvings: Snake): Cost becomes random 0..3 (expected 1.5) when drawn
+    if "SLITHER" in etype or "SNAKE" in etype:
+        if is_x_cost or raw_cost <= 1:
+            return -500.0  # Ruining 0-cost or 1-cost cards
+        base_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
+        if raw_cost >= 3:
+            # 3+ cost powerhouses (Bludgeon, Demon Form, Echo Form, Sunder, Reaper Form, Bullet Time, etc.)
+            return 90.0 + min(15.0, max(0.0, (base_val - 70) * 0.3))
+        elif raw_cost == 2:
+            if base_val >= 72:
+                return 52.0
+            return 35.0
+        return -500.0
+
+    # 2. SHARP / SHARP 2 (Self-Help Book): +2 damage on Attacks
+    if "SHARP" in etype:
+        if ctype != "Attack" and cid != "BLADE_DANCE":
+            return -500.0
+        # Multi-hit or 0-cost attacks benefit massively
+        is_multi_hit = any(w in desc for w in ["times", "twice", "3 times", "4 times", "5 times"]) or cid in [
+            "BLADE_DANCE", "TWIN_STRIKE", "SWORD_BOOMERANG", "FINISHER", "PUMMEL", "RICOCHET", "DAGGER_SPRAY"
+        ]
+        if is_multi_hit:
+            return 72.0
+        if raw_cost == 0:
+            return 60.0
+        if raw_cost >= 2:
+            return 24.0
+        return 38.0
+
+    # 3. NIMBLE / NIMBLE 2 (Self-Help Book): +2 Block on Skills
+    if "NIMBLE" in etype:
+        if ctype != "Skill":
+            return -500.0
+        if not is_block_card(c) and "block" not in desc:
+            return -200.0  # Pure draw/energy skill has no block to enhance
+        if raw_cost <= 1:
+            return 55.0
+        return 32.0
+
+    # 4. SWIFT / SWIFT 2 (Self-Help Book): Draw 2 cards the first time this Power is played
+    if "SWIFT" in etype:
+        if ctype != "Power":
+            return -500.0
+        if raw_cost >= 2:
+            return 62.0
+        return 42.0
+
+    # 5. SPIRAL (Spiraling Whirlpool: Observe): Grants Replay 1 to Strike or Defend
+    if "SPIRAL" in etype:
+        is_strike = cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike"
+        is_defend = cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend"
+        if not (is_strike or is_defend):
+            return -500.0
+        is_upg = c.get("is_upgraded", False) or "+" in cname
+        if is_defend:
+            return 75.0 if is_upg else 60.0
+        if is_strike:
+            return 50.0 if is_upg else 40.0
+        return -500.0
+
+    # 6. STEADY (Waterlogged Scriptorium: Retain): Retain this card
+    if "STEADY" in etype or "RETAIN" in etype:
+        return float(evaluate_retain_target(c, deck=deck, character=character))
+
+    # 7. CORRUPTED (Symbiote): Attacks deal +50% damage but lose 2 HP when played
+    if "CORRUPTED" in etype:
+        if ctype != "Attack":
+            return -500.0
+        # High damage / finisher attack
+        base_dmg = 0
+        m_d = re.search(r"deal\s+(\d+)\s+damage", desc)
+        if m_d:
+            base_dmg = int(m_d.group(1))
+        if base_dmg >= 18 or cid in ["BLUDGEON", "CARNAGE", "HEAVY_BLADE", "GLASS_KNIFE"]:
+            return 45.0
+        if raw_cost == 0 or "times" in desc:
+            return -100.0  # Spams self-harm
+        return 15.0
+
+    # 8. PERFECT_FIT (Field of Man-Sized Holes: Put on top of draw pile on shuffle)
+    if "PERFECT_FIT" in etype:
+        base_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
+        if ctype == "Power" or base_val >= 75:
+            return 48.0
+        return 20.0
+
+    # 9. SOULS_POWER (Grave of the Forgotten: Remove Exhaust)
+    if "SOULS_POWER" in etype:
+        if "exhaust" in desc and ctype != "Power":
+            base_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
+            return 40.0 + (base_val * 0.2)
+        return -200.0
+
+    # Default general enchant
+    return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) * 0.4
+
 
 def evaluate_potion_quality(pot, character=""):
     """

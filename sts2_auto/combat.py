@@ -1322,6 +1322,8 @@ def beam_search_best_turn_action(
             sim.get("osty_alive", True),
             sim.get("turn_cost_delta", 0),
             sim.get("bad_statuses", ()),
+            sim.get("pen_nib_cnt", -1),
+            sim.get("attacks_played_this_turn", 0) % 3,
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -1337,6 +1339,9 @@ def beam_search_best_turn_action(
     if osty_hp == 0 and "osty" in str(player.get("character", "")).lower():
         osty_hp = int(player.get("osty_hp", 0))
     osty_alive = (osty_hp > 0)
+
+    pen_nib_r = get_player_relic(player, "PEN_NIB")
+    pen_nib_init = int(pen_nib_r.get("counter", 0)) if pen_nib_r else -1
 
     init_sim = {
         "energy": int(energy),
@@ -1380,6 +1385,7 @@ def beam_search_best_turn_action(
         "hp_lost_this_turn": 0,
         "accuracy": get_player_status_amount(player, "ACCURACY"),
         "danse_macabre": get_player_status_amount(player, "DANSE_MACABRE") > 0,
+        "pen_nib_cnt": pen_nib_init,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
@@ -1668,13 +1674,38 @@ def beam_search_best_turn_action(
                         accuracy=new_accuracy,
                         stars_gained_this_turn=new_stars_gained,
                     )
-                    if dmg_dealt > 0 and ctype == "Attack":
-                        new_vigor_used = True
-                        if new_rage > 0:
-                            new_blk += new_rage
-                        if new_str > 0:
-                            v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
-                            dmg_dealt += int(new_str * v_mult)
+                    new_pen_nib = sim.get("pen_nib_cnt", -1)
+                    if ctype == "Attack":
+                        if new_pen_nib == 9:
+                            dmg_dealt *= 2
+                            new_pen_nib = 0
+                        elif new_pen_nib >= 0:
+                            new_pen_nib += 1
+
+                        if dmg_dealt > 0:
+                            new_vigor_used = True
+                            if new_rage > 0:
+                                new_blk += new_rage
+                            if new_str > 0:
+                                v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                                dmg_dealt += int(new_str * v_mult)
+
+                        # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
+                        if new_attacks_played % 3 == 0:
+                            if player_has_relic(player, "SHURIKEN"):
+                                new_str += 1
+                                util += 9.0
+                            if player_has_relic(player, "KUNAI"):
+                                new_dex += 1
+                                util += 9.0
+                            if player_has_relic(player, "ORNAMENTAL_FAN"):
+                                new_blk += 4
+                            if player_has_relic(player, "KUSARIGAMA"):
+                                if t_en:
+                                    t_en["hp"] = max(0, t_en["hp"] - 6)
+                        if new_attacks_played % 10 == 0:
+                            if player_has_relic(player, "NUNCHAKU"):
+                                rem_e += 1
 
                     is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
                     hit_targets = new_enemies if is_aoe else [t_en]
@@ -1858,6 +1889,7 @@ def beam_search_best_turn_action(
                         "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]),
                         "accuracy": new_accuracy,
                         "danse_macabre": new_danse,
+                        "pen_nib_cnt": new_pen_nib,
                     }
 
                     sc, unblk_val = evaluate_sim_node(child_sim)
@@ -2358,6 +2390,15 @@ def handle_combat(state):
                 (pot_q <= 68 and (unblocked >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2)))
                 or (pot_q <= 75 and (potions_full or stype in ["elite", "boss"] or unblocked >= 14))
             )
+            # Boss preparation potion lock:
+            # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
+            floor_num = int(state.get("floor") or run_history.get("floor", 1) or 1)
+            is_near_boss = (floor_num % 17 >= 11) or run_history.get("next_node_is_boss", False)
+            if is_near_boss and stype not in ["elite", "boss"]:
+                if hp_pct > 0.45 and unblocked < (hp - 15):
+                    if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):
+                        continue
+
             should_use = (
                 is_emergency
                 or is_elite_boss_opener
