@@ -289,11 +289,14 @@ def handle_rest_site(state):
     boss_rest_thresh = float(get_macro_param("boss_rest_hp_threshold", 0.72))
     elite_rest_thresh = float(get_macro_param("forced_elite_rest_hp_threshold", 0.72))
 
-    needs_emergency_heal = (
-        (hp <= 30 or hp_pct < rest_hp_thresh)
+    can_meaningfully_rest = bool(rest_opt) and (hp < max_hp - 2)
+    critical_floor_hp = min(18, int(max_hp * 0.28))
+    needs_emergency_heal = can_meaningfully_rest and (
+        hp <= critical_floor_hp
+        or hp_pct < rest_hp_thresh
         or (act_num >= 2 and hp_pct < act2_rest_thresh)
-        or (boss_ahead and (hp_pct < boss_rest_thresh or hp < 50))
-        or (forced_elite_ahead and (hp <= 48 or hp_pct < elite_rest_thresh))
+        or (boss_ahead and hp_pct < boss_rest_thresh)
+        or (forced_elite_ahead and hp_pct < elite_rest_thresh)
     )
 
     if needs_emergency_heal and rest_opt:
@@ -304,13 +307,17 @@ def handle_rest_site(state):
         res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
         log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
         time.sleep(1.2)
-    elif rest_opt:
-        res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
-        log(f"Resting at campfire -> {res.get('status')}")
-        time.sleep(1.2)
     elif other_opt:
         res = api_post({"action": "choose_rest_option", "index": other_opt["index"]})
         log(f"Choosing rest site option {other_opt.get('name')} -> {res.get('status')}")
+        time.sleep(1.2)
+    elif rest_opt and can_meaningfully_rest:
+        res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
+        log(f"Resting at campfire -> {res.get('status')}")
+        time.sleep(1.2)
+    elif rest_opt:
+        res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
+        log(f"Fallback resting at campfire -> {res.get('status')}")
         time.sleep(1.2)
     else:
         res = api_post({"action": "proceed"})

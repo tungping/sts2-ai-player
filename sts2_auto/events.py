@@ -997,8 +997,10 @@ def handle_hand_select(state):
                 replay_cnt = get_card_replay_count(c)
                 replay_protect = replay_cnt * 150.0 + enc_bonus
 
-                # BEGONE! / transform 保护：优先变形未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡或附魔/Replay卡
+                # BEGONE! / transform 保护：优先变形自残/诅咒/状态牌，其次未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡或附魔/Replay卡
                 if "transform" in prompt or "transform" in mode:
+                    if ctype in ["Status", "Curse"] or cid in ["BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER", "SHAME", "PARASITE", "PAIN", "NORMALITY"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+                        return -5000
                     ec = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
                     if ec >= 70 or replay_cnt > 0:
                         return ec + 300
@@ -1008,14 +1010,22 @@ def handle_hand_select(state):
                         return (-240 if facing_damage else -200) + replay_protect
                     return ec
 
-                # 1. Sly / discard-triggered cards: ALWAYS discard first when discarding!
+                # 1. End-of-turn self-harm status cards (BECKON, TOXIC, BURN, DECAY, REGRET):
+                # When hp <= 12, prioritize above Sly (-5000) with -5500; otherwise -4500 (just after Sly)
+                if cid in ["BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"] or (
+                    ctype in ["Status", "Curse"] and any(w in cdesc for w in ["take ", "lose hp", "damage at the end of your turn"])
+                ):
+                    player_hp = state.get("player", {}).get("hp", 50)
+                    return -5500 if player_hp <= 12 else -4500
+
+                # 2. Sly / discard-triggered cards: ALWAYS discard first when discarding!
                 if is_discard and (
                     "sly" in kw_names
                     or "sly." in cdesc
                     or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK"]
                 ):
                     return -5000
-                # 2. Never discard Ethereal Curses/Statuses (like Ascender's Bane / Dazed / Clumsy) into the Discard Pile!
+                # 3. Never discard Ethereal Curses/Statuses (like Ascender's Bane / Dazed / Clumsy) into the Discard Pile!
                 #    Conversely, when EXHAUSTING (not is_discard), gladly exhaust them first!
                 if "ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"]):
                     return 500 if is_discard else -1500
@@ -1023,7 +1033,7 @@ def handle_hand_select(state):
                     return -1000
                 if ctype == "Quest" or "SPOILS_MAP" in cid:
                     return -600
-                # 3. Protect Replay / Enchanted starter cards so Replay Defend/Strike is NEVER discarded/exhausted as fodder!
+                # 4. Protect Replay / Enchanted starter cards so Replay Defend/Strike is NEVER discarded/exhausted as fodder!
                 if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
                     if replay_cnt > 0 or enc_bonus > 0:
                         return (80 if is_upg else 65) + replay_protect

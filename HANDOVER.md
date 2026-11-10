@@ -2,9 +2,9 @@
 
 > **文档性质**：项目核心技术交接文档（基于第 1\~5 批次实战遥测、参数自适应演化轨迹、全量运行日志与源码交叉核验，涵盖打牌/拿牌/升级/商店/事件与附魔两阶段前瞻建模/手牌净化/多段与X费/吃升级卡/子句原语条件解析/沙盒试打选牌/实机状态差分自学习/五大进阶方向及**按职业拆分脚本与独立参数池架构**全维度诊断与代码级重构方案）。
 >
-> **范围合规声明**：本文档严格遵循 `.agents/AGENTS.md` 规范，所有卡牌、遗物、事件、附魔、敌人意图与机制推导均严格对照《杀戮尖塔 2》（Slay the Spire 2，[slaythespire2.net](https://slaythespire2.net/)）原生词条及本地模组百科接口（`http://127.0.0.1:15526/api/v1/wiki`），已彻底肃清一切一代独有词条。
+> **范围合规声明**：本文档严格遵循 `.agents/AGENTS.md` 规范，所有卡牌、遗物、事件、附魔、敌人意图与机制推导均严格对照《杀戮尖塔 2》（Slay the Spire 2，[slaythespire2.net](https://slaythespire2.net/)、[spire-codex.com](https://spire-codex.com/)）原生词条及本地模组百科接口（`http://127.0.0.1:15526/api/v1/wiki`），已彻底肃清一切一代独有词条。
 >
-> **核心结论**：通过多批次迭代，AI 平均推进层数已从第 1 批次的 9.2 层提升至第 4 批次的 **18.1 层**（第 1 幕 Boss 抵达率达 **80%**），但集中暴露出 **`Beckon` 等自残状态牌强行置顶耗费自杀且忽略弃牌/消耗净化联动**、**五职业共用同一套参数与绝对血量阈值导致死灵术士（初始仅 35 最大生命）在 `navigation.py:293-296` 因 `hp <= 30` / `hp < 50` 满血进营火被迫空睡觉无法锻造**、**`Borrowed Time` 漏算“本回合卡牌费用 +1”导致开局乱打把 0 费/1 费牌全部卡死**、**`Bone Shards` 未模拟杀死奥斯蒂（`Osty dies`）导致先打献祭牌再空打奥斯蒂攻击牌的序列崩坏**、**`Radiate` 等条件生效卡因静态跳过 `(Hits 0 times)` 而无法识别同回合先产星再爆发的连招**、**Knapsack 斩杀求解器充能球队列未动态推进导致“伪斩杀”**、**`Entrench` 翻倍甲被兜底逻辑误算为固定 +5 格挡**、**升级评估将单卡裸抓分与边际升级收益混为一谈（如《武装 Armaments》仅算 30.25 分）**、**事件与附魔两阶段脱节（如《木雕 Wood Carvings》永远不选 `Slither` 且附魔选卡不看附魔类型）** 以及 **商店比价死锁与进店连买撑爆牌库**。
+> **核心结论**：通过多批次迭代，AI 平均推进层数已从第 1 批次的 9.2 层提升至第 4 批次的 **18.1 层**（第 1 幕 Boss 抵达率达 **80%**），但集中暴露出 **`Beckon` 等自残状态牌强行置顶耗费自杀且忽略弃牌/消耗净化联动**、**五职业共用同一套参数与绝对血量阈值导致死灵术士（初始仅 66 最大生命，进阶 10 开局 52/66 HP；经扣上限事件跌破 50 Max HP 后更甚）在 `navigation.py:292-298` 因硬编码 `hp <= 30` / `hp < 50` / `hp <= 48` 且缺失满血校验导致高血比甚至满血进营火被迫睡觉无法锻造**、**`Borrowed Time` 漏算“本回合卡牌费用 +1”导致开局乱打把 0 费/1 费牌全部卡死**、**`Bone Shards` 未模拟杀死奥斯蒂（`Osty dies`）导致先打献祭牌再空打奥斯蒂攻击牌的序列崩坏**、**`Radiate` 等条件生效卡因静态跳过 `(Hits 0 times)` 而无法识别同回合先产星再爆发的连招**、**Knapsack 斩杀求解器充能球队列未动态推进导致“伪斩杀”**、**事件技能卡 `Entrench` 翻倍甲被兜底逻辑误算为固定 +5/+8 格挡**、**升级评估将单卡裸抓分与边际升级收益混为一谈（如《武装 Armaments》仅算 30.25 分）**、**事件与附魔两阶段脱节（如《木雕 Wood Carvings》永远不选 `Slither` 且附魔选卡不看附魔类型）** 以及 **商店比价死锁与进店连买撑爆牌库**。
 
 ## 1. 批次训练演进与参数自更新轨迹概览
 
@@ -44,12 +44,12 @@
 
 | 条件卡类别与句法模板 | 底层状态原语（共 12 个固定原语） | 二代典型代表卡牌（全部核验自 `slaythespire2.net`） | 抓牌期达成率 $P(\text{cond})$ 映射源 | 战斗期 `SimState` 实时解锁条件 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Ⅰ. 牌堆与召唤物硬限制**<br>`"can only be played if ..."`<br>`"if osty is alive"` | 1. `draw_pile == 0`<br>2. `exhaust_pile >= K`<br>3. `osty_alive == True`<br>4. `hand_all_attacks` | 静默猎手《华丽收场 Grand Finale》；铁甲战士《契约终结 Pact's End》《交锋 Clash》；死灵术士《骨片飞溅 Bone Shards》《献祭 Sacrifice》及全体奥斯蒂攻击牌 | 控抽源/牌库厚度、消耗源 `exhaust_synergy`、召唤源 `osty_summons`、攻击牌占比 | `len(draw_pile) - sim_draw == 0`、`exhaust_pile + sim_exh >= 3`、`sim["osty_alive"] == True` |
-| **Ⅱ. 回合内动态计数乘区**<br>`"for each ... this turn"`<br>`"for each ... you have"` | 5. `stars_gained_this_turn`<br>6. `orbs_cnt / unique_orbs`<br>7. `enemy.doom`<br>8. `attacks_played_this_turn` | 摄政王《辐射 Radiate》；故障机器人《弹幕 Barrage》《同调 Synchronize》《双重释放 Dualcast》；死灵术士《时限已到 Times Up》《末日审判 End of Days》；静默猎手《终结技 Finisher》《手法 Sleight of Flesh》 | 非初始产星源 `non_starter_star_gen`、产球源、厄运源 `doom_enablers`、0费攻击源 | `initial_hits + sim["stars_gained_this_turn"]`、`len(sim_orbs)`、`enemy["doom"]` |
-| **Ⅲ. 回合动作/目标状态触发**<br>`"if you have [action] this turn"`<br>`"if the enemy has [status]"` | 9. `exhausted_this_turn`<br>10. `lost_hp_this_turn` / `discarded`<br>11. `enemy.vuln > 0`<br>12. `enemy.poison > 0` / `is_attacking` | 铁甲战士《邪眼 Evil Eye》《遗忘仪式 Forgotten Ritual》《拆解 Dismantle》《复仇 Revenge》《撕裂 Tear Asunder》；静默猎手《泡泡 Bubble Bubble》《加速剂 Accelerant》《海市蜃楼 Mirage》；故障机器人《碎裂 Shatter》《冰雹风暴 Hailstorm》 | 主动消耗密度、自伤源 `self_damage_sources`、易伤覆盖率、毒源 `poison_enablers` | `sim["exhausted_this_turn"]`、`sim["hp_lost_this_turn"]`、`enemy["vuln"] > 0`、`enemy["poison"] > 0` |
+| **Ⅰ. 牌堆与召唤物硬限制**<br>`"can only be played if ..."`<br>`"if osty is alive"` | 1. `draw_pile == 0`<br>2. `exhaust_pile >= K`<br>3. `osty_alive == True`<br>4. `hand_all_attacks` | 静默猎手《华丽收场 Grand Finale》；铁甲战士《契约终结 Pact's End》；事件卡《交锋 Clash》；死灵术士《骨片飞溅 Bone Shards》《献祭 Sacrifice》及全体奥斯蒂攻击牌 | 控抽源/牌库厚度、消耗源 `exhaust_synergy`、召唤源 `osty_summons`、攻击牌占比 | `len(draw_pile) - sim_draw == 0`、`exhaust_pile + sim_exh >= 3`、`sim["osty_alive"] == True` |
+| **Ⅱ. 回合/整场动态计数乘区**<br>`"for each ... this turn"`<br>`"for each ... you have / this combat"` | 5. `stars_gained_this_turn`<br>6. `orbs_cnt / unique_orbs`<br>7. `enemy.doom / enemy.poison`<br>8. `attacks_played / hp_loss_cnt` | 摄政王《辐射 Radiate》；故障机器人《弹幕 Barrage》《同调 Synchronize》《双重释放 Dualcast》《碎裂 Shatter》；死灵术士《时限已到 Time's Up》《末日审判 End of Days》《灵魂风暴 Soul Storm》；静默猎手《终结技 Finisher》《海市蜃楼 Mirage》；铁甲战士《撕裂 Tear Asunder》 | 非初始产星源 `non_starter_star_gen`、产球源、厄运/毒源、0费攻击/自伤频次 | `initial_hits + sim["stars_gained_this_turn"]`、`len(sim_orbs)`、`enemy["doom"]`、`enemy["poison"]` |
+| **Ⅲ. 回合动作/目标状态触发**<br>`"if you have [action] this turn"`<br>`"if the enemy has [status] / if you have [orb]"` | 9. `exhausted_this_turn`<br>10. `lost_hp_this_turn` / `discarded`<br>11. `enemy.vuln > 0`<br>12. `enemy.poison > 0` / `has_frost_orb` | 铁甲战士《邪眼 Evil Eye》《遗忘仪式 Forgotten Ritual》《拆解 Dismantle》《怨恨 Spite》；静默猎手《泡泡 Bubble Bubble》；故障机器人《冰雹风暴 Hailstorm》 | 主动消耗密度、自伤源 `self_damage_sources`、易伤覆盖率、毒源 `poison_enablers`、冰球源 | `sim["exhausted_this_turn"]`、`sim["hp_lost_this_turn"]`、`enemy["vuln"] > 0`、`enemy["poison"] > 0` |
 
 * **抓牌期**：$S_{\text{card}}(c) = \sum V_{\text{uncond}} + \sum P(\text{cond}_s \mid \text{Deck}) V_{\text{cond}} - (1 - P(\text{cond})) \times \text{BrickPenalty}$（如《辐射 Radiate》在 `non_starter_star_gen == 0` 时扣 `-30` 分跳过，$\ge 2$ 时升至 `95~115` 分）。
-* **战斗期**：修复 `combat.py:501 & 1192` 对 `"(hits 0 times)"` 的静态一刀切屏蔽，通过 `sim["stars_gained_this_turn"]` 动态解锁 **`Venerate (+2 星) -> Glow (+1 星) -> Radiate (3 段 AOE)`** 连招。
+* **战斗期**：修复 `combat.py:499-501 & 1197-1198` 对 `"(hits 0 times)"` 的静态一刀切屏蔽，通过 `sim["stars_gained_this_turn"]` 动态解锁 **`Venerate (+2 星) -> Glow (+1 星) -> Radiate (3 段 AOE)`** 连招。
 
 ### 2.4 彻底摆脱版本更新之苦：针对《预借时间 Borrowed Time》等独特机制卡的“无 ID 状态突变 + 沙盒试打选牌 + 实机差分自学习”三层免维护架构
 
@@ -57,8 +57,8 @@
 
 1. **第一层（打法免维护）：将改变规则的通用英文子句映射为 `SimState` 物理法则（不绑死卡牌 ID）**：
    * 识别 `"cards cost an additional (\d+).*this turn"` $\to$ `sim["turn_cost_delta"] += k`（后续非 X 费手牌实时费用 `+k`，若场上有《死亡之舞 Danse Macabre》且实时费用 $\ge 2$ 自动加甲），使 Beam Search 100% 自动先打光 0 费牌并将能量花到剩 1 费时再开 `Borrowed Time`；
-   * 识别 `"cannot draw additional cards"` / `"cost of all cards in your hand to 0"`（如《子弹时间 Bullet Time》《战斗专注 Battle Trance》）$\to$ 置 `sim["no_draw"] = True`；
-   * 识别 `"exhaust all .* in your hand"`（如《重振精神 Second Wind》《恶魔之火 Fiend Fire》）$\to$ 立即从 `sim["remaining"]` 移除被消耗手牌。
+   * 识别 `"cannot draw additional cards"` / `"all cards in your hand are free to play this turn"`（如《子弹时间 Bullet Time》《战斗专注 Battle Trance》）$\to$ 置 `sim["no_draw"] = True`；
+   * 识别 `"exhaust (?:all .* in )?your hand"`（如《重振精神 Second Wind》《恶魔之火 Fiend Fire》）$\to$ 立即从 `sim["remaining"]` 移除被消耗手牌。
 2. **第二层（抓法免维护）：用“2 毫秒微缩手牌沙盒试打（Micro-Hand Rollout Drafting）”替代人工协同表**：
    $$\Delta V_{\text{rollout}}(c \mid \text{Deck}) = \mathbb{E}_{H \sim \text{Deck}}\Big[\text{BeamSearchScore}\big(H \cup \{c\}\big) - \text{BeamSearchScore}(H)\Big]$$
    在选牌界面直接抽 5 组随机 5 张手牌调用 `beam_search` 试打，无需硬编码即可自动发现“第 2 张 `Borrowed Time` 会锁死手牌（$\Delta V \approx 0$ 跳过）”以及“`Borrowed Time` + `Danse Macabre` / X 费卡单回合暴涨 40 分”的跨卡化学反应。
@@ -70,14 +70,14 @@
 * **多段效果卡双向寻猎**：中期无放大器时白板多段卡扣 `-18` 分；当牌组多段/小刀卡 $\ge 2$ 张时，反向对二代力量源、`Akabeko`、`Envenom`、`Cruelty`、`Kunai`/`Shuriken`/`Ornamental Fan`/`Kusarigama` 及附魔 `Sharp`/`Spiral` 赋予 **`+18 ~ +35` 分** 追猎加分。
 * **X 费卡与 `Chemical X` 双向绑定**：牌组 `x_cost_cards >= 1` 且无 `Chemical X` 时，后续 X 费能量卡扣 **`-30` 分** 互斥惩罚；商店中若 `x_cost_cards >= 1`，将 `CHEMICAL_X` 置顶为 **`115` 分** 第一时间秒买（0 张时扣 `-35` 分禁买）。
 * **吃升级卡（Upgrade-Hungry）折现**：结合蛋类遗物、未来 1\~3 层火堆距离与血量余量、牌组升级排队债（`UpgradeDebt`）动态折现。
-* **一代独有词条清理**：剔除 `cards.py:678` 的 `BIRD_FACED_URN`（保留二代存在的 `DEMON_FORM`、`HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
+* **一代独有词条清理**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`（保留二代确认存在的 `DEMON_FORM`、`HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
 
 ## 3. 打牌策略（Combat Playing）核心缺陷深度剖析
 
 1. **`Beckon` 状态牌强行先手自杀 & 忽略“弃牌/消耗/变形”零费净化联动（`combat.py:2203`）**：拔除先手硬编码，在 Beam Search 中接入弃牌/消耗/变形消除手牌自残状态牌的排雷收益，并将 `handle_hand_select` 中自残状态牌的 `discard_priority` 提至 `-4000`。
 2. **《骨片飞溅（Bone Shards）》先手自爆奥斯蒂导致后续奥斯蒂攻击牌全废（`combat.py`）**：将 `sim["block"]` 拆分为 `sim["player_block"]` 与 `sim["osty_hp"]`、`sim["osty_alive"]`；模拟打出 `Bone Shards` / `Sacrifice` 时立即置 `sim["osty_alive"] = False; sim["osty_hp"] = 0`，迫使 Beam Search 100% 先打完 `Snap`/`Unleash`/`Poke` 最后才用 `Bone Shards` 收尾。
 3. **背包斩杀求解器（`solve_lethal_knapsack`）充能球队列未动态推进导致“伪斩杀”（`combat.py:722`）**：DFS 递归中传入动态 `(cur_orbs, cur_empty_slots)` 实时推进充能球队列。
-4. **`Entrench`（巩固）逆序出牌（`combat.py:186`）**：移除 `estimate_card_block` 末尾对未知含 `"block"` 卡盲目返回 `+5` 的兜底，精确执行 `player_block *= 2`。
+4. **事件技能卡 `Entrench`（巩固）逆序出牌（`combat.py:188-189`）**：移除 `estimate_card_block` 末尾对未知含 `"block"` 卡盲目返回 `+5/+8` 的兜底，精确执行 `player_block *= 2`。
 5. **Beam Search 内部缺乏《精准 Accuracy》增伤传递与残血能力牌抑制（`combat.py:1395`）**。
 6. **算牌器对抽牌堆（`draw_pile`）与弃牌堆（`discard_pile`）状态失明**：接入《算盘 The Abacus》洗牌 +6 甲、《头槌 Headbutt》弃牌堆质量检查、10 张手牌上限防爆牌惩罚与《华丽收场》抽空激活。
 
@@ -104,7 +104,7 @@
 ## 7. 五大进阶探索方向与高阶优化建议（Next-Gen Exploration Horizons）
 
 1. **拔除 `STAGE 1` 前置硬编码对 Beam Search 的“抢方向盘”（`combat.py:2015-2155`）**：除 0 费无副作用纯过牌卡外，将 `Battle Trance`（禁抽牌）、有费过牌/能力牌全部交还 Beam Search 统一排序。
-2. **跨回合威胁前瞻（2-Turn Horizon Lookahead）**：在敌人蓄力/潜行回合（`incoming_damage == 0`）奖励能保留到下回合的 `osty_hp` 与跨回合护甲/能量，并对 `Retain` 防牌与《灵体 Apparition》加保护锁。
+2. **跨回合威胁前瞻（2-Turn Horizon Lookahead）**：在敌人蓄力/潜行回合（`incoming_damage == 0`）奖励能保留到下回合的 `osty_hp` 与跨回合护甲/能量，并对 `Retain` 防牌与已升级的《灵体+ Apparition+》加保留/禁打保护锁（注：二代未升级原版《灵体 Apparition》自带 `Ethereal` 虚无词条，回合结束留在手牌亦会自动消耗，无伤回合禁打仅省 1 费；升级版 `Apparition+` 移除虚无，禁打方可避免被白白 `Exhaust` 并保留在牌库循环中）。
 3. **关底 Boss 靶向备战与战前药水保护锁（`navigation.py:45` & `combat.py:1978`）**：每幕第 5 层起根据 `map_data["boss"]["id"]` 定向提权克制卡（如打 `Soul Fysh` 提权弃牌/消耗净化）；在距离 Boss $\le 5$ 层的普通怪战斗中锁住评分 $\ge 68$ 的核心药水。
 4. **遗物计数器（`Pen Nib` / `Nunchaku` / `Kusarigama`）精确对齐与跨战控轴**：在 `SimState` 中追踪 `pen_nib_counter`，学会用低伤小牌垫刀到 9 层、把第 10 下双倍伤害喂给最高伤大牌。
 5. **多怪战“准斩杀非线性引力”集火减员**：按 $\frac{\text{Threat}(e)}{\text{RemainingEHP}(e)}$ 加权伤害分，对将高威胁怪压入下回合 1 费稳杀线（$\le 9$ HP）的分支奖励 `+18` 分。
@@ -113,10 +113,10 @@
 
 将 5 个机制截然不同的职业（铁甲战士、静默猎手、故障机器人、死灵术士、摄政王）揉在同一套全局参数（`strategy_params.json["macro_params"]`）与同一份巨型脚本中，是当前系统出现**跨职业参数互相污染**与**硬编码阈值灾难**的根源。
 
-### 8.1 铁证案例：五职业混用绝对血量阈值导致“死灵术士满血进营火被迫空睡觉”
+### 8.1 铁证案例：五职业混用绝对血量阈值导致“死灵术士高血比强睡与扣上限后满血空睡觉”
 
-* **机制事实（见 [slaythespire2.net](https://slaythespire2.net/)）**：死灵术士（Necrobinder）是全游初始最大生命值最低的职业（**初始仅 35 Max HP**，依靠召唤物奥斯蒂 `Osty` 充当外部生命池）。
-* **现行代码灾难（`navigation.py:292-297`）**：
+* **机制事实（见 [Spire Codex - The Necrobinder](https://spire-codex.com/characters/necrobinder)）**：死灵术士（Necrobinder）是全游五职业中初始最大生命值最低的职业（**初始仅 66 Max HP**，进阶 10 开局仅 **52/66 HP**，依靠召唤物奥斯蒂 `Osty` 充当外部生命池；一旦经历扣生命上限事件或遗物，最大生命极易跌入 45\~60 区间）。
+* **现行代码灾难（`navigation.py:292-298`）**：
   ```python
   needs_emergency_heal = (
       (hp <= 30 or hp_pct < rest_hp_thresh)
@@ -125,16 +125,16 @@
       or (forced_elite_ahead and (hp <= 48 or hp_pct < elite_rest_thresh))
   )
   ```
-  这段按铁甲战士（80 Max HP）体感写下的绝对血量硬编码，在死灵术士（35 Max HP）身上造成了三个荒唐后果：
-  1. **掉 5 滴血就禁止锻造**：死灵术士哪怕还有 **30/35 HP（高达 85.7% 血量！）**，因为触发 `hp <= 30`，进营火被强制睡觉（`Rest`），无法锻造升级卡牌（`Smith`）；
-  2. **Boss 战前营火 100% 满血空睡觉**：在每幕 Boss 前的最后一个营火（`boss_ahead == True`），由于死灵术士最大生命值只有 35\~45，永远满足 `hp < 50`——**哪怕死灵术士是 35/35 满血状态进营火，也会触发 `hp < 50` 强制选睡觉（回 0 滴血！），白白浪费掉 Boss 战前最宝贵的一次卡牌升级**！
-  3. **精英战前营火 100% 满血空睡觉**：同理，`forced_elite_ahead` 写死了 `hp <= 48`，导致死灵术士在必经精英前的营火哪怕满血也永远选睡觉！
+  这段按铁甲战士（80 Max HP）体感写下的绝对血量硬编码，且在 `if needs_emergency_heal and heal_opt:` 处**缺失 `hp < max_hp` 满血校验**，在死灵术士（66 Max HP）身上造成了三重后果：
+  1. **`hp <= 30` 截断低血上限职业的百分比阈值**：死灵术士 `30/66 HP` 仍有 **45.5% 血量**（而铁甲战士 `30/80` 仅为 37.5%），即便职业策略希望在安全路线压血锻造，也会被绝对值 `hp <= 30` 强制睡觉（`Rest`）；
+  2. **Boss 战前营火高血比强睡与扣上限后 100% 满血空睡觉**：在每幕 Boss 前的最后一个营火（`boss_ahead == True`），66 Max HP 的死灵术士在 **49/66 HP（高达 74.2% 血量，高于 `boss_rest_thresh = 0.72`）** 时仍因 `hp < 50` 被强制选睡觉；更严重的是，若此前通过事件损失过最大生命导致 `max_hp <= 49`，由于缺失 `hp < max_hp` 保护，**哪怕满血进营火也会触发 `hp < 50` 强制空睡觉（回 0 滴血！）**，白白浪费 Boss 战前最关键的升级机会；
+  3. **精英战前营火越过百分比线强睡**：同理，`forced_elite_ahead` 写死了 `hp <= 48`（对应 `48/66 = 72.7%` 血量，高于 `elite_rest_thresh = 0.72`；且当 `max_hp <= 48` 时同样导致满血空睡觉）！
 
 ### 8.2 为什么全局自适应参数（`macro_params`）混用会导致“五职业梯度互相污染”？
 
 五个职业的底层生存逻辑与牌库尺度天然互斥，共用一套 `macro_params` 会导致批次自更新时“摁下葫芦浮起瓢”：
 
-| 宏观参数维度 | 铁甲战士 (Ironclad)<br>80 HP + 战后回 6 血 | 静默猎手 (Silent)<br>70 HP + 高过牌/弃牌/小刀 | 故障机器人 (Defect)<br>75 HP + 充能球/集中启动 | 死灵术士 (Necrobinder)<br>35 HP + 奥斯蒂肉盾/灵魂过牌 | 摄政王 (Regent)<br>星能跨回合银行 + 锻造蓄刀 |
+| 宏观参数维度 | 铁甲战士 (Ironclad)<br>80 HP + 战后回 6 血 | 静默猎手 (Silent)<br>70 HP + 高过牌/弃牌/小刀 | 故障机器人 (Defect)<br>75 HP + 充能球/集中启动 | 死灵术士 (Necrobinder)<br>66 HP + 奥斯蒂肉盾/灵魂过牌 | 摄政王 (Regent)<br>75 HP + 星能跨回合银行/锻造蓄刀 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **休养血线 `rest_hp_threshold`** | **低 (`0.42`)**：自带 `Burning Blood` 战后回血，应多敲铁少睡觉 | **中 (`0.52`)**：无自带回血，极度依赖核心卡升级提速 | **中 (`0.50`)**：极度依赖升级 `Zap+`/`Defragment+` | **按百分比 (`0.55`) + 计入召唤力**：严禁用绝对血量阈值！ | **中低 (`0.48`)**：靠高额护甲与星能爆发 |
 | **战斗允许卖血 `acceptable_chip`** | **高 (`3 ~ 4` 点)**：每战白嫖 6 血，卖 4 血抢节奏等于无伤 | **极低 (`0 ~ 1` 点)**：一旦被磨血无法自愈 | **低 (`1 ~ 2` 点)**：开局铺球期可容忍微损，成型后零损 | **本体 `0 ~ 1` 点（奥斯蒂可全额卖血）** | **低 (`1 ~ 2` 点)** |
@@ -158,7 +158,7 @@ sts2_auto/
 │   ├── ironclad.py             # 战后 +6 HP 折算、自伤/消耗(Exhaust)协同、力量多段放大权重
 │   ├── silent.py               # Sly 零费弃牌引擎、小刀(Shiv)/精准联动、毒(Poison)爆发门槛
 │   ├── defect.py               # 充能球队列价值、集中(Focus)高软上限、0费爪击/All for One 联动
-│   ├── necrobinder.py          # 35 HP 百分比休养修正、奥斯蒂(Osty)存活/献祭状态机、Borrowed Time/Doom 引擎
+│   ├── necrobinder.py          # 66 HP 百分比休养修正、奥斯蒂(Osty)存活/献祭状态机、Borrowed Time/Doom 引擎
 │   └── regent.py               # 星能(Star)产耗动态平衡比、锻造(Forge)君王之刃蓄力与保留策略
 └── params/                     # 【五职业独立参数池：各自独立计算 Fitness 与回滚快照】
     ├── shared_knowledge.json   # 全职业共享的客观数据（卡牌语义签名、实机差分观测、中立事件学习值）
@@ -170,21 +170,21 @@ sts2_auto/
 ```
 
 * **这一拆分架构的三大直接收益**：
-  1. **根治跨职业参数污染**：铁甲战士的 `ironclad_params.json` 只根据铁甲战士的对局遥测更新，自动收敛出低休养线（`0.42`）、高卖血容忍度（`chip=3`）；死灵术士的 `necrobinder_params.json` 彻底移除 `hp < 50` / `hp <= 30` 等绝对数值，按 35 HP 比例与奥斯蒂召唤强度独立演进。
+  1. **根治跨职业参数污染**：铁甲战士的 `ironclad_params.json` 只根据铁甲战士的对局遥测更新，自动收敛出低休养线（`0.42`）、高卖血容忍度（`chip=3`）；死灵术士的 `necrobinder_params.json` 彻底移除 `hp < 50` / `hp <= 30` 等绝对数值，按 66 HP 比例与奥斯蒂召唤强度独立演进。
   2. **代码极度清晰且易调试**：当你发现死灵术士打得不好时，直接打开 150 行的 `profiles/necrobinder.py` 和 `params/necrobinder_params.json` 即可，再也不用去 2500 行的 `combat.py` 大泥球里翻找哪个 `if` 分支影响了别的职业。
   3. **零重复维护成本**：所有通用机制（如附魔 `Slither`、充能球队列推进、通用子句解析、商店限购）都在 `core/` 下唯一维护，修一次全职业同时受益。
 
 ## 9. 代码级重构路线图与优先级排期（P0 \~ P2）
 
-### P0 级（紧急救火 —— 消除必死控制流、死灵术士满血空睡觉、奥斯蒂献祭逆序、《预借时间》乱打与伪斩杀 Bug）
+### P0 级（紧急救火 —— 消除必死控制流、营火绝对血量强睡/空睡、奥斯蒂献祭逆序、《预借时间》乱打与伪斩杀 Bug）
 
-1. **修复 `navigation.py:292-297` 绝对血量休养 Bug（解放死灵术士营火锻造）**：
+1. **修复 `navigation.py:292-298` 绝对血量休养与满血空睡 Bug（解放低血上限职业营火锻造）**：
    * 立即废除 `hp <= 30`、`hp < 50`、`hp <= 48` 等按 80 血职业硬编码的绝对生命值判断，全部统一改用相对于 `max_hp` 的百分比阈值 `hp_pct < threshold`（且当 `hp >= max_hp - 2` 时强制禁止选 `Rest` 空睡觉）！
-2. **重构自残状态牌（`Beckon` / `Toxic` / `Burn`）处理与弃牌/消耗净化联动（`combat.py` + `events.py`）**：
-   * 删除 `combat.py:2203` 在 Beam Search 前无条件强打 `Beckon` 的循环；在 Beam Search 中接入弃牌/消耗/变形消除手牌自残状态牌的排雷收益；将 `handle_hand_select` 中自残状态牌的 `discard_priority` 提至 **`-4000`**。
+2. **重构回合末自残状态牌（可打出的 `Beckon` / `Toxic` 与不可打出的 `Burn`）处理及弃牌/消耗/变形净化联动（`combat.py` + `events.py`）**：
+   * 删除 `combat.py:2203-2207` 在 Beam Search 前无条件耗费强打 `Beckon` 的循环；在 Beam Search 中接入弃牌/消耗/变形消除手牌回合末自残状态牌（含 `Unplayable` 的 `Burn`）的排雷收益；将 `handle_hand_select`（含 `transform` 分支）中回合末自残状态牌的清除优先级提至 **`-4000`**。
 3. **拔除 STAGE 1 前置硬编码对有费卡/状态突变卡的抢先截断，并补齐《预借时间 Borrowed Time》等回合规则突变原语（`combat.py`）**：
    * 精简 `combat.py:2015-2155` 的 STAGE 1 循环，将 `Battle Trance`（禁抽牌）、有费过牌/能力牌全部交还 Beam Search 统一排序；
-   * 在 `sim` 中实装 `"cards cost an additional (\d+).*this turn"` $\to$ `sim["turn_cost_delta"] += k`（同步联动 `Danse Macabre` 的 $\ge 2$ 费加甲）、`"cannot draw additional cards"` $\to$ `sim["no_draw"] = True`、`"exhaust all .* in your hand"` $\to$ 移除被消耗手牌。
+   * 在 `sim` 中实装 `"cards cost an additional (\d+).*this turn"` $\to$ `sim["turn_cost_delta"] += k`（同步联动 `Danse Macabre` 的 $\ge 2$ 费加甲）、`"cannot draw additional cards"` $\to$ `sim["no_draw"] = True`、`"exhaust (?:all .* in )?your hand"` $\to$ 移除被消耗手牌。
 4. **修复《骨片飞溅（Bone Shards）》与《献祭（Sacrifice）》的奥斯蒂死亡状态转移（`combat.py`）**：
    * 将 `sim["block"]` 拆分为 `sim["player_block"]` 与 `sim["osty_hp"]`、`sim["osty_alive"]`；模拟打出 `Bone Shards` / `Sacrifice` 时立即置 `sim["osty_alive"] = False; sim["osty_hp"] = 0`，迫使 Beam Search 100% 先打完 `Snap` / `Unleash` / `Poke` 最后才用 `Bone Shards` 收尾。
 5. **实装“子句切分 + 12 状态原语”战斗动态计数器解锁与充能球动态队列模拟（`combat.py`）**：

@@ -734,7 +734,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         has_power_relic_or_syn = (
             arch.get("power_synergy_cards", 0) >= 1
             or any(
-                any(pk in rid for pk in ["MUMMIFIED_HAND", "FROZEN_EGG", "BIRD_FACED_URN", "PERMAFROST", "LOST_WISP"])
+                any(pk in rid for pk in ["MUMMIFIED_HAND", "FROZEN_EGG", "PERMAFROST", "LOST_WISP"])
                 for rid in relic_ids_up
             )
         )
