@@ -70,7 +70,7 @@
 * **多段效果卡双向寻猎**：中期无放大器时白板多段卡扣 `-18` 分；当牌组多段/小刀卡 $\ge 2$ 张时，反向对二代力量源、`Akabeko`、`Envenom`、`Cruelty`、`Kunai`/`Shuriken`/`Ornamental Fan`/`Kusarigama` 及附魔 `Sharp`/`Spiral` 赋予 **`+18 ~ +35` 分** 追猎加分。
 * **X 费卡与 `Chemical X` 双向绑定**：牌组 `x_cost_cards >= 1` 且无 `Chemical X` 时，后续 X 费能量卡扣 **`-30` 分** 互斥惩罚；商店中若 `x_cost_cards >= 1`，将 `CHEMICAL_X` 置顶为 **`115` 分** 第一时间秒买（0 张时扣 `-35` 分禁买）。
 * **吃升级卡（Upgrade-Hungry）折现**：结合蛋类遗物、未来 1\~3 层火堆距离与血量余量、牌组升级排队债（`UpgradeDebt`）动态折现。
-* **一代独有词条清理**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`（严格遵循 `.agents/AGENTS.md` 肃清 `DEMON_FORM`、`CORRUPTION`、`LIMIT_BREAK` 等一代词条；保留二代原生确认存在的 `HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
+* **一代独有词条清理**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`（严格遵循 `.agents/AGENTS.md` 肃清 `CORRUPTION`、`LIMIT_BREAK` 等一代词条；保留二代原生确认存在的 `DEMON_FORM`、`HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
 
 ## 3. 打牌策略（Combat Playing）核心缺陷深度剖析
 

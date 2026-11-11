@@ -37,6 +37,9 @@ run_history = {
     "route_context": {"has_shop_ahead": False, "has_rest_ahead": False, "shop_distance": 99, "rest_distance": 99},
     "next_node_is_boss": False,
     "last_combat_state": {},
+    "act_boss": "",
+    "pending_enchant_type": None,
+    "shop_cards_bought_on_floor": {},
 }
 
 WIKI_CARD_CACHE = {}
@@ -146,6 +149,9 @@ def reset_run_history():
     run_history["route_context"] = {"has_shop_ahead": False, "has_rest_ahead": False, "shop_distance": 99, "rest_distance": 99}
     run_history["next_node_is_boss"] = False
     run_history["last_combat_state"] = {}
+    run_history["act_boss"] = ""
+    run_history["pending_enchant_type"] = None
+    run_history["shop_cards_bought_on_floor"] = {}
 
 def init_tracked_deck(character):
     c = character.lower()
@@ -223,7 +229,7 @@ def get_current_deck(state=None):
         player = state.get("player", {})
         if player.get("relics"):
             run_history["tracked_relics"] = player.get("relics", [])
-        deck = player.get("deck", [])
+        deck = player.get("deck", []) or state.get("deck", [])
         if deck:
             run_history["tracked_deck"] = deck
             return deck
@@ -236,6 +242,10 @@ def get_current_deck(state=None):
             if combined:
                 run_history["tracked_deck"] = combined
                 return combined
+    if run_history.get("tracked_deck"):
+        return run_history["tracked_deck"]
+    char = run_history.get("character", "Ironclad") or "Ironclad"
+    init_tracked_deck(char)
     return run_history.get("tracked_deck", [])
 
 

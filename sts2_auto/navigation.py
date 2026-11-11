@@ -1,4 +1,5 @@
 import time
+import re
 from .config import STATUS_AND_CURSE_IDS
 from .state import log, api_post, run_history, get_current_deck
 from .cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
@@ -7,6 +8,11 @@ from .adaptive import get_macro_param, compute_deck_relic_synergy
 
 def handle_map(state):
     map_data = state.get("map", {})
+    boss_info = map_data.get("boss") or {}
+    boss_id = str(boss_info.get("id", "")).upper()
+    if boss_id:
+        run_history["act_boss"] = boss_id
+
     next_options = map_data.get("next_options", [])
     if not next_options:
         log("No next options on map!")
@@ -42,8 +48,6 @@ def handle_map(state):
     shop_hungry_gold = int(get_macro_param("shop_hungry_gold_threshold", 115))
 
     ready_for_elite = (hp_pct >= elite_min_hp_pct and (deck_power >= elite_min_deck_power or good_potions >= 1))
-    boss_info = map_data.get("boss") or {}
-    boss_id = str(boss_info.get("id", "")).upper()
     is_underdocks = any(k in boss_id for k in ["WATERFALL", "FYSH", "LAGAVULIN"])
     act_biome = "UNDERDOCKS" if is_underdocks else "OVERGROWTH"
     node_lookup = {}
@@ -334,9 +338,8 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
         deck_x_cnt = sum(
             1 for c in (deck or [])
             if str(c.get("cost", "")).upper() == "X"
-            or "costs x" in str(c.get("description", "")).lower()
-            or " x " in str(c.get("description", "")).lower()
-            or str(c.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "SKIM", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+            or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", str(c.get("description", "")).lower()))
+            or str(c.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
         )
         if deck_x_cnt >= 1:
             return 115.0

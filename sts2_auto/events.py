@@ -603,6 +603,56 @@ def handle_event(state):
                 elif any(w in title for w in ["loner", "max hp"]):
                     score += 35.0
 
+            if "WATERLOGGED_SCRIPTORIUM" in event_id:
+                gold_cnt = int(player.get("gold", 0))
+                gains = sorted([evaluate_enchant_target_gain(c, "STEADY", deck=deck, character=character) for c in (deck or [])], reverse=True)
+                if any(w in title for w in ["bloody ink", "ink", "max hp"]):
+                    score += 48.0
+                elif any(w in title for w in ["tentacle quill", "quill"]):
+                    if gold_cnt < 55:
+                        score -= 500.0
+                    else:
+                        steady_gain = (gains[0] if gains else 0.0) - (55 * 0.28)
+                        if route_context.get("has_shop_ahead") and (gold_cnt - 55) < 120:
+                            steady_gain -= 25.0
+                        score += steady_gain
+                elif any(w in title for w in ["prickly sponge", "sponge"]):
+                    if gold_cnt < 99:
+                        score -= 500.0
+                    else:
+                        top2_sum = sum(gains[:2]) if len(gains) >= 2 else (gains[0] if gains else 0.0)
+                        steady_gain = top2_sum - (99 * 0.28)
+                        if route_context.get("has_shop_ahead") and (gold_cnt - 99) < 120:
+                            steady_gain -= 35.0
+                        score += steady_gain
+
+            if "SYMBIOTE" in event_id:
+                if any(w in title for w in ["approach", "corrupted"]):
+                    gains = [evaluate_enchant_target_gain(c, "CORRUPTED", deck=deck, character=character) for c in (deck or [])]
+                    max_gain = max(gains) if gains else 0.0
+                    if character != "Ironclad" and hp_pct < 0.55:
+                        max_gain -= 25.0
+                    score += max_gain
+                elif any(w in title for w in ["kill with fire", "fire", "transform"]):
+                    score += 25.0
+
+            if "FIELD_OF_MAN_SIZED_HOLES" in event_id:
+                if any(w in title for w in ["resist", "normality"]):
+                    score -= 90.0
+                elif any(w in title for w in ["enter", "hole", "perfect_fit"]):
+                    gains = [evaluate_enchant_target_gain(c, "PERFECT_FIT", deck=deck, character=character) for c in (deck or [])]
+                    score += max(gains) if gains else 0.0
+
+            if "GRAVE_OF_THE_FORGOTTEN" in event_id:
+                if any(w in title for w in ["confront", "truth", "soul"]):
+                    has_high_exhaust = any(c.get("id", "").upper() in ["APPARITION", "MIRAGE", "FORGOTTEN_RITUAL", "FIEND_FIRE"] for c in (deck or []))
+                    if has_high_exhaust and (route_context.get("has_shop_ahead") or hp_pct >= 0.65):
+                        score += 65.0
+                    else:
+                        score -= 65.0
+                elif any(w in title for w in ["accept", "forgotten soul"]):
+                    score += 42.0
+
             # Note: "overcome" is intentionally excluded here because Slippery Bridge Overcome loses a card from deck!
             if opt.get("is_proceed") or any(w in title for w in ["leave", "proceed", "exit", "abstain", "extract", "walk away", "ignore", "decline"]):
                 score += 14
@@ -766,10 +816,14 @@ def handle_event(state):
                 run_history["pending_enchant_type"] = "SWIFT"
         elif "SPIRALING_WHIRLPOOL" in event_id and any(w in b_title for w in ["observe", "spiral"]):
             run_history["pending_enchant_type"] = "SPIRAL"
-        elif "WATERLOGGED_SCRIPTORIUM" in event_id and any(w in b_text for w in ["steady", "retain"]):
+        elif "WATERLOGGED_SCRIPTORIUM" in event_id and any(w in b_text for w in ["tentacle", "sponge", "steady", "quill"]):
             run_history["pending_enchant_type"] = "STEADY"
-        elif "SYMBIOTE" in event_id and "corrupted" in b_text:
+        elif "SYMBIOTE" in event_id and any(w in b_text for w in ["approach", "corrupted"]):
             run_history["pending_enchant_type"] = "CORRUPTED"
+        elif "FIELD_OF_MAN_SIZED_HOLES" in event_id and any(w in b_text for w in ["enter", "hole", "perfect_fit", "fit"]):
+            run_history["pending_enchant_type"] = "PERFECT_FIT"
+        elif "GRAVE_OF_THE_FORGOTTEN" in event_id and any(w in b_text for w in ["confront", "truth", "soul"]):
+            run_history["pending_enchant_type"] = "SOULS_POWER"
 
     run_history["skipped_card_rewards_count"] = 0
     run_history["last_claimed_card_items_count"] = None
@@ -913,6 +967,7 @@ def handle_card_select(state):
     if card_select.get("can_confirm"):
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
+        run_history["pending_enchant_type"] = None
         time.sleep(0.8)
         return
 
@@ -920,9 +975,11 @@ def handle_card_select(state):
     is_to_draw_pile = ("draw pile" in prompt and "from your draw pile" not in prompt) or ("on top of" in prompt)
     screen_type = (card_select.get("screen_type") or "").lower()
     selected_cards = card_select.get("selected_cards") or []
-    selected_indices = {c.get("index") for c in selected_cards}
+    selected_indices = {c.get("index") if isinstance(c, dict) else c for c in selected_cards}
+    if not selected_indices and card_select.get("selected_indices"):
+        selected_indices = set(card_select.get("selected_indices"))
 
-    target_count = 1
+    target_count = int(card_select.get("target_count") or 1)
     match = re.search(r"(?:choose|select)\s+(\d+)", prompt)
     if match:
         target_count = int(match.group(1))
@@ -1002,7 +1059,6 @@ def handle_card_select(state):
             unselected,
             key=lambda c: evaluate_enchant_target_gain(c, enchant_type or "GENERAL", deck=deck, character=character),
         )
-        run_history["pending_enchant_type"] = None
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card to enchant with {enchant_type}: {best_card.get('name')}")
         time.sleep(0.4)
@@ -1020,6 +1076,7 @@ def handle_card_select(state):
     if screen_type != "choose" and len(selected_indices) + 1 >= target_count:
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
+        run_history["pending_enchant_type"] = None
         time.sleep(0.8)
 
 

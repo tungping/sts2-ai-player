@@ -138,17 +138,17 @@ class TestGate2(unittest.TestCase):
         # Assertion: Snake (index 0) must NOT be chosen
         self.assertNotEqual(posted_actions[0].get("index"), 0)
 
-    def test_2_self_help_book_sharp_blade_dance(self):
+    def test_2_self_help_book_sharp_twin_strike(self):
         """
-        Deck with Blade Dance encounters Self-Help Book:
-        1. Prefers Sharp 2 option (+2 Attack dmg on multi-hit shiv generator).
-        2. In Phase 2 card selection, 100% targets Blade Dance.
+        Deck with Twin Strike encounters Self-Help Book:
+        1. Prefers Sharp 2 option (+2 Attack dmg on multi-hit attack card).
+        2. In Phase 2 card selection, 100% targets Twin Strike.
         """
         deck = [
-            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1"},
-            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "cost": "1"},
-            {"id": "BLADE_DANCE", "name": "Blade Dance", "type": "Skill", "cost": "1", "description": "Add 3 Shivs into your hand."},
-            {"id": "SURVIVOR", "name": "Survivor", "type": "Skill", "cost": "1", "description": "Gain 8 Block. Discard 1 card."},
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."},
+            {"id": "TWIN_STRIKE", "name": "Twin Strike", "type": "Attack", "cost": "1", "description": "Deal 5 damage twice."},
+            {"id": "SHRUG_IT_OFF", "name": "Shrug It Off", "type": "Skill", "cost": "1", "description": "Gain 8 Block. Draw 1 card."},
         ]
 
         state_event = {
@@ -163,7 +163,7 @@ class TestGate2(unittest.TestCase):
                 ],
             },
             "deck": deck,
-            "player": {"hp": 55, "max_hp": 70, "gold": 100, "relics": [], "deck": deck},
+            "player": {"hp": 55, "max_hp": 80, "gold": 100, "relics": [], "deck": deck},
         }
 
         posted_actions = []
@@ -187,19 +187,19 @@ class TestGate2(unittest.TestCase):
                 "target_count": 1,
                 "selected_indices": [],
                 "cards": [
-                    {"index": 0, "id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1"},
-                    {"index": 1, "id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "cost": "1"},
-                    {"index": 2, "id": "BLADE_DANCE", "name": "Blade Dance", "type": "Skill", "cost": "1", "description": "Add 3 Shivs into your hand."},
+                    {"index": 0, "id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."},
+                    {"index": 1, "id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."},
+                    {"index": 2, "id": "TWIN_STRIKE", "name": "Twin Strike", "type": "Attack", "cost": "1", "description": "Deal 5 damage twice."},
                 ],
             },
             "deck": deck,
-            "player": {"hp": 55, "max_hp": 70, "character": "Silent"},
+            "player": {"hp": 55, "max_hp": 80, "character": "Ironclad"},
         }
 
         with patch("sts2_auto.events.api_post", side_effect=mock_post):
             handle_card_select(state_card_select)
 
-        # Assertion: Blade Dance (index 2) selected
+        # Assertion: Twin Strike (index 2) selected
         self.assertTrue(any(a.get("action") == "select_card" and a.get("index") == 2 for a in posted_actions))
 
     def test_3_morphic_grove_gold_opportunity_cost(self):

@@ -751,9 +751,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     # === X-COST CARD & CHEMICAL X COUPLING ===
     is_x_cost = (
         str(c.get("cost", "")).upper() == "X"
-        or "costs x" in desc
-        or " x " in desc
-        or cid in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "SKIM", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+        or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc))
+        or cid in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
     )
     if is_x_cost:
         has_chem_x = any(
@@ -764,8 +763,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             deck_x_cnt = sum(
                 1 for dc in (deck or [])
                 if str(dc.get("cost", "")).upper() == "X"
-                or "costs x" in (dc.get("description") or "").lower()
-                or (dc.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "SKIM", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+                or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", (dc.get("description") or "").lower()))
+                or (dc.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
             )
             if deck_x_cnt >= 1:
                 score -= 30.0
@@ -1042,11 +1041,11 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
 
     # 2. SHARP / SHARP 2 (Self-Help Book): +2 damage on Attacks
     if "SHARP" in etype:
-        if ctype != "Attack" and cid != "BLADE_DANCE":
+        if ctype != "Attack":
             return -500.0
         # Multi-hit or 0-cost attacks benefit massively
         is_multi_hit = any(w in desc for w in ["times", "twice", "3 times", "4 times", "5 times"]) or cid in [
-            "BLADE_DANCE", "TWIN_STRIKE", "SWORD_BOOMERANG", "FINISHER", "PUMMEL", "RICOCHET", "DAGGER_SPRAY"
+            "TWIN_STRIKE", "SWORD_BOOMERANG", "FINISHER", "PUMMEL", "RICOCHET", "DAGGER_SPRAY", "THRASH", "SPITE", "DISMANTLE", "TEAR_ASUNDER"
         ]
         if is_multi_hit:
             return 72.0
