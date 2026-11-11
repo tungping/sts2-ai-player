@@ -2610,7 +2610,7 @@ def handle_combat(state):
         if card.get("can_play") and card.get("type") == "Power":
             cost = get_card_energy_cost(card, energy)
             rem_block_cap = max(0, energy - cost) * 5
-            defensive_power = any(w in card.get("id", "").upper() for w in ["BUFFER", "WRAITH_FORM", "CORRUPTION", "BIASED_COGNITION", "FOOTWORK", "AFTERIMAGE", "FEEL_NO_PAIN", "DEFRAGMENT", "STONE_ARMOR", "ABRASIVE", "SHROUD", "CRIMSON_MANTLE", "ETERNAL_ARMOR", "PARRY", "PILLAR_OF_CREATION", "CHILD_OF_THE_STARS", "DANSE_MACABRE"])
+            defensive_power = any(w in card.get("id", "").upper() for w in ["BUFFER", "WRAITH_FORM", "FOOTWORK", "AFTERIMAGE", "FEEL_NO_PAIN", "DEFRAGMENT", "STONE_ARMOR", "ABRASIVE", "SHROUD", "CRIMSON_MANTLE", "ETERNAL_ARMOR", "PARRY", "PILLAR_OF_CREATION", "CHILD_OF_THE_STARS", "DANSE_MACABRE"])
             if (
                 unblocked == 0
                 or incoming_damage == 0
