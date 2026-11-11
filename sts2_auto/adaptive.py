@@ -268,6 +268,17 @@ def normalize_char_key(character):
     for k in ["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"]:
         if k in c:
             return k
+    cn_map = {
+        "铁甲战士": "IRONCLAD",
+        "静默猎手": "SILENT",
+        "故障机器人": "DEFECT",
+        "摄政王": "REGENT",
+        "死灵术士": "NECROBINDER",
+        "亡灵契约师": "NECROBINDER",
+    }
+    for cn, en in cn_map.items():
+        if cn in str(character or ""):
+            return en
     return "DEFAULT"
 
 
@@ -1571,6 +1582,15 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
     }
     params.setdefault("batch_history", []).append(summary)
     save_strategy_params(params)
+    participating_chars = {normalize_char_key(r.get("character")) for r in (runs or [])}
+    for ck in participating_chars:
+        if ck != "DEFAULT":
+            char_params = load_char_params(ck)
+            if "macro_params" not in char_params:
+                char_params["macro_params"] = {}
+            for mk, mv in params["macro_params"].items():
+                char_params["macro_params"][mk] = mv
+            save_char_params(ck, char_params)
     return params, "; ".join(action_notes) if action_notes else "no_macro_change"
 
 
@@ -1599,7 +1619,7 @@ def bootstrap_from_existing_recaps():
                 seed=r["seed"],
                 character=r["character"],
                 total_floor=r["floor"],
-                is_win=False,
+                is_win=bool(r.get("is_win", False)),
                 picked_cards=r["picked_cards"],
                 ancient_relic=r["ancient_relic"],
                 damage_events=r["damage_events"],

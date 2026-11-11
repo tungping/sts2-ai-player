@@ -536,7 +536,7 @@ def handle_shop(state, api_post_fn=None):
         elif potions:
             worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character))
             worst_q = evaluate_potion_quality(worst_pot, character)
-            if best_pot_score >= worst_q + 20:
+            if best_pot_score >= worst_q + 20 and worst_q < 80:
                 api_post({"action": "discard_potion", "slot": worst_pot.get("slot", 0)})
                 time.sleep(0.4)
                 res = api_post({"action": "shop_purchase", "index": best_pot["index"]})

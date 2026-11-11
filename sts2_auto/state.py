@@ -253,17 +253,39 @@ def get_current_deck(state=None):
     return run_history.get("tracked_deck", [])
 
 
-def get_latest_run_data():
+def get_latest_run_data(expected_seed=None):
     all_runs = []
-    if os.path.exists(STEAM_HISTORY_BASE):
-        for root, _, files in os.walk(STEAM_HISTORY_BASE):
-            if "history" in root:
-                for f in files:
-                    if f.endswith(".run"):
-                        all_runs.append(os.path.join(root, f))
+    base_dirs = [STEAM_HISTORY_BASE, os.path.expanduser("~/Library/Application Support/SlayTheSpire2/steam")]
+    seen_roots = set()
+    for b_dir in base_dirs:
+        if os.path.exists(b_dir) and b_dir not in seen_roots:
+            seen_roots.add(b_dir)
+            for root, _, files in os.walk(b_dir):
+                if "history" in root:
+                    for f in files:
+                        if f.endswith(".run"):
+                            all_runs.append(os.path.join(root, f))
     if not all_runs:
         return None
-    latest = max(all_runs, key=os.path.getmtime)
+
+    all_runs.sort(key=os.path.getmtime, reverse=True)
+    target_seed = expected_seed or run_history.get("seed")
+
+    if target_seed:
+        for rf in all_runs[:10]:
+            try:
+                with open(rf, "r", encoding="utf-8") as fp:
+                    data = json.load(fp)
+                    if str(data.get("seed")) == str(target_seed):
+                        return data
+            except Exception:
+                continue
+
+    latest = all_runs[0]
+    if target_seed and (time.time() - os.path.getmtime(latest) > 180):
+        log(f"Latest run file {latest} is stale (>180s) and does not match expected seed {target_seed}; falling back to memory telemetry")
+        return None
+
     try:
         with open(latest, "r", encoding="utf-8") as fp:
             return json.load(fp)
@@ -403,7 +425,7 @@ def write_run_recap(is_win=False):
     """
     os.makedirs(RECAP_DIR, exist_ok=True)
     time.sleep(1.2)
-    run_file_data = get_latest_run_data()
+    run_file_data = get_latest_run_data(expected_seed=run_history.get("seed"))
 
     if run_file_data:
         t = _extract_telemetry_from_run_file(run_file_data)

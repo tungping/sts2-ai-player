@@ -11,40 +11,40 @@ from .core.event_engine import (
 )
 
 
-def handle_rewards(state):
-    return _ee.handle_rewards(state, api_post_fn=api_post)
+def handle_rewards(state, api_post_fn=None):
+    return _ee.handle_rewards(state, api_post_fn=api_post_fn or api_post)
 
 
-def _trigger_card_reward_alternative(card_reward, option_id):
-    return _ee._trigger_card_reward_alternative(card_reward, option_id, api_post_fn=api_post)
+def _trigger_card_reward_alternative(card_reward, option_id, api_post_fn=None):
+    return _ee._trigger_card_reward_alternative(card_reward, option_id, api_post_fn=api_post_fn or api_post)
 
 
-def handle_card_reward(state):
-    return _ee.handle_card_reward(state, api_post_fn=api_post)
+def handle_card_reward(state, api_post_fn=None):
+    return _ee.handle_card_reward(state, api_post_fn=api_post_fn or api_post)
 
 
-def handle_event(state):
-    return _ee.handle_event(state, api_post_fn=api_post)
+def handle_event(state, api_post_fn=None):
+    return _ee.handle_event(state, api_post_fn=api_post_fn or api_post)
 
 
-def handle_bundle_select(state):
-    return _ee.handle_bundle_select(state, api_post_fn=api_post)
+def handle_bundle_select(state, api_post_fn=None):
+    return _ee.handle_bundle_select(state, api_post_fn=api_post_fn or api_post)
 
 
-def handle_card_select(state):
-    return _ee.handle_card_select(state, api_post_fn=api_post)
+def handle_card_select(state, api_post_fn=None):
+    return _ee.handle_card_select(state, api_post_fn=api_post_fn or api_post)
 
 
-def handle_hand_select(state):
-    return _ee.handle_hand_select(state, api_post_fn=api_post)
+def handle_hand_select(state, api_post_fn=None):
+    return _ee.handle_hand_select(state, api_post_fn=api_post_fn or api_post)
 
 
-def handle_relic_select(state):
-    return _ee.handle_relic_select(state, api_post_fn=api_post)
+def handle_relic_select(state, api_post_fn=None):
+    return _ee.handle_relic_select(state, api_post_fn=api_post_fn or api_post)
 
 
-def handle_crystal_sphere(state):
-    return _ee.handle_crystal_sphere(state, api_post_fn=api_post)
+def handle_crystal_sphere(state, api_post_fn=None):
+    return _ee.handle_crystal_sphere(state, api_post_fn=api_post_fn or api_post)
 
 
 __all__ = [

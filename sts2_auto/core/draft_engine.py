@@ -442,7 +442,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         player = run_history.get("last_combat_state", {}).get("player") or {}
 
     if relics is None:
-        relics = run_history.get("tracked_relics", [])
+        if isinstance(player, dict) and "relics" in player and player.get("relics") is not None:
+            relics = player["relics"]
+        else:
+            relics = run_history.get("tracked_relics", [])
     char_low = (character or "").lower()
     arch = analyze_deck_archetype(deck, character) if deck else {"total_cards": 10, "attacks": 4, "blocks": 4, "powers": 0, "draw_energy": 0, "synergies": set(), "card_counts": {}}
     synergies = arch["synergies"]
@@ -512,6 +515,20 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         if score is None:
             score = evaluate_card_dynamic_semantics(c, arch=arch, character=character)
 
+    if cid == "APOTHEOSIS":
+        if deck and len(deck) >= 5:
+            unupgraded_non_starters = sum(
+                1 for dc in deck
+                if not dc.get("is_upgraded")
+                and "+" not in str(dc.get("name", ""))
+                and not str(dc.get("id", "")).upper().startswith(("STRIKE_", "DEFEND_"))
+                and str(dc.get("name", "")).replace("+", "").strip() not in ("Strike", "Defend")
+                and dc.get("type") not in ("Status", "Curse")
+            )
+            score = min(105.0, 35.0 + unupgraded_non_starters * 11.0)
+        else:
+            score = 95.0
+
     if c.get("is_upgraded"):
         score += 15
     score += get_card_enchantment_bonus(c)
@@ -580,6 +597,29 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 score += 12.0
         else:
             score -= 20.0
+
+    # === X-COST CARD & CHEMICAL X COUPLING ===
+    is_x_cost = (
+        str(c.get("cost", "")).upper() == "X"
+        or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc))
+        or cid in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
+    )
+    if is_x_cost:
+        has_chem_x = any(
+            "CHEMICAL_X" in str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
+            for r in (relics or [])
+        )
+        if has_chem_x:
+            score += 24.0
+        else:
+            deck_x_cnt = sum(
+                1 for dc in (deck or [])
+                if str(dc.get("cost", "")).upper() == "X"
+                or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", (dc.get("description") or "").lower()))
+                or (dc.get("id", "")).upper() in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
+            )
+            if deck_x_cnt >= 1:
+                score -= 30.0
 
     if not deck:
         return score
@@ -841,26 +881,6 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
 
     if arch["total_cards"] >= 19:
         score -= (arch["total_cards"] - 18) * 3.5
-    # === X-COST CARD & CHEMICAL X COUPLING ===
-    is_x_cost = (
-        str(c.get("cost", "")).upper() == "X"
-        or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc))
-        or cid in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
-    )
-    if is_x_cost:
-        has_chem_x = any(
-            "CHEMICAL_X" in str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
-            for r in (relics or [])
-        )
-        if not has_chem_x:
-            deck_x_cnt = sum(
-                1 for dc in (deck or [])
-                if str(dc.get("cost", "")).upper() == "X"
-                or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", (dc.get("description") or "").lower()))
-                or (dc.get("id", "")).upper() in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
-            )
-            if deck_x_cnt >= 1:
-                score -= 30.0
 
     # === ACT BOSS TARGETED DRAFTING ===
     boss_id = str(run_history.get("act_boss") or run_history.get("boss_id") or "").upper()
@@ -926,7 +946,12 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         delta_score += 18
 
     # 2. Semantic qualitative leaps (Armaments all-upgrade, True Grit targeted exhaust, Apparition non-ethereal)
-    if cid == "ARMAMENTS":
+    if cid == "MAD_SCIENCE":
+        desc_chk = (c.get("description") or "").lower()
+        if any(k in desc_chk for k in ["draw 3", "energy", "powers cost", "strength", "2 additional times", "3 times"]):
+            return 68.0
+        return 48.0
+    elif cid == "ARMAMENTS":
         unupg_cnt = sum(1 for dc in (deck or []) if not dc.get("is_upgraded") and dc.get("type") not in ("Status", "Curse"))
         delta_score += 60.0 + min(24.0, unupg_cnt * 3.0)
     elif cid == "TRUE_GRIT":
@@ -942,6 +967,15 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         u = wiki_entry["upgraded"]
         b_desc = (b.get("description") or "").lower()
         u_desc = (u.get("description") or "").lower()
+
+        def _norm_num_text(s):
+            s = re.sub(r"\b(draw|channel|summon|evoke|retain|discard|exhaust|create|add)\s+an?\b", r"\1 1", s)
+            s = re.sub(r"\btwice\b", "2 times", s)
+            s = re.sub(r"\bthrice\b", "3 times", s)
+            return s
+
+        b_norm = _norm_num_text(b_desc)
+        u_norm = _norm_num_text(u_desc)
 
         if str(b.get("cost", "")).isdigit() and str(u.get("cost", "")).isdigit():
             cost_diff = int(b["cost"]) - int(u["cost"])
@@ -968,8 +1002,8 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         if cid != "APPARITION" and "ethereal" in b_desc and "ethereal" not in u_desc:
             delta_score += 55.0
 
-        m_bd = re.search(r"draw\s+(\d+)", b_desc)
-        m_ud = re.search(r"draw\s+(\d+)", u_desc)
+        m_bd = re.search(r"draw\s+(\d+)", b_norm)
+        m_ud = re.search(r"draw\s+(\d+)", u_norm)
         if m_bd and m_ud and int(m_ud.group(1)) > int(m_bd.group(1)):
             delta_score += 26.0 * (int(m_ud.group(1)) - int(m_bd.group(1)))
 
@@ -980,8 +1014,8 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         if energy_gen_diff > 0:
             delta_score += 45 * energy_gen_diff
 
-        b_nums = [int(x) for x in re.findall(r"\b(\d+)\b", b_desc)]
-        u_nums = [int(x) for x in re.findall(r"\b(\d+)\b", u_desc)]
+        b_nums = [int(x) for x in re.findall(r"\b(\d+)\b", b_norm)]
+        u_nums = [int(x) for x in re.findall(r"\b(\d+)\b", u_norm)]
         if b_nums and u_nums and len(b_nums) == len(u_nums):
             total_num_diff = sum(max(0, un - bn) for bn, un in zip(b_nums, u_nums))
             grants_scaling_stat = bool(re.search(r"gain \d+ (?:focus|dexterity|strength|orb slot)", u_desc))
@@ -1214,6 +1248,50 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
             base_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
             return 40.0 + (base_val * 0.2)
         return -200.0
+
+    # 10. INSTINCT (Tri-Boomerang: This card's attack damage is doubled)
+    if "INSTINCT" in etype:
+        if ctype != "Attack":
+            return -500.0
+        hit_dmg = 0
+        hits = 1
+        m_dmg = re.search(r"deal\s+(\d+)\s+damage", desc)
+        if m_dmg:
+            hit_dmg = int(m_dmg.group(1))
+        elif cid == "BLUDGEON":
+            hit_dmg = 42 if (c.get("is_upgraded") or "+" in cname) else 32
+        elif cid == "METEOR_STRIKE":
+            hit_dmg = 30 if (c.get("is_upgraded") or "+" in cname) else 24
+        elif cid == "CARVE":
+            hit_dmg = 7
+        elif cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
+            hit_dmg = 9 if (c.get("is_upgraded") or "+" in cname) else 6
+
+        if "twice" in desc or cid == "TWIN_STRIKE":
+            hits = 2
+        elif "thrice" in desc or "three times" in desc or "3 times" in desc or cid == "SWORD_BOOMERANG":
+            hits = 3
+        else:
+            m_h = re.search(r"(\d+)\s+times", desc)
+            if m_h:
+                hits = int(m_h.group(1))
+
+        if hit_dmg == 0:
+            m_any = re.search(r"(\d+)", desc)
+            if m_any:
+                hit_dmg = int(m_any.group(1))
+
+        total_dmg = hit_dmg * hits
+        if total_dmg <= 0:
+            return -200.0
+        return min(110.0, total_dmg * 3.2 + (18.0 if hits >= 2 else 0.0) + (12.0 if raw_cost >= 2 else 0.0))
+
+    # 11. GOOPY (Pael's Claw: Defends get Exhaust, permanent +1 block on play across runs)
+    if "GOOPY" in etype:
+        is_defend = cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend"
+        if not is_defend:
+            return -500.0
+        return 25.0
 
     # Default general enchant
     return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) * 0.4

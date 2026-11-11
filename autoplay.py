@@ -1,7 +1,7 @@
 import os
 import sys
 import time
-from sts2_auto.config import BASE_URL, RECAP_DIR, CARD_PRIORITIES, STARTER_CARD_NAMES
+from sts2_auto.config import BASE_URL, RECAP_DIR, CARD_PRIORITIES, STARTER_CARD_NAMES, STATUS_AND_CURSE_IDS
 from sts2_auto.adaptive import (
     load_strategy_params,
     bootstrap_from_existing_recaps,
@@ -151,15 +151,23 @@ def main():
                 ]:
                     run_history["ancient_choice"] = r.get("name", rid)
 
-            all_known_cards = (
+            master_deck = player.get("deck") or state.get("deck") or []
+            if master_deck:
+                run_history["tracked_deck"] = list(master_deck)
+            all_known_cards = master_deck if master_deck else (
                 player.get("hand", [])
                 + player.get("draw_pile", [])
                 + player.get("discard_pile", [])
                 + player.get("exhaust_pile", [])
             )
+            TOKEN_AND_CURSE_IDS = set(STATUS_AND_CURSE_IDS) | {"SHIV", "SOVEREIGN_BLADE", "SOUL", "SWEEPING_GAZE", "ASCENDERS_BANE"}
             for c in all_known_cards:
                 cname = c.get("name", "")
-                if cname and cname not in STARTER_CARD_NAMES and cname not in run_history["picked_cards"]:
+                cid = str(c.get("id", "")).upper().replace("CARD.", "").strip()
+                ctype = c.get("type", "")
+                if ctype in ("Status", "Curse") or cid in TOKEN_AND_CURSE_IDS:
+                    continue
+                if cname and cname not in STARTER_CARD_NAMES and not cid.startswith(("STRIKE_", "DEFEND_")) and cname not in run_history["picked_cards"]:
                     run_history["picked_cards"].append(cname)
 
             log(f"Run Identified: Character = {char_name}, Floor = {run_history['floor']}, Ancient = {run_history.get('ancient_choice', 'None')}, Cards = {len(run_history['picked_cards'])}")

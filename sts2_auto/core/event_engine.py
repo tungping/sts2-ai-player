@@ -16,6 +16,7 @@ from ..cards import (
     get_card_replay_count,
     get_card_enchantment_bonus,
     is_block_card,
+    analyze_deck_archetype,
 )
 from ..adaptive import (
     get_macro_param,
@@ -102,7 +103,7 @@ def handle_rewards(state, api_post_fn=None):
                 new_q = evaluate_potion_quality(it, character)
                 worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character)) if potions else None
                 worst_q = evaluate_potion_quality(worst_pot, character) if worst_pot else 100
-                if worst_pot and new_q >= worst_q + 12:
+                if worst_pot and new_q >= worst_q + 12 and worst_q < 80:
                     slot = worst_pot.get("slot", 0)
                     d_res = api_post({"action": "discard_potion", "slot": slot})
                     log(f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name')}' (q={new_q}) -> {d_res.get('status')}")
@@ -269,6 +270,7 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
     relic_name = opt.get("relic_name", "").upper().replace(" ", "_").replace("-", "_")
     desc = opt.get("description", "").lower()
     hp_pct = player.get("hp", 50) / max(1, player.get("max_hp", 75))
+    deck = get_current_deck({"player": player}) if player else get_current_deck()
     score = 50
 
     if "NEOW" in event_id or act == 1:
@@ -366,7 +368,20 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         elif "PAELS_EYE" in relic_name:
             score = 95
         elif "PAELS_CLAW" in relic_name:
-            score = 85
+            non_basic_block_cnt = 0
+            for dc in (deck or []):
+                dc_id = str(dc.get("id", "")).upper()
+                dc_name = str(dc.get("name", "")).replace("+", "").strip()
+                dc_desc = str(dc.get("description", "")).lower()
+                if not dc_id.startswith("DEFEND_") and dc_name != "Defend":
+                    if is_block_card(dc) or any(w in dc_desc for w in ["frost", "channel", "barricade", "blur", "intangible", "buffer", "feel no pain", "afterimage"]):
+                        non_basic_block_cnt += 1
+            if deck and len(deck) >= 8 and non_basic_block_cnt < 3:
+                score = -70.0
+            elif non_basic_block_cnt >= 3:
+                score = 115.0 + min(20.0, (non_basic_block_cnt - 3) * 5.0)
+            else:
+                score = 85
         elif "PAELS_TEARS" in relic_name:
             score = 80
         elif "PAELS_FLESH" in relic_name:
@@ -378,11 +393,25 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
 
     elif "TEZCATARA" in event_id:
         if "YUMMY_COOKIE" in relic_name:
-            score = 125
+            if deck:
+                upg_gains = sorted(
+                    [evaluate_card_upgrade(dc, deck=deck, character=character) for dc in deck if not dc.get("is_upgraded") and "+" not in str(dc.get("name", ""))],
+                    reverse=True
+                )
+                score = 55.0 + sum(upg_gains[:4]) * 0.30
+            else:
+                score = 125
         elif "VERY_HOT_COCOA" in relic_name:
             score = 120
         elif "NUTRITIOUS_SOUP" in relic_name:
-            score = 115
+            score = 115.0
+            char_norm = normalize_char_key(character)
+            if char_norm in ("NECROBINDER", "SILENT", "DEFECT") and deck and len(deck) >= 14:
+                score -= 25.0
+            relic_ids = [str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (player.get("relics") or [])]
+            deck_ids = [str(dc.get("id", "")).upper() for dc in (deck or [])]
+            if any("STRIKE_DUMMY" in r for r in relic_ids) or any("PERFECTED_STRIKE" in cid for cid in deck_ids):
+                score += 25.0
         elif "SEAL_OF_GOLD" in relic_name:
             score = 105
         elif "PUMPKIN_CANDLE" in relic_name:
@@ -402,7 +431,15 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         if "WAR_HAMMER" in relic_name:
             score = 120
         elif "TRI_BOOMERANG" in relic_name:
-            score = 115
+            if deck:
+                instinct_gains = sorted(
+                    [evaluate_enchant_target_gain(dc, "INSTINCT", deck=deck, character=character) for dc in deck if dc.get("type") == "Attack"],
+                    reverse=True
+                )
+                top3_instinct = sum(g for g in instinct_gains[:3] if g > 0)
+                score = 65.0 + top3_instinct * 0.45
+            else:
+                score = 115
         elif "IRON_CLUB" in relic_name:
             score = 110
         elif "CROSSBOW" in relic_name:
@@ -410,7 +447,21 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         elif "SAI" in relic_name:
             score = 100
         elif "CLAWS" in relic_name:
-            score = 95
+            if deck and len(deck) >= 5:
+                junk_cards = [
+                    dc for dc in deck
+                    if "eternal" not in str(dc.get("description", "")).lower()
+                    and str(dc.get("enchantment", "")).upper() != "TEZCATARAS_EMBER"
+                    and evaluate_deck_card_retention(dc, deck=deck, character=character, is_transform=True) < 42.0
+                ]
+                k_junk = min(6, len(junk_cards))
+                k_upg_junk = sum(1 for dc in junk_cards[:6] if dc.get("is_upgraded") or "+" in str(dc.get("name", "")))
+                if k_junk < 3:
+                    score = -50.0
+                else:
+                    score = 28.0 * k_junk + 6.5 * (k_junk ** 2) + 18.0 * k_upg_junk
+            else:
+                score = 95
         elif "THROWING_AXE" in relic_name:
             score = 90
         elif "SPIKED_GAUNTLETS" in relic_name:
@@ -551,6 +602,7 @@ def handle_event(state, api_post_fn=None):
         card_loss_exchange = float(get_macro_param("card_loss_hp_exchange_rate", 2.50))
         route_context = state.get("route_context") or state.get("map", {}).get("route_lookahead") or run_history.get("route_context", {}) or {}
         deck = get_current_deck(state)
+        arch = analyze_deck_archetype(deck, character) if deck else {"total_cards": 10, "attacks": 4, "blocks": 4, "powers": 0, "draw_energy": 0, "synergies": set(), "card_counts": {}}
 
         # Pre-inspect Slippery Bridge Overcome card if in SLIPPERY_BRIDGE
         bridge_lost_ret_score = None
@@ -699,6 +751,59 @@ def handle_event(state, api_post_fn=None):
                         score -= 65.0
                 elif any(w in title for w in ["accept", "forgotten soul"]):
                     score += 42.0
+
+            if "TINKER_TIME" in event_id:
+                # Intro step
+                if "accept" in title or "create a custom card" in desc:
+                    score += 80.0
+                # Step 1: Base card selection
+                elif "protector" in title or "make a skill" in desc or "create a skill" in desc:
+                    score += 85.0
+                    if arch.get("draw_energy", 0) < 2 or any(get_card_energy_cost(dc, 1) >= 2 for dc in (deck or [])):
+                        score += 20.0
+                elif "weapon" in title or "make an attack" in desc or "create an attack" in desc:
+                    score += 75.0
+                    relic_ids = [str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (player.get("relics") or [])]
+                    has_str_synergy = "strength" in arch.get("synergies", set()) or any(k in r for r in relic_ids for k in ["VAJRA", "GIRYA", "RED_SKULL", "SHURIKEN"])
+                    if has_str_synergy:
+                        score += 28.0
+                elif "gadget" in title or "make a power" in desc or "create a power" in desc:
+                    score += 68.0
+                    if arch.get("powers", 0) >= 3:
+                        score += 22.0
+                # Step 2: Riders
+                # Attack Riders
+                elif "violence" in title or "2 additional times" in desc or "3 times" in desc:
+                    score += 110.0
+                elif "sapping" in title or ("weak" in desc and "vulnerable" in desc):
+                    score += 85.0
+                elif "choking" in title or "loses 6 hp" in desc:
+                    score += (92.0 if arch.get("zero_cost_cards", 0) >= 3 else 70.0)
+                # Skill Riders
+                elif "wisdom" in title or "draw 3" in desc:
+                    score += (120.0 if arch.get("draw_energy", 0) < 2 else 105.0)
+                elif "energized" in title or "gain 2" in desc or desc.count("energy_icon") >= 2 or "gain 2 energy" in desc:
+                    score += 102.0
+                elif "chaos" in title or "random card" in desc:
+                    score += 55.0
+                # Power Riders
+                elif "expertise" in title or ("strength" in desc and "dexterity" in desc):
+                    score += 95.0
+                elif "curious" in title or "powers cost 1" in desc:
+                    score += (105.0 if arch.get("powers", 0) >= 3 else 80.0)
+                elif "improvement" in title or "upgrade a random card" in desc:
+                    score += 60.0
+
+            if "AMALGAMATOR" in event_id:
+                n_strikes = sum(1 for dc in (deck or []) if (str(dc.get("id", "")).upper().startswith("STRIKE_") or str(dc.get("name", "")).replace("+", "").strip() == "Strike") and not dc.get("enchantment"))
+                n_defends = sum(1 for dc in (deck or []) if (str(dc.get("id", "")).upper().startswith("DEFEND_") or str(dc.get("name", "")).replace("+", "").strip() == "Defend") and not dc.get("enchantment"))
+                relic_ids = [str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (player.get("relics") or [])]
+                has_dex_synergy = ("dexterity" in arch.get("synergies", set())) or any(any(k in r for k in ["KUNAI", "ODDLY_SMOOTH_STONE", "FOOTWORK"]) for r in relic_ids) or any("FOOTWORK" in str(dc.get("id", "")).upper() for dc in (deck or []))
+                has_strike_dummy = any("STRIKE_DUMMY" in r for r in relic_ids)
+                if "combine strikes" in title or "ultimate strike" in desc:
+                    score += 30.0 + (n_strikes - n_defends) * 14.0 + (25.0 if has_strike_dummy else 0.0)
+                elif "combine defends" in title or "ultimate defend" in desc:
+                    score += 30.0 + (n_defends - n_strikes) * 14.0 - (18.0 if has_dex_synergy else 0.0) + (22.0 if arch.get("blocks", 0) <= 4 and not has_dex_synergy else 0.0)
 
             # Note: "overcome" is intentionally excluded here because Slippery Bridge Overcome loses a card from deck!
             if opt.get("is_proceed") or any(w in title for w in ["leave", "proceed", "exit", "abstain", "extract", "walk away", "ignore", "decline"]):
@@ -898,11 +1003,22 @@ def handle_bundle_select(state, api_post_fn=None):
     character = player.get("character", run_history.get("character", ""))
     deck = get_current_deck(state)
 
+    cur_deck_len = len(deck) if deck else 10
+    if cur_deck_len <= 15:
+        skip_thresh = 48.0
+    elif cur_deck_len <= 22:
+        skip_thresh = 54.0
+    elif cur_deck_len <= 30:
+        skip_thresh = 60.0
+    else:
+        skip_thresh = 66.0
+
     def score_bundle(b):
         bcards = b.get("cards", [])
         if not bcards:
-            return 0
-        return sum([evaluate_card(c, deck=deck, character=character) for c in bcards]) / len(bcards)
+            return -999.0
+        baseline = skip_thresh - 8.0
+        return sum(max(-60.0, evaluate_card(c, deck=deck, character=character, player=player)) - baseline for c in bcards)
 
     best_bundle = max(bundles, key=score_bundle)
     b_idx = best_bundle.get("index", 0)
@@ -1036,7 +1152,11 @@ def handle_card_select(state, api_post_fn=None):
         time.sleep(0.8)
         return
 
-    # Special case: "up to N" cards selection (e.g., Purity, remove up to 3 cards)
+    player = state.get("player", {}) or {}
+    deck = get_current_deck(state)
+    character = player.get("character", run_history.get("character", ""))
+
+    # Special case: "up to N" cards selection (e.g., Purity, remove up to 3 cards; Claws transform up to 6 cards)
     is_up_to = ("up to" in prompt or "up to" in screen_type)
     if can_confirm and is_up_to and len(selected_indices) >= 1:
         if any(w in prompt for w in ["exhaust", "remove", "purge"]) or screen_type in ["exhaust", "remove", "purge"]:
@@ -1053,10 +1173,30 @@ def handle_card_select(state, api_post_fn=None):
                 run_history["pending_enchant_type"] = None
                 time.sleep(0.8)
                 return
+        elif any(w in prompt for w in ["transform", "turn ", "maul"]) or screen_type == "transform":
+            worth_transforming = any(
+                evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=True) < 42.0
+                for c in unselected
+            )
+            if not worth_transforming:
+                api_post({"action": "confirm_selection"})
+                log("Confirmed card selection early (no more low-retention junk to transform)")
+                run_history["pending_enchant_type"] = None
+                time.sleep(0.8)
+                return
 
-    player = state.get("player", {}) or {}
-    deck = get_current_deck(state)
-    character = player.get("character", run_history.get("character", ""))
+    # Early stop guard for "any number" / "sea glass" / optional additive selection (E.1)
+    if can_confirm and ("any number" in prompt or "sea glass" in prompt or (is_up_to and any(w in prompt for w in ["add", "choose", "obtain"]))):
+        if unselected:
+            best_c = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character, player=player))
+            best_sc = evaluate_card(best_c, deck=deck, character=character, player=player)
+            if best_sc < 62.0:
+                api_post({"action": "confirm_selection"})
+                log(f"Confirmed card selection early (best candidate {best_c.get('name')} score {best_sc} < 62.0)")
+                run_history["pending_enchant_type"] = None
+                time.sleep(0.8)
+                return
+
     is_in_combat = (
         bool(state.get("battle"))
         or bool(player.get("hand"))
@@ -1096,21 +1236,40 @@ def handle_card_select(state, api_post_fn=None):
         api_post({"action": "select_card", "index": target_card["index"]})
         log(f"Selected card to exhaust: {target_card.get('name')} (exhaust priority {ex_score:.1f})")
         time.sleep(0.4)
-    elif any(w in prompt for w in ["remove", "purge", "transform", "turn ", "replace", "sacrifice"]) or screen_type in ["transform", "remove", "purge"]:
-        is_transform = ("transform" in prompt or "turn " in prompt or screen_type == "transform")
-        target_card = min(
-            unselected,
-            key=lambda c: evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=is_transform),
-        )
+    elif any(w in prompt for w in ["remove", "purge", "transform", "turn ", "replace", "sacrifice", "combine"]) or screen_type in ["transform", "remove", "purge", "combine"]:
+        is_transform = ("transform" in prompt or "turn " in prompt or "maul" in prompt or screen_type == "transform")
+        if "maul" in prompt:
+            def _maul_transform_key(c):
+                ret = evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=True)
+                cid_up = str(c.get("id", "")).upper()
+                cname_clean = str(c.get("name", "")).replace("+", "").strip()
+                is_upg = bool(c.get("is_upgraded")) or "+" in str(c.get("name", ""))
+                if ret < 42.0 and (cid_up.startswith("STRIKE_") or cname_clean == "Strike") and is_upg:
+                    return ret - 35.0
+                return ret
+            target_card = min(unselected, key=_maul_transform_key)
+        else:
+            target_card = min(
+                unselected,
+                key=lambda c: evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=is_transform),
+            )
         ret_score = evaluate_deck_card_retention(target_card, deck=deck, character=character, is_transform=is_transform)
         api_post({"action": "select_card", "index": target_card["index"]})
         log(f"Selected card to {'transform' if is_transform else 'remove'}: {target_card.get('name')} (retention score {ret_score})")
+        # Sync removal with tracked_deck (C.3)
+        t_deck = run_history.get("tracked_deck", [])
+        tgt_cid = str(target_card.get("id", "")).upper()
+        tgt_name = target_card.get("name", "")
+        for idx_d, dc in enumerate(t_deck):
+            if str(dc.get("id", "")).upper() == tgt_cid or dc.get("name") == tgt_name:
+                t_deck.pop(idx_d)
+                break
         time.sleep(0.4)
-    elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
+    elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or "instinct" in prompt or "goopy" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
         enchant_type = run_history.get("pending_enchant_type")
         if not enchant_type:
             p_up = prompt.upper()
-            for et in ["SLITHER", "SHARP", "NIMBLE", "SWIFT", "SPIRAL", "STEADY", "CORRUPTED", "PERFECT_FIT", "SOULS_POWER"]:
+            for et in ["SLITHER", "SHARP", "NIMBLE", "SWIFT", "SPIRAL", "STEADY", "CORRUPTED", "PERFECT_FIT", "SOULS_POWER", "INSTINCT", "GOOPY"]:
                 if et in p_up:
                     enchant_type = et
                     break

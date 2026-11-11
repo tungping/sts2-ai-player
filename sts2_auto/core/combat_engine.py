@@ -182,16 +182,25 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
         "ESCAPE_PLAN": 5 if is_upg else 3,
         "GRAVE_WARDEN": 10 if is_upg else 7,
         "BODYGUARD": 7 if is_upg else 5,
-        "ULTIMATE_DEFEND": 11,
+        "ULTIMATE_DEFEND": 15 if is_upg else 11,
         "FINESSE": 4 if is_upg else 2,
     }
     for k, v in known_block.items():
         if k in cid or k.lower() in cname:
-            return v * replay_mult
+            if player:
+                v += get_player_status_amount(player, "DEXTERITY")
+                if get_player_status_amount(player, "FRAIL") > 0:
+                    v = int(v * 0.75)
+            return max(0, v) * replay_mult
 
     if is_block_card(card):
         if "block" in desc_low and re.search(r"gain\s+\d+\s+block", desc_low):
-            return (8 if is_upg else 5) * replay_mult
+            v = (8 if is_upg else 5)
+            if player:
+                v += get_player_status_amount(player, "DEXTERITY")
+                if get_player_status_amount(player, "FRAIL") > 0:
+                    v = int(v * 0.75)
+            return max(0, v) * replay_mult
     return 0
 
 def _orb_kind(orb):
@@ -722,7 +731,14 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         orb_dmg = 0
     if osty_hp_bonus > 0 and is_osty_attack(card):
         base_dmg += osty_hp_bonus
-    return (base_dmg + orb_dmg) * replay_mult
+    res_dmg = (base_dmg + orb_dmg) * replay_mult
+    if not vigor_consumed and card.get("type") == "Attack" and player and replay_mult > 1:
+        vigor = get_player_status_amount(player, "VIGOR")
+        if vigor > 0:
+            is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
+            v_mult = ((1.75 if player_has_relic(player, "PAPER_PHROG") else 1.5) + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
+            res_dmg -= (replay_mult - 1) * int(vigor * hits * v_mult)
+    return max(0, res_dmg)
 
 def compute_per_card_trigger_damage(card, enemy, player, alive_enemy_count=1):
     """
@@ -1256,7 +1272,7 @@ def beam_search_best_turn_action(
     max_hp = max(1, int(player.get("max_hp") or 75))
     hp_pct = hp / max_hp
     accel_amt = get_player_status_amount(player, "ACCELERANT")
-    has_gambit_player = any("GAMBIT" in str(st.get("id", "")).upper() for st in ((player or {}).get("statuses") or (player or {}).get("status") or []))
+    has_gambit_player = get_player_status_amount(player, "GAMBIT") > 0
     if has_gambit_player:
         acceptable_chip = 0
 
@@ -1326,6 +1342,7 @@ def beam_search_best_turn_action(
             "is_eye": ("eye_with_teeth" in str(eid or "").lower()) and has_fogmog_alive,
             "slumber": get_enemy_status_amount(e, "SLUMBER"),
             "hp_hits_taken": 0,
+            "strangle": 0,
         })
 
     # Candidate target indices: top 2 priority enemies + highest attacker + lowest EHP killable enemy
@@ -1378,9 +1395,12 @@ def beam_search_best_turn_action(
             else:
                 # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Nob Enrage)
                 if en["threat"] > 0:
-                    cur_threat = en["threat"] + sim["nob_enrage"] * en["hits"] - sim["str_down"].get(en["id"], 0) * en["hits"]
+                    has_krane = player_has_relic(player, "PAPER_KRANE")
+                    weak_mult = 0.60 if has_krane else 0.75
+                    per_hit = max(0, (en["threat"] // max(1, en["hits"])) + sim["nob_enrage"] - sim["str_down"].get(en["id"], 0))
                     if en["weak"] > 0 and get_enemy_status_amount(en["raw_ref"], "WEAK") == 0:
-                        cur_threat = int(cur_threat * 0.75)
+                        per_hit = int(per_hit * weak_mult)
+                    cur_threat = per_hit * max(1, en["hits"])
                     if sim.get("colossus") and en["vuln"] > 0:
                         cur_threat = int(cur_threat * 0.5)
                     total_inc += max(0, cur_threat)
@@ -1469,7 +1489,7 @@ def beam_search_best_turn_action(
 
         # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
         has_gambit = (
-            any("GAMBIT" in str(st.get("id", "")).upper() for st in ((player or {}).get("statuses") or (player or {}).get("status") or []))
+            get_player_status_amount(player, "GAMBIT") > 0
             or sim.get("gambit_played", False)
         )
         combat_unblk = max(0, inc_after_osty - sim["block"])
@@ -1478,7 +1498,11 @@ def beam_search_best_turn_action(
 
         # Hard anti-suicide guard
         if unblk >= hp:
-            return -100000.0 - unblk * 200.0, unblk
+            # If self_hp_loss from playing a card caused an otherwise survivable turn to become fatal, penalize heavily
+            if sim["self_hp_loss"] > 0 and (unblk - sim["self_hp_loss"]) < hp:
+                return -150000.0 - unblk * 200.0, unblk
+            struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
+            return -100000.0 - unblk * 200.0 + struggle_tiebreak, unblk
 
         # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
         combat_unblk = max(0, inc_after_osty - sim["block"])
@@ -1510,6 +1534,7 @@ def beam_search_best_turn_action(
                 en["poison"],
                 en["doom"],
                 min(en.get("hp_hits_taken", 0), en.get("slumber", 0)) if en.get("slumber", 0) > 0 else 0,
+                en.get("strangle", 0),
             )
             for en in sim["enemies"]
         )
@@ -1533,6 +1558,7 @@ def beam_search_best_turn_action(
             sim.get("attacks_played_this_turn", 0) % 3,
             ((sim.get("nunchaku_init", -1) + sim.get("attacks_played_this_turn", 0)) % 10) if sim.get("nunchaku_init", -1) >= 0 else -1,
             sim.get("gambit_played", False),
+            sim.get("maul_bonus", 0),
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -1599,6 +1625,7 @@ def beam_search_best_turn_action(
         "pen_nib_cnt": pen_nib_init,
         "nunchaku_init": nunchaku_init,
         "gambit_played": False,
+        "maul_bonus": 0,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
@@ -1678,6 +1705,10 @@ def beam_search_best_turn_action(
                     # Clone state
                     new_enemies = [dict(en) for en in sim["enemies"]]
                     t_en = new_enemies[t_idx]
+                    for hen in new_enemies:
+                        if hen.get("strangle", 0) > 0:
+                            hen["hp"] = max(0, hen["hp"] - hen["strangle"])
+                            hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + 1
                     replay_mult = 1 + get_card_replay_count(card)
                     rem_e = 0 if str(card.get("cost", "")).upper() == "X" else (sim["energy"] - c_cost)
                     rem_s = sim["stars"] - s_cost
@@ -1835,7 +1866,7 @@ def beam_search_best_turn_action(
                         new_stars_gained += 1 * replay_mult
                         rem_s += 1 * replay_mult
 
-                    new_attacks_played = sim["attacks_played_this_turn"] + (1 if ctype == "Attack" else 0)
+                    new_attacks_played = sim["attacks_played_this_turn"]
                     new_exhausted = sim["exhausted_this_turn"]
 
                     # Player scaling buffs (Strength / Dexterity / Focus / Rage)
@@ -1887,7 +1918,8 @@ def beam_search_best_turn_action(
                         is_summon_only = ("summon " in desc_low and "block" not in desc_low)
                         if blk_gain > 0 and not is_summon_only:
                             if new_dex > 0:
-                                blk_gain += new_dex * replay_mult
+                                dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                blk_gain += dex_blk_add * replay_mult
                             if new_unmovable:
                                 blk_gain *= 2
                                 new_unmovable = False
@@ -1895,6 +1927,28 @@ def beam_search_best_turn_action(
                                 new_blk -= orichalcum_init
                                 new_orichalcum = False
                         new_blk += blk_gain
+
+                    # Pre-calculate card_hits early for multi-hit and X-cost scaling
+                    card_hits = 1
+                    m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
+                    if "BLADE_DANCE" in cid:
+                        card_hits = 4 if is_upg else 3
+                    elif "CLOAK_AND_DAGGER" in cid:
+                        card_hits = 2 if is_upg else 1
+                    elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
+                        card_hits = 1
+                    elif m_dyn_hits:
+                        card_hits = int(m_dyn_hits.group(1))
+                    elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
+                        card_hits = 2
+                    elif "thrice" in desc_low or "three times" in desc_low:
+                        card_hits = 3
+                    elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
+                        card_hits = max(0, sim["energy"])
+                    else:
+                        m_times = re.search(r"(\d+)\s+times", desc_low)
+                        if m_times and "evoke" not in desc_low:
+                            card_hits = int(m_times.group(1))
 
                     # Attack & Skill Damage (includes dynamic Strength, Vulnerable, Osty bonus, and Rage block!)
                     dmg_dealt = estimate_card_damage(
@@ -1912,11 +1966,17 @@ def beam_search_best_turn_action(
                         stars_gained_this_turn=new_stars_gained,
                         include_orb_damage=False,
                     )
+                    if cid == "MAUL":
+                        v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                        dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * v_mult)
+
                     new_pen_nib = sim.get("pen_nib_cnt", -1)
+                    pen_nib_triggered = False
                     if ctype == "Attack":
                         if new_pen_nib == 9:
                             dmg_dealt *= 2
                             new_pen_nib = 0
+                            pen_nib_triggered = True
                         elif new_pen_nib >= 0:
                             new_pen_nib += 1
 
@@ -1926,50 +1986,34 @@ def beam_search_best_turn_action(
                                 new_blk += new_rage
                             if new_str > 0:
                                 v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
-                                dmg_dealt += int(new_str * v_mult)
+                                str_add = int(new_str * card_hits * v_mult) * replay_mult
+                                if pen_nib_triggered:
+                                    str_add *= 2
+                                dmg_dealt += str_add
 
                         # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
-                        if new_attacks_played % 3 == 0:
-                            if player_has_relic(player, "SHURIKEN"):
-                                new_str += 1
-                                util += 9.0
-                            if player_has_relic(player, "KUNAI"):
-                                new_dex += 1
-                                util += 9.0
-                            if player_has_relic(player, "ORNAMENTAL_FAN"):
-                                new_blk += 4
-                            if player_has_relic(player, "KUSARIGAMA"):
-                                if t_en:
-                                    t_en["hp"] = max(0, t_en["hp"] - 6)
-                                    t_en["hp_hits_taken"] = t_en.get("hp_hits_taken", 0) + 1
-                        if nunchaku_init >= 0 and (nunchaku_init + new_attacks_played) % 10 == 0:
-                            rem_e += 1
+                        for _ in range(replay_mult):
+                            new_attacks_played += 1
+                            if new_attacks_played % 3 == 0:
+                                if player_has_relic(player, "SHURIKEN"):
+                                    new_str += 1
+                                    util += 9.0
+                                if player_has_relic(player, "KUNAI"):
+                                    new_dex += 1
+                                    util += 9.0
+                                if player_has_relic(player, "ORNAMENTAL_FAN"):
+                                    new_blk += 4
+                                if player_has_relic(player, "KUSARIGAMA"):
+                                    if t_en:
+                                        t_en["hp"] = max(0, t_en["hp"] - 6)
+                                        t_en["hp_hits_taken"] = t_en.get("hp_hits_taken", 0) + 1
+                            if nunchaku_init >= 0 and (nunchaku_init + new_attacks_played) % 10 == 0:
+                                rem_e += 1
 
                     is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
                     hit_targets = new_enemies if is_aoe else [t_en]
 
                     if dmg_dealt > 0:
-                        card_hits = 1
-                        m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
-                        if "BLADE_DANCE" in cid:
-                            card_hits = 4 if is_upg else 3
-                        elif "CLOAK_AND_DAGGER" in cid:
-                            card_hits = 2 if is_upg else 1
-                        elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
-                            card_hits = 1
-                        elif m_dyn_hits:
-                            card_hits = int(m_dyn_hits.group(1))
-                        elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
-                            card_hits = 2
-                        elif "thrice" in desc_low or "three times" in desc_low:
-                            card_hits = 3
-                        elif re.search(r"\b4\s+times\b", desc_low):
-                            card_hits = 4
-                        elif re.search(r"\b5\s+times\b", desc_low):
-                            card_hits = 5
-                        elif re.search(r"\b6\s+times\b", desc_low):
-                            card_hits = 6
-
                         for hen in hit_targets:
                             if is_enemy_dead_pre_attack(hen, cur_accel):
                                 continue
@@ -2008,14 +2052,14 @@ def beam_search_best_turn_action(
                     # Vulnerable / Weak / Strength-Down / Poison / Doom applications
                     if applies_vulnerable(card):
                         for hen in hit_targets:
-                            hen["vuln"] += 2
+                            hen["vuln"] += 2 * replay_mult
                     if applies_weak_or_str_down(card):
                         m_str_loss = re.search(r"lose[s]?\s+(\d+)\s+strength", desc_low)
                         for hen in hit_targets:
                             if m_str_loss:
-                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1))
+                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1)) * replay_mult
                             else:
-                                hen["weak"] += 2
+                                hen["weak"] += 2 * replay_mult
 
                     p_add, acc_add, p_now = estimate_card_poison(
                         card, enemy=t_en["raw_ref"], player=player, alive_enemy_count=len(new_enemies)
@@ -2036,6 +2080,16 @@ def beam_search_best_turn_action(
                             hen["doom"] += d_add
                             if imm_doom and hen["hp"] <= hen["doom"]:
                                 hen["hp"] = 0
+
+                    new_maul_bonus = sim.get("maul_bonus", 0)
+                    if cid == "MAUL":
+                        m_inc_match = re.search(r"increase the damage of all maul cards by\s+(\d+)", desc_low)
+                        m_inc = int(m_inc_match.group(1)) if m_inc_match else (3 if is_upg else 2)
+                        new_maul_bonus += m_inc * replay_mult
+
+                    m_strangle = re.search(r"whenever you play a card this turn, the enemy loses\s+(\d+)\s+hp", desc_low)
+                    if m_strangle and t_en:
+                        t_en["strangle"] = t_en.get("strangle", 0) + int(m_strangle.group(1)) * replay_mult
 
                     # Osty sequencing updates
                     if cid == "SIC_EM":
@@ -2165,6 +2219,7 @@ def beam_search_best_turn_action(
                         "danse_macabre": new_danse,
                         "pen_nib_cnt": new_pen_nib,
                         "nunchaku_init": sim.get("nunchaku_init", -1),
+                        "maul_bonus": new_maul_bonus,
                     }
 
                     sc, unblk_val = evaluate_sim_node(child_sim)
@@ -2267,7 +2322,7 @@ def handle_combat(state, api_post_fn=None):
     max_hp = max(1, player.get("max_hp", 75))
     hp_pct = hp / max_hp
     accel_amt = get_player_status_amount(player, "ACCELERANT")
-    has_gambit_player = any("GAMBIT" in str(st.get("id", "")).upper() for st in ((player or {}).get("statuses") or (player or {}).get("status") or []))
+    has_gambit_player = get_player_status_amount(player, "GAMBIT") > 0
     if has_gambit_player:
         acceptable_chip = 0
 
@@ -2822,7 +2877,7 @@ def handle_combat(state, api_post_fn=None):
         acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
     else:
         acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
-    if any("GAMBIT" in str(st.get("id", "")).upper() for st in (player.get("statuses") or player.get("status") or [])):
+    if get_player_status_amount(player, "GAMBIT") > 0:
         acceptable_chip = 0
 
     if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
@@ -2918,7 +2973,7 @@ def handle_combat(state, api_post_fn=None):
         acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
     else:
         acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
-    if any("GAMBIT" in str(st.get("id", "")).upper() for st in (player.get("statuses") or player.get("status") or [])):
+    if get_player_status_amount(player, "GAMBIT") > 0:
         acceptable_chip = 0
 
     can_spare_for_setup = (unblocked <= acceptable_chip) or (hp >= 35 and unblocked <= 8 and is_dps_race)
