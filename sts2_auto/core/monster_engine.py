@@ -14,7 +14,7 @@ def _norm(s: Any) -> str:
 
 def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
     sname_norm = status_name.upper().strip()
-    statuses = enemy.get("statuses") or enemy.get("powers") or []
+    statuses = enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []
     for st in statuses:
         if isinstance(st, dict):
             sid = str(st.get("id") or st.get("name") or "").upper().strip()
@@ -29,7 +29,7 @@ def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
 # === 1. THIEVING HOPPER (Act 2 Hive) ===
 def is_thieving_hopper(enemy: Dict[str, Any]) -> bool:
     eid = _norm(enemy.get("id") or enemy.get("name"))
-    return "THIEVING_HOPPER" in eid or "HOPPER" in eid
+    return "THIEVING_HOPPER" in eid
 
 
 def get_hopper_combat_focus(enemy: Dict[str, Any], turn_num: int) -> float:
@@ -45,12 +45,12 @@ def get_hopper_combat_focus(enemy: Dict[str, Any], turn_num: int) -> float:
 # === 2. LIVING FOG & GAS BOMB (Act 1 Underdocks) ===
 def is_living_fog(enemy: Dict[str, Any]) -> bool:
     eid = _norm(enemy.get("id") or enemy.get("name"))
-    return "LIVING_FOG" in eid or "FOG" in eid
+    return "LIVING_FOG" in eid
 
 
 def is_gas_bomb(enemy: Dict[str, Any]) -> bool:
     eid = _norm(enemy.get("id") or enemy.get("name"))
-    return "GAS_BOMB" in eid or "BOMB" in eid
+    return "GAS_BOMB" in eid
 
 
 def adjust_fog_and_gas_bombs(enemies: List[Dict[str, Any]], can_kill_fog_this_turn: bool = False) -> None:
@@ -110,7 +110,7 @@ def get_split_kill_reward(rem_energy: int, hp_pct: float, has_unplayed_zero_cost
 # === 4. SLUMBERING BEETLE (Act 2 Hive) ===
 def is_slumbering_beetle(enemy: Dict[str, Any]) -> bool:
     eid = _norm(enemy.get("id") or enemy.get("name"))
-    return "SLUMBERING_BEETLE" in eid or "BEETLE" in eid
+    return "SLUMBERING_BEETLE" in eid or get_enemy_status_amount(enemy, "SLUMBER") > 0
 
 
 def get_beetle_slumber(enemy: Dict[str, Any]) -> int:

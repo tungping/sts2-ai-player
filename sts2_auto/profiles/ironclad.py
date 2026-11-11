@@ -28,7 +28,7 @@ class IroncladProfile(CharacterProfile):
         # High base damage and gold execution cards synergy
         if cid in ["HAND_OF_GREED", "DRAMATIC_ENTRANCE"]:
             bonus += 14.0
-        elif cid in ["PANACHE", "SWIFT_PUDDLE"]:
+        elif cid in ["PANACHE", "FISTICUFFS"]:
             bonus += 4.0
 
         # Strength / multi-attack / self-harm scaling

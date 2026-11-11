@@ -56,7 +56,7 @@ def get_enemy_status_amount(enemy, keyword):
         return 0
     kw = keyword.upper()
     total = 0
-    for s in enemy.get("status", []):
+    for s in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
         sid = str(s.get("id", "")).upper()
         sname = str(s.get("name", "")).upper()
         if kw in sid or kw in sname:
@@ -73,7 +73,7 @@ def get_player_status_amount(player, keyword):
         return 0
     kw = keyword.upper()
     total = 0
-    for s in player.get("status", []):
+    for s in (player.get("status") or player.get("statuses") or player.get("powers") or []):
         sid = str(s.get("id", "")).upper()
         sname = str(s.get("name", "")).upper()
         if kw in sid or kw in sname:
@@ -158,6 +158,7 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
         "DEFEND_SILENT": 8 if is_upg else 5,
         "DEFEND_REGENT": 8 if is_upg else 5,
         "DEFEND_NECROBINDER": 8 if is_upg else 5,
+        "THE_GAMBIT": 75 if is_upg else 50,
         "DEFY": 9 if is_upg else 6,
         "CHARGE_BATTERY": 10 if is_upg else 7,
         "BOOT_SEQUENCE": 13 if is_upg else 10,
@@ -1135,6 +1136,9 @@ def beam_search_best_turn_action(
     max_hp = max(1, int(player.get("max_hp") or 75))
     hp_pct = hp / max_hp
     accel_amt = get_player_status_amount(player, "ACCELERANT")
+    has_gambit_player = any("GAMBIT" in str(st.get("id", "")).upper() for st in ((player or {}).get("statuses") or (player or {}).get("status") or []))
+    if has_gambit_player:
+        acceptable_chip = 0
 
     fog_enemy = next((e for e in alive_enemies if monster_engine.is_living_fog(e)), None)
     can_kill_fog = False
@@ -1200,6 +1204,8 @@ def beam_search_best_turn_action(
             "prio": float(enemy_priority_fn(e)),
             "is_minion": bool(is_minion_fn(e)),
             "is_eye": ("eye_with_teeth" in str(eid or "").lower()) and has_fogmog_alive,
+            "slumber": get_enemy_status_amount(e, "SLUMBER"),
+            "hp_hits_taken": 0,
         })
 
     # Candidate target indices: top 2 priority enemies + highest attacker + lowest EHP killable enemy
@@ -1301,16 +1307,18 @@ def beam_search_best_turn_action(
         # Slumbering Beetle penalty
         for en in sim["enemies"]:
             if monster_engine.is_slumbering_beetle(en.get("raw_ref") or {}):
-                init_slumber = monster_engine.get_beetle_slumber(en.get("raw_ref") or {})
+                init_slumber = en.get("slumber", 0)
+                hp_hits_taken = en.get("hp_hits_taken", 0)
                 beetle_damaged_hp = (en["hp"] < en["init_hp"])
-                slumber_woke_up = (init_slumber > 0 and (init_slumber - 1 <= 0 or en["hp"] < en["init_hp"]))
+                # 回合末自然减 1 层，每次受未格挡 HP 伤害额外减 1 层；仅当 init_slumber >= 2 且因为挨打导致本回合末层数提前 <= 0 时，才算“被玩家提前打醒”！
+                slumber_woke_up_early = (init_slumber >= 2 and hp_hits_taken > 0 and (init_slumber - hp_hits_taken - 1) <= 0)
                 other_enemies_alive = any(
                     not e.get("is_dead") and e["hp"] > 0 and not monster_engine.is_slumbering_beetle(e.get("raw_ref") or {})
                     for e in sim["enemies"]
                 )
                 beetle_penalty = monster_engine.evaluate_slumbering_beetle_penalty(
                     beetle_damaged_hp=beetle_damaged_hp,
-                    slumber_woke_up=slumber_woke_up,
+                    slumber_woke_up=slumber_woke_up_early,
                     other_enemies_alive=other_enemies_alive,
                     beetle_hp=en["hp"],
                     beetle_max_hp=en["init_hp"],
@@ -1338,6 +1346,15 @@ def beam_search_best_turn_action(
         inc_after_osty = max(0, total_inc - osty_pool)
         unblk = max(0, inc_after_osty - sim["block"]) + sim["self_hp_loss"] + eot_hp_loss
 
+        # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
+        has_gambit = (
+            any("GAMBIT" in str(st.get("id", "")).upper() for st in ((player or {}).get("statuses") or (player or {}).get("status") or []))
+            or sim.get("gambit_played", False)
+        )
+        combat_unblk = max(0, inc_after_osty - sim["block"])
+        if has_gambit and combat_unblk > 0:
+            return -100000.0 - combat_unblk * 500.0, unblk
+
         # Hard anti-suicide guard
         if unblk >= hp:
             return -100000.0 - unblk * 200.0, unblk
@@ -1364,7 +1381,15 @@ def beam_search_best_turn_action(
 
     def state_signature(sim):
         en_sig = tuple(
-            (en["hp"], en["block"], 1 if en["vuln"] > 0 else 0, 1 if en["weak"] > 0 else 0, en["poison"], en["doom"])
+            (
+                en["hp"],
+                en["block"],
+                1 if en["vuln"] > 0 else 0,
+                1 if en["weak"] > 0 else 0,
+                en["poison"],
+                en["doom"],
+                min(en.get("hp_hits_taken", 0), en.get("slumber", 0)) if en.get("slumber", 0) > 0 else 0,
+            )
             for en in sim["enemies"]
         )
         orb_sig = tuple(_orb_kind(o) for o in sim.get("orbs", ()))
@@ -1386,6 +1411,7 @@ def beam_search_best_turn_action(
             sim.get("pen_nib_cnt", -1),
             sim.get("attacks_played_this_turn", 0) % 3,
             ((sim.get("nunchaku_init", -1) + sim.get("attacks_played_this_turn", 0)) % 10) if sim.get("nunchaku_init", -1) >= 0 else -1,
+            sim.get("gambit_played", False),
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -1451,6 +1477,7 @@ def beam_search_best_turn_action(
         "danse_macabre": get_player_status_amount(player, "DANSE_MACABRE") > 0,
         "pen_nib_cnt": pen_nib_init,
         "nunchaku_init": nunchaku_init,
+        "gambit_played": False,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
@@ -1575,7 +1602,7 @@ def beam_search_best_turn_action(
                         purge_cnt = int(m_disc.group(1)) if m_disc else (1 if "a card" in desc_low or "1 card" in desc_low else 1)
                         if "discard your hand" in desc_low or cid == "CALCULATED_GAMBLE":
                             purge_cnt = len(new_bad_statuses)
-                    elif re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE", "SEVER_SOUL"]:
+                    elif re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE"]:
                         purge_cnt = len(new_bad_statuses)
                     elif "exhaust" in desc_low and ctype == "Skill":
                         if cid in ["BURNING_PACT", "TRUE_GRIT", "PURITY"]:
@@ -1628,6 +1655,22 @@ def beam_search_best_turn_action(
                     new_danse = sim.get("danse_macabre", False) or (cid == "DANSE_MACABRE")
                     if new_danse and c_cost >= 2:
                         new_blk += (6 if is_upg else 4) * replay_mult
+
+                    new_gambit_played = sim.get("gambit_played", False)
+                    if cid == "THE_GAMBIT":
+                        new_gambit_played = True
+                        has_active_retention = (
+                            get_player_status_amount(player, "BARRICADE") > 0
+                            or get_player_status_amount(player, "BLUR") > 0
+                            or player_has_relic(player, "STURDY_CLAMP")
+                        )
+                        has_retention_in_hand = any(
+                            (c2.get("id") or "").upper() in ["BLUR", "PROLONG", "BARRICADE", "ENTRENCH", "BODY_SLAM"]
+                            for c2 in hand
+                        )
+                        is_dire_emergency = (init_unblk >= 18 or init_unblk >= hp * 0.35 or init_unblk >= hp)
+                        if not has_active_retention and not has_retention_in_hand and not is_dire_emergency:
+                            util -= 80.0
 
                     new_accuracy = sim["accuracy"]
                     if cid == "ACCURACY":
@@ -1702,6 +1745,7 @@ def beam_search_best_turn_action(
                             else:
                                 t_en["hp"] = max(0, t_en["hp"] - (eff_d - t_en["block"]))
                                 t_en["block"] = 0
+                                t_en["hp_hits_taken"] = t_en.get("hp_hits_taken", 0) + 1
                         if orb_aoe_dmg > 0:
                             for hen in new_enemies:
                                 if hen["id"] != t_en["id"]:
@@ -1710,6 +1754,7 @@ def beam_search_best_turn_action(
                                     else:
                                         hen["hp"] = max(0, hen["hp"] - (orb_aoe_dmg - hen["block"]))
                                         hen["block"] = 0
+                                        hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + 1
 
                     # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
                     if is_block_card(card):
@@ -1771,6 +1816,7 @@ def beam_search_best_turn_action(
                             if player_has_relic(player, "KUSARIGAMA"):
                                 if t_en:
                                     t_en["hp"] = max(0, t_en["hp"] - 6)
+                                    t_en["hp_hits_taken"] = t_en.get("hp_hits_taken", 0) + 1
                         if nunchaku_init >= 0 and (nunchaku_init + new_attacks_played) % 10 == 0:
                             rem_e += 1
 
@@ -1778,6 +1824,27 @@ def beam_search_best_turn_action(
                     hit_targets = new_enemies if is_aoe else [t_en]
 
                     if dmg_dealt > 0:
+                        card_hits = 1
+                        m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
+                        if "BLADE_DANCE" in cid:
+                            card_hits = 4 if is_upg else 3
+                        elif "CLOAK_AND_DAGGER" in cid:
+                            card_hits = 2 if is_upg else 1
+                        elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
+                            card_hits = 1
+                        elif m_dyn_hits:
+                            card_hits = int(m_dyn_hits.group(1))
+                        elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
+                            card_hits = 2
+                        elif "thrice" in desc_low or "three times" in desc_low:
+                            card_hits = 3
+                        elif re.search(r"\b4\s+times\b", desc_low):
+                            card_hits = 4
+                        elif re.search(r"\b5\s+times\b", desc_low):
+                            card_hits = 5
+                        elif re.search(r"\b6\s+times\b", desc_low):
+                            card_hits = 6
+
                         for hen in hit_targets:
                             if is_enemy_dead_pre_attack(hen, cur_accel):
                                 continue
@@ -1785,12 +1852,20 @@ def beam_search_best_turn_action(
                             if ctype == "Attack" and hen["curl_up"] > 0:
                                 eff_d = max(0, eff_d - hen["curl_up"])
                                 hen["curl_up"] = 0
-                            if eff_d <= hen["block"]:
+                            orig_b = hen["block"]
+                            if eff_d <= orig_b:
                                 hen["block"] -= eff_d
                             else:
-                                overflow = eff_d - hen["block"]
+                                overflow = eff_d - orig_b
                                 hen["block"] = 0
                                 hen["hp"] = max(0, hen["hp"] - overflow)
+                                if card_hits <= 1:
+                                    hp_hits = 1
+                                else:
+                                    per_hit = max(1.0, float(eff_d) / card_hits)
+                                    absorbed_hits = min(card_hits - 1, int(orig_b // per_hit))
+                                    hp_hits = card_hits - absorbed_hits
+                                hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + hp_hits
                             if ctype == "Attack" and hen["thorns"] > 0:
                                 new_thorns += hen["thorns"]
 
@@ -1800,7 +1875,10 @@ def beam_search_best_turn_action(
                     )
                     if trig_blk > 0 or trig_hp > 0:
                         for hen in new_enemies:
-                            hen["hp"] = max(0, hen["hp"] - trig_hp - max(0, trig_blk - hen["block"]))
+                            trig_actual = trig_hp + max(0, trig_blk - hen["block"])
+                            if trig_actual > 0:
+                                hen["hp"] = max(0, hen["hp"] - trig_actual)
+                                hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + 1
 
                     # Vulnerable / Weak / Strength-Down / Poison / Doom applications
                     if applies_vulnerable(card):
@@ -1876,11 +1954,11 @@ def beam_search_best_turn_action(
 
                     new_rem = sim["remaining"][:r_pos] + sim["remaining"][r_pos + 1 :]
 
-                    # Hand batch exhaust handling (Second Wind, Fiend Fire, Sever Soul)
-                    if re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE", "SEVER_SOUL"]:
+                    # Hand batch exhaust handling (Second Wind, Fiend Fire)
+                    if re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE"]:
                         fnp_amt = get_player_status_amount(player, "FEEL_NO_PAIN")
                         has_ashes = player_has_relic(player, "CHARONS_ASHES")
-                        if cid in ["SECOND_WIND", "SEVER_SOUL"]:
+                        if cid == "SECOND_WIND":
                             exh_indices = [idx2 for idx2 in new_rem if playable_cards[idx2].get("type") != "Attack"]
                             new_rem = tuple(idx2 for idx2 in new_rem if playable_cards[idx2].get("type") == "Attack")
                             exh_cnt = len(exh_indices)
@@ -1892,6 +1970,7 @@ def beam_search_best_turn_action(
                             if has_ashes and exh_cnt > 0:
                                 for hen in new_enemies:
                                     hen["hp"] = max(0, hen["hp"] - exh_cnt * 3)
+                                    hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + 1
                         elif cid == "FIEND_FIRE":
                             exh_cnt = len(new_rem)
                             new_rem = ()
@@ -1902,6 +1981,7 @@ def beam_search_best_turn_action(
                             if has_ashes and exh_cnt > 0:
                                 for hen in new_enemies:
                                     hen["hp"] = max(0, hen["hp"] - exh_cnt * 3)
+                                    hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + 1
                             if ff_dmg > 0:
                                 eff_d = ff_dmg
                                 if t_en["curl_up"] > 0:
@@ -1912,6 +1992,7 @@ def beam_search_best_turn_action(
                                 else:
                                     t_en["hp"] = max(0, t_en["hp"] - (eff_d - t_en["block"]))
                                     t_en["block"] = 0
+                                    t_en["hp_hits_taken"] = t_en.get("hp_hits_taken", 0) + 1
 
                     action_label = f"{card.get('name', cid)}" + (f"->{t_en['name']}" if is_targeted else "")
                     child_sim = {
@@ -1954,6 +2035,7 @@ def beam_search_best_turn_action(
                         "exhausted_this_turn": new_exhausted,
                         "attacks_played_this_turn": new_attacks_played,
                         "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]),
+                        "gambit_played": new_gambit_played,
                         "accuracy": new_accuracy,
                         "danse_macabre": new_danse,
                         "pen_nib_cnt": new_pen_nib,
@@ -2060,6 +2142,9 @@ def handle_combat(state, api_post_fn=None):
     max_hp = max(1, player.get("max_hp", 75))
     hp_pct = hp / max_hp
     accel_amt = get_player_status_amount(player, "ACCELERANT")
+    has_gambit_player = any("GAMBIT" in str(st.get("id", "")).upper() for st in ((player or {}).get("statuses") or (player or {}).get("status") or []))
+    if has_gambit_player:
+        acceptable_chip = 0
 
     fog_enemy = next((e for e in alive_enemies if monster_engine.is_living_fog(e)), None)
     can_kill_fog = False
@@ -2583,6 +2668,9 @@ def handle_combat(state, api_post_fn=None):
         other_eid_low = (other_id or "").lower()
         if other_id == target_id or enemy_will_die_before_attack(other_e) or enemy_already_doomed_post_attack(other_e):
             continue
+        if monster_engine.is_slumbering_beetle(other_e) and monster_engine.get_beetle_slumber(other_e) > 0:
+            if any(not e.get("is_dead") and int(e.get("hp", 0)) > 0 and not monster_engine.is_slumbering_beetle(e) for e in alive_enemies):
+                continue
         # Eye with Teeth (Fogmog 幻象): 绝不花 1 点能量或 1 颗星去单点它！
         # 仅当 0 费 0 星 低伤单卡 (lethal_dmg_sec <= 8) 能顺手点破时才允许打！
         is_base_eye = "eye_with_teeth" in other_eid_low and has_fogmog_alive
@@ -2609,6 +2697,8 @@ def handle_combat(state, api_post_fn=None):
         acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
     else:
         acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
+    if any("GAMBIT" in str(st.get("id", "")).upper() for st in (player.get("statuses") or player.get("status") or [])):
+        acceptable_chip = 0
 
     if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
         for card in hand:
@@ -2703,6 +2793,8 @@ def handle_combat(state, api_post_fn=None):
         acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
     else:
         acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
+    if any("GAMBIT" in str(st.get("id", "")).upper() for st in (player.get("statuses") or player.get("status") or [])):
+        acceptable_chip = 0
 
     can_spare_for_setup = (unblocked <= acceptable_chip) or (hp >= 35 and unblocked <= 8 and is_dps_race)
 
@@ -2793,6 +2885,18 @@ def handle_combat(state, api_post_fn=None):
             blk = estimate_card_block(c, current_energy=energy, player=player, alive_enemies=alive_enemies)
             cid = c.get("id", "").upper()
             desc_b = (c.get("description") or "").lower()
+            if "THE_GAMBIT" in cid:
+                has_active_ret = (
+                    get_player_status_amount(player, "BARRICADE") > 0
+                    or get_player_status_amount(player, "BLUR") > 0
+                    or player_has_relic(player, "STURDY_CLAMP")
+                )
+                has_ret_hand = any(
+                    (c2.get("id") or "").upper() in ["BLUR", "PROLONG", "BARRICADE", "ENTRENCH", "BODY_SLAM"]
+                    for c2 in hand
+                )
+                if not has_active_ret and not has_ret_hand and (unblocked < 18 and unblocked < hp * 0.35):
+                    return (False, -2, 0, 0, -100)
             # Play Second Wind LAST among block cards so it doesn't exhaust good block/skill cards still in hand!
             if "SECOND_WIND" in cid:
                 return (False, -1, 0, blk / max(1, cost), 0)
@@ -2808,6 +2912,18 @@ def handle_combat(state, api_post_fn=None):
         )
         for card in block_cards:
             cid = card.get("id", "").upper()
+            if "THE_GAMBIT" in cid:
+                has_active_ret = (
+                    get_player_status_amount(player, "BARRICADE") > 0
+                    or get_player_status_amount(player, "BLUR") > 0
+                    or player_has_relic(player, "STURDY_CLAMP")
+                )
+                has_ret_hand = any(
+                    (c2.get("id") or "").upper() in ["BLUR", "PROLONG", "BARRICADE", "ENTRENCH", "BODY_SLAM"]
+                    for c2 in hand
+                )
+                if not has_active_ret and not has_ret_hand and (unblocked < 18 and unblocked < hp * 0.35):
+                    continue
             # Never play Second Wind if there are 0 other non-Attack cards in hand (it would grant 0 Block and waste 1 Energy)!
             if "SECOND_WIND" in cid:
                 other_non_atks = sum(1 for c in hand if c.get("index") != card.get("index") and c.get("type") != "Attack")

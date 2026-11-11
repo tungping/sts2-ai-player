@@ -20,6 +20,13 @@ from unittest.mock import patch
 
 class TestGate3(unittest.TestCase):
 
+    def setUp(self):
+        self.sleep_patcher = patch("time.sleep", return_value=None)
+        self.sleep_patcher.start()
+
+    def tearDown(self):
+        self.sleep_patcher.stop()
+
     def test_1_facade_compatibility_and_mock_passthrough(self):
         """
         1. Facade compatibility & Mock pass-through:
@@ -58,9 +65,15 @@ class TestGate3(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             orig_params_dir = adaptive.PARAMS_DIR
             orig_shared_path = adaptive.SHARED_KNOWLEDGE_PATH
+            orig_strategy_params_path = adaptive.STRATEGY_PARAMS_PATH
             try:
                 adaptive.PARAMS_DIR = tmp_dir
                 adaptive.SHARED_KNOWLEDGE_PATH = os.path.join(tmp_dir, "shared_knowledge.json")
+                adaptive.STRATEGY_PARAMS_PATH = os.path.join(tmp_dir, "strategy_params.json")
+                adaptive._CACHED_PARAMS = None
+                adaptive._CACHED_SHARED = None
+                adaptive._CACHED_SHARED_MTIME = 0.0
+                adaptive._CACHED_PARAMS_MTIME = 0.0
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 
@@ -77,7 +90,7 @@ class TestGate3(unittest.TestCase):
                         character="NECROBINDER",
                         total_floor=8,
                         is_win=False,
-                        killer_name="Slaver",
+                        killer_name="Seapunk",
                         killer_dmg=40,
                     )
 
@@ -88,7 +101,7 @@ class TestGate3(unittest.TestCase):
                         character="IRONCLAD",
                         total_floor=14,
                         is_win=False,
-                        killer_name="Looter",
+                        killer_name="Corpse Slug",
                         killer_dmg=15,
                     )
 
@@ -117,7 +130,7 @@ class TestGate3(unittest.TestCase):
                     character="NECROBINDER",
                     total_floor=8,
                     is_win=False,
-                    killer_name="Slaver",
+                    killer_name="Seapunk",
                     killer_dmg=45,
                 )
 
@@ -143,6 +156,11 @@ class TestGate3(unittest.TestCase):
             finally:
                 adaptive.PARAMS_DIR = orig_params_dir
                 adaptive.SHARED_KNOWLEDGE_PATH = orig_shared_path
+                adaptive.STRATEGY_PARAMS_PATH = orig_strategy_params_path
+                adaptive._CACHED_PARAMS = None
+                adaptive._CACHED_SHARED = None
+                adaptive._CACHED_SHARED_MTIME = 0.0
+                adaptive._CACHED_PARAMS_MTIME = 0.0
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 
@@ -243,7 +261,7 @@ class TestGate3(unittest.TestCase):
                     {"id": "STRIKE_IRONCLAD", "name": "Strike"},
                     {"id": "DEFEND_IRONCLAD", "name": "Defend"},
                     {"id": "BLUDGEON", "name": "Bludgeon"},
-                    {"id": "CARNAGE", "name": "Carnage"},
+                    {"id": "HEMOKINESIS", "name": "Hemokinesis"},
                     {"id": "SHRUG_IT_OFF", "name": "Shrug It Off"},
                 ]
             }
@@ -399,6 +417,51 @@ class TestGate3(unittest.TestCase):
 
         # Unblocked damage must include the 6 HP loss from Beckon (since Gremlin Merc splits and combat does not end)
         self.assertGreaterEqual(unblk, 6, f"Beckon end-of-turn damage (6) was ignored upon Gremlin Merc kill, got unblk={unblk}")
+
+        # Part 2: Slumbering Beetle sleep protection & Fogmog distinction
+        import sts2_auto.core.monster_engine as monster_engine
+        self.assertFalse(monster_engine.is_living_fog({"id": "fogmog", "name": "Fogmog"}))
+
+        beetle = {
+            "entity_id": "beetle_0",
+            "id": "slumbering_beetle",
+            "name": "Slumbering Beetle",
+            "hp": 86,
+            "max_hp": 86,
+            "block": 15,
+            "statuses": [{"id": "SLUMBER", "amount": 3}],
+            "intents": [{"type": "Sleep"}],
+        }
+        corpse_slug = {
+            "entity_id": "slug_0",
+            "id": "corpse_slug",
+            "name": "Corpse Slug",
+            "hp": 25,
+            "max_hp": 25,
+            "block": 0,
+            "intents": [{"type": "Attack", "label": "8"}],
+        }
+        hog_hand = [
+            {"index": 0, "id": "HAND_OF_GREED", "name": "Hand of Greed", "type": "Attack", "cost": 2, "can_play": True, "description": "Deal 20 damage. If Fatal, gain 20 Gold."}
+        ]
+        player_2 = {"hp": 60, "max_hp": 80, "block": 0, "energy": 3, "hand": hog_hand}
+        threats_2 = {"beetle_0": 0, "slug_0": 8}
+
+        b_card, b_target, b_score, b_trace, b_unblk = beam_search_best_turn_action(
+            hand=hog_hand,
+            energy=3,
+            stars=0,
+            player=player_2,
+            alive_enemies=[beetle, corpse_slug],
+            enemy_threats=threats_2,
+            enemy_priority_fn=lambda e: 50.0 if e.get("id") == "corpse_slug" else 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(b_card)
+        self.assertEqual(b_target, "slug_0")
+        self.assertNotEqual(b_target, "beetle_0")
 
 
 if __name__ == "__main__":

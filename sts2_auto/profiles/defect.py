@@ -25,7 +25,7 @@ class DefectProfile(CharacterProfile):
         desc = (card.get("description") or "").lower()
         bonus = 0.0
 
-        if cid in ["DISCOVERY", "SECRET_TECHNIQUE", "MADNESS"]:
+        if cid in ["DISCOVERY", "SECRET_TECHNIQUE", "SECRET_WEAPON"]:
             bonus += 12.0
         elif cid in ["FLASH_OF_STEEL", "FINESSE"]:
             bonus += 10.0

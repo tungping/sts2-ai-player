@@ -25,9 +25,12 @@ from sts2_auto.events import handle_event, handle_card_select
 
 class TestAuditFixesPhaseA(unittest.TestCase):
     def setUp(self):
+        self.sleep_patcher = patch("time.sleep", return_value=None)
+        self.sleep_patcher.start()
         reset_run_history()
 
     def tearDown(self):
+        self.sleep_patcher.stop()
         reset_run_history()
 
     def test_1_necrobinder_osty_single_counting(self):
@@ -130,8 +133,8 @@ class TestAuditFixesPhaseA(unittest.TestCase):
         }
         enemy = {
             "entity_id": "enemy_1",
-            "id": "JAW_WORM",
-            "name": "Jaw Worm",
+            "id": "SEAPUNK",
+            "name": "Seapunk",
             "hp": 30,
             "max_hp": 30,
             "block": 0,

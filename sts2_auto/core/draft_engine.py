@@ -133,7 +133,7 @@ def is_block_card(card):
     if desc:
         if (
             (("block" in desc and card.get("type") in ["Skill", "Attack"]) or ("summon " in desc and card.get("type") == "Skill"))
-            and "unblocked" not in desc
+            and ("unblocked" not in desc or "THE_GAMBIT" in cid)
             and "next turn, summon" not in desc
         ):
             return True
@@ -149,7 +149,7 @@ def is_block_card(card):
         "BOOST_AWAY", "FIGHT_THROUGH", "GENETIC_ALGORITHM", "FISTICUFFS", "HAND_TRICK",
         "COSMIC_INDIFFERENCE", "CLOAK_OF_STARS", "REFLECT", "BULWARK", "PATTER",
         "PARTICLE_WALL", "GLITTERSTREAM", "GATHER_LIGHT", "MANIFEST_AUTHORITY",
-        "DELAY", "PULL_AGGRO", "NEGATIVE_PULSE", "MELANCHOLY", "MIRAGE"
+        "DELAY", "PULL_AGGRO", "NEGATIVE_PULSE", "MELANCHOLY", "MIRAGE", "THE_GAMBIT"
     ]):
         return True
     if "defend" in name or "shield" in name:
@@ -426,7 +426,7 @@ def analyze_deck_archetype(deck, character=""):
     return analysis
 
 
-def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_penalty=True):
+def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_penalty=True, player=None):
     cid = c.get("id", "").upper().replace("CARD.", "").strip()
     cname = c.get("name", "")
     cname_key = cname.upper().replace(" ", "_").strip()
@@ -438,6 +438,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         deck = get_current_deck()
     if not character:
         character = run_history.get("character", "")
+    if player is None:
+        player = run_history.get("last_combat_state", {}).get("player") or {}
 
     if relics is None:
         relics = run_history.get("tracked_relics", [])
@@ -478,7 +480,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 or cid in {
                     "TIMES_UP", "BONE_SHARDS", "SACRIFICE", "POKE", "SNAP", "SIC_EM",
                     "HIGH_FIVE", "FETCH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY",
-                    "UNLEASH", "SOUL_STORM", "HAUNT", "DIRGE", "AFTERLIFE"
+                    "UNLEASH", "SOUL_STORM", "HAUNT", "DIRGE", "AFTERLIFE", "DEATH_MARCH", "BURY"
                 }
             ):
                 return -500.0
@@ -488,7 +490,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 cid in {
                     "DUALCAST", "MULTI_CAST", "QUADCAST", "BARRAGE", "SYNCHRONIZE",
                     "SHATTER", "TESLA_COIL", "HAILSTORM", "DEFRAGMENT", "CAPACITOR",
-                    "LOOP", "CONSUME", "COMPILE_DRIVER", "BIASED_COGNITION", "VOLTAIC"
+                    "LOOP", "COMPILE_DRIVER", "BIASED_COGNITION", "VOLTAIC"
                 }
                 or ("evoke" in desc and "channel" not in desc)
                 or ("gain " in desc and "focus" in desc)
@@ -514,7 +516,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         score += 15
     score += get_card_enchantment_bonus(c)
     prof = get_profile(character)
-    score += prof.score_card_residual(c, arch, {})
+    score += prof.score_card_residual(c, arch, player or {})
     cand_star_cost = get_card_star_cost(c)
     if cand_star_cost == 0 and not is_reworked:
         if cid == "ROYAL_GAMBLE":
@@ -566,8 +568,34 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         if "NECRO_SOUL" not in synergies and not is_reworked and cid in ["SOUL_STORM", "HAUNT"]:
             return -500
 
+    # === THE_GAMBIT Retention Synergy ===
+    if cid == "THE_GAMBIT":
+        held_rids = {str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (relics or [])}
+        deck_cids = {str(dc.get("id", "")).upper() for dc in (deck or [])}
+        has_retention = any(k in deck_cids for k in ["BARRICADE", "BLUR", "PROLONG"]) or any("STURDY_CLAMP" in r for r in held_rids)
+        has_amp_invuln = any(k in deck_cids for k in ["ENTRENCH", "BODY_SLAM", "WRAITH_FORM", "APPARITION"])
+        if has_retention:
+            score += 54.0
+            if has_amp_invuln:
+                score += 12.0
+        else:
+            score -= 20.0
+
     if not deck:
         return score
+
+    # === SCRAPE 0-Cost Synergy (Defect) ===
+    if cid == "SCRAPE" and "defect" in char_low:
+        zero_cnt = arch.get("zero_cost_cards", 0)
+        if zero_cnt >= 3:
+            score += 22.0
+        elif zero_cnt < 2:
+            score -= 20.0
+
+    # === DEATH_MARCH Draw Synergy (Necrobinder) ===
+    if cid == "DEATH_MARCH" and "necro" in char_low:
+        if arch.get("draw_energy", 0) >= 3:
+            score += 16.0
 
     # === STRICT SYNERGY PREREQUISITE GATES (Guarded by not is_reworked or dynamic text check) ===
     kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
@@ -817,7 +845,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     is_x_cost = (
         str(c.get("cost", "")).upper() == "X"
         or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc))
-        or cid in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+        or cid in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
     )
     if is_x_cost:
         has_chem_x = any(
@@ -829,7 +857,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 1 for dc in (deck or [])
                 if str(dc.get("cost", "")).upper() == "X"
                 or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", (dc.get("description") or "").lower()))
-                or (dc.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+                or (dc.get("id", "")).upper() in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
             )
             if deck_x_cnt >= 1:
                 score -= 30.0
@@ -899,7 +927,8 @@ def evaluate_card_upgrade(c, deck=None, character=""):
 
     # 2. Semantic qualitative leaps (Armaments all-upgrade, True Grit targeted exhaust, Apparition non-ethereal)
     if cid == "ARMAMENTS":
-        delta_score += 60.0
+        unupg_cnt = sum(1 for dc in (deck or []) if not dc.get("is_upgraded") and dc.get("type") not in ("Status", "Curse"))
+        delta_score += 60.0 + min(24.0, unupg_cnt * 3.0)
     elif cid == "TRUE_GRIT":
         delta_score += 38.0
     elif cid == "APPARITION":
@@ -958,8 +987,12 @@ def evaluate_card_upgrade(c, deck=None, character=""):
             grants_scaling_stat = bool(re.search(r"gain \d+ (?:focus|dexterity|strength|orb slot)", u_desc))
             if grants_scaling_stat:
                 delta_score += total_num_diff * 35
-            elif ("all enemies" in u_desc or "twice" in u_desc or "times" in u_desc) and ctype == "Attack":
-                delta_score += total_num_diff * 16
+            elif "all enemies" in u_desc and ctype == "Attack":
+                delta_score += total_num_diff * 13
+            elif "twice" in u_desc and ctype == "Attack":
+                delta_score += total_num_diff * 9
+            elif "times" in u_desc and ctype == "Attack":
+                delta_score += total_num_diff * 13
             elif any(k in u_desc for k in ["vulnerable", "weak", "poison", "doom", "forge", "osty"]):
                 delta_score += total_num_diff * 10
             else:
@@ -1076,7 +1109,7 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
     ctype = str(c.get("type") or "Skill")
     desc = (c.get("description") or "").lower()
     cost_str = str(c.get("cost", "1")).strip().upper()
-    is_x_cost = (cost_str == "X" or "costs x" in desc or " x " in desc)
+    is_x_cost = (cost_str == "X" or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc)))
     raw_cost = 0 if cost_str == "0" else (int(cost_str) if cost_str.isdigit() else 1)
 
     etype = str(enchant_type or "").upper().strip()
@@ -1162,7 +1195,7 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
         m_d = re.search(r"deal\s+(\d+)\s+damage", desc)
         if m_d:
             base_dmg = int(m_d.group(1))
-        if base_dmg >= 18 or cid in ["BLUDGEON", "CARNAGE", "HEAVY_BLADE", "GLASS_KNIFE"]:
+        if base_dmg >= 18 or cid in ["BLUDGEON", "HAND_OF_GREED", "KNOCKOUT_BLOW", "BURY", "METEOR_STRIKE"]:
             return 45.0
         if raw_cost == 0 or "times" in desc:
             return -100.0  # Spams self-harm

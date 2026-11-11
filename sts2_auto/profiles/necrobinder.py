@@ -28,7 +28,7 @@ class NecrobinderProfile(CharacterProfile):
         # High value colorless synergies for Necrobinder
         if cid in ["APOTHEOSIS", "MASTER_OF_STRATEGY"]:
             bonus += 12.0
-        elif cid in ["DARK_SHACKLES", "PANACEA"]:
+        elif cid in ["DARK_SHACKLES", "PURITY"]:
             bonus += 10.0
         elif cid == "THE_BOMB":
             bonus += 6.0

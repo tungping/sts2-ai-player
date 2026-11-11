@@ -174,26 +174,65 @@ def save_char_params(character, params_data):
     _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
 
 
+def _clean_pollution_keys(data):
+    if not isinstance(data, dict):
+        return data
+    ef_map = data.get("learned_enemy_focus_deltas")
+    if isinstance(ef_map, dict):
+        ef_map.pop("LOOTER", None)
+        ef_map.pop("SLAVER", None)
+    seeds = data.get("processed_run_seeds")
+    if isinstance(seeds, list):
+        data["processed_run_seeds"] = [
+            s for s in seeds if not (str(s).startswith("necro_seed_") or str(s).startswith("iron_seed_"))
+        ]
+    return data
+
+
 def load_shared_knowledge(force_reload=False):
     global _CACHED_SHARED, _CACHED_SHARED_MTIME
+    initial_template = {
+        "version": 2,
+        "last_updated": "",
+        "total_runs_calibrated": 0,
+        "processed_run_seeds": [],
+        "character_baselines": {},
+        "card_signatures": {},
+        "reworked_cards": {},
+        "learned_event_deltas": {},
+        "learned_enemy_focus_deltas": {},
+        "learned_card_deltas": {},
+        "learned_ancient_deltas": {},
+        "learned_synergy_deltas": {},
+    }
+
+    def _migrate_from_strategy_params():
+        migrated = copy.deepcopy(initial_template)
+        if os.path.exists(STRATEGY_PARAMS_PATH):
+            try:
+                with open(STRATEGY_PARAMS_PATH, "r", encoding="utf-8") as sfp:
+                    old_data = json.load(sfp)
+                _clean_pollution_keys(old_data)
+                for k in [
+                    "card_signatures", "reworked_cards", "learned_card_deltas",
+                    "learned_ancient_deltas", "learned_event_deltas",
+                    "learned_enemy_focus_deltas", "learned_synergy_deltas",
+                    "total_runs_calibrated", "processed_run_seeds", "character_baselines"
+                ]:
+                    if k in old_data:
+                        migrated[k] = copy.deepcopy(old_data[k])
+            except Exception:
+                pass
+        return migrated
+
     if not os.path.exists(SHARED_KNOWLEDGE_PATH):
-        initial = {
-            "version": 2,
-            "last_updated": "",
-            "card_signatures": {},
-            "reworked_cards": {},
-            "learned_event_deltas": {},
-            "learned_enemy_focus_deltas": {},
-            "learned_card_deltas": {},
-            "learned_ancient_deltas": {},
-            "learned_synergy_deltas": {},
-        }
+        data = _migrate_from_strategy_params()
         os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
         with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
-            json.dump(initial, fp, indent=2, ensure_ascii=False)
-        _CACHED_SHARED = initial
+            json.dump(data, fp, indent=2, ensure_ascii=False)
+        _CACHED_SHARED = data
         _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
-        return copy.deepcopy(initial)
+        return copy.deepcopy(data)
 
     try:
         mtime = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
@@ -201,6 +240,8 @@ def load_shared_knowledge(force_reload=False):
             return _CACHED_SHARED
         with open(SHARED_KNOWLEDGE_PATH, "r", encoding="utf-8") as fp:
             data = json.load(fp)
+
+        _clean_pollution_keys(data)
         _CACHED_SHARED = data
         _CACHED_SHARED_MTIME = mtime
         return _CACHED_SHARED
@@ -408,6 +449,9 @@ def extract_entity_mechanic_tags(item, item_kind="card"):
     if ("soul" in text and "forgotten soul" not in text) or any(w in eid for w in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE"]):
         tags.add("soul")
 
+    if "from your discard pile" in text or any(w in eid for w in ["DREDGE", "GRAVEBLAST"]):
+        tags.add("discard_retrieval")
+
     if re.search(r"\b(?:channel|evoke|orb slot|passive effect|lightning|frost|dark|plasma|glass)\b", text) or any(w in eid for w in ["GOLD_PLATED_CABLES", "SYMBIOTIC_VIRUS", "RUNIC_CAPACITOR", "DATA_DISK", "CRACKED_CORE", "BALL_LIGHTNING", "GLACIER", "COOLHEADED", "CHILL", "ZAP", "DUALCAST", "CAPACITOR", "LOOP", "DEFRAGMENT", "BIASED_COGNITION", "VOLTAIC", "THUNDER", "HAILSTORM", "SPINNER", "REFRACT", "GLASSWORK", "SHADOW_SHIELD"]):
         tags.add("orb")
 
@@ -468,9 +512,9 @@ def check_and_handle_card_rework(card, expected_static_role=None):
     if not sig:
         return False
 
-    params = load_strategy_params()
-    sig_map = params.setdefault("card_signatures", {})
-    reworked_map = params.setdefault("reworked_cards", {})
+    shared = load_shared_knowledge()
+    sig_map = shared.setdefault("card_signatures", {})
+    reworked_map = shared.setdefault("reworked_cards", {})
 
     old_sig = sig_map.get(cid)
     role_contradiction = False
@@ -505,8 +549,8 @@ def check_and_handle_card_rework(card, expected_static_role=None):
                 "new_sig": sig,
             }
             # Reset any stale learned delta so UCB + dynamic semantic evaluation take over immediately
-            params.get("learned_card_deltas", {}).pop(cid, None)
-            save_strategy_params(params)
+            shared.get("learned_card_deltas", {}).pop(cid, None)
+            save_shared_knowledge(shared)
             return True
         return cid in reworked_map
 
@@ -517,8 +561,8 @@ def check_and_handle_card_rework(card, expected_static_role=None):
             "new_sig": sig,
         }
         sig_map[cid] = sig
-        params.get("learned_card_deltas", {}).pop(cid, None)
-        save_strategy_params(params)
+        shared.get("learned_card_deltas", {}).pop(cid, None)
+        save_shared_knowledge(shared)
         return True
 
     return cid in reworked_map
@@ -593,10 +637,10 @@ def get_adaptive_card_adjustment(card_id_or_name, include_ucb=True):
     key = normalize_card_key(card_id_or_name)
     if not key or key in STARTER_CARD_IDS:
         return 0.0
-    params = load_strategy_params()
-    entry = params.get("learned_card_deltas", {}).get(key)
-    total_runs = max(1, int(params.get("total_runs_calibrated", 0)))
-    ucb_w = float(params.get("macro_params", {}).get("ucb_exploration_weight", 2.2))
+    shared = load_shared_knowledge()
+    entry = shared.get("learned_card_deltas", {}).get(key)
+    total_runs = max(1, int(shared.get("total_runs_calibrated", 0)))
+    ucb_w = float(get_macro_param("ucb_exploration_weight", 2.2))
 
     if not entry:
         if include_ucb and total_runs >= 5:
@@ -616,8 +660,8 @@ def get_adaptive_ancient_adjustment(relic_name_or_id):
     key = normalize_entity_key(relic_name_or_id)
     if not key:
         return 0.0
-    params = load_strategy_params()
-    entry = params.get("learned_ancient_deltas", {}).get(key)
+    shared = load_shared_knowledge()
+    entry = shared.get("learned_ancient_deltas", {}).get(key)
     if not entry:
         return 0.0
     return round(clamp(float(entry.get("delta", 0.0)), -22.0, 22.0), 2)
@@ -628,8 +672,8 @@ def get_adaptive_event_adjustment(event_id, option_title=""):
     okey = normalize_entity_key(option_title)
     if not ekey:
         return 0.0
-    params = load_strategy_params()
-    ev_map = params.get("learned_event_deltas", {})
+    shared = load_shared_knowledge()
+    ev_map = shared.get("learned_event_deltas", {})
     combo_key = f"{ekey}::{okey}" if okey else ekey
     entry = ev_map.get(combo_key)
     if not entry and "COLORFUL_PHILOSOPHERS" in ekey and okey:
@@ -661,8 +705,8 @@ def get_adaptive_enemy_focus_bonus(enemy_id_or_name):
     key = normalize_entity_key(enemy_id_or_name)
     if not key:
         return 0.0
-    params = load_strategy_params()
-    en_map = params.get("learned_enemy_focus_deltas", {})
+    shared = load_shared_knowledge()
+    en_map = shared.get("learned_enemy_focus_deltas", {})
     if key in en_map:
         return round(clamp(float(en_map[key].get("delta", 0.0)), 0.0, 80.0), 2)
     for k, entry in en_map.items():
@@ -689,8 +733,8 @@ def compute_relic_card_synergy(card, relics, deck_arch=None):
     cost_str = str(card.get("cost", "1")).strip()
     is_low_cost = cost_str in ("0", "1")
 
-    params = load_strategy_params()
-    syn_map = params.get("learned_synergy_deltas", {})
+    shared = load_shared_knowledge()
+    syn_map = shared.get("learned_synergy_deltas", {})
 
     relic_tag_counts = {}
     learned_bonus = 0.0
@@ -815,8 +859,8 @@ def compute_deck_relic_synergy(relic_item, deck, held_relics=None, character="")
     if ("dexterity" in r_tags or "block_scaling" in r_tags) and deck_tag_counts.get("block_scaling", 0) >= 4:
         score_adj += 9.0
 
-    params = load_strategy_params()
-    syn_map = params.get("learned_synergy_deltas", {})
+    shared = load_shared_knowledge()
+    syn_map = shared.get("learned_synergy_deltas", {})
     learned_bonus = 0.0
     for ck in set(deck_ckeys):
         pair_entry = syn_map.get(f"REL_CARD::{rkey}::{ck}")
@@ -939,8 +983,8 @@ def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None,
         # Campfire is within 1-2 floors ahead: safe to trade moderate HP for permanent upgrades/relics/colorless cards/gold
         adj += round(16.0 / max(0.5, hp_trade_scale), 1)
 
-    params = load_strategy_params()
-    syn_map = params.get("learned_synergy_deltas", {})
+    shared = load_shared_knowledge()
+    syn_map = shared.get("learned_synergy_deltas", {})
     for dt, dcnt in deck_tag_counts.items():
         if dcnt >= 2 and ekey and okey:
             ev_syn = syn_map.get(f"EV_TAG::{ekey}::{okey}::{dt}")
@@ -1075,20 +1119,23 @@ def update_from_run_telemetry(
 
         save_char_params(char_key, char_params)
 
-    params = load_strategy_params(force_reload=True)
+    shared = load_shared_knowledge(force_reload=True)
     seed_str = str(seed or "").strip()
-    if seed_str and seed_str != "UNKNOWN" and seed_str in params.get("processed_run_seeds", []):
-        return params
+    if seed_str and seed_str != "UNKNOWN" and seed_str in shared.get("processed_run_seeds", []):
+        return shared
 
-    alpha = float(params["macro_params"].get("ema_alpha", 0.18))
     char_key = normalize_char_key(character)
-    char_base = params["character_baselines"].setdefault(
-        char_key, {"runs": 0, "avg_floor": 12.0, "avg_combat_dmg": 6.5}
+    alpha = float(get_macro_param("ema_alpha", 0.18, character=char_key))
+    shared_baselines = shared.setdefault("character_baselines", {})
+    default_base = shared_baselines.setdefault(
+        "DEFAULT", {"runs": 0, "avg_floor": 12.0, "avg_combat_dmg": 12.0}
     )
-    default_base = params["character_baselines"]["DEFAULT"]
+    char_base = shared_baselines.setdefault(
+        char_key, {"runs": 0, "avg_floor": float(default_base.get("avg_floor", 12.0)), "avg_combat_dmg": float(default_base.get("avg_combat_dmg", 12.0))}
+    )
 
     prev_avg_floor = float(char_base.get("avg_floor", default_base.get("avg_floor", 12.0)))
-    prev_avg_dmg = float(char_base.get("avg_combat_dmg", default_base.get("avg_combat_dmg", 6.5)))
+    prev_avg_dmg = float(char_base.get("avg_combat_dmg", default_base.get("avg_combat_dmg", 12.0)))
 
     effective_floor = max(1, int(total_floor or 1)) + (15 if is_win else 0)
     floor_diff = effective_floor - prev_avg_floor
@@ -1139,7 +1186,7 @@ def update_from_run_telemetry(
         if ck and ck not in STARTER_CARD_IDS:
             seen_counts[ck] = seen_counts.get(ck, 0) + 1
 
-    card_deltas = params.setdefault("learned_card_deltas", {})
+    card_deltas = shared.setdefault("learned_card_deltas", {})
     for ck, cnt in seen_counts.items():
         entry = card_deltas.setdefault(
             ck, {"delta": 0.0, "picks": 0, "avg_floor_diff": 0.0, "last_char": char_key}
@@ -1161,7 +1208,7 @@ def update_from_run_telemetry(
     # 3. Update Ancient / Neow relic delta
     anc_key = normalize_entity_key(ancient_relic)
     if anc_key and anc_key != "NONE":
-        anc_map = params.setdefault("learned_ancient_deltas", {})
+        anc_map = shared.setdefault("learned_ancient_deltas", {})
         a_entry = anc_map.setdefault(anc_key, {"delta": 0.0, "picks": 0, "avg_floor": prev_avg_floor})
         old_ad = float(a_entry.get("delta", 0.0))
         anc_target = clamp(floor_diff * 1.25, -20.0, 20.0)
@@ -1172,7 +1219,7 @@ def update_from_run_telemetry(
         )
 
     # 4. Update Event option deltas
-    ev_map = params.setdefault("learned_event_deltas", {})
+    ev_map = shared.setdefault("learned_event_deltas", {})
     for ev_item in (event_choices or []):
         if isinstance(ev_item, (list, tuple)) and len(ev_item) >= 2:
             ev_name, opt_title = ev_item[0], ev_item[1]
@@ -1191,7 +1238,7 @@ def update_from_run_telemetry(
         e_entry["picks"] = int(e_entry.get("picks", 0)) + 1
 
     # 5. Update Enemy focus priority deltas
-    en_map = params.setdefault("learned_enemy_focus_deltas", {})
+    en_map = shared.setdefault("learned_enemy_focus_deltas", {})
     all_dmg_encounters = list(damage_events or [])
     if killer_name and not is_win:
         all_dmg_encounters.append((max(18, int(killer_dmg or 20)), killer_name))
@@ -1210,7 +1257,7 @@ def update_from_run_telemetry(
         )
 
     # 6. Update Cross-Domain Pairwise Synergy Deltas (Relic <-> Card, Tag <-> Tag, Event <-> Tag)
-    syn_map = params.setdefault("learned_synergy_deltas", {})
+    syn_map = shared.setdefault("learned_synergy_deltas", {})
     run_relics = list(relics_obtained or [])
     if ancient_relic and ancient_relic not in run_relics:
         run_relics.append(ancient_relic)
@@ -1261,22 +1308,26 @@ def update_from_run_telemetry(
                         )
                         et_entry["picks"] = int(et_entry.get("picks", 0)) + 1
 
-    params["total_runs_calibrated"] = int(params.get("total_runs_calibrated", 0)) + 1
+    shared["total_runs_calibrated"] = int(shared.get("total_runs_calibrated", 0)) + 1
     if seed_str and seed_str != "UNKNOWN":
-        seeds = params.setdefault("processed_run_seeds", [])
+        seeds = shared.setdefault("processed_run_seeds", [])
         seeds.append(seed_str)
         if len(seeds) > 500:
-            params["processed_run_seeds"] = seeds[-500:]
+            shared["processed_run_seeds"] = seeds[-500:]
 
-    save_strategy_params(params)
-    shared = load_shared_knowledge()
-    shared["learned_card_deltas"] = params.get("learned_card_deltas", {})
-    shared["learned_ancient_deltas"] = params.get("learned_ancient_deltas", {})
-    shared["learned_event_deltas"] = params.get("learned_event_deltas", {})
-    shared["learned_enemy_focus_deltas"] = params.get("learned_enemy_focus_deltas", {})
-    shared["learned_synergy_deltas"] = params.get("learned_synergy_deltas", {})
     save_shared_knowledge(shared)
-    return params
+
+    params = load_strategy_params(force_reload=True)
+    params["total_runs_calibrated"] = shared["total_runs_calibrated"]
+    params["processed_run_seeds"] = shared["processed_run_seeds"]
+    params["character_baselines"] = shared["character_baselines"]
+    params["learned_card_deltas"] = shared["learned_card_deltas"]
+    params["learned_ancient_deltas"] = shared["learned_ancient_deltas"]
+    params["learned_event_deltas"] = shared["learned_event_deltas"]
+    params["learned_enemy_focus_deltas"] = shared["learned_enemy_focus_deltas"]
+    params["learned_synergy_deltas"] = shared["learned_synergy_deltas"]
+    save_strategy_params(params)
+    return shared
 
 
 def parse_recap_markdown_runs(filepath):
@@ -1520,13 +1571,6 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
     }
     params.setdefault("batch_history", []).append(summary)
     save_strategy_params(params)
-    shared = load_shared_knowledge()
-    shared["learned_card_deltas"] = params.get("learned_card_deltas", {})
-    shared["learned_ancient_deltas"] = params.get("learned_ancient_deltas", {})
-    shared["learned_event_deltas"] = params.get("learned_event_deltas", {})
-    shared["learned_enemy_focus_deltas"] = params.get("learned_enemy_focus_deltas", {})
-    shared["learned_synergy_deltas"] = params.get("learned_synergy_deltas", {})
-    save_shared_knowledge(shared)
     return params, "; ".join(action_notes) if action_notes else "no_macro_change"
 
 

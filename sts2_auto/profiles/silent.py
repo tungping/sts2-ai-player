@@ -32,7 +32,7 @@ class SilentProfile(CharacterProfile):
             bonus += 18.0
         elif cid == "DARK_SHACKLES":
             bonus += 14.0
-        elif cid in ["BANDAGE_UP", "PURITY"]:
+        elif cid == "PURITY":
             bonus += 8.0
 
         # Sly / Discard / Shiv synergy

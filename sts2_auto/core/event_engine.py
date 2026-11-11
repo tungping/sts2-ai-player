@@ -23,6 +23,7 @@ from ..adaptive import (
     get_adaptive_event_adjustment,
     compute_deck_relic_synergy,
     compute_event_synergy_adjustment,
+    normalize_char_key,
 )
 
 
@@ -226,7 +227,7 @@ def handle_card_reward(state, api_post_fn=None):
     best_card = None
     best_score = -999
     for c in cards:
-        score = evaluate_card(c, deck=deck, character=character)
+        score = evaluate_card(c, deck=deck, character=character, player=player)
         if score > best_score:
             best_score = score
             best_card = c
@@ -673,7 +674,7 @@ def handle_event(state, api_post_fn=None):
                 if any(w in title for w in ["approach", "corrupted"]):
                     gains = [evaluate_enchant_target_gain(c, "CORRUPTED", deck=deck, character=character) for c in (deck or [])]
                     max_gain = max(gains) if gains else 0.0
-                    if character != "Ironclad" and hp_pct < 0.55:
+                    if normalize_char_key(character) != "IRONCLAD" and hp_pct < 0.55:
                         max_gain -= 25.0
                     score += max_gain
                 elif any(w in title for w in ["kill with fire", "fire", "transform"]):
@@ -1009,13 +1010,6 @@ def handle_card_select(state, api_post_fn=None):
         time.sleep(0.5)
         return
 
-    if card_select.get("can_confirm"):
-        api_post({"action": "confirm_selection"})
-        log("Confirmed card selection")
-        run_history["pending_enchant_type"] = None
-        time.sleep(0.8)
-        return
-
     prompt = (card_select.get("prompt") or "").lower()
     is_to_draw_pile = ("draw pile" in prompt and "from your draw pile" not in prompt) or ("on top of" in prompt)
     screen_type = (card_select.get("screen_type") or "").lower()
@@ -1030,10 +1024,32 @@ def handle_card_select(state, api_post_fn=None):
         target_count = int(match.group(1))
 
     unselected = [c for c in cards if c.get("index") not in selected_indices]
-    if not unselected:
+    can_confirm = bool(card_select.get("can_confirm"))
+
+    if not unselected or (can_confirm and len(selected_indices) >= target_count):
         api_post({"action": "confirm_selection"})
+        log("Confirmed card selection")
+        run_history["pending_enchant_type"] = None
         time.sleep(0.8)
         return
+
+    # Special case: "up to N" cards selection (e.g., Purity, remove up to 3 cards)
+    is_up_to = ("up to" in prompt or "up to" in screen_type)
+    if can_confirm and is_up_to and len(selected_indices) >= 1:
+        if any(w in prompt for w in ["exhaust", "remove", "purge"]) or screen_type in ["exhaust", "remove", "purge"]:
+            worth_removing = any(
+                c.get("type") in ["Status", "Curse"]
+                or str(c.get("id", "")).upper() in STATUS_AND_CURSE_IDS
+                or str(c.get("id", "")).upper().startswith("STRIKE_")
+                or str(c.get("id", "")).upper().startswith("DEFEND_")
+                for c in unselected
+            )
+            if not worth_removing:
+                api_post({"action": "confirm_selection"})
+                log("Confirmed card selection early (no more junk to remove/exhaust)")
+                run_history["pending_enchant_type"] = None
+                time.sleep(0.8)
+                return
 
     player = state.get("player", {}) or {}
     deck = get_current_deck(state)

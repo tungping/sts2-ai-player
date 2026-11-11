@@ -40,6 +40,8 @@ run_history = {
     "act_boss": "",
     "pending_enchant_type": None,
     "shop_cards_bought_on_floor": {},
+    "skipped_special_card_floor": -1,
+    "skipped_potion_on_floor": -1,
 }
 
 WIKI_CARD_CACHE = {}
@@ -152,6 +154,8 @@ def reset_run_history():
     run_history["act_boss"] = ""
     run_history["pending_enchant_type"] = None
     run_history["shop_cards_bought_on_floor"] = {}
+    run_history["skipped_special_card_floor"] = -1
+    run_history["skipped_potion_on_floor"] = -1
 
 def init_tracked_deck(character):
     c = character.lower()

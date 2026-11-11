@@ -341,7 +341,7 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
             1 for c in (deck or [])
             if str(c.get("cost", "")).upper() == "X"
             or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", str(c.get("description", "")).lower()))
-            or str(c.get("id", "")).upper() in ["WHIRLWIND", "COLLECT", "MALAISE", "DOPPELGANGER", "TRANSMUTE", "REINFORCED_BODY", "TEMPEST", "DIRGE", "STARDUST"]
+            or str(c.get("id", "")).upper() in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
         )
         if deck_x_cnt >= 1:
             return 115.0
@@ -397,7 +397,7 @@ def handle_shop(state, api_post_fn=None):
                 "rarity": it.get("card_rarity") or it.get("rarity", "Common"),
                 "description": it.get("card_description") or it.get("description", ""),
             }
-            sc = evaluate_card(c, deck=deck, character=character)
+            sc = evaluate_card(c, deck=deck, character=character, player=player)
             if it.get("on_sale"):
                 sc += 8
             scored_cards.append((sc, it, c))

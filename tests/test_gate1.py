@@ -23,10 +23,15 @@ from sts2_auto.combat import (
 
 class TestAcceptanceGate1(unittest.TestCase):
     def setUp(self):
+        self.sleep_patcher = patch("time.sleep", return_value=None)
+        self.sleep_patcher.start()
         run_history["next_node_is_boss"] = False
         run_history["next_node_forced_elite"] = False
         run_history["act"] = 1
         run_history["floor"] = 5
+
+    def tearDown(self):
+        self.sleep_patcher.stop()
 
     def test_1_necrobinder_campfire_percentage(self):
         """

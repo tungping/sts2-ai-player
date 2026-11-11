@@ -40,11 +40,16 @@ from sts2_auto.state import run_history
 class TestGate2(unittest.TestCase):
 
     def setUp(self):
+        self.sleep_patcher = patch("time.sleep", return_value=None)
+        self.sleep_patcher.start()
         run_history.clear()
         run_history["events"] = []
         run_history["picked_cards"] = []
         run_history["tracked_deck"] = []
         run_history["shop_cards_bought_on_floor"] = {}
+
+    def tearDown(self):
+        self.sleep_patcher.stop()
 
     def test_1_wood_carvings_slither(self):
         """
@@ -247,6 +252,7 @@ class TestGate2(unittest.TestCase):
         """
         Armaments upgrade changes 'Upgrade a card' to 'Upgrade ALL cards in your hand'.
         Assertion: evaluate_card_upgrade for Armaments is significantly higher than a vanilla +3 damage attack upgrade.
+        Tests both with Wiki real upgraded data and with Wiki returning None.
         """
         armaments_card = {
             "id": "ARMAMENTS",
@@ -266,17 +272,38 @@ class TestGate2(unittest.TestCase):
         }
 
         deck = [armaments_card, basic_attack_card]
-        arm_upgrade_score = evaluate_card_upgrade(armaments_card, deck=deck, character="Ironclad")
-        atk_upgrade_score = evaluate_card_upgrade(basic_attack_card, deck=deck, character="Ironclad")
 
-        self.assertGreater(arm_upgrade_score, atk_upgrade_score + 30.0)
+        # Case 1: Without Wiki (offline / None)
+        with patch("sts2_auto.core.draft_engine.get_wiki_card", return_value=None):
+            arm_score_no_wiki = evaluate_card_upgrade(armaments_card, deck=deck, character="Ironclad")
+            atk_score_no_wiki = evaluate_card_upgrade(basic_attack_card, deck=deck, character="Ironclad")
+            self.assertGreater(arm_score_no_wiki, atk_score_no_wiki + 30.0)
+
+        # Case 2: With Wiki real STS2 data
+        def mock_wiki(cid, cname=""):
+            if cid == "ARMAMENTS":
+                return {
+                    "base": {"description": "Gain 5 Block. Upgrade a card in your hand for the rest of combat.", "cost": "1"},
+                    "upgraded": {"description": "Gain 5 Block. Upgrade all cards in your hand for the rest of combat.", "cost": "1"},
+                }
+            elif cid == "TWIN_STRIKE":
+                return {
+                    "base": {"description": "Deal 5 damage twice.", "cost": "1"},
+                    "upgraded": {"description": "Deal 7 damage twice.", "cost": "1"},
+                }
+            return None
+
+        with patch("sts2_auto.core.draft_engine.get_wiki_card", side_effect=mock_wiki):
+            arm_score_wiki = evaluate_card_upgrade(armaments_card, deck=deck, character="Ironclad")
+            atk_score_wiki = evaluate_card_upgrade(basic_attack_card, deck=deck, character="Ironclad")
+            self.assertGreater(arm_score_wiki, atk_score_wiki + 30.0)
 
     def test_5_pen_nib_attack_sequencing(self):
         """
         Pen Nib attack counter simulation:
-        Player holds Neutralize (3 dmg), Strike (6 dmg), Carnage (20 dmg) with Pen Nib counter = 7.
-        Neutralize and Strike pad Pen Nib counter to 9, so Carnage deals double damage (40 dmg).
-        Assertion: Carnage deals 40 damage and total simulated damage is 49.
+        Player holds Neutralize (3 dmg), Strike (6 dmg), Hand of Greed (20 dmg) with Pen Nib counter = 7.
+        Neutralize and Strike pad Pen Nib counter to 9, so Hand of Greed deals double damage (40 dmg).
+        Assertion: Hand of Greed deals 40 damage and total simulated damage is 49.
         """
         player = {
             "hp": 70,
@@ -288,7 +315,7 @@ class TestGate2(unittest.TestCase):
         hand = [
             {"id": "NEUTRALIZE", "name": "Neutralize", "type": "Attack", "cost": "0", "description": "Deal 3 damage.", "can_play": True},
             {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage.", "can_play": True},
-            {"id": "CARNAGE", "name": "Carnage", "type": "Attack", "cost": "2", "description": "Deal 20 damage.", "can_play": True},
+            {"id": "HAND_OF_GREED", "name": "Hand of Greed", "type": "Attack", "cost": "2", "description": "Deal 20 damage. If Fatal, gain 20 Gold.", "can_play": True},
         ]
         enemies = [{"id": "Cultist", "name": "Cultist", "hp": 100, "max_hp": 100, "block": 0, "intents": []}]
 
@@ -301,9 +328,9 @@ class TestGate2(unittest.TestCase):
             hand_status_dmg=0,
         )
 
-        # Assertion: Carnage is the attack that receives the double (40 damage)
-        self.assertIn("Carnage", trace)
-        self.assertEqual(trace[-1], "Carnage")
+        # Assertion: Hand of Greed is the attack that receives the double (40 damage)
+        self.assertIn("Hand of Greed", trace)
+        self.assertEqual(trace[-1], "Hand of Greed")
         # All 3 cards played
         self.assertEqual(len(trace), 3)
 
@@ -324,7 +351,7 @@ class TestGate2(unittest.TestCase):
             "shop": {
                 "items": [
                     {"index": 0, "type": "relic", "id": "VAJRA", "name": "Vajra", "price": 150, "can_afford": True, "is_stocked": True},
-                    {"index": 1, "type": "card", "id": "CARNAGE", "name": "Carnage", "cost": 2, "price": 75, "can_afford": True, "is_stocked": True},
+                    {"index": 1, "type": "card", "id": "POMMEL_STRIKE", "name": "Pommel Strike", "cost": 1, "price": 75, "can_afford": True, "is_stocked": True},
                 ]
             },
             "player": {"hp": 60, "max_hp": 80, "gold": 250, "relics": [], "potions": []},
@@ -346,7 +373,7 @@ class TestGate2(unittest.TestCase):
             {"id": "DEFEND_IRONCLAD", "name": "Defend"},
             {"id": "BASH", "name": "Bash"},
             {"id": "ANGER", "name": "Anger"},
-            {"id": "CLEAVE_ALT", "name": "CleaveAlt"},
+            {"id": "UPPERCUT", "name": "Uppercut"},
             {"id": "POMMEL_STRIKE", "name": "Pommel Strike"},
             {"id": "SHRUG_IT_OFF", "name": "Shrug It Off"},
             {"id": "TWIN_STRIKE", "name": "Twin Strike"},
@@ -390,9 +417,15 @@ class TestGate2(unittest.TestCase):
         self.assertEqual(score_no_x, -50.0)
 
         # Drafting a second X card without Chemical X
-        second_x_card = {"id": "COLLECT", "name": "Collect", "type": "Skill", "cost": "X", "description": "Put a Miracle into your hand next X turns."}
-        card_score_second_x = evaluate_card(second_x_card, deck=deck_with_x, relics=[], character="Ironclad")
-        card_score_first_x = evaluate_card(second_x_card, deck=deck_no_x, relics=[], character="Ironclad")
+        deck_with_x_silent = [
+            {"id": "MALAISE", "name": "Malaise", "type": "Skill", "cost": "X", "description": "Enemy loses X Strength and receives X Weak."},
+        ]
+        deck_no_x_silent = [
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1"},
+        ]
+        second_x_card = {"id": "SKEWER", "name": "Skewer", "type": "Attack", "cost": "X", "description": "Deal 7 damage X times."}
+        card_score_second_x = evaluate_card(second_x_card, deck=deck_with_x_silent, relics=[], character="Silent")
+        card_score_first_x = evaluate_card(second_x_card, deck=deck_no_x_silent, relics=[], character="Silent")
 
         self.assertLessEqual(card_score_second_x, card_score_first_x - 25.0)
 
