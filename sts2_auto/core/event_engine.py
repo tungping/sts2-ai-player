@@ -650,23 +650,26 @@ def handle_event(state, api_post_fn=None):
             if "WATERLOGGED_SCRIPTORIUM" in event_id:
                 gold_cnt = int(player.get("gold", 0))
                 gains = sorted([evaluate_enchant_target_gain(c, "STEADY", deck=deck, character=character) for c in (deck or [])], reverse=True)
+                m_ws_cost = re.search(r"(?:pay|lose|spend)\s+(\d+)\s+gold", desc)
                 if any(w in title for w in ["bloody ink", "ink", "max hp"]):
                     score += 48.0
                 elif any(w in title for w in ["tentacle quill", "quill"]):
-                    if gold_cnt < 55:
+                    quill_cost = int(m_ws_cost.group(1)) if m_ws_cost else 65
+                    if gold_cnt < quill_cost:
                         score -= 500.0
                     else:
-                        steady_gain = (gains[0] if gains else 0.0) - (55 * 0.28)
-                        if route_context.get("has_shop_ahead") and (gold_cnt - 55) < 120:
+                        steady_gain = (gains[0] if gains else 0.0) - (quill_cost * 0.28)
+                        if route_context.get("has_shop_ahead") and (gold_cnt - quill_cost) < 120:
                             steady_gain -= 25.0
                         score += steady_gain
                 elif any(w in title for w in ["prickly sponge", "sponge"]):
-                    if gold_cnt < 99:
+                    sponge_cost = int(m_ws_cost.group(1)) if m_ws_cost else 155
+                    if gold_cnt < sponge_cost:
                         score -= 500.0
                     else:
                         top2_sum = sum(gains[:2]) if len(gains) >= 2 else (gains[0] if gains else 0.0)
-                        steady_gain = top2_sum - (99 * 0.28)
-                        if route_context.get("has_shop_ahead") and (gold_cnt - 99) < 120:
+                        steady_gain = top2_sum - (sponge_cost * 0.28)
+                        if route_context.get("has_shop_ahead") and (gold_cnt - sponge_cost) < 120:
                             steady_gain -= 35.0
                         score += steady_gain
 
@@ -966,7 +969,7 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
         score -= 60
 
     if cid == "COLOSSUS" and not any(
-        any("VULNERABLE" in str(st.get("id", "")).upper() for st in (en.get("status") or []))
+        any("VULNERABLE" in str(st.get("id", "")).upper() for st in (en.get("status") or en.get("statuses") or en.get("powers") or []))
         for en in alive_enemies
     ):
         score -= 45
@@ -1103,12 +1106,7 @@ def handle_card_select(state, api_post_fn=None):
         api_post({"action": "select_card", "index": target_card["index"]})
         log(f"Selected card to {'transform' if is_transform else 'remove'}: {target_card.get('name')} (retention score {ret_score})")
         time.sleep(0.4)
-    elif "retain" in prompt or "steady" in prompt:
-        best_card = max(unselected, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
-        api_post({"action": "select_card", "index": best_card["index"]})
-        log(f"Selected card for Retain/Steady: {best_card.get('name')}")
-        time.sleep(0.4)
-    elif "enchant" in prompt or "spiral" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
+    elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
         enchant_type = run_history.get("pending_enchant_type")
         if not enchant_type:
             p_up = prompt.upper()
@@ -1122,6 +1120,11 @@ def handle_card_select(state, api_post_fn=None):
         )
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card to enchant with {enchant_type}: {best_card.get('name')}")
+        time.sleep(0.4)
+    elif "retain" in prompt:
+        best_card = max(unselected, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
+        api_post({"action": "select_card", "index": best_card["index"]})
+        log(f"Selected card for Retain: {best_card.get('name')}")
         time.sleep(0.4)
     else:
         if is_in_combat:

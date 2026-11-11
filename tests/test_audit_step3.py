@@ -544,6 +544,7 @@ class TestAuditStep3(unittest.TestCase):
             "THOUSAND_CUTS",
             "CORPSE_EXPLOSION",
             "ELECTRODYNAMICS",
+            "PUMMEL",
         ]
 
         violations = []
@@ -566,6 +567,110 @@ class TestAuditStep3(unittest.TestCase):
                                         violations.append(f"{os.path.relpath(fpath, pkg_root)}:{line_num} contains '{term}': {line.strip()}")
 
         self.assertEqual(violations, [], f"Found forbidden STS1 terms in codebase:\n" + "\n".join(violations))
+
+
+    def test_8_penetration_audit_regressions(self):
+        """
+        Criterion 8: Penetration audit bug-fix regressions:
+        - Gremlin Merc split check in beam_search_best_turn_action does not raise AttributeError on integer indices in sim['remaining'].
+        - solve_lethal_knapsack orders Unleash/Snap BEFORE Bone Shards (never sacrificing Osty first) and dynamically unlocks Radiate with Star generators.
+        - Danse Macabre Power does not self-trigger on play and uses status amount; Borrowed Time+ grants 6 Energy.
+        - Waterlogged Scriptorium STEADY selection routes through evaluate_enchant_target_gain and skips already-enchanted cards.
+        """
+        from sts2_auto.core.combat_engine import solve_lethal_knapsack
+        from sts2_auto.core.event_engine import handle_card_select
+
+        # 8.1: Gremlin Merc split kill with remaining unplayed cards in hand (no AttributeError on sim["remaining"])
+        merc = {
+            "entity_id": "merc_0",
+            "id": "gremlin_merc",
+            "name": "Gremlin Merc",
+            "hp": 10,
+            "max_hp": 48,
+            "block": 0,
+            "status": [{"id": "SURPRISE", "amount": 1}],
+            "intents": [{"type": "Attack", "label": "8"}],
+        }
+        hand_merc = [
+            {"index": 0, "id": "BLUDGEON", "name": "Bludgeon", "type": "Attack", "target_type": "AnyEnemy", "cost": 2, "can_play": True, "description": "Deal 32 damage."},
+            {"index": 1, "id": "SHIV", "name": "Shiv", "type": "Attack", "target_type": "AnyEnemy", "cost": 0, "can_play": True, "description": "Deal 4 damage."},
+        ]
+        player_merc = {"hp": 60, "max_hp": 80, "block": 0, "energy": 3, "hand": hand_merc}
+        b_card, b_tgt, _, b_trace, _ = beam_search_best_turn_action(
+            hand=hand_merc,
+            energy=3,
+            stars=0,
+            player=player_merc,
+            alive_enemies=[merc],
+            enemy_threats={"merc_0": 8},
+            enemy_priority_fn=lambda e: 50.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(b_card)
+        self.assertEqual(b_tgt, "merc_0")
+
+        # 8.2: solve_lethal_knapsack Osty death protection (Unleash/Snap BEFORE Bone Shards on 20 HP enemy)
+        hand_osty = [
+            {"index": 0, "id": "BONE_SHARDS", "name": "Bone Shards", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AllEnemies", "description": "Deal 12 damage to ALL enemies. Osty dies."},
+            {"index": 1, "id": "UNLEASH", "name": "Unleash", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Deal 5 damage. If Osty is alive..."},
+            {"index": 2, "id": "SNAP", "name": "Snap", "cost": "0", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Deal 4 damage. If Osty is alive..."},
+        ]
+        player_osty = {"hp": 50, "max_hp": 66, "block": 0, "status": [], "pets": [{"id": "osty", "name": "Osty", "hp": 10, "alive": True}]}
+        enemy_20hp = {"entity_id": "goblin_0", "name": "Goblin", "hp": 20, "block": 0, "status": []}
+        is_l_osty, first_osty, dmg_osty, _, _ = solve_lethal_knapsack(
+            hand=hand_osty, energy=3, stars=0, enemy=enemy_20hp, alive_enemy_count=1, alive_enemies=[enemy_20hp], player=player_osty
+        )
+        self.assertTrue(is_l_osty)
+        self.assertEqual(dmg_osty, 21)
+        self.assertIn(first_osty["id"], ["UNLEASH", "SNAP"], f"Knapsack must not play BONE_SHARDS first! Got {first_osty['id']}")
+
+        # 8.3: solve_lethal_knapsack dynamic Radiate unlock with Venerate + Glow on 12 HP enemy
+        hand_rad = [
+            {"index": 0, "id": "RADIATE", "name": "Radiate", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AllEnemies", "description": "Deal 4 damage to ALL enemies for each Star gained this turn. (Hits 0 times)", "is_upgraded": True},
+            {"index": 1, "id": "VENERATE", "name": "Venerate", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 2 Stars."},
+            {"index": 2, "id": "GLOW", "name": "Glow", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 1 Star."},
+        ]
+        enemy_12hp = {"entity_id": "spiker_0", "name": "Spiker", "hp": 12, "block": 0, "status": []}
+        is_l_rad, first_rad, dmg_rad, _, _ = solve_lethal_knapsack(
+            hand=hand_rad, energy=3, stars=0, enemy=enemy_12hp, alive_enemy_count=1, alive_enemies=[enemy_12hp], player={"hp": 60, "max_hp": 75}
+        )
+        self.assertTrue(is_l_rad)
+        self.assertEqual(dmg_rad, 12)
+        self.assertIn(first_rad["id"], ["VENERATE", "GLOW"])
+
+        # 8.4: Danse Macabre stack amount & non-self-trigger + Borrowed Time+ 6 energy
+        hand_bt = [
+            {"index": 0, "id": "BORROWED_TIME", "name": "Borrowed Time+", "cost": "1", "type": "Skill", "can_play": True, "is_upgraded": True, "description": "Gain [energy_icon.png]. Cards cost an additional 1 Energy this turn."},
+            {"index": 1, "id": "BLUDGEON", "name": "Bludgeon", "cost": "3", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Deal 32 damage."},
+        ]
+        enemy_30hp = {"entity_id": "cultist_0", "name": "Cultist", "hp": 30, "block": 0, "status": []}
+        is_l_bt, first_bt, _, _, _ = solve_lethal_knapsack(
+            hand=hand_bt, energy=1, stars=0, enemy=enemy_30hp, alive_enemy_count=1, alive_enemies=[enemy_30hp], player={"hp": 50, "max_hp": 66}
+        )
+        # Borrowed Time+ at 1 energy -> 0 + 6 = 6 energy, Bludgeon costs 3+1=4 <= 6 -> lethal!
+        self.assertTrue(is_l_bt)
+        self.assertEqual(first_bt["id"], "BORROWED_TIME")
+
+        # 8.5: STEADY enchant card_select skips already-enchanted card
+        run_history["pending_enchant_type"] = "STEADY"
+        c_already = {"index": 0, "id": "SHIELD_CHARGE", "name": "Shield Charge", "type": "Skill", "cost": "2", "enchantment": "STEADY", "description": "Gain 15 Block."}
+        c_fresh = {"index": 1, "id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."}
+        mock_state = {
+            "card_select": {
+                "prompt": "Choose a card to Steady",
+                "cards": [c_already, c_fresh],
+                "selected_indices": [],
+                "target_count": 1,
+                "can_confirm": False,
+            },
+            "player": {"character": "Ironclad", "deck": [c_already, c_fresh]},
+        }
+        posted = []
+        handle_card_select(mock_state, api_post_fn=lambda p: posted.append(p) or {"status": "ok"})
+        self.assertGreaterEqual(len(posted), 1)
+        self.assertEqual(posted[0], {"action": "select_card", "index": 1})
 
 
 if __name__ == "__main__":

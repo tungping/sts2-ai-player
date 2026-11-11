@@ -1141,7 +1141,7 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
             return -500.0
         # Multi-hit or 0-cost attacks benefit massively
         is_multi_hit = any(w in desc for w in ["times", "twice", "3 times", "4 times", "5 times"]) or cid in [
-            "TWIN_STRIKE", "SWORD_BOOMERANG", "FINISHER", "PUMMEL", "RICOCHET", "DAGGER_SPRAY", "THRASH", "SPITE", "DISMANTLE", "TEAR_ASUNDER"
+            "TWIN_STRIKE", "SWORD_BOOMERANG", "FINISHER", "RICOCHET", "DAGGER_SPRAY", "THRASH", "SPITE", "DISMANTLE", "TEAR_ASUNDER"
         ]
         if is_multi_hit:
             return 72.0
