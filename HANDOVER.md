@@ -70,7 +70,11 @@
 * **多段效果卡双向寻猎**：中期无放大器时白板多段卡扣 `-18` 分；当牌组多段/小刀卡 $\ge 2$ 张时，反向对二代力量源、`Akabeko`、`Envenom`、`Cruelty`、`Kunai`/`Shuriken`/`Ornamental Fan`/`Kusarigama` 及附魔 `Sharp`/`Spiral` 赋予 **`+18 ~ +35` 分** 追猎加分。
 * **X 费卡与 `Chemical X` 双向绑定**：牌组 `x_cost_cards >= 1` 且无 `Chemical X` 时，后续 X 费能量卡扣 **`-30` 分** 互斥惩罚；商店中若 `x_cost_cards >= 1`，将 `CHEMICAL_X` 置顶为 **`115` 分** 第一时间秒买（0 张时扣 `-35` 分禁买）。
 * **吃升级卡（Upgrade-Hungry）折现**：结合蛋类遗物、未来 1\~3 层火堆距离与血量余量、牌组升级排队债（`UpgradeDebt`）动态折现。
-* **一代独有词条清理**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`（严格遵循 `.agents/AGENTS.md` 肃清 `CORRUPTION`、`LIMIT_BREAK` 等一代词条；保留二代原生确认存在的 `DEMON_FORM`、`HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
+* **一代独有词条清理与二代原生先古卡体系确认**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`、`LIMIT_BREAK` 等真正的一代独有残留词条；特别强调：**二代对一代经典质变牌进行了机制重构与先古卡（Ancient Cards）收录**，严禁误删以下二代真实存在的原生与先古卡：
+  - **铁甲战士**：`CORRUPTION`（先古卡）、`DEMON_FORM`（原生 Rare 牌）；
+  - **静默猎手**：`WRAITH_FORM`（先古卡）；
+  - **故障机器人**：`BIASED_COGNITION`（先古卡）；
+  - **中立与遗物**：`HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG` 等。以上词条全部属于二代 Scope，必须保留完备评分与战术推演支持。
 
 ## 3. 打牌策略（Combat Playing）核心缺陷深度剖析
 

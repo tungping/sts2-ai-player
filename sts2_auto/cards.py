@@ -13,6 +13,8 @@ STATIC_EXPECTED_ROLES = {
     "STORM": "Power",
     "SUBROUTINE": "Power",
     "ECHO_FORM": "Power",
+    "CORRUPTION": "Power",
+    "BIASED_COGNITION": "Power",
     "DEFRAGMENT": "orb",
     "CAPACITOR": "orb",
     "GLACIER": "block",
