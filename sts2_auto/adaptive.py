@@ -5,8 +5,11 @@ import os
 import re
 import time
 from .config import PACKAGE_DIR, PROJECT_DIR, RECAP_DIR, STARTER_CARD_IDS
+from .profiles import get_profile
 
 STRATEGY_PARAMS_PATH = os.path.join(PROJECT_DIR, "strategy_params.json")
+PARAMS_DIR = os.path.join(PACKAGE_DIR, "params")
+SHARED_KNOWLEDGE_PATH = os.path.join(PARAMS_DIR, "shared_knowledge.json")
 
 # Safe guardrails (min, max) for macro parameters so automatic tuning never drifts into suicidal extremes
 MACRO_BOUNDS = {
@@ -90,6 +93,133 @@ DEFAULT_STRATEGY_PARAMS = {
 
 _CACHED_PARAMS = None
 _CACHED_MTIME = 0.0
+_CACHED_CHAR_PARAMS = {}
+_CACHED_CHAR_MTIME = {}
+_CACHED_SHARED = None
+_CACHED_SHARED_MTIME = 0.0
+
+
+def get_char_params_path(character):
+    ck = normalize_char_key(character)
+    if ck == "DEFAULT":
+        ck = "IRONCLAD"
+    return os.path.join(PARAMS_DIR, f"{ck.lower()}_params.json")
+
+
+def load_char_params(character, force_reload=False):
+    global _CACHED_CHAR_PARAMS, _CACHED_CHAR_MTIME
+    ck = normalize_char_key(character)
+    if ck == "DEFAULT":
+        ck = "IRONCLAD"
+    fpath = get_char_params_path(ck)
+    if not os.path.exists(fpath):
+        prof = get_profile(ck)
+        initial = {
+            "character": ck,
+            "version": 2,
+            "last_updated": "",
+            "total_runs_calibrated": 0,
+            "macro_params": copy.deepcopy(prof.default_macro_params),
+            "pending_runs": [],
+            "processed_run_seeds": [],
+            "batch_history": [],
+            "best_batch_snapshot": {
+                "batch_num": 0,
+                "fitness": 0.0,
+                "macro_params": None,
+            },
+        }
+        os.makedirs(os.path.dirname(fpath), exist_ok=True)
+        with open(fpath, "w", encoding="utf-8") as fp:
+            json.dump(initial, fp, indent=2, ensure_ascii=False)
+        _CACHED_CHAR_PARAMS[ck] = initial
+        _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
+        return copy.deepcopy(initial)
+
+    try:
+        mtime = os.path.getmtime(fpath)
+        if not force_reload and ck in _CACHED_CHAR_PARAMS and mtime <= _CACHED_CHAR_MTIME.get(ck, 0.0):
+            return _CACHED_CHAR_PARAMS[ck]
+        with open(fpath, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        _CACHED_CHAR_PARAMS[ck] = data
+        _CACHED_CHAR_MTIME[ck] = mtime
+        return _CACHED_CHAR_PARAMS[ck]
+    except Exception:
+        prof = get_profile(ck)
+        return {
+            "character": ck,
+            "version": 2,
+            "last_updated": "",
+            "total_runs_calibrated": 0,
+            "macro_params": copy.deepcopy(prof.default_macro_params),
+            "pending_runs": [],
+            "processed_run_seeds": [],
+            "batch_history": [],
+            "best_batch_snapshot": {"batch_num": 0, "fitness": 0.0, "macro_params": None},
+        }
+
+
+def save_char_params(character, params_data):
+    global _CACHED_CHAR_PARAMS, _CACHED_CHAR_MTIME
+    ck = normalize_char_key(character)
+    if ck == "DEFAULT":
+        ck = "IRONCLAD"
+    fpath = get_char_params_path(ck)
+    os.makedirs(os.path.dirname(fpath), exist_ok=True)
+    params_data["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(fpath, "w", encoding="utf-8") as fp:
+        json.dump(params_data, fp, indent=2, ensure_ascii=False)
+    _CACHED_CHAR_PARAMS[ck] = params_data
+    _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
+
+
+def load_shared_knowledge(force_reload=False):
+    global _CACHED_SHARED, _CACHED_SHARED_MTIME
+    if not os.path.exists(SHARED_KNOWLEDGE_PATH):
+        initial = {
+            "version": 2,
+            "last_updated": "",
+            "card_signatures": {},
+            "reworked_cards": {},
+            "learned_event_deltas": {},
+            "learned_enemy_focus_deltas": {},
+            "learned_card_deltas": {},
+            "learned_ancient_deltas": {},
+            "learned_synergy_deltas": {},
+        }
+        os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
+        with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
+            json.dump(initial, fp, indent=2, ensure_ascii=False)
+        _CACHED_SHARED = initial
+        _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
+        return copy.deepcopy(initial)
+
+    try:
+        mtime = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
+        if not force_reload and _CACHED_SHARED is not None and mtime <= _CACHED_SHARED_MTIME:
+            return _CACHED_SHARED
+        with open(SHARED_KNOWLEDGE_PATH, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        _CACHED_SHARED = data
+        _CACHED_SHARED_MTIME = mtime
+        return _CACHED_SHARED
+    except Exception:
+        return {}
+
+
+def save_shared_knowledge(data=None):
+    global _CACHED_SHARED, _CACHED_SHARED_MTIME
+    if data is None:
+        data = _CACHED_SHARED or {}
+    # Rule B.2.3: Strictly forbid observed_card_effects
+    data.pop("observed_card_effects", None)
+    data["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
+    with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
+        json.dump(data, fp, indent=2, ensure_ascii=False)
+    _CACHED_SHARED = data
+    _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
 
 
 def normalize_char_key(character):
@@ -432,7 +562,22 @@ def save_strategy_params(params=None):
     _CACHED_MTIME = os.path.getmtime(STRATEGY_PARAMS_PATH)
 
 
-def get_macro_param(key, default=None):
+def get_macro_param(key, default=None, character=None):
+    if not character:
+        try:
+            from .state import run_history
+            character = run_history.get("character")
+        except Exception:
+            character = None
+    ck = normalize_char_key(character)
+    if ck != "DEFAULT":
+        char_data = load_char_params(ck)
+        macro = char_data.get("macro_params", {})
+        if key in macro:
+            return macro[key]
+        prof = get_profile(ck)
+        if key in prof.default_macro_params:
+            return prof.default_macro_params[key]
     params = load_strategy_params()
     macro = params.get("macro_params", {})
     if key in macro:
@@ -805,6 +950,76 @@ def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None,
     return round(clamp(adj, -30.0, 50.0), 2)
 
 
+def _evolve_char_macro_params(char_key, char_params, runs):
+    n = len(runs)
+    if n == 0:
+        return
+    avg_floor = sum(r["floor"] for r in runs) / n
+    act1_boss_reaches = sum(1 for r in runs if r.get("is_win") or r.get("floor", 0) >= 17 or r.get("act", 1) >= 2)
+    act1_boss_rate = act1_boss_reaches / n
+    avg_major_dmg = sum(r.get("major_dmg", 0) for r in runs) / n
+
+    early_hallway_deaths = sum(
+        1 for r in runs if not r.get("is_win") and r.get("floor", 0) <= 11 and "BOSS" not in str(r.get("killer_name", "")).upper()
+    )
+    boss_deaths = sum(
+        1 for r in runs if not r.get("is_win") and ("BOSS" in str(r.get("killer_name", "")).upper() or r.get("floor", 0) == 17)
+    )
+    heavy_deck_runs = sum(1 for r in runs if r.get("picked_cards_count", 0) >= 11)
+    event_self_harm_runs = sum(1 for r in runs if r.get("event_self_harm", False))
+
+    fitness = round(avg_floor + (8.0 * act1_boss_rate) - (0.12 * avg_major_dmg), 2)
+    macro = char_params.setdefault("macro_params", {})
+    best_snap = char_params.setdefault("best_batch_snapshot", {})
+    best_fitness = float(best_snap.get("fitness", 0.0))
+
+    action_notes = []
+    batch_num = len(char_params.get("batch_history", [])) + 1
+
+    if best_snap.get("macro_params") and batch_num >= 3 and fitness < (best_fitness - 2.2):
+        macro.update(copy.deepcopy(best_snap["macro_params"]))
+        action_notes.append(f"Rollback triggered: Batch {batch_num} fitness ({fitness}) < best ({best_fitness})")
+    else:
+        if fitness >= best_fitness or not best_snap.get("macro_params"):
+            best_snap["batch_num"] = batch_num
+            best_snap["fitness"] = fitness
+            best_snap["macro_params"] = copy.deepcopy(macro)
+            action_notes.append(f"New best batch fitness ({fitness})")
+
+        if early_hallway_deaths / n >= 0.40 or avg_major_dmg >= 38.0:
+            macro["rest_hp_threshold"] = round(clamp(macro.get("rest_hp_threshold", 0.48) + 0.03, *MACRO_BOUNDS["rest_hp_threshold"]), 2)
+            macro["act2_rest_hp_threshold"] = round(clamp(macro.get("act2_rest_hp_threshold", 0.58) + 0.03, *MACRO_BOUNDS["act2_rest_hp_threshold"]), 2)
+            macro["act1_tempo_weight"] = round(clamp(macro.get("act1_tempo_weight", 1.25) + 0.08, *MACRO_BOUNDS["act1_tempo_weight"]), 2)
+            macro["scaling_pivot_floor"] = int(clamp(macro.get("scaling_pivot_floor", 9) + 1, *MACRO_BOUNDS["scaling_pivot_floor"]))
+            action_notes.append("Hallway attrition adjusted")
+        elif early_hallway_deaths / n <= 0.25 and boss_deaths / n >= 0.30:
+            macro["rest_hp_threshold"] = round(clamp(macro.get("rest_hp_threshold", 0.48) - 0.02, *MACRO_BOUNDS["rest_hp_threshold"]), 2)
+            macro["scaling_pivot_floor"] = int(clamp(macro.get("scaling_pivot_floor", 9) - 1, *MACRO_BOUNDS["scaling_pivot_floor"]))
+            action_notes.append("Boss scaling adjusted")
+
+        if heavy_deck_runs / n >= 0.30 and boss_deaths / n >= 0.25:
+            old_thresh = macro.get("card_skip_thresholds", [56, 64, 72, 78])
+            macro["card_skip_thresholds"] = [min(82, int(x) + 2) for x in old_thresh]
+            action_notes.append("Deck bloat adjusted")
+
+        if event_self_harm_runs / n >= 0.25:
+            macro["event_hp_loss_caution_scale"] = round(clamp(macro.get("event_hp_loss_caution_scale", 0.95) + 0.10, *MACRO_BOUNDS["event_hp_loss_caution_scale"]), 2)
+            action_notes.append("Event self harm adjusted")
+
+    summary = {
+        "batch_num": batch_num,
+        "runs_count": n,
+        "avg_floor": round(avg_floor, 2),
+        "act1_boss_rate": round(act1_boss_rate, 2),
+        "avg_major_dmg": round(avg_major_dmg, 1),
+        "fitness": fitness,
+        "adjustments": action_notes,
+        "macro_snapshot": copy.deepcopy(macro),
+    }
+    char_params.setdefault("batch_history", []).append(summary)
+    char_params["total_runs_calibrated"] = int(char_params.get("total_runs_calibrated", 0)) + n
+
+
 def update_from_run_telemetry(
     seed,
     character,
@@ -822,6 +1037,44 @@ def update_from_run_telemetry(
     """
     Online EMA / Bandit self-calibration from a completed run (.run file or run_history).
     """
+    char_key = normalize_char_key(character)
+    seed_str = str(seed or "").strip()
+
+    # 1. Update per-character pending runs & roll over if >= 10
+    char_params = load_char_params(char_key, force_reload=True)
+    c_seeds = char_params.setdefault("processed_run_seeds", [])
+    if not (seed_str and seed_str != "UNKNOWN" and seed_str in c_seeds):
+        total_major_dmg = sum(d for d, _ in (damage_events or [])) + int(killer_dmg or 0)
+        event_self_harm = any(ev_dmg >= 7 for _, _, ev_dmg in (event_choices or [])) or "BATHS" in str(killer_name or "").upper()
+        act_val = 3 if is_win else (2 if int(total_floor or 1) >= 17 else 1)
+
+        run_summary = {
+            "seed": seed_str,
+            "character": char_key,
+            "act": act_val,
+            "floor": int(total_floor or 1),
+            "is_win": bool(is_win),
+            "major_dmg": int(total_major_dmg),
+            "killer_name": str(killer_name or ""),
+            "killer_dmg": int(killer_dmg or 0),
+            "picked_cards_count": len(picked_cards or []),
+            "event_self_harm": bool(event_self_harm),
+            "ancient_relic": str(ancient_relic or ""),
+        }
+        pending = char_params.setdefault("pending_runs", [])
+        pending.append(run_summary)
+        if seed_str and seed_str != "UNKNOWN":
+            c_seeds.append(seed_str)
+            if len(c_seeds) > 500:
+                char_params["processed_run_seeds"] = c_seeds[-500:]
+
+        if len(char_params["pending_runs"]) >= 10:
+            batch_runs = char_params["pending_runs"][:10]
+            char_params["pending_runs"] = char_params["pending_runs"][10:]
+            _evolve_char_macro_params(char_key, char_params, batch_runs)
+
+        save_char_params(char_key, char_params)
+
     params = load_strategy_params(force_reload=True)
     seed_str = str(seed or "").strip()
     if seed_str and seed_str != "UNKNOWN" and seed_str in params.get("processed_run_seeds", []):
@@ -1016,6 +1269,13 @@ def update_from_run_telemetry(
             params["processed_run_seeds"] = seeds[-500:]
 
     save_strategy_params(params)
+    shared = load_shared_knowledge()
+    shared["learned_card_deltas"] = params.get("learned_card_deltas", {})
+    shared["learned_ancient_deltas"] = params.get("learned_ancient_deltas", {})
+    shared["learned_event_deltas"] = params.get("learned_event_deltas", {})
+    shared["learned_enemy_focus_deltas"] = params.get("learned_enemy_focus_deltas", {})
+    shared["learned_synergy_deltas"] = params.get("learned_synergy_deltas", {})
+    save_shared_knowledge(shared)
     return params
 
 
@@ -1260,6 +1520,13 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
     }
     params.setdefault("batch_history", []).append(summary)
     save_strategy_params(params)
+    shared = load_shared_knowledge()
+    shared["learned_card_deltas"] = params.get("learned_card_deltas", {})
+    shared["learned_ancient_deltas"] = params.get("learned_ancient_deltas", {})
+    shared["learned_event_deltas"] = params.get("learned_event_deltas", {})
+    shared["learned_enemy_focus_deltas"] = params.get("learned_enemy_focus_deltas", {})
+    shared["learned_synergy_deltas"] = params.get("learned_synergy_deltas", {})
+    save_shared_knowledge(shared)
     return params, "; ".join(action_notes) if action_notes else "no_macro_change"
 
 

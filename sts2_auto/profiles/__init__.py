@@ -1,0 +1,39 @@
+"""
+Character profile dispatcher for Slay the Spire 2.
+"""
+
+from typing import Optional, Dict
+from .base_profile import CharacterProfile
+from .ironclad import IroncladProfile
+from .silent import SilentProfile
+from .defect import DefectProfile
+from .necrobinder import NecrobinderProfile
+from .regent import RegentProfile
+
+_PROFILES: Dict[str, CharacterProfile] = {
+    "IRONCLAD": IroncladProfile(),
+    "SILENT": SilentProfile(),
+    "DEFECT": DefectProfile(),
+    "NECROBINDER": NecrobinderProfile(),
+    "REGENT": RegentProfile(),
+}
+
+_DEFAULT_PROFILE = CharacterProfile()
+
+
+def get_profile(character: Optional[str] = None) -> CharacterProfile:
+    if not character:
+        return _DEFAULT_PROFILE
+    key = str(character).upper().strip()
+    return _PROFILES.get(key, _DEFAULT_PROFILE)
+
+
+__all__ = [
+    "CharacterProfile",
+    "IroncladProfile",
+    "SilentProfile",
+    "DefectProfile",
+    "NecrobinderProfile",
+    "RegentProfile",
+    "get_profile",
+]

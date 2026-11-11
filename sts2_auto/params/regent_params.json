@@ -1,0 +1,40 @@
+{
+  "character": "REGENT",
+  "version": 2,
+  "last_updated": "",
+  "total_runs_calibrated": 0,
+  "macro_params": {
+    "rest_hp_threshold": 0.48,
+    "act2_rest_hp_threshold": 0.58,
+    "boss_rest_hp_threshold": 0.72,
+    "forced_elite_rest_hp_threshold": 0.72,
+    "elite_min_hp_pct": 0.72,
+    "elite_min_deck_power": 3,
+    "card_skip_thresholds": [57, 65, 73, 79],
+    "duplicate_penalty_scale": 1.0,
+    "acceptable_chip_normal": 2,
+    "acceptable_chip_dps_race": 4,
+    "event_hp_loss_caution_scale": 0.95,
+    "event_high_reward_hp_trade_scale": 0.70,
+    "shop_ahead_gold_synergy_scale": 1.45,
+    "card_loss_hp_exchange_rate": 2.50,
+    "act1_tempo_weight": 1.25,
+    "tempo_saturation_count": 2,
+    "scaling_pivot_floor": 9,
+    "power_base_soft_cap": 3,
+    "shop_hungry_gold_threshold": 115,
+    "ucb_exploration_weight": 2.2,
+    "ema_alpha": 0.18,
+    "beam_search_enabled": true,
+    "beam_search_width": 24,
+    "beam_search_max_depth": 6
+  },
+  "pending_runs": [],
+  "processed_run_seeds": [],
+  "batch_history": [],
+  "best_batch_snapshot": {
+    "batch_num": 0,
+    "fitness": 0.0,
+    "macro_params": null
+  }
+}

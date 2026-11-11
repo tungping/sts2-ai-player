@@ -1,0 +1,2937 @@
+import re
+import math
+import time
+from ..state import log, api_post as _default_api_post, run_history
+from ..cards import (
+    get_card_energy_cost,
+    get_card_star_cost,
+    get_card_replay_count,
+    get_card_enchantment_bonus,
+    is_block_card,
+    applies_vulnerable,
+    applies_weak_or_str_down,
+    evaluate_card,
+    evaluate_potion_quality,
+)
+from ..adaptive import get_adaptive_enemy_focus_bonus, get_macro_param
+from . import monster_engine
+
+def get_enemy_thorns(enemy):
+    if not enemy:
+        return 0
+    total_thorns = 0
+    for s in enemy.get("status", []):
+        sid = str(s.get("id", "")).upper()
+        sname = str(s.get("name", "")).lower()
+        if any(w in sid or w in sname for w in ["THORNS", "spikes", "thorns", "FLAME_BARRIER", "REFLECT"]):
+            total_thorns += max(0, int(s.get("amount") or 0))
+    return total_thorns
+
+
+def is_osty_attack(card):
+    cid = card.get("id", "").upper()
+    desc = (card.get("description") or "").lower()
+    return ("osty deals" in desc) or cid in [
+        "SIC_EM", "POKE", "SNAP", "FETCH", "UNLEASH", "HIGH_FIVE", "FLATTEN", "RATTLE", "SQUEEZE",
+    ]
+
+def _has_any_debuff_card(player):
+    if not player:
+        return False
+    piles = []
+    for key in ["hand", "draw_pile", "discard_pile", "deck", "exhaust_pile"]:
+        piles.extend(player.get(key, []) or [])
+    debuff_kw = ["weak", "vulnerable", "doom", "scourge", "putrefy", "debilitate", "enfeebling", "fear"]
+    for c in piles:
+        cid = str(c.get("id", "")).upper()
+        desc = str(c.get("description", "")).lower()
+        if any(w in cid or w in desc for w in debuff_kw):
+            return True
+    return False
+
+
+
+def get_enemy_status_amount(enemy, keyword):
+    if not enemy:
+        return 0
+    kw = keyword.upper()
+    total = 0
+    for s in enemy.get("status", []):
+        sid = str(s.get("id", "")).upper()
+        sname = str(s.get("name", "")).upper()
+        if kw in sid or kw in sname:
+            total += max(0, int(s.get("amount") or 0))
+    return total
+
+
+def enemy_has_status(enemy, keyword):
+    return get_enemy_status_amount(enemy, keyword) > 0
+
+
+def get_player_status_amount(player, keyword):
+    if not player:
+        return 0
+    kw = keyword.upper()
+    total = 0
+    for s in player.get("status", []):
+        sid = str(s.get("id", "")).upper()
+        sname = str(s.get("name", "")).upper()
+        if kw in sid or kw in sname:
+            total += max(0, int(s.get("amount") or 0))
+    return total
+
+
+def get_player_relic(player, relic_keyword):
+    if not player:
+        return None
+    kw = relic_keyword.upper()
+    for r in player.get("relics", []):
+        rid = str(r.get("id", "")).upper()
+        rname = str(r.get("name", "")).upper().replace(" ", "_").replace("-", "_")
+        if kw in rid or kw in rname:
+            return r
+    return None
+
+
+def player_has_relic(player, relic_keyword):
+    return get_player_relic(player, relic_keyword) is not None
+
+def enemy_is_attacking(enemy):
+    if not enemy:
+        return False
+    for intent in enemy.get("intents", []):
+        if intent.get("type") == "Attack":
+            return True
+    return False
+
+
+def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None):
+    if player and get_player_status_amount(player, "NO_BLOCK") > 0:
+        return 0
+    if card.get("type") == "Power":
+        return 0
+    desc = card.get("description", "")
+    desc_low = desc.lower()
+    cid = card.get("id", "").upper()
+    cname = card.get("name", "").lower()
+    is_upg = card.get("is_upgraded", False)
+    replay_mult = 1 + get_card_replay_count(card)
+
+    if cid == "ENTRENCH" or "double your block" in desc_low:
+        cur_blk = current_player_block if current_player_block is not None else int((player or {}).get("block", 0))
+        return cur_blk * ((2 ** replay_mult) - 1)
+
+    if cid == "MIRAGE":
+        if alive_enemies is not None:
+            total_poison = sum(get_enemy_status_amount(e, "POISON") for e in alive_enemies)
+            return total_poison * replay_mult
+        return 0
+
+    m_calc = re.search(r"\([Gg]ain\s+(\d+)\s+[Bb]lock\)", desc)
+    if m_calc:
+        return int(m_calc.group(1)) * replay_mult
+    match = re.search(r"[Gg]ain\s+(\d+)\s+[Bb]lock", desc)
+    if match:
+        val = int(match.group(1))
+        if str(card.get("cost", "")).upper() == "X":
+            return val * max(0, current_energy) * replay_mult
+        return val * replay_mult
+
+    # Necrobinder Summon X (e.g. Bodyguard, Dirge, Cleanse) raises Osty HP which directly blocks incoming damage!
+    m_sum = re.search(r"[Ss]ummon\s+(\d+)", desc)
+    if m_sum and "next turn" not in desc_low and card.get("type") == "Skill":
+        s_val = int(m_sum.group(1))
+        if str(card.get("cost", "")).upper() == "X" or cid == "DIRGE":
+            return s_val * max(0, current_energy) * replay_mult
+        return s_val * replay_mult
+
+    if "gain block equal to damage dealt" in desc_low or "FISTICUFFS" in cid:
+        m_dmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
+        if m_dmg:
+            return int(m_dmg.group(1)) * replay_mult
+        return (10 if is_upg else 7) * replay_mult
+
+    known_block = {
+        "DEFEND": 8 if is_upg else 5,
+        "DEFEND_DEFECT": 8 if is_upg else 5,
+        "DEFEND_IRONCLAD": 8 if is_upg else 5,
+        "DEFEND_SILENT": 8 if is_upg else 5,
+        "DEFEND_REGENT": 8 if is_upg else 5,
+        "DEFEND_NECROBINDER": 8 if is_upg else 5,
+        "DEFY": 9 if is_upg else 6,
+        "CHARGE_BATTERY": 10 if is_upg else 7,
+        "BOOT_SEQUENCE": 13 if is_upg else 10,
+        "LEAP": 12 if is_upg else 9,
+        "GLACIER": 10 if is_upg else 7,
+        "BUFFER": 15,
+        "FLAME_BARRIER": 16 if is_upg else 12,
+        "TRUE_GRIT": 10 if is_upg else 7,
+        "SHRUG_IT_OFF": 11 if is_upg else 8,
+        "TAUNT": 10 if is_upg else 7,
+        "COLOSSUS": 6 if is_upg else 4,
+        "ARMAMENTS": 5,
+        "IRON_WAVE": 7 if is_upg else 5,
+        "DODGE_AND_ROLL": 6 if is_upg else 4,
+        "LEG_SWEEP": 14 if is_upg else 11,
+        "BACKFLIP": 8 if is_upg else 5,
+        "DASH": 13 if is_upg else 10,
+        "CLOAK_AND_DAGGER": 6,
+        "SURVIVOR": 11 if is_upg else 8,
+        "DEFLECT": 7 if is_upg else 4,
+        "ESCAPE_PLAN": 5 if is_upg else 3,
+        "GRAVE_WARDEN": 10 if is_upg else 7,
+        "BODYGUARD": 7 if is_upg else 5,
+        "ULTIMATE_DEFEND": 11,
+        "FINESSE": 4 if is_upg else 2,
+    }
+    for k, v in known_block.items():
+        if k in cid or k.lower() in cname:
+            return v * replay_mult
+
+    if is_block_card(card):
+        if "block" in desc_low and re.search(r"gain\s+\d+\s+block", desc_low):
+            return (8 if is_upg else 5) * replay_mult
+    return 0
+
+def _orb_kind(orb):
+    oid = str(orb.get("id", "") or orb.get("name", "")).lower()
+    if "lightning" in oid:
+        return "lightning"
+    if "dark" in oid:
+        return "dark"
+    if "glass" in oid:
+        return "glass"
+    if "frost" in oid:
+        return "frost"
+    if "plasma" in oid:
+        return "plasma"
+    return ""
+
+
+def evoke_single_orb_damage(orb, enemy, alive_enemies=None, player=None):
+    """
+    Exact single-orb Evoke damage on `enemy` according to STS2 orb mechanics:
+    - Glass Orb: Evoke deals `evoke_val` to ALL enemies (always hits `enemy`).
+    - Lightning Orb: Evoke deals `evoke_val` (+ Thunder Power) to a random enemy (deterministic on `enemy` when 1 enemy alive).
+    - Dark Orb: Evoke deals `evoke_val` to the enemy with the LOWEST HP (deterministic when `enemy` has the minimum HP among alive enemies).
+    """
+    if not orb or not enemy:
+        return 0
+    kind = _orb_kind(orb)
+    ev_val = max(0, int(orb.get("evoke_val") or 0))
+    alive = alive_enemies or [enemy]
+    if kind == "glass":
+        return ev_val
+    if kind == "lightning":
+        if len(alive) == 1:
+            thunder = get_player_status_amount(player, "THUNDER")
+            return ev_val + thunder
+        return 0
+    if kind == "dark":
+        min_hp = min((e.get("hp", 9999) for e in alive), default=9999)
+        if len(alive) == 1 or enemy.get("hp", 9999) <= min_hp:
+            return ev_val
+        return 0
+    return 0
+
+
+def compute_orb_eot_damage(enemy, orbs, alive_enemies=None, player=None):
+    """
+    End-of-Player-Turn passive (and Consuming Shadow evoke) Orb damage on `enemy` BEFORE enemies take their turn:
+    - Glass Orb passive: deals `passive_val` to ALL enemies; rightmost orb (`orbs[0]`) triggers twice with `GOLD_PLATED_CABLES` (`p + max(0, p-1)`).
+    - Lightning Orb passive: deals `passive_val` to a random enemy (deterministic when `len(alive_enemies) == 1`; `orbs[0]` triggers twice with `GOLD_PLATED_CABLES`).
+    - Consuming Shadow Power: evokes leftmost `amount` orbs (`orbs[-amount:]`) at the end of turn!
+    """
+    if not orbs or not enemy:
+        return 0
+    alive = alive_enemies or [enemy]
+    has_cables = player_has_relic(player, "GOLD_PLATED_CABLES")
+    dmg = 0
+    for idx, orb in enumerate(orbs):
+        kind = _orb_kind(orb)
+        pval = max(0, int(orb.get("passive_val") or 0))
+        triggers = 2 if (idx == 0 and has_cables) else 1
+        if kind == "glass":
+            for t in range(triggers):
+                dmg += max(0, pval - t)
+        elif kind == "lightning" and len(alive) == 1:
+            dmg += pval * triggers
+
+    consuming_cnt = get_player_status_amount(player, "CONSUMING_SHADOW")
+    if consuming_cnt > 0:
+        for orb in orbs[-consuming_cnt:]:
+            dmg += evoke_single_orb_damage(orb, enemy, alive_enemies=alive, player=player)
+    return dmg
+
+
+def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enemies=None, player=None, focus_delta=0, current_energy=3):
+    """
+    Pure-function STS2 Defect Orb queue simulator.
+    Evaluates orb evocations (Shatter, Dualcast, Multi-Cast, Quadcast) and channel overflows.
+    Returns (new_orbs_tuple, evoke_dmg_on_target, evoke_aoe_dmg, evoke_block, evoke_energy).
+    """
+    if not card:
+        return orbs_tuple, 0, 0, 0, 0
+    cid = card.get("id", "").upper()
+    desc = card.get("description", "")
+    desc_low = desc.lower()
+    is_upg = card.get("is_upgraded", False)
+    cur_focus = (get_player_status_amount(player, "FOCUS") if player else 0) + focus_delta
+    alive = alive_enemies or ([target_enemy] if target_enemy else [])
+
+    cur_orbs = list(dict(o) for o in (orbs_tuple or ()))
+    target_dmg = 0
+    aoe_dmg = 0
+    evoke_blk = 0
+    evoke_e = 0
+
+    def evoke_orb(o, times=1):
+        nonlocal target_dmg, aoe_dmg, evoke_blk, evoke_e
+        if not o:
+            return
+        kind = _orb_kind(o)
+        ev_val = max(0, int(o.get("evoke_val") or 0))
+        for _ in range(times):
+            if kind == "glass":
+                aoe_dmg += ev_val
+                if target_enemy:
+                    target_dmg += ev_val
+            elif kind == "lightning":
+                if len(alive) <= 1:
+                    thunder = get_player_status_amount(player, "THUNDER") if player else 0
+                    target_dmg += ev_val + thunder
+            elif kind == "dark":
+                min_hp = min((e.get("hp", 9999) for e in alive), default=9999)
+                if len(alive) <= 1 or (target_enemy and target_enemy.get("hp", 9999) <= min_hp):
+                    target_dmg += ev_val
+            elif kind == "frost":
+                evoke_blk += ev_val
+            elif kind == "plasma":
+                evoke_e += 2
+
+    # 1. Evoke active cards
+    if cid == "SHATTER":
+        mult = 2 if (is_upg or "twice" in desc_low) else 1
+        for o in cur_orbs:
+            evoke_orb(o, mult)
+        return (), target_dmg, aoe_dmg, evoke_blk, evoke_e
+
+    if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST"]:
+        if cur_orbs:
+            first_orb = cur_orbs.pop(0)
+            if cid == "DUALCAST":
+                times = 2
+            elif cid == "QUADCAST":
+                times = 4
+            else:
+                times = max(0, current_energy) + (1 if is_upg else 0)
+            evoke_orb(first_orb, times)
+        return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
+
+    if cid == "TESLA_COIL":
+        mult = 2 if (is_upg or "twice" in desc_low) else 1
+        for o in cur_orbs:
+            if _orb_kind(o) == "lightning":
+                target_dmg += max(0, int(o.get("passive_val") or 0)) * mult
+        return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
+
+    # 2. Channel cards
+    chan_types = []
+    if cid == "RAINBOW":
+        chan_types = ["lightning", "frost", "dark"]
+    elif cid == "TEMPEST":
+        cnt = max(0, current_energy) + (1 if is_upg else 0)
+        chan_types = ["lightning"] * cnt
+    elif cid in ["ZAP", "BALL_LIGHTNING"]:
+        chan_types = ["lightning"]
+    elif cid in ["GLASSWORK", "REFRACT"]:
+        cnt = 2 if (cid == "REFRACT" and is_upg) else (2 if "2 glass" in desc_low else 1)
+        chan_types = ["glass"] * cnt
+    elif cid in ["GLACIER"]:
+        chan_types = ["frost", "frost"]
+    elif cid in ["COLD_SNAP", "COOLHEADED"]:
+        chan_types = ["frost"]
+    elif cid in ["DARKNESS", "SHADOW_SHIELD", "NULL"]:
+        chan_types = ["dark"]
+    elif cid == "FUSION":
+        chan_types = ["plasma"]
+    elif cid == "METEOR_STRIKE":
+        chan_types = ["plasma", "plasma", "plasma"]
+    elif "channel" in desc_low:
+        m_chan = re.search(r"channel\s+(\d+)?\s*(lightning|frost|dark|glass|plasma)", desc_low)
+        if m_chan:
+            cnt = int(m_chan.group(1)) if m_chan.group(1) else 1
+            chan_types = [m_chan.group(2)] * cnt
+
+    default_orb_vals = {
+        "lightning": (3, 8),
+        "frost": (2, 5),
+        "dark": (6, 6),
+        "glass": (4, 4),
+        "plasma": (1, 2),
+    }
+
+    m_slots = max_slots if max_slots > 0 else 3
+    for ctype_orb in chan_types:
+        base_p, base_e = default_orb_vals.get(ctype_orb, (0, 0))
+        p_val = max(0, base_p + (cur_focus if ctype_orb != "plasma" else 0))
+        e_val = max(0, base_e + (cur_focus if ctype_orb != "plasma" else 0))
+        new_orb = {
+            "id": ctype_orb.capitalize(),
+            "name": ctype_orb.capitalize(),
+            "passive_val": p_val,
+            "evoke_val": e_val,
+        }
+        if len(cur_orbs) >= m_slots:
+            evoked = cur_orbs.pop(0)
+            evoke_orb(evoked, 1)
+        cur_orbs.append(new_orb)
+
+    return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
+
+
+def compute_eot_auto_block(player, orbs=None, hand=None):
+    """
+    Computes guaranteed automatic Block gained at the end of the player's turn:
+    - Frost Orbs passive (`passive_val`, twice on `orbs[0]` with `GOLD_PLATED_CABLES`, plus `CONSUMING_SHADOW` Frost evoke).
+    - Plating Power (`amount`).
+    - Cloak Clasp relic (`1` per card in hand).
+    - Orichalcum / Fake Orichalcum relic (`6` / `3` if player currently has 0 Block and no other EOT block).
+    """
+    if not player:
+        return 0
+    auto_blk = 0
+    has_cables = player_has_relic(player, "GOLD_PLATED_CABLES")
+    for idx, orb in enumerate(orbs or []):
+        if _orb_kind(orb) == "frost":
+            pval = max(0, int(orb.get("passive_val") or 0))
+            triggers = 2 if (idx == 0 and has_cables) else 1
+            auto_blk += pval * triggers
+    consuming_cnt = get_player_status_amount(player, "CONSUMING_SHADOW")
+    if consuming_cnt > 0 and orbs:
+        for orb in orbs[-consuming_cnt:]:
+            if _orb_kind(orb) == "frost":
+                auto_blk += max(0, int(orb.get("evoke_val") or 0))
+
+    auto_blk += get_player_status_amount(player, "PLATING")
+    if player_has_relic(player, "CLOAK_CLASP") and hand is not None:
+        auto_blk += len(hand)
+
+    cur_blk = int(player.get("block") or 0)
+    if cur_blk == 0 and auto_blk == 0:
+        if player_has_relic(player, "ORICHALCUM") and not player_has_relic(player, "FAKE_ORICHALCUM"):
+            auto_blk += 6
+        elif player_has_relic(player, "FAKE_ORICHALCUM"):
+            auto_blk += 3
+    return auto_blk
+
+
+def compute_passive_eot_damage(enemy, player, orbs=None, alive_enemies=None, round_num=1):
+    """
+    Total deterministic damage dealt to `enemy` at the end of the player's turn (BEFORE the enemy's turn starts):
+    - Defect Orb EOT damage (Glass AOE + single-target Lightning + Consuming Shadow evoke)
+    - Hailstorm Power (AOE at end of turn if player has at least 1 Frost Orb)
+    - The Bomb Power (AOE at end of turn when countdown amount == 1)
+    - Stone Calendar Relic (52 AOE at end of turn 7)
+    """
+    if not enemy:
+        return 0
+    dmg = compute_orb_eot_damage(enemy, orbs or [], alive_enemies=alive_enemies, player=player)
+    if player:
+        has_frost = any(_orb_kind(o) == "frost" for o in (orbs or []))
+        if has_frost:
+            dmg += get_player_status_amount(player, "HAILSTORM")
+        for s in player.get("status", []):
+            sid = str(s.get("id", "")).upper()
+            if "THE_BOMB" in sid and int(s.get("amount") or 0) == 1:
+                m_b = re.search(r"deal\s+(\d+)\s+damage", str(s.get("description", "")), re.IGNORECASE)
+                dmg += int(m_b.group(1)) if m_b else 40
+        cal = get_player_relic(player, "STONE_CALENDAR")
+        if cal and (round_num == 7 or cal.get("counter") == 7):
+            m_c = re.search(r"deal\s+(\d+)\s+damage", str(cal.get("description", "")), re.IGNORECASE)
+            dmg += int(m_c.group(1)) if m_c else 52
+    return dmg
+
+
+def compute_poison_turn_damage(poison_amt, accelerant_amt=0):
+    """
+    In STS2, Poison triggers at the START of the enemy's turn (BEFORE the enemy attacks),
+    ignoring Block! With Accelerant Power (amount A), Poison triggers (1 + A) times, decreasing by 1 each tick.
+    """
+    if poison_amt <= 0:
+        return 0
+    ticks = 1 + max(0, int(accelerant_amt))
+    total = 0
+    cur = int(poison_amt)
+    for _ in range(ticks):
+        if cur <= 0:
+            break
+        total += cur
+        cur -= 1
+    return total
+
+
+def estimate_card_poison(card, enemy=None, player=None, alive_enemy_count=1):
+    """
+    Returns (poison_added, extra_accelerant_ticks, triggers_immediately) for a card on `enemy`.
+    Accounts for Snecko Skull (+1 Poison per application) and Bouncing Flask / Bubble Bubble conditions.
+    """
+    cid = card.get("id", "").upper()
+    desc = card.get("description", "")
+    desc_low = desc.lower()
+    is_upg = card.get("is_upgraded", False)
+    snecko_bonus = 1 if player_has_relic(player, "SNECKO_SKULL") else 0
+
+    replay_mult = 1 + get_card_replay_count(card)
+    if cid == "ACCELERANT":
+        m_acc = re.search(r"(\d+)\s+additional", desc_low)
+        return 0, (int(m_acc.group(1)) if m_acc else (2 if is_upg else 1)) * replay_mult, False
+    if cid == "BUBBLE_BUBBLE":
+        if not enemy_has_status(enemy, "POISON"):
+            return 0, 0, False
+    if cid == "BOUNCING_FLASK" and alive_enemy_count > 1:
+        return 0, 0, False
+
+    m_p = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", desc)
+    if not m_p:
+        return 0, 0, False
+    val = (int(m_p.group(1)) + snecko_bonus) * replay_mult
+    if cid == "BOUNCING_FLASK":
+        m_t = re.search(r"(\d+)\s+times", desc_low)
+        hits = int(m_t.group(1)) if m_t else (4 if is_upg else 3)
+        val = (int(m_p.group(1)) + snecko_bonus) * hits * replay_mult
+    triggers_now = (cid == "OUTBREAK" or "triggers immediately" in desc_low)
+    return val, 0, triggers_now
+
+
+def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0):
+    """
+    Returns (doom_added, executes_immediately) for a card on `enemy`.
+    Note: Doom normally kills at the END of the enemy's turn (AFTER the enemy attacks!),
+    except `END_OF_DAYS` which kills enemies with Doom >= HP immediately!
+    """
+    if card.get("type") == "Power":
+        return 0, False
+    cid = card.get("id", "").upper()
+    desc = card.get("description", "")
+    desc_low = desc.lower()
+    replay_mult = 1 + get_card_replay_count(card)
+    melancholy = get_player_status_amount(player, "MELANCHOLY")
+    reaper_mult = get_player_status_amount(player, "REAPER_FORM")
+    doom_added = 0
+    if reaper_mult > 0 and card.get("type") == "Attack" and attack_dmg_dealt > 0:
+        doom_added += attack_dmg_dealt * reaper_mult
+    if cid == "BLIGHT_STRIKE":
+        doom_added += max(0, attack_dmg_dealt) + (melancholy * replay_mult if attack_dmg_dealt > 0 else 0)
+        return doom_added, False
+    m_calc_doom = re.search(r"\([Aa]pply\s+(\d+)\s+[Dd]oom\)", desc)
+    if m_calc_doom:
+        doom_added += (int(m_calc_doom.group(1)) + melancholy) * replay_mult
+    else:
+        m_d = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", desc)
+        if m_d and "random enemy" not in desc_low and "yourself" not in desc_low:
+            doom_added += (int(m_d.group(1)) + melancholy) * replay_mult
+    return doom_added, (cid == "END_OF_DAYS" or "kill enemies with at least as much doom" in desc_low)
+
+def estimate_card_orb_damage(card, current_energy=3, enemy=None, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None):
+    """
+    Calculates additional Orb Evoke / Trigger / Channel-Overflow damage dealt to `enemy` by playing `card`:
+    - TESLA_COIL: Triggers all Lightning Orbs against `enemy` (twice if upgraded) — targeted even when multiple enemies are alive!
+    - SHATTER: Evokes all Orbs twice!
+    - DUALCAST / MULTI_CAST / QUADCAST: Evokes rightmost Orb (`orbs[0]`) 2 / X (X+1) / 4 times!
+    - Channel cards (ZAP, BALL_LIGHTNING, COLD_SNAP, COOLHEADED, GLACIER, GLASSWORK, REFRACT, DARKNESS, RAINBOW, TEMPEST):
+      if channeling overflows `orb_empty_slots`, evokes frontmost orb(s), plus adds newly channeled Glass/Lightning EOT passive!
+    """
+    if not enemy:
+        return 0
+    cid = card.get("id", "").upper()
+    desc = card.get("description", "")
+    desc_low = desc.lower()
+    is_upg = card.get("is_upgraded", False)
+    orb_list = list(orbs or [])
+    alive = alive_enemies or [enemy]
+    extra_dmg = 0
+
+    if cid == "TESLA_COIL":
+        mult = 2 if (is_upg or "twice" in desc_low) else 1
+        for o in orb_list:
+            if _orb_kind(o) == "lightning":
+                extra_dmg += max(0, int(o.get("passive_val") or 0)) * mult
+        return extra_dmg
+
+    if cid == "SHATTER":
+        mult = 2 if "twice" in desc_low else 1
+        for o in orb_list:
+            extra_dmg += evoke_single_orb_damage(o, enemy, alive_enemies=alive, player=player) * mult
+        return extra_dmg
+
+    if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST"] and orb_list:
+        if cid == "DUALCAST":
+            times = 2
+        elif cid == "QUADCAST":
+            times = 4
+        else:
+            times = max(0, current_energy) + (1 if is_upg else 0)
+        return evoke_single_orb_damage(orb_list[0], enemy, alive_enemies=alive, player=player) * times
+
+    # Channel overflow + newly channeled Orb EOT passive
+    if "channel" in desc_low and (orb_list or (player and (player.get("orb_slots") or 0) > 0)):
+        chan_types = []
+        if cid == "RAINBOW":
+            chan_types = ["lightning", "frost", "dark"]
+        elif cid == "TEMPEST":
+            cnt = max(0, current_energy) + (1 if is_upg else 0)
+            chan_types = ["lightning"] * cnt
+        elif cid in ["ZAP", "BALL_LIGHTNING"]:
+            chan_types = ["lightning"]
+        elif cid in ["GLASSWORK", "REFRACT"]:
+            cnt = 2 if (cid == "REFRACT" and is_upg) else (2 if "2 glass" in desc_low else 1)
+            chan_types = ["glass"] * cnt
+        elif cid in ["GLACIER"]:
+            chan_types = ["frost", "frost"]
+        elif cid in ["COLD_SNAP", "COOLHEADED"]:
+            chan_types = ["frost"]
+        elif cid in ["DARKNESS", "SHADOW_SHIELD", "NULL"]:
+            chan_types = ["dark"]
+        elif cid == "FUSION":
+            chan_types = ["plasma"]
+        elif cid == "METEOR_STRIKE":
+            chan_types = ["plasma", "plasma", "plasma"]
+
+        focus = get_player_status_amount(player, "FOCUS")
+        empty = max(0, int(orb_empty_slots or 0))
+        evoke_idx = 0
+        for ctype_orb in chan_types:
+            if empty > 0:
+                empty -= 1
+            elif evoke_idx < len(orb_list):
+                extra_dmg += evoke_single_orb_damage(orb_list[evoke_idx], enemy, alive_enemies=alive, player=player)
+                evoke_idx += 1
+            if ctype_orb == "glass":
+                extra_dmg += max(0, 4 + focus)
+            elif ctype_orb == "lightning" and len(alive) == 1:
+                extra_dmg += max(0, 3 + focus)
+
+    return extra_dmg
+
+
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True):
+    # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
+    if card.get("type") == "Power":
+        return 0
+    desc = card.get("description", "")
+    desc_low = desc.lower()
+    cid = card.get("id", "").upper()
+    is_upg = card.get("is_upgraded", False)
+    replay_mult = 1 + get_card_replay_count(card)
+    acc_val = accuracy if accuracy is not None else (get_player_status_amount(player, "ACCURACY") if player else 0)
+
+    # Dynamic "(Hits 0 times)" check (e.g., Radiate / Barrage before conditions met deals 0 damage!)
+    m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
+    dyn_hits = None
+    if m_dyn_hits:
+        base_h = int(m_dyn_hits.group(1))
+        if cid == "RADIATE":
+            dyn_hits = base_h + stars_gained_this_turn
+        elif cid == "BARRAGE":
+            dyn_hits = len(orbs or [])
+        else:
+            dyn_hits = base_h
+        if dyn_hits == 0:
+            return 0
+
+    hits = 1
+    if "BLADE_DANCE" in cid:
+        hits = 4 if is_upg else 3
+        hit_dmg = 4 + acc_val
+        base_dmg = hit_dmg * hits
+    elif "CLOAK_AND_DAGGER" in cid:
+        hits = 2 if is_upg else 1
+        hit_dmg = 4 + acc_val
+        base_dmg = hit_dmg * hits
+    elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
+        m_hit = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
+        hit_dmg = (int(m_hit.group(1)) if m_hit else (6 if is_upg else 4)) + acc_val
+        base_dmg = hit_dmg
+    elif cid == "RADIATE":
+        hits = dyn_hits if dyn_hits is not None else stars_gained_this_turn
+        hit_dmg = 4 if is_upg else 3
+        base_dmg = hit_dmg * hits
+    elif cid == "TIMES_UP":
+        m_calc = re.search(r"\([Dd]eals\s+(\d+)\s+damage\)", desc)
+        base_dmg = int(m_calc.group(1)) if m_calc else get_enemy_status_amount(enemy, "DOOM")
+    elif cid == "BARRAGE":
+        m_hit = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
+        hit_dmg = int(m_hit.group(1)) if m_hit else (6 if is_upg else 4)
+        hits = dyn_hits if dyn_hits is not None else len(orbs or [])
+        base_dmg = hit_dmg * hits
+    else:
+        match = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
+        if match:
+            hit_dmg = int(match.group(1))
+            if vigor_consumed and card.get("type") == "Attack" and player:
+                vigor = get_player_status_amount(player, "VIGOR")
+                if vigor > 0:
+                    hit_dmg = max(0, hit_dmg - vigor)
+            if m_dyn_hits:
+                hits = int(m_dyn_hits.group(1))
+            elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
+                hits = 2
+            elif "thrice" in desc_low or "three times" in desc_low:
+                hits = 3
+            else:
+                m_times = re.search(r"(\d+)\s+times", desc_low)
+                if m_times and "evoke" not in desc_low:
+                    hits = int(m_times.group(1))
+                elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
+                    hits = max(0, current_energy)
+            base_dmg = hit_dmg * hits
+        elif card.get("type") == "Attack":
+            cost = str(card.get("cost", "1"))
+            base_dmg = 4 if cost == "0" else (7 if cost == "1" else (14 if cost == "2" else 20))
+        else:
+            base_dmg = 0
+
+    if base_dmg > 0 and (card.get("type") == "Attack" or "BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid):
+        # Note: McpMod.StateBuilder.cs renders hand cards with PileType.Hand (without target), so Vulnerable is NOT yet multiplied in `desc`!
+        is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
+        if is_vuln:
+            vuln_mult = 1.75 if player_has_relic(player, "PAPER_PHROG") else 1.5
+            cruelty = get_player_status_amount(player, "CRUELTY")
+            if cruelty > 0:
+                vuln_mult += cruelty / 100.0
+            base_dmg = int(base_dmg * vuln_mult)
+
+    # Enemy Intangible / Slippery caps each hit to 1 damage!
+    if base_dmg > 0 and (enemy_has_status(enemy, "INTANGIBLE") or enemy_has_status(enemy, "SLIPPERY")):
+        base_dmg = min(base_dmg, hits)
+
+    # Add Orb Evoke / Trigger / Channel-Overflow damage from this card
+    if include_orb_damage:
+        orb_dmg = estimate_card_orb_damage(
+            card,
+            current_energy=current_energy,
+            enemy=enemy,
+            orbs=orbs,
+            orb_empty_slots=orb_empty_slots,
+            alive_enemies=alive_enemies,
+            player=player,
+        )
+    else:
+        orb_dmg = 0
+    if osty_hp_bonus > 0 and is_osty_attack(card):
+        base_dmg += osty_hp_bonus
+    return (base_dmg + orb_dmg) * replay_mult
+
+def compute_per_card_trigger_damage(card, enemy, player, alive_enemy_count=1):
+    """
+    Calculates bonus damage dealt to `enemy` by relics/powers whenever `card` is played:
+    - Enemy `STRANGLE_POWER`: enemy loses `amount` HP (ignores Block) whenever any card is played!
+    - Enemy `UNSTABLE`: enemy loses `amount` HP (ignores Block) whenever an Attack is played!
+    - Player `GRAVITY_POWER`: deals `amount` AOE damage whenever any card is played!
+    - Player `SERPENT_FORM_POWER`: deals `amount` damage to a random enemy (deterministic when 1 enemy alive)!
+    - Player `SLEIGHT_OF_FLESH_POWER`: deals `amount` damage whenever a debuff is applied to `enemy`!
+    - Relic `LETTER_OPENER`: every 3rd Skill played (`counter == 2`) deals 5 AOE damage!
+    - Relic `LOST_WISP`: playing a Power deals 8 AOE damage!
+    - Relic `KUSARIGAMA`: every 3rd Attack played (`counter == 2`, 1 enemy alive) deals 6 damage!
+    Returns (blockable_dmg, direct_hp_loss).
+    """
+    if not enemy:
+        return 0, 0
+    ctype = card.get("type", "")
+    desc_low = (card.get("description") or "").lower()
+    blockable = 0
+    hp_loss = 0
+
+    hp_loss += get_enemy_status_amount(enemy, "STRANGLE")
+    if ctype == "Attack":
+        hp_loss += get_enemy_status_amount(enemy, "UNSTABLE")
+
+    if player:
+        blockable += get_player_status_amount(player, "GRAVITY")
+        if alive_enemy_count == 1:
+            blockable += get_player_status_amount(player, "SERPENT_FORM")
+        sof = get_player_status_amount(player, "SLEIGHT_OF_FLESH")
+        if sof > 0 and any(w in desc_low for w in ["weak", "vulnerable", "poison", "doom", "strength"]):
+            blockable += sof
+
+        if ctype == "Skill":
+            lo = get_player_relic(player, "LETTER_OPENER")
+            if lo and lo.get("counter") == 2:
+                blockable += 5
+        elif ctype == "Power":
+            lw = get_player_relic(player, "LOST_WISP")
+            if lw:
+                m_w = re.search(r"deal\s+(\d+)\s+damage", str(lw.get("description", "")), re.IGNORECASE)
+                blockable += int(m_w.group(1)) if m_w else 8
+        elif ctype == "Attack" and alive_enemy_count == 1:
+            kusa = get_player_relic(player, "KUSARIGAMA")
+            if kusa and kusa.get("counter") == 2:
+                m_k = re.search(r"deal\s+(\d+)\s+damage", str(kusa.get("description", "")), re.IGNORECASE)
+                blockable += int(m_k.group(1)) if m_k else 6
+
+    return blockable, hp_loss
+
+
+def solve_lethal_knapsack(
+    hand,
+    energy,
+    stars,
+    enemy,
+    orbs=None,
+    alive_enemy_count=1,
+    alive_enemies=None,
+    player=None,
+    round_num=1,
+    allow_post_attack_doom=False,
+):
+    """
+    Energy & Star-constrained Knapsack Lethal Solver.
+    Accounts for:
+    - Direct Attack & Skill damage + Vulnerable sequencing (`Paper Phrog`, `Cruelty`, `Vigor` single-attack consumption)
+    - Defect Orb Evoke / Trigger / Channel-Overflow damage + End-of-Turn Orb Passive damage (`Glass` AOE, `Lightning` single-target, `Dark` lowest-HP, `Gold-Plated Cables`, `Consuming Shadow`, `Thunder`)
+    - End-of-Turn Passive Powers & Relics (`Hailstorm`, `The Bomb`, `Stone Calendar`) and per-card triggers (`Strangle`, `Unstable`, `A Thousand Cuts`, `Gravity`, `Serpent Form`, `Sleight of Flesh`, `Letter Opener`, `Lost Wisp`, `Kusarigama`)
+    - Poison (`PoisonPower` + `Accelerant` multi-tick + `Outbreak` immediate trigger + `Snecko Skull` + `Envenom`/`Concoct`), which triggers at the START of the enemy's turn (BEFORE the enemy attacks) and ignores enemy Block!
+    - Doom (`DoomPower`):
+      - `End of Days` triggers Doom kill IMMEDIATELY before enemy attacks.
+      - Normal `Doom` triggers at the END of the enemy's turn (AFTER the enemy attacks!), so `allow_post_attack_doom` is only enabled when incoming attack damage is already blocked (`unblocked == 0`)!
+    - Osty / `Sic 'Em` sequencing: `SIC_EM`/`HIGH_FIVE` are ordered before other Osty attacks, `UNLEASH`/`RATTLE` after, and prior `Sic 'Em` hits raise Osty HP so later `Unleash`/`Rattle` damage estimates scale with it!
+    Returns (is_lethal, best_first_card, max_damage, lethal_energy_spent, lethal_atk_hits).
+    """
+    if not enemy:
+        return False, None, 0, 0, 0
+
+    enemy_hp = int(enemy.get("hp") or 0)
+    enemy_blk = int(enemy.get("block") or 0)
+    if enemy_hp <= 0:
+        return False, None, 0, 0, 0
+
+    # Enemy Hardened Shell / Hard To Kill caps total HP loss per turn!
+    hp_loss_cap = get_enemy_status_amount(enemy, "HARDENED_SHELL") or get_enemy_status_amount(enemy, "HARD_TO_KILL")
+    if hp_loss_cap > 0 and enemy_hp > hp_loss_cap:
+        return False, None, 0, 0, 0
+
+    alive = alive_enemies or [enemy]
+    orb_empty_slots = int((player or {}).get("orb_empty_slots") or 0)
+    init_orbs = tuple(dict(o) for o in (orbs or []))
+    max_slots = int((player or {}).get("orb_slots", 3))
+    eot_passive_dmg = compute_passive_eot_damage(enemy, player, orbs=orbs, alive_enemies=alive, round_num=round_num)
+    base_poison = get_enemy_status_amount(enemy, "POISON")
+    base_accel = get_player_status_amount(player, "ACCELERANT")
+    base_doom = get_enemy_status_amount(enemy, "DOOM")
+    demise_hp_loss = get_enemy_status_amount(enemy, "DEMISE")
+    oblivion_per_card = get_enemy_status_amount(enemy, "OBLIVION")
+    envenom_per_atk = get_player_status_amount(player, "ENVENOM") + get_player_status_amount(player, "CONCOCT")
+    if envenom_per_atk > 0 and player_has_relic(player, "SNECKO_SKULL"):
+        envenom_per_atk += 1
+    curl_up_blk = get_enemy_status_amount(enemy, "CURL_UP") + get_enemy_status_amount(enemy, "SKITTISH")
+
+    def evaluate_state_lethal(blockable_dmg, direct_hp_loss, cur_poison, cur_accel, cur_doom, immediate_doom_kill, cur_orbs=None):
+        cur_eot_passive = compute_passive_eot_damage(enemy, player, orbs=cur_orbs if cur_orbs is not None else orbs, alive_enemies=alive, round_num=round_num)
+        total_blockable = blockable_dmg + cur_eot_passive
+        unblocked_dmg = max(0, total_blockable - enemy_blk)
+        poison_hp_loss = compute_poison_turn_damage(cur_poison, cur_accel)
+        total_pre_attack_hp_loss = unblocked_dmg + direct_hp_loss + poison_hp_loss
+        rem_hp_before_attack = enemy_hp - total_pre_attack_hp_loss
+        if rem_hp_before_attack <= 0:
+            return True, total_pre_attack_hp_loss + min(enemy_blk, total_blockable), enemy_hp - rem_hp_before_attack
+        if immediate_doom_kill and (enemy_hp - max(0, blockable_dmg - enemy_blk) - direct_hp_loss) <= cur_doom:
+            return True, enemy_hp + enemy_blk, 0
+        if allow_post_attack_doom and (rem_hp_before_attack - demise_hp_loss) <= cur_doom:
+            return True, enemy_hp + enemy_blk, 0
+        return False, total_pre_attack_hp_loss + min(enemy_blk, total_blockable), 0
+
+    candidates = []
+    has_channel_in_hand = any("channel" in (card.get("description") or "").lower() for card in hand)
+    for c in hand:
+        if not c.get("can_play") or c.get("type") == "Power":
+            continue
+        cid = c.get("id", "").upper()
+        ctype = c.get("type", "")
+        desc_low = (c.get("description") or "").lower()
+        if "(hits 0 times)" in desc_low:
+            continue
+        if alive_enemy_count > 1 and ("random enemy" in desc_low or c.get("target_type") == "RandomEnemy") and cid not in ["ZAP", "BALL_LIGHTNING", "TEMPEST", "RAINBOW"]:
+            continue
+        if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"] and not orbs and not has_channel_in_hand:
+            continue
+        c_dmg = estimate_card_damage(
+            c, current_energy=energy, enemy=enemy, force_vulnerable=True,
+            orbs=orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player
+        )
+        c_pois, c_acc, _ = estimate_card_poison(c, enemy=enemy, player=player, alive_enemy_count=alive_enemy_count)
+        c_doom, c_imm_doom = estimate_card_doom(c, enemy=enemy, player=player, attack_dmg_dealt=c_dmg)
+        trig_blk, trig_hp = compute_per_card_trigger_damage(c, enemy, player, alive_enemy_count=alive_enemy_count)
+        if (
+            c_dmg > 0
+            or c_pois > 0
+            or c_acc > 0
+            or (c_doom > 0 and (allow_post_attack_doom or c_imm_doom))
+            or c_imm_doom
+            or trig_blk > 0
+            or trig_hp > 0
+            or applies_vulnerable(c)
+        ):
+            candidates.append(c)
+
+    if not candidates:
+        return False, None, 0, 0, 0
+
+    already_vuln = enemy_has_status(enemy, "VULNERABLE")
+
+    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None):
+        dmg = estimate_card_damage(
+            c, current_energy=rem_e, enemy=enemy, force_vulnerable=cur_vuln,
+            orbs=cur_orbs if cur_orbs is not None else orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player,
+            vigor_consumed=atk_played, osty_hp_bonus=osty_hp_bonus, include_orb_damage=False,
+        )
+        # If enemy has Curl Up / Skittish and this is the first Attack hitting it, subtract the triggered Block
+        if not atk_played and c.get("type") == "Attack" and dmg > 0 and curl_up_blk > 0:
+            dmg = max(0, dmg - curl_up_blk)
+        trig_blk, trig_hp = compute_per_card_trigger_damage(c, enemy, player, alive_enemy_count=alive_enemy_count)
+        p_add, acc_add, p_now = estimate_card_poison(c, enemy=enemy, player=player, alive_enemy_count=alive_enemy_count)
+        if c.get("type") == "Attack" and dmg > enemy_blk and envenom_per_atk > 0:
+            p_add += envenom_per_atk
+        new_poison = cur_poison + p_add
+        new_accel = cur_accel + acc_add
+        if p_now and new_poison > 0:
+            trig_hp += new_poison
+        d_add, imm_doom = estimate_card_doom(c, enemy=enemy, player=player, attack_dmg_dealt=dmg)
+        new_doom = cur_doom + d_add + oblivion_per_card
+        return dmg + trig_blk, trig_hp, new_poison, new_accel, new_doom, imm_doom
+
+    # 1. Single-card minimum-overkill check: if one card alone kills the target, use the lowest-cost, lowest-overkill card!
+    single_lethals = []
+    for c in candidates:
+        c_cost = get_card_energy_cost(c, energy)
+        s_cost = get_card_star_cost(c)
+        if c_cost <= energy and s_cost <= stars:
+            b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d = simulate_single_card(
+                c, energy, already_vuln, False, base_poison, base_accel, base_doom, 0, cur_orbs=init_orbs
+            )
+            single_next_orbs, evoke_tgt_dmg, evoke_aoe_dmg, _, _ = advance_orb_queue(
+                init_orbs, max_slots, c, target_enemy=enemy, alive_enemies=alive, player=player, current_energy=energy
+            )
+            b_dmg += evoke_tgt_dmg
+            ok, tot_dmg, overkill = evaluate_state_lethal(b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d, cur_orbs=single_next_orbs)
+            if ok:
+                c_atk_hits = 1 if (c.get("type") == "Attack" and b_dmg > 0) else 0
+                single_lethals.append((c_cost, s_cost, overkill, tot_dmg, c, c_cost, c_atk_hits))
+
+    if single_lethals:
+        single_lethals.sort(key=lambda x: (x[0], x[1], x[2]))
+        best = single_lethals[0]
+        return True, best[4], best[3], best[5], best[6]
+
+    # 2. Multi-card subset DFS: Vulnerable/Accelerant setup first, then Osty `Sic 'Em` setup,
+    #    then lowest-cost / efficient cards; `UNLEASH`/`RATTLE` are ordered after `Sic 'Em` hits.
+    def osty_rank(c):
+        cid = c.get("id", "").upper()
+        desc_l = (c.get("description") or "").lower()
+        if cid in ["SIC_EM", "HIGH_FIVE"] or ("summon " in desc_l and "next turn" not in desc_l):
+            return 0
+        if cid == "SNAP":
+            return 3
+        if cid in ["UNLEASH", "RATTLE"]:
+            return 2
+        return 1
+
+    candidates.sort(
+        key=lambda c: (
+            not (applies_vulnerable(c) or c.get("id", "").upper() == "ACCELERANT"),
+            osty_rank(c),
+            not (get_card_energy_cost(c, energy) == 0 and c.get("type") == "Attack"),
+            "retain" in (c.get("description") or "").lower(),
+            -get_card_replay_count(c),
+            get_card_energy_cost(c, energy),
+            estimate_card_damage(c, current_energy=energy, enemy=enemy, orbs=orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player),
+        )
+    )
+
+    best_dmg = 0
+    best_first = None
+    best_spent_e = 0
+    best_atk_hits = 0
+    best_tuple = (999, 999, 999, 9999)  # (spent_e, spent_s, count, overkill)
+    n = len(candidates)
+
+    def dfs(idx, rem_e, rem_s, cur_vuln, atk_played, sic_em_played, osty_hp_bonus, acc_blk_dmg, acc_hp_loss, cur_poison, cur_accel, cur_doom, imm_doom, first_card, spent_e, spent_s, cnt, atk_hits, cur_orbs):
+        nonlocal best_dmg, best_first, best_tuple, best_spent_e, best_atk_hits
+        if first_card is not None:
+            ok, tot_dmg, overkill = evaluate_state_lethal(acc_blk_dmg, acc_hp_loss, cur_poison, cur_accel, cur_doom, imm_doom, cur_orbs=cur_orbs)
+            if ok:
+                cand_tuple = (spent_e, spent_s, cnt, overkill)
+                if cand_tuple < best_tuple:
+                    best_tuple = cand_tuple
+                    best_dmg = tot_dmg
+                    best_first = first_card
+                    best_spent_e = spent_e
+                    best_atk_hits = atk_hits
+                return
+            if best_tuple[0] == 999 and tot_dmg > best_dmg:
+                best_dmg = tot_dmg
+                best_first = first_card
+        if idx >= n:
+            return
+
+        c = candidates[idx]
+        cid = c.get("id", "").upper()
+        c_cost = get_card_energy_cost(c, rem_e)
+        s_cost = get_card_star_cost(c)
+
+        if c_cost <= rem_e and s_cost <= rem_s:
+            b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d = simulate_single_card(
+                c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus, cur_orbs=cur_orbs
+            )
+            next_orbs, evoke_tgt_dmg, evoke_aoe_dmg, _, _ = advance_orb_queue(
+                cur_orbs, max_slots, c, target_enemy=enemy, alive_enemies=alive, player=player, current_energy=rem_e
+            )
+            b_dmg += evoke_tgt_dmg
+            next_vuln = cur_vuln or applies_vulnerable(c)
+            next_atk_played = atk_played or (c.get("type") == "Attack" and b_dmg > 0)
+            next_e = 0 if str(c.get("cost", "")).upper() == "X" else (rem_e - c_cost)
+            next_sic = sic_em_played or cid == "SIC_EM"
+            bonus_add = 0
+            m_sum_l = re.search(r"[Ss]ummon\s+(\d+)", c.get("description") or "")
+            if m_sum_l and "next turn" not in (c.get("description") or "").lower():
+                bonus_add += int(m_sum_l.group(1)) * (1 + get_card_replay_count(c))
+            if cid == "SIC_EM":
+                bonus_add += 5 if c.get("is_upgraded") else 3
+            elif sic_em_played and is_osty_attack(c) and b_dmg > 0:
+                bonus_add += (5 if c.get("is_upgraded") else 3) * (1 + get_card_replay_count(c))
+            next_bonus = osty_hp_bonus + bonus_add
+            next_atk_hits = atk_hits + (1 if c.get("type") == "Attack" and b_dmg > 0 else 0)
+            dfs(
+                idx + 1, next_e, rem_s - s_cost, next_vuln, next_atk_played, next_sic, next_bonus,
+                acc_blk_dmg + b_dmg, acc_hp_loss + d_hp, n_pois, n_acc, n_doom, imm_doom or imm_d,
+                first_card or c, spent_e + c_cost, spent_s + s_cost, cnt + 1, next_atk_hits, next_orbs
+            )
+
+        dfs(idx + 1, rem_e, rem_s, cur_vuln, atk_played, sic_em_played, osty_hp_bonus, acc_blk_dmg, acc_hp_loss, cur_poison, cur_accel, cur_doom, imm_doom, first_card, spent_e, spent_s, cnt, atk_hits, cur_orbs)
+
+    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs)
+    return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
+def _play_card_safely_core(card, target_id=None, api_post_fn=None):
+    api_post = api_post_fn or _default_api_post
+    payload = {"action": "play_card", "card_index": card["index"]}
+    if card.get("target_type") == "AnyEnemy":
+        if target_id:
+            payload["target"] = target_id
+    res = api_post(payload)
+    if res.get("status") == "ok":
+        log(f"Played {card.get('type')}: {card['name']}{f' on {target_id}' if target_id and card.get('target_type') == 'AnyEnemy' else ''} -> ok")
+        if card.get("target_type") == "AllEnemies" or "all enemies" in (card.get("description") or "").lower():
+            time.sleep(0.65)  # AOE: 等待敌人死亡结算完成，避免下一拍 "Target not found among alive enemies"
+        else:
+            time.sleep(0.4)
+        return True
+    log(f"Failed to play {card.get('name')}: {res.get('error')}")
+    # Return True after brief sleep so handle_combat re-fetches a fresh state snapshot instead of falling through to end_turn on a stale hand!
+    time.sleep(0.35)
+    return True
+
+
+def play_card_safely(card, target_id=None, api_post_fn=None):
+    return _play_card_safely_core(card, target_id=target_id, api_post_fn=api_post_fn)
+
+
+def is_draw_or_energy_card(card):
+    cid = card.get("id", "").upper()
+    desc = card.get("description", "").lower()
+    if any(w in cid for w in [
+        "ADRENALINE", "OFFERING", "BATTLE_TRANCE", "BLOODLETTING",
+        "BURNING_PACT", "POMMEL_STRIKE", "SHRUG_IT_OFF", "DRUM_OF_BATTLE",
+        "FORGOTTEN_RITUAL", "TURBO", "SKIM", "OVERCLOCK", "DOUBLE_ENERGY",
+        "COOLHEADED", "COMPILE_DRIVER", "REBOOT", "ACROBATICS", "BACKFLIP",
+        "PREPARED", "CALCULATED_GAMBLE", "ESCAPE_PLAN", "EXPERTISE",
+        "MASTER_OF_STRATEGY", "SCRAWL", "FINESSE", "FLASH_OF_STEEL",
+        "BIG_BANG", "GLOW", "ALIGNMENT", "GLIMMER", "ROYAL_GAMBLE",
+        "PROPHESIZE", "SPOILS_OF_BATTLE", "NEUROSURGE", "PARSE", "FETCH",
+        "BORROWED_TIME", "WISP", "APOTHEOSIS"
+    ]):
+        return True
+    if any(w in desc for w in ["draw ", "gain 1 energy", "gain 2 energy", "gain 3 energy", "gain [energy"]):
+        return True
+    return False
+
+
+def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, energy=0):
+    cid = card.get("id", "").upper()
+    desc = card.get("description", "").lower()
+    ctype = card.get("type", "")
+    if ctype != "Skill":
+        return False
+    if cid in ["ACCELERANT", "BUBBLE_BUBBLE", "MIRAGE"]:
+        return any(enemy_has_status(e, "POISON") for e in (alive_enemies or []))
+    if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"]:
+        return bool(orbs and len(orbs) > 0)
+    if cid in ["CONQUEROR", "SUMMON_FORTH"]:
+        # Only play 1-cost Forge skills before attacks when we have >= 3 Energy to also play Sovereign Blade (2 cost) this turn!
+        return energy >= 3
+    if any(w in cid for w in [
+        "CATASTROPHE", "TREMBLE",
+        "FORGOTTEN_RITUAL", "RAGE",
+        "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "DEADLY_POISON",
+        "BOUNCING_FLASK", "HAZE", "OUTBREAK", "EXPOSE", "MALAISE", "PIERCING_WAIL",
+        "ZAP", "GLACIER", "GLASSWORK", "DARKNESS", "WHITE_NOISE", "TEMPEST", "CHILL", "CHAOS",
+        "SIGNAL_BOOST", "FLAME_BARRIER", "ARMAMENTS",
+        "TRUE_GRIT", "DIRGE", "INVOKE",
+        "DREDGE", "PUTREFY", "ENFEEBLING_TOUCH",
+        "CAPTURE_SPIRIT", "SEANCE", "TRANSFIGURE", "SCOURGE", "DEATHBRINGER", "END_OF_DAYS",
+        "GLOW",
+        "MANIFEST_AUTHORITY", "QUASAR", "TERRAFORMING", "REFINE_BLADE",
+        "APOTHEOSIS", "THE_BOMB"
+    ]):
+        return True
+    if any(w in desc for w in ["poison", "vulnerable", "weak", "strength", "channel", "evoke", "summon", "shiv", "soul", "doom", "upgrade all"]):
+        return True
+    return False
+
+
+def beam_search_best_turn_action(
+    hand,
+    energy,
+    stars,
+    player,
+    alive_enemies,
+    enemy_threats,
+    enemy_priority_fn,
+    is_minion_fn,
+    effective_block,
+    hand_status_dmg,
+    orbs=None,
+    orb_empty_slots=0,
+    round_num=1,
+    is_dps_race=False,
+    is_nob=False,
+    acceptable_chip=2,
+    begone_skip=False,
+    has_fogmog_alive=False,
+):
+    """
+    Turn-level Forward Beam Search + Transposition Table (State Deduplication).
+    Jointly optimizes multi-card play sequences across:
+    - Strength / Dexterity / Focus / Rage buffs before Attacks / Blocks
+    - Vulnerable setup before Attacks (1.5x / 1.75x damage amplification)
+    - Weak / Strength-down debuffs on attacking enemies (25% / flat per-hit incoming damage reduction)
+    - Pre-attack enemy kills (immediately zeroing out killed enemies' incoming attack damage!)
+    - Star generation (Venerate / Glow / Solar Strike / Gather Light) unlocking Star-cost cards in the same turn
+    - Osty sequencing (Sic 'Em / High Five boosting subsequent Osty attacks)
+    - Gremlin Nob enrage penalty (+2 attack per Skill played) & Thorns self-damage tracking
+    - Rollout-on-Observation for Draw cards (rewarding draw when spare energy remains)
+    Returns (best_first_card, best_first_target_id, best_score, best_trace, best_unblocked) or (None, None, None, [], 0).
+    """
+    if not get_macro_param("beam_search_enabled", True):
+        return None, None, None, [], 0
+
+    beam_width = int(get_macro_param("beam_search_width", 24))
+    max_depth = int(get_macro_param("beam_search_max_depth", 6))
+
+    playable_cards = [c for c in hand if c.get("can_play")]
+    if not playable_cards or not alive_enemies:
+        return None, None, None, [], 0
+
+    hp = max(1, int(player.get("hp") or 1))
+    max_hp = max(1, int(player.get("max_hp") or 75))
+    hp_pct = hp / max_hp
+    accel_amt = get_player_status_amount(player, "ACCELERANT")
+
+    fog_enemy = next((e for e in alive_enemies if monster_engine.is_living_fog(e)), None)
+    can_kill_fog = False
+    if fog_enemy:
+        can_kill_fog, _, _, _, _ = solve_lethal_knapsack(
+            hand, energy, stars, fog_enemy, orbs=orbs,
+            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player
+        )
+    monster_engine.adjust_fog_and_gas_bombs(alive_enemies, can_kill_fog_this_turn=can_kill_fog)
+    for e in alive_enemies:
+        eid = e.get("entity_id") or e.get("id")
+        if e.get("threat") is not None:
+            enemy_threats[eid] = max(enemy_threats.get(eid, 0), int(e.get("threat", 0)))
+    has_debuff_in_deck = _has_any_debuff_card(player)
+    has_phrog = player_has_relic(player, "PAPER_PHROG")
+    cruelty_pct = get_player_status_amount(player, "CRUELTY")
+    init_raw_block = int(player.get("block") or 0)
+    orichalcum_init = 0
+    if init_raw_block == 0 and compute_eot_auto_block(player, orbs=orbs, hand=hand) > 0:
+        if player_has_relic(player, "ORICHALCUM") and not player_has_relic(player, "FAKE_ORICHALCUM"):
+            if not any(_orb_kind(o) == "frost" for o in (orbs or [])) and get_player_status_amount(player, "PLATING") == 0 and not player_has_relic(player, "CLOAK_CLASP"):
+                orichalcum_init = 6
+        elif player_has_relic(player, "FAKE_ORICHALCUM"):
+            if not any(_orb_kind(o) == "frost" for o in (orbs or [])) and get_player_status_amount(player, "PLATING") == 0 and not player_has_relic(player, "CLOAK_CLASP"):
+                orichalcum_init = 3
+    init_enemies = []
+    for e in alive_enemies:
+        eid = e.get("entity_id") or e.get("id")
+        ehp = int(e.get("hp") or 0)
+        eblk = int(e.get("block") or 0)
+        eot_dmg = compute_passive_eot_damage(e, player, orbs=orbs, alive_enemies=alive_enemies, round_num=round_num)
+        raw_threat = int(enemy_threats.get(eid, 0))
+        hits = 1
+        base_hit_dmg = raw_threat
+        for intent in e.get("intents", []):
+            label = str(intent.get("label", "")).strip()
+            if "x" in label:
+                try:
+                    b_val, m_val = label.split("x")
+                    base_hit_dmg = int(b_val)
+                    hits = max(1, int(m_val))
+                except Exception:
+                    pass
+        init_enemies.append({
+            "id": eid,
+            "name": e.get("name", "Enemy"),
+            "raw_ref": e,
+            "hp": ehp,
+            "init_hp": ehp,
+            "block": eblk,
+            "init_block": eblk,
+            "eot_dmg": eot_dmg,
+            "vuln": get_enemy_status_amount(e, "VULNERABLE"),
+            "weak": get_enemy_status_amount(e, "WEAK"),
+            "poison": get_enemy_status_amount(e, "POISON"),
+            "doom": get_enemy_status_amount(e, "DOOM"),
+            "demise": get_enemy_status_amount(e, "DEMISE"),
+            "thorns": get_enemy_thorns(e),
+            "curl_up": get_enemy_status_amount(e, "CURL_UP") + get_enemy_status_amount(e, "SKITTISH"),
+            "threat": raw_threat,
+            "hits": hits,
+            "base_hit": base_hit_dmg,
+            "prio": float(enemy_priority_fn(e)),
+            "is_minion": bool(is_minion_fn(e)),
+            "is_eye": ("eye_with_teeth" in str(eid or "").lower()) and has_fogmog_alive,
+        })
+
+    # Candidate target indices: top 2 priority enemies + highest attacker + lowest EHP killable enemy
+    sorted_by_prio = sorted(range(len(init_enemies)), key=lambda i: init_enemies[i]["prio"], reverse=True)
+    cand_target_indices = []
+    for idx in sorted_by_prio[:2]:
+        if init_enemies[idx]["prio"] > -400 or len(init_enemies) == 1:
+            cand_target_indices.append(idx)
+    if not cand_target_indices:
+        cand_target_indices = [0]
+    max_atk_idx = max(range(len(init_enemies)), key=lambda i: init_enemies[i]["threat"])
+    if max_atk_idx not in cand_target_indices and init_enemies[max_atk_idx]["threat"] > 0:
+        cand_target_indices.append(max_atk_idx)
+    min_hp_idx = min(range(len(init_enemies)), key=lambda i: init_enemies[i]["hp"] + init_enemies[i]["block"])
+    if min_hp_idx not in cand_target_indices and not init_enemies[min_hp_idx]["is_eye"]:
+        cand_target_indices.append(min_hp_idx)
+
+    def is_enemy_dead_pre_attack(en, cur_accel):
+        unblk_eot = max(0, en["eot_dmg"] - en["block"])
+        p_dmg = compute_poison_turn_damage(en["poison"], cur_accel)
+        return (en["hp"] - unblk_eot - p_dmg) <= 0
+
+    def is_enemy_doomed_post_attack(en, cur_accel):
+        unblk_eot = max(0, en["eot_dmg"] - en["block"])
+        p_dmg = compute_poison_turn_damage(en["poison"], cur_accel)
+        rem = en["hp"] - unblk_eot - p_dmg
+        if rem <= 0:
+            return False
+        return (rem - en["demise"]) <= en["doom"] and (en["doom"] > 0 or en["demise"] > 0)
+
+    def evaluate_sim_node(sim):
+        cur_accel = accel_amt + sim["bonus_accel"]
+        total_inc = sim["thorns_taken"]
+        kills_pre = 0
+        kills_post_doom = 0
+        minion_kills = 0
+        dmg_score = 0.0
+        vuln_setup_bonus = 0.0
+
+        for en in sim["enemies"]:
+            dead_pre = is_enemy_dead_pre_attack(en, cur_accel)
+            doomed_post = is_enemy_doomed_post_attack(en, cur_accel)
+            if dead_pre:
+                if en["is_minion"]:
+                    if not en["is_eye"]:
+                        minion_kills += 1
+                else:
+                    kills_pre += 1
+                    dmg_score += 175.0 + max(0.0, en["prio"]) * 0.65
+            else:
+                # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Nob Enrage)
+                if en["threat"] > 0:
+                    cur_threat = en["threat"] + sim["nob_enrage"] * en["hits"] - sim["str_down"].get(en["id"], 0) * en["hits"]
+                    if en["weak"] > 0 and get_enemy_status_amount(en["raw_ref"], "WEAK") == 0:
+                        cur_threat = int(cur_threat * 0.75)
+                    if sim.get("colossus") and en["vuln"] > 0:
+                        cur_threat = int(cur_threat * 0.5)
+                    total_inc += max(0, cur_threat)
+                if doomed_post:
+                    if not en["is_minion"]:
+                        kills_post_doom += 1
+                        dmg_score += 115.0 + max(0.0, en["prio"]) * 0.45
+                else:
+                    unblk_eot = max(0, en["eot_dmg"] - en["block"])
+                    p_dmg = compute_poison_turn_damage(en["poison"], cur_accel)
+                    eff_hp_lost = max(0, en["init_hp"] - max(0, en["hp"] - unblk_eot - p_dmg))
+                    blk_broken = max(0, en["init_block"] - en["block"])
+                    if not en["is_minion"]:
+                        prio_mult = 1.0 + max(0.0, min(200.0, en["prio"])) / 250.0
+                        dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 0.9
+                        if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
+                            vuln_setup_bonus += 10.0
+                    elif not en["is_eye"]:
+                        dmg_score += eff_hp_lost * 0.9
+
+        # End-of-turn status cards damage / HP loss
+        all_enemies_dead = all(
+            is_enemy_dead_pre_attack(en, cur_accel) or (is_enemy_doomed_post_attack(en, cur_accel) and total_inc <= sim["block"])
+            for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
+        )
+        if all_enemies_dead:
+            for en in sim["enemies"]:
+                if monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}):
+                    all_enemies_dead = False
+                    break
+
+        # Split timing adjustment (Gremlin Merc)
+        for en in sim["enemies"]:
+            if monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}):
+                if en["hp"] <= 0 and en["init_hp"] > 0:
+                    has_unplayed_zero_atk = any(
+                        (c.get("cost", 1) == 0 or get_card_energy_cost(c) == 0) and c.get("type") == "Attack"
+                        for c in sim["remaining"]
+                    )
+                    dmg_score += monster_engine.get_split_kill_reward(
+                        sim["energy"], hp_pct, has_unplayed_zero_cost=has_unplayed_zero_atk
+                    )
+
+        # Slumbering Beetle penalty
+        for en in sim["enemies"]:
+            if monster_engine.is_slumbering_beetle(en.get("raw_ref") or {}):
+                init_slumber = monster_engine.get_beetle_slumber(en.get("raw_ref") or {})
+                beetle_damaged_hp = (en["hp"] < en["init_hp"])
+                slumber_woke_up = (init_slumber > 0 and (init_slumber - 1 <= 0 or en["hp"] < en["init_hp"]))
+                other_enemies_alive = any(
+                    not e.get("is_dead") and e["hp"] > 0 and not monster_engine.is_slumbering_beetle(e.get("raw_ref") or {})
+                    for e in sim["enemies"]
+                )
+                beetle_penalty = monster_engine.evaluate_slumbering_beetle_penalty(
+                    beetle_damaged_hp=beetle_damaged_hp,
+                    slumber_woke_up=slumber_woke_up,
+                    other_enemies_alive=other_enemies_alive,
+                    beetle_hp=en["hp"],
+                    beetle_max_hp=en["init_hp"],
+                )
+                dmg_score += beetle_penalty
+        eot_status_dmg = 0
+        eot_hp_loss = 0
+        if not all_enemies_dead:
+            for st in sim.get("bad_statuses", ()):
+                if st == "BECKON":
+                    eot_hp_loss += 6
+                elif st == "REGRET":
+                    eot_hp_loss += len(sim["remaining"]) + len(sim.get("bad_statuses", ()))
+                elif st == "TOXIC":
+                    eot_status_dmg += 5
+                elif st in ["BURN", "DECAY"]:
+                    eot_status_dmg += 2
+                elif st in ["INFECTION", "WITHER"]:
+                    eot_status_dmg += 3
+
+        total_inc += eot_status_dmg
+
+        # Incoming damage is absorbed first by Osty (meat shield), then by player block
+        osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
+        inc_after_osty = max(0, total_inc - osty_pool)
+        unblk = max(0, inc_after_osty - sim["block"]) + sim["self_hp_loss"] + eot_hp_loss
+
+        # Hard anti-suicide guard
+        if unblk >= hp:
+            return -100000.0 - unblk * 200.0, unblk
+
+        # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
+        combat_unblk = max(0, inc_after_osty - sim["block"])
+        total_hp_loss = sim["self_hp_loss"] + eot_hp_loss
+        if combat_unblk <= acceptable_chip:
+            hp_penalty = combat_unblk * 3.2 + total_hp_loss * (8.5 if hp_pct <= 0.45 else 4.0)
+        else:
+            excess = combat_unblk - acceptable_chip
+            danger_mult = 26.0 if (hp - unblk <= 18 or hp_pct <= 0.38) else (18.0 if hp_pct <= 0.60 else 13.5)
+            hp_penalty = acceptable_chip * 3.2 + excess * danger_mult + total_hp_loss * (14.0 if hp_pct <= 0.45 else 6.5)
+        total_score = (
+            dmg_score
+            + minion_kills * 65.0
+            + vuln_setup_bonus
+            + sim["utility_bonus"]
+            - hp_penalty
+            + sim["energy"] * 0.15  # Tie-breaker: prefer spending less energy for identical outcome
+            - len(sim["trace"]) * 0.05  # Tie-breaker: avoid pointless 0-effect card spam
+        )
+        return total_score, unblk
+
+    def state_signature(sim):
+        en_sig = tuple(
+            (en["hp"], en["block"], 1 if en["vuln"] > 0 else 0, 1 if en["weak"] > 0 else 0, en["poison"], en["doom"])
+            for en in sim["enemies"]
+        )
+        orb_sig = tuple(_orb_kind(o) for o in sim.get("orbs", ()))
+        return (
+            sim["energy"],
+            sim["stars"],
+            min(sim["block"], 120),
+            sim["orichalcum_active"],
+            sim["unmovable_ready"],
+            sim["colossus"],
+            sim["str"],
+            sim["dex"],
+            sim["rage"],
+            sim["osty_bonus"],
+            sim.get("is_turn_ended", False),
+            sim.get("osty_alive", True),
+            sim.get("turn_cost_delta", 0),
+            sim.get("bad_statuses", ()),
+            sim.get("pen_nib_cnt", -1),
+            sim.get("attacks_played_this_turn", 0) % 3,
+            ((sim.get("nunchaku_init", -1) + sim.get("attacks_played_this_turn", 0)) % 10) if sim.get("nunchaku_init", -1) >= 0 else -1,
+            orb_sig,
+            sim["played_ids_tuple"],
+            en_sig,
+        )
+
+    init_bad_statuses = tuple(c.get("id", "").upper() for c in hand if c.get("id", "").upper() in ["BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"])
+
+    osty_hp = 0
+    for p in player.get("pets", []):
+        if "osty" in str(p.get("name") or p.get("id") or "").lower() and p.get("alive"):
+            osty_hp = int(p.get("hp", 0) + p.get("block", 0))
+            break
+    if osty_hp == 0 and "osty" in str(player.get("character", "")).lower():
+        osty_hp = int(player.get("osty_hp", 0))
+    osty_alive = (osty_hp > 0)
+
+    pen_nib_r = get_player_relic(player, "PEN_NIB")
+    pen_nib_init = int(pen_nib_r.get("counter", 0)) if pen_nib_r else -1
+    nunchaku_r = get_player_relic(player, "NUNCHAKU")
+    nunchaku_init = int(nunchaku_r.get("counter", 0)) if nunchaku_r else -1
+
+    init_sim = {
+        "energy": int(energy),
+        "stars": int(stars),
+        "block": int(max(0, int(effective_block) - int(osty_hp))),
+        "orichalcum_active": orichalcum_init > 0,
+        "unmovable_ready": get_player_status_amount(player, "UNMOVABLE") > 0,
+        "colossus": get_player_status_amount(player, "COLOSSUS") > 0,
+        "str": 0,
+        "dex": 0,
+        "focus": 0,
+        "rage": get_player_status_amount(player, "RAGE"),
+        "vigor_used": False,
+        "osty_bonus": 0,
+        "sic_em": False,
+        "bonus_accel": 0,
+        "nob_enrage": 0,
+        "self_hp_loss": 0,
+        "thorns_taken": 0,
+        "str_down": {},
+        "remaining": tuple(range(len(playable_cards))),
+        "played_ids_tuple": (),
+        "enemies": init_enemies,
+        "first_card": None,
+        "first_target": None,
+        "trace": [],
+        "utility_bonus": 0.0,
+        "is_turn_ended": False,
+        "has_drawn": False,
+        "osty_hp": osty_hp,
+        "osty_alive": osty_alive,
+        "bad_statuses": init_bad_statuses,
+        "orbs": tuple(dict(o) for o in (orbs or [])),
+        "orb_slots": int(player.get("orb_slots", 3)),
+        "turn_cost_delta": 0,
+        "free_hand": False,
+        "no_draw": False,
+        "stars_gained_this_turn": 0,
+        "exhausted_this_turn": 0,
+        "attacks_played_this_turn": 0,
+        "hp_lost_this_turn": 0,
+        "accuracy": get_player_status_amount(player, "ACCURACY"),
+        "danse_macabre": get_player_status_amount(player, "DANSE_MACABRE") > 0,
+        "pen_nib_cnt": pen_nib_init,
+        "nunchaku_init": nunchaku_init,
+    }
+
+    init_score, init_unblk = evaluate_sim_node(init_sim)
+    best_overall = init_sim
+    best_overall_score = init_score
+    best_overall_unblk = init_unblk
+
+    beam = [init_sim]
+    visited_best = {state_signature(init_sim): init_score}
+
+    for _depth in range(max_depth):
+        next_candidates = []
+        for sim in beam:
+            if sim.get("is_turn_ended", False) or not sim["remaining"]:
+                continue
+
+            for r_pos, c_idx in enumerate(sim["remaining"]):
+                card = playable_cards[c_idx]
+                cid = card.get("id", "").upper()
+                ctype = card.get("type", "")
+                desc = (card.get("description") or "")
+                desc_low = desc.lower()
+
+                c_cost = get_card_energy_cost(card, sim["energy"])
+                if str(card.get("cost", "")).upper() != "X":
+                    c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"])
+                s_cost = get_card_star_cost(card)
+                if c_cost > sim["energy"] or s_cost > sim["stars"]:
+                    continue
+
+                # Respect card-specific safety filters
+                if "(hits 0 times)" in desc_low:
+                    if cid == "RADIATE":
+                        if sim["stars_gained_this_turn"] <= 0:
+                            continue
+                    elif cid == "BARRAGE":
+                        if not sim["orbs"]:
+                            continue
+                    else:
+                        continue
+                if is_osty_attack(card) or "if osty is alive" in desc_low:
+                    if not sim["osty_alive"]:
+                        continue
+                if cid == "BEGONE" and begone_skip:
+                    continue
+                if "SECOND_WIND" in cid:
+                    other_non_atks = sum(
+                        1 for idx2 in sim["remaining"]
+                        if idx2 != c_idx and playable_cards[idx2].get("type") != "Attack"
+                    )
+                    if other_non_atks == 0:
+                        continue
+                if cid == "SLEIGHT_OF_FLESH" and not has_debuff_in_deck:
+                    continue
+                if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"] and not sim["orbs"]:
+                    continue
+                if cid in ["ACCELERANT", "BUBBLE_BUBBLE", "MIRAGE"] and not any(en["poison"] > 0 for en in sim["enemies"]):
+                    continue
+                if "HAVOC" in cid and c_cost > 0:
+                    continue
+                if ctype in ["Status", "Curse"] and cid not in ["BECKON", "TOXIC"]:
+                    if "take " in desc_low or "lose " in desc_low:
+                        continue
+
+                # Determine target indices to branch on
+                is_targeted = card.get("target_type") == "AnyEnemy"
+                t_indices = cand_target_indices if is_targeted else [cand_target_indices[0]]
+
+                for t_idx in t_indices:
+                    target_en = sim["enemies"][t_idx]
+                    cur_accel = accel_amt + sim["bonus_accel"]
+                    if is_targeted and is_enemy_dead_pre_attack(target_en, cur_accel):
+                        continue
+                    if is_targeted and target_en["is_eye"] and (c_cost > 0 or s_cost > 0):
+                        continue
+
+                    # Clone state
+                    new_enemies = [dict(en) for en in sim["enemies"]]
+                    t_en = new_enemies[t_idx]
+                    replay_mult = 1 + get_card_replay_count(card)
+                    rem_e = 0 if str(card.get("cost", "")).upper() == "X" else (sim["energy"] - c_cost)
+                    rem_s = sim["stars"] - s_cost
+                    new_blk = sim["block"]
+                    new_orichalcum = sim["orichalcum_active"]
+                    new_unmovable = sim["unmovable_ready"]
+                    new_colossus = sim["colossus"] or (cid == "COLOSSUS")
+                    new_str = sim["str"]
+                    new_dex = sim["dex"]
+                    new_focus = sim["focus"]
+                    new_rage = sim["rage"]
+                    new_vigor_used = sim["vigor_used"]
+                    new_osty = sim["osty_bonus"]
+                    new_sic = sim["sic_em"]
+                    new_accel = sim["bonus_accel"]
+                    new_nob = sim["nob_enrage"] + (2 * replay_mult if (is_nob and ctype == "Skill") else 0)
+                    new_self_hp = sim["self_hp_loss"]
+                    new_thorns = sim["thorns_taken"]
+                    new_str_down = dict(sim["str_down"])
+                    util = sim["utility_bonus"]
+
+                    if cid == "UNMOVABLE":
+                        new_unmovable = True
+
+                    # Self HP loss on card play
+                    m_self = re.search(r"lose\s+(\d+)\s+hp", desc_low)
+                    if (m_self and ctype != "Power") or cid in ["BLOODLETTING", "OFFERING", "HEMOKINESIS"]:
+                        loss_val = (int(m_self.group(1)) if m_self else (6 if cid == "OFFERING" else (3 if cid == "BLOODLETTING" else 2))) * replay_mult
+                        if hp - (new_self_hp + loss_val) <= 12:
+                            continue
+                        new_self_hp += loss_val
+
+                    # Status card purging on play, discard, exhaust, or transform
+                    new_bad_statuses = list(sim["bad_statuses"])
+                    if cid in new_bad_statuses:
+                        new_bad_statuses.remove(cid)
+
+                    purge_cnt = 0
+                    if "transform" in desc_low or cid == "BEGONE":
+                        purge_cnt = 1
+                    elif "discard" in desc_low:
+                        m_disc = re.search(r"discard\s+(\d+)", desc_low)
+                        purge_cnt = int(m_disc.group(1)) if m_disc else (1 if "a card" in desc_low or "1 card" in desc_low else 1)
+                        if "discard your hand" in desc_low or cid == "CALCULATED_GAMBLE":
+                            purge_cnt = len(new_bad_statuses)
+                    elif re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE", "SEVER_SOUL"]:
+                        purge_cnt = len(new_bad_statuses)
+                    elif "exhaust" in desc_low and ctype == "Skill":
+                        if cid in ["BURNING_PACT", "TRUE_GRIT", "PURITY"]:
+                            m_exh = re.search(r"exhaust\s+(\d+)", desc_low)
+                            purge_cnt = int(m_exh.group(1)) if m_exh else (3 if cid == "PURITY" else 1)
+
+                    if purge_cnt > 0 and new_bad_statuses:
+                        priority_purge = ["BECKON", "REGRET", "TOXIC", "BURN", "DECAY", "INFECTION", "WITHER"]
+                        for p_id in priority_purge:
+                            while p_id in new_bad_statuses and purge_cnt > 0:
+                                new_bad_statuses.remove(p_id)
+                                purge_cnt -= 1
+                        while purge_cnt > 0 and new_bad_statuses:
+                            new_bad_statuses.pop(0)
+                            purge_cnt -= 1
+
+                    new_bad_statuses_tuple = tuple(new_bad_statuses)
+
+                    # Osty sacrifice or summon
+                    new_osty_hp = sim["osty_hp"]
+                    new_osty_alive = sim["osty_alive"]
+                    if "osty dies" in desc_low or "he dies" in desc_low or cid in ["BONE_SHARDS", "SACRIFICE"]:
+                        new_osty_alive = False
+                        new_osty_hp = 0
+
+                    m_sum = re.search(r"[Ss]ummon\s+(\d+)", desc)
+                    if m_sum and "next turn" not in desc_low:
+                        sum_val = int(m_sum.group(1))
+                        if str(card.get("cost", "")).upper() == "X" or cid == "DIRGE":
+                            sum_val *= max(0, sim["energy"])
+                        new_osty_alive = True
+                        new_osty_hp += sum_val * replay_mult
+
+                    # Turn rule mutations (Borrowed Time / Bullet Time)
+                    new_turn_cost_delta = sim["turn_cost_delta"]
+                    m_cost_add = re.search(r"cards cost an additional (\d+).*this turn", desc_low)
+                    if m_cost_add or cid == "BORROWED_TIME":
+                        cost_add_val = int(m_cost_add.group(1)) if m_cost_add else 1
+                        new_turn_cost_delta += cost_add_val
+
+                    new_no_draw = sim["no_draw"]
+                    new_free_hand = sim["free_hand"]
+                    if "cannot draw additional cards" in desc_low or cid in ["BATTLE_TRANCE", "BULLET_TIME"]:
+                        new_no_draw = True
+                        unplayed_draws = sum(1 for idx2 in sim["remaining"] if idx2 != c_idx and "draw" in (playable_cards[idx2].get("description") or "").lower())
+                        util -= unplayed_draws * 12.0
+                    if "all cards in your hand are free to play this turn" in desc_low or cid == "BULLET_TIME":
+                        new_free_hand = True
+
+                    new_danse = sim.get("danse_macabre", False) or (cid == "DANSE_MACABRE")
+                    if new_danse and c_cost >= 2:
+                        new_blk += (6 if is_upg else 4) * replay_mult
+
+                    new_accuracy = sim["accuracy"]
+                    if cid == "ACCURACY":
+                        new_accuracy += (6 if is_upg else 4) * replay_mult
+
+                    # Energy & Star gain (current turn only — exclude "next turn" cards!)
+                    m_egen = re.search(r"gain\s+(\d+)\s+energy", desc_low)
+                    e_icons = desc_low.count("energy_icon.png]")
+                    if "next turn" not in desc_low:
+                        if m_egen:
+                            rem_e += int(m_egen.group(1)) * replay_mult
+                        elif "DOUBLE_ENERGY" in cid:
+                            rem_e *= (2 ** replay_mult)
+                        elif e_icons > 0 and "gain" in desc_low and "when this card is exhausted" not in desc_low and "every " not in desc_low:
+                            rem_e += e_icons * replay_mult
+                        elif cid == "BORROWED_TIME":
+                            rem_e += 4 * replay_mult
+                        elif cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
+                            rem_e += 3 * replay_mult
+                        elif cid in ["TURBO", "OFFERING", "BLOODLETTING", "ALIGNMENT"]:
+                            rem_e += (3 if (cid == "BLOODLETTING" and card.get("is_upgraded")) else 2) * replay_mult
+                        elif cid in ["ADRENALINE", "BIG_BANG", "WISP"]:
+                            rem_e += 1 * replay_mult
+
+                    new_stars_gained = sim["stars_gained_this_turn"]
+                    m_sgen = re.search(r"gain\s+(\d+)\s+star", desc_low)
+                    if m_sgen and "next turn" not in desc_low:
+                        new_stars_gained += int(m_sgen.group(1)) * replay_mult
+                        rem_s += int(m_sgen.group(1)) * replay_mult
+                    elif cid == "ROYAL_GAMBLE":
+                        new_stars_gained += 9 * replay_mult
+                        rem_s += 9 * replay_mult
+                    elif cid in ["VENERATE", "SHINING_STRIKE"]:
+                        new_stars_gained += 2 * replay_mult
+                        rem_s += 2 * replay_mult
+                    elif cid in ["GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "BIG_BANG", "HIDDEN_CACHE"]:
+                        new_stars_gained += 1 * replay_mult
+                        rem_s += 1 * replay_mult
+
+                    new_attacks_played = sim["attacks_played_this_turn"] + (1 if ctype == "Attack" else 0)
+                    new_exhausted = sim["exhausted_this_turn"]
+
+                    # Player scaling buffs (Strength / Dexterity / Focus / Rage)
+                    m_str = re.search(r"gain\s+(\d+)\s+strength", desc_low)
+                    if m_str and "lose" not in desc_low:
+                        new_str += int(m_str.group(1)) * replay_mult
+                        util += int(m_str.group(1)) * 9.0 * replay_mult
+                    m_dex = re.search(r"gain\s+(\d+)\s+dexterity", desc_low)
+                    if m_dex and "lose" not in desc_low:
+                        new_dex += int(m_dex.group(1)) * replay_mult
+                        util += int(m_dex.group(1)) * 9.0 * replay_mult
+                    m_foc = re.search(r"gain\s+(\d+)\s+focus", desc_low)
+                    if m_foc:
+                        new_focus += int(m_foc.group(1)) * replay_mult
+                        util += int(m_foc.group(1)) * 10.0 * replay_mult
+                    if cid == "RAGE":
+                        new_rage += (5 if card.get("is_upgraded") else 3) * replay_mult
+
+                    # Defect Orb queue progression
+                    new_orbs = sim["orbs"]
+                    for _ in range(replay_mult):
+                        new_orbs, orb_tgt_dmg, orb_aoe_dmg, orb_blk, orb_e = advance_orb_queue(
+                            new_orbs, sim["orb_slots"], card, target_enemy=t_en["raw_ref"],
+                            alive_enemies=alive_enemies, player=player, focus_delta=new_focus, current_energy=sim["energy"]
+                        )
+                        new_blk += orb_blk
+                        rem_e += orb_e
+                        if orb_tgt_dmg > 0:
+                            eff_d = orb_tgt_dmg
+                            if eff_d <= t_en["block"]:
+                                t_en["block"] -= eff_d
+                            else:
+                                t_en["hp"] = max(0, t_en["hp"] - (eff_d - t_en["block"]))
+                                t_en["block"] = 0
+                        if orb_aoe_dmg > 0:
+                            for hen in new_enemies:
+                                if hen["id"] != t_en["id"]:
+                                    if orb_aoe_dmg <= hen["block"]:
+                                        hen["block"] -= orb_aoe_dmg
+                                    else:
+                                        hen["hp"] = max(0, hen["hp"] - (orb_aoe_dmg - hen["block"]))
+                                        hen["block"] = 0
+
+                    # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
+                    if is_block_card(card):
+                        blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk)
+                        is_summon_only = ("summon " in desc_low and "block" not in desc_low)
+                        if blk_gain > 0 and not is_summon_only:
+                            if new_dex > 0:
+                                blk_gain += new_dex * replay_mult
+                            if new_unmovable:
+                                blk_gain *= 2
+                                new_unmovable = False
+                            if new_orichalcum:
+                                new_blk -= orichalcum_init
+                                new_orichalcum = False
+                        new_blk += blk_gain
+
+                    # Attack & Skill Damage (includes dynamic Strength, Vulnerable, Osty bonus, and Rage block!)
+                    dmg_dealt = estimate_card_damage(
+                        card,
+                        current_energy=sim["energy"],
+                        enemy=t_en["raw_ref"],
+                        force_vulnerable=(t_en["vuln"] > 0),
+                        orbs=sim["orbs"],
+                        orb_empty_slots=max(0, sim["orb_slots"] - len(sim["orbs"])),
+                        alive_enemies=alive_enemies,
+                        player=player,
+                        vigor_consumed=new_vigor_used,
+                        osty_hp_bonus=new_osty,
+                        accuracy=new_accuracy,
+                        stars_gained_this_turn=new_stars_gained,
+                        include_orb_damage=False,
+                    )
+                    new_pen_nib = sim.get("pen_nib_cnt", -1)
+                    if ctype == "Attack":
+                        if new_pen_nib == 9:
+                            dmg_dealt *= 2
+                            new_pen_nib = 0
+                        elif new_pen_nib >= 0:
+                            new_pen_nib += 1
+
+                        if dmg_dealt > 0:
+                            new_vigor_used = True
+                            if new_rage > 0:
+                                new_blk += new_rage
+                            if new_str > 0:
+                                v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                                dmg_dealt += int(new_str * v_mult)
+
+                        # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
+                        if new_attacks_played % 3 == 0:
+                            if player_has_relic(player, "SHURIKEN"):
+                                new_str += 1
+                                util += 9.0
+                            if player_has_relic(player, "KUNAI"):
+                                new_dex += 1
+                                util += 9.0
+                            if player_has_relic(player, "ORNAMENTAL_FAN"):
+                                new_blk += 4
+                            if player_has_relic(player, "KUSARIGAMA"):
+                                if t_en:
+                                    t_en["hp"] = max(0, t_en["hp"] - 6)
+                        if nunchaku_init >= 0 and (nunchaku_init + new_attacks_played) % 10 == 0:
+                            rem_e += 1
+
+                    is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
+                    hit_targets = new_enemies if is_aoe else [t_en]
+
+                    if dmg_dealt > 0:
+                        for hen in hit_targets:
+                            if is_enemy_dead_pre_attack(hen, cur_accel):
+                                continue
+                            eff_d = dmg_dealt
+                            if ctype == "Attack" and hen["curl_up"] > 0:
+                                eff_d = max(0, eff_d - hen["curl_up"])
+                                hen["curl_up"] = 0
+                            if eff_d <= hen["block"]:
+                                hen["block"] -= eff_d
+                            else:
+                                overflow = eff_d - hen["block"]
+                                hen["block"] = 0
+                                hen["hp"] = max(0, hen["hp"] - overflow)
+                            if ctype == "Attack" and hen["thorns"] > 0:
+                                new_thorns += hen["thorns"]
+
+                    # Per-card triggers (Thousand Cuts, Gravity, Strangle, Letter Opener, etc.)
+                    trig_blk, trig_hp = compute_per_card_trigger_damage(
+                        card, t_en["raw_ref"], player, alive_enemy_count=len(new_enemies)
+                    )
+                    if trig_blk > 0 or trig_hp > 0:
+                        for hen in new_enemies:
+                            hen["hp"] = max(0, hen["hp"] - trig_hp - max(0, trig_blk - hen["block"]))
+
+                    # Vulnerable / Weak / Strength-Down / Poison / Doom applications
+                    if applies_vulnerable(card):
+                        for hen in hit_targets:
+                            hen["vuln"] += 2
+                    if applies_weak_or_str_down(card):
+                        m_str_loss = re.search(r"lose[s]?\s+(\d+)\s+strength", desc_low)
+                        for hen in hit_targets:
+                            if m_str_loss:
+                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1))
+                            else:
+                                hen["weak"] += 2
+
+                    p_add, acc_add, p_now = estimate_card_poison(
+                        card, enemy=t_en["raw_ref"], player=player, alive_enemy_count=len(new_enemies)
+                    )
+                    if p_add > 0:
+                        for hen in hit_targets:
+                            hen["poison"] += p_add
+                            if p_now:
+                                hen["hp"] = max(0, hen["hp"] - hen["poison"])
+                    if acc_add > 0:
+                        new_accel += acc_add
+
+                    d_add, imm_doom = estimate_card_doom(
+                        card, enemy=t_en["raw_ref"], player=player, attack_dmg_dealt=dmg_dealt
+                    )
+                    if d_add > 0:
+                        for hen in hit_targets:
+                            hen["doom"] += d_add
+                            if imm_doom and hen["hp"] <= hen["doom"]:
+                                hen["hp"] = 0
+
+                    # Osty sequencing updates
+                    if cid == "SIC_EM":
+                        new_sic = True
+                        new_osty += (5 if card.get("is_upgraded") else 3) * replay_mult
+                    elif new_sic and is_osty_attack(card) and dmg_dealt > 0:
+                        new_osty += (5 if card.get("is_upgraded") else 3) * replay_mult
+
+                    # Ordering tie-breakers:
+                    # 1. Play non-Retained copies before Retained copies so Retained cards stay in hand at EOT!
+                    kw_names_sim = [str(k.get("name", "")).lower() for k in (card.get("keywords") or []) if isinstance(k, dict)]
+                    if "retain" in desc_low or "retain" in kw_names_sim:
+                        util -= 1.2
+                    # 2. Play SNAP after other playable cards planned for this turn so Retain goes onto an unplayed card!
+                    if cid == "SNAP" and rem_e >= 1 and len(sim["remaining"]) > 1:
+                        util -= 2.5
+
+                    # Utility value for Powers, Engine skills, and Draw cards (Rollout-on-Observation)
+                    is_turn_ended = False
+                    if "end your turn" in desc_low or cid == "VOID_FORM":
+                        is_turn_ended = True
+                        rem_e = 0
+                        rem_s = 0
+                    if ctype == "Power":
+                        util += max(18.0, evaluate_card(card) * 0.32)
+                    elif is_scaling_or_engine_skill(card, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=sim["energy"]):
+                        util += 11.0 * replay_mult
+
+                    new_has_drawn = sim.get("has_drawn", False)
+                    if "draw" in desc_low and not is_turn_ended and not new_no_draw:
+                        m_dr = re.search(r"draw\s+(\d+)", desc_low)
+                        dr_cnt = (int(m_dr.group(1)) if m_dr else 1) * replay_mult
+                        disc_pen = 4.0 if "discard" in desc_low else 0.0
+                        if rem_e >= 1 or (c_cost == 0 and len(sim["trace"]) == 0):
+                            first_move_bonus = 1.5 if len(sim["trace"]) == 0 and (init_unblk <= acceptable_chip or init_unblk == 0 or c_cost == 0) else 0.0
+                            if not new_has_drawn:
+                                util += dr_cnt * (9.5 if rem_e >= 2 else 6.0) - disc_pen + first_move_bonus
+                                new_has_drawn = True
+                        else:
+                            util -= 4.0
+
+                    new_rem = sim["remaining"][:r_pos] + sim["remaining"][r_pos + 1 :]
+
+                    # Hand batch exhaust handling (Second Wind, Fiend Fire, Sever Soul)
+                    if re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE", "SEVER_SOUL"]:
+                        fnp_amt = get_player_status_amount(player, "FEEL_NO_PAIN")
+                        has_ashes = player_has_relic(player, "CHARONS_ASHES")
+                        if cid in ["SECOND_WIND", "SEVER_SOUL"]:
+                            exh_indices = [idx2 for idx2 in new_rem if playable_cards[idx2].get("type") != "Attack"]
+                            new_rem = tuple(idx2 for idx2 in new_rem if playable_cards[idx2].get("type") == "Attack")
+                            exh_cnt = len(exh_indices)
+                            new_exhausted += exh_cnt
+                            if cid == "SECOND_WIND":
+                                new_blk += exh_cnt * (7 if is_upg else 5) * replay_mult
+                            if fnp_amt > 0:
+                                new_blk += exh_cnt * fnp_amt
+                            if has_ashes and exh_cnt > 0:
+                                for hen in new_enemies:
+                                    hen["hp"] = max(0, hen["hp"] - exh_cnt * 3)
+                        elif cid == "FIEND_FIRE":
+                            exh_cnt = len(new_rem)
+                            new_rem = ()
+                            new_exhausted += exh_cnt
+                            ff_dmg = (10 if is_upg else 7) * exh_cnt * replay_mult
+                            if fnp_amt > 0:
+                                new_blk += exh_cnt * fnp_amt
+                            if has_ashes and exh_cnt > 0:
+                                for hen in new_enemies:
+                                    hen["hp"] = max(0, hen["hp"] - exh_cnt * 3)
+                            if ff_dmg > 0:
+                                eff_d = ff_dmg
+                                if t_en["curl_up"] > 0:
+                                    eff_d = max(0, eff_d - t_en["curl_up"])
+                                    t_en["curl_up"] = 0
+                                if eff_d <= t_en["block"]:
+                                    t_en["block"] -= eff_d
+                                else:
+                                    t_en["hp"] = max(0, t_en["hp"] - (eff_d - t_en["block"]))
+                                    t_en["block"] = 0
+
+                    action_label = f"{card.get('name', cid)}" + (f"->{t_en['name']}" if is_targeted else "")
+                    child_sim = {
+                        "energy": rem_e,
+                        "stars": rem_s,
+                        "block": new_blk,
+                        "orichalcum_active": new_orichalcum,
+                        "unmovable_ready": new_unmovable,
+                        "colossus": new_colossus,
+                        "str": new_str,
+                        "dex": new_dex,
+                        "focus": new_focus,
+                        "rage": new_rage,
+                        "vigor_used": new_vigor_used,
+                        "osty_bonus": new_osty,
+                        "sic_em": new_sic,
+                        "bonus_accel": new_accel,
+                        "nob_enrage": new_nob,
+                        "self_hp_loss": new_self_hp,
+                        "thorns_taken": new_thorns,
+                        "str_down": new_str_down,
+                        "remaining": new_rem,
+                        "played_ids_tuple": tuple(sorted(sim["played_ids_tuple"] + ((cid, t_en["id"] if is_targeted else ""),))),
+                        "enemies": new_enemies,
+                        "first_card": sim["first_card"] or card,
+                        "first_target": sim["first_target"] if sim["first_card"] else (t_en["id"] if is_targeted else target_en["id"]),
+                        "trace": sim["trace"] + [action_label],
+                        "utility_bonus": util,
+                        "is_turn_ended": is_turn_ended,
+                        "has_drawn": new_has_drawn,
+                        "osty_hp": new_osty_hp,
+                        "osty_alive": new_osty_alive,
+                        "bad_statuses": new_bad_statuses_tuple,
+                        "orbs": new_orbs,
+                        "orb_slots": sim["orb_slots"],
+                        "turn_cost_delta": new_turn_cost_delta,
+                        "free_hand": new_free_hand,
+                        "no_draw": new_no_draw,
+                        "stars_gained_this_turn": new_stars_gained,
+                        "exhausted_this_turn": new_exhausted,
+                        "attacks_played_this_turn": new_attacks_played,
+                        "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]),
+                        "accuracy": new_accuracy,
+                        "danse_macabre": new_danse,
+                        "pen_nib_cnt": new_pen_nib,
+                        "nunchaku_init": sim.get("nunchaku_init", -1),
+                    }
+
+                    sc, unblk_val = evaluate_sim_node(child_sim)
+                    sig = state_signature(child_sim)
+                    if sig in visited_best and visited_best[sig] >= sc:
+                        continue
+                    visited_best[sig] = sc
+                    child_sim["_score"] = sc
+                    child_sim["_unblk"] = unblk_val
+                    next_candidates.append(child_sim)
+
+                    if sc > best_overall_score + 0.2:
+                        best_overall = child_sim
+                        best_overall_score = sc
+                        best_overall_unblk = unblk_val
+
+        if not next_candidates:
+            break
+        next_candidates.sort(key=lambda x: x["_score"], reverse=True)
+        beam = next_candidates[:beam_width]
+
+    if best_overall["first_card"] is not None:
+        return (
+            best_overall["first_card"],
+            best_overall["first_target"],
+            round(best_overall_score, 1),
+            best_overall["trace"],
+            best_overall_unblk,
+        )
+    return None, None, None, [], 0
+
+
+def handle_combat(state, api_post_fn=None):
+    api_post = api_post_fn or _default_api_post
+
+    def play_card_safely(card, target_id=None):
+        return _play_card_safely_core(card, target_id=target_id, api_post_fn=api_post)
+
+    battle = state.get("battle", {})
+    if not battle.get("is_play_phase", False):
+        time.sleep(0.3)
+        return
+
+    enemies = battle.get("enemies", [])
+    alive_enemies = [e for e in enemies if e.get("hp", 0) > 0]
+    if not alive_enemies:
+        time.sleep(0.3)
+        return
+
+    run_history["last_enemy"] = " & ".join([e.get("name", "Monster") for e in alive_enemies])
+    stype = state.get("state_type", "monster")
+    round_num = battle.get("round", 1)
+
+    enemy_threats = {}
+    is_dps_race = stype in ["elite", "boss"]
+    is_nob = False
+
+    for e in alive_enemies:
+        name = e.get("name", "").lower()
+        eid = e.get("entity_id", "").lower()
+
+        if any(w in name or w in eid for w in [
+            "cultist", "byrdonis", "seapunk", "rat", "haunted", "slime", "merc",
+            "fog", "chosen", "effigy", "gardener", "eel", "colony", "parasite",
+            "jaxfruit", "strangler", "shrinker", "raider", "slug", "inklet", "kin_"
+        ]):
+            is_dps_race = True
+        if "nob" in name or "nob" in eid:
+            is_nob = True
+            is_dps_race = True
+
+        dmg = 0
+        for intent in e.get("intents", []):
+            itype = str(intent.get("type", ""))
+            label = str(intent.get("label", "")).strip()
+            if itype in ["Attack", "DeathBlow"] or "attack" in itype.lower() or "blow" in itype.lower() or (label and any(ch.isdigit() for ch in label) and itype not in ["Buff", "Debuff", "Defend", "Sleep", "Stun"]):
+                if "x" in label:
+                    try:
+                        base, mult = label.split("x")
+                        dmg += int(base) * int(mult)
+                    except Exception:
+                        dmg += 6
+                else:
+                    try:
+                        dmg += int(label)
+                    except Exception:
+                        dmg += 6
+            elif itype in ["Buff", "Debuff"]:
+                if any(w in name or w in eid for w in ["cultist", "byrdonis", "seapunk"]):
+                    is_dps_race = True
+        enemy_threats[e.get("entity_id")] = dmg
+
+    player = state.get("player", {})
+    hand = player.get("hand", [])
+    energy = player.get("energy", 0)
+    stars = player.get("stars", 0) or 0
+    orbs = player.get("orbs", [])
+    orb_empty_slots = int(player.get("orb_empty_slots") or 0)
+    hp = player.get("hp", 0)
+    max_hp = max(1, player.get("max_hp", 75))
+    hp_pct = hp / max_hp
+    accel_amt = get_player_status_amount(player, "ACCELERANT")
+
+    fog_enemy = next((e for e in alive_enemies if monster_engine.is_living_fog(e)), None)
+    can_kill_fog = False
+    if fog_enemy:
+        can_kill_fog, _, _, _, _ = solve_lethal_knapsack(
+            hand, energy, stars, fog_enemy, orbs=orbs,
+            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player
+        )
+    monster_engine.adjust_fog_and_gas_bombs(alive_enemies, can_kill_fog_this_turn=can_kill_fog)
+    for e in alive_enemies:
+        eid = e.get("entity_id") or e.get("id")
+        if e.get("threat") is not None:
+            enemy_threats[eid] = max(enemy_threats.get(eid, 0), int(e.get("threat", 0)))
+
+    def enemy_remaining_hp_before_attack(e):
+        e_hp = int(e.get("hp") or 0)
+        e_blk = int(e.get("block") or 0)
+        eot_dmg = compute_passive_eot_damage(e, player, orbs=orbs, alive_enemies=alive_enemies, round_num=round_num)
+        unblk_eot = max(0, eot_dmg - e_blk)
+        p_dmg = compute_poison_turn_damage(get_enemy_status_amount(e, "POISON"), accel_amt)
+        return e_hp - unblk_eot - p_dmg
+
+    def enemy_will_die_before_attack(e):
+        """True if `e` will die from End-of-Player-Turn Orbs/Powers/Relics or Start-of-Enemy-Turn Poison BEFORE it can attack!"""
+        return enemy_remaining_hp_before_attack(e) <= 0
+
+    def enemy_already_doomed_post_attack(e):
+        """
+        True if `e` will survive to execute its attack this turn, AND then die at the END of its turn to `DOOM` or `DEMISE`!
+        Crucial rule: Doom triggers at the END of the enemy's turn, so we MUST STILL DEFEND its attack this turn!
+        """
+        rem_hp = enemy_remaining_hp_before_attack(e)
+        if rem_hp <= 0:
+            return False
+        doom_amt = get_enemy_status_amount(e, "DOOM")
+        demise_amt = get_enemy_status_amount(e, "DEMISE")
+        return (rem_hp - demise_amt) <= doom_amt and (doom_amt > 0 or demise_amt > 0)
+
+    # Enemies that will die BEFORE attacking (from EOT Orbs/Bomb/Hailstorm/StoneCalendar or Start-of-Turn Poison) deal 0 attack damage!
+    # By contrast, enemies dying to DOOM (`enemy_already_doomed_post_attack`) STILL attack before Doom kills them, so their threat is kept!
+    for e in alive_enemies:
+        eid = e.get("entity_id") or e.get("id")
+        if enemy_will_die_before_attack(e):
+            enemy_threats[eid] = 0
+
+    # Include end-of-turn blockable damage from unplayable status/curse cards in hand (Infection=3, Burn=2, Wither=3, Decay=2)
+    # Toxic ("take 5 damage at end of turn") is also counted so its self-harm is reflected in unblocked damage!
+    hand_status_dmg = 0
+    for c in hand:
+        if c.get("type") in ["Status", "Curse"] and (
+            not c.get("can_play")
+            or c.get("id", "").upper() in ["BURN", "DECAY", "INFECTION", "WITHER"]
+        ):
+            cdesc = (c.get("description") or "").lower()
+            m_take = re.search(r"take (\d+) damage", cdesc)
+            if m_take:
+                hand_status_dmg += int(m_take.group(1))
+    # Include end-of-turn damage from player debuffs (Constrict, Disintegration, Magic Bomb, Poison)
+    for st in player.get("status", []):
+        sid = str(st.get("id", "")).upper()
+        if any(k in sid for k in ["CONSTRICT", "DISINTEGRATION", "MAGIC_BOMB", "BURN", "POISON"]):
+            hand_status_dmg += max(0, int(st.get("amount") or 0))
+
+    incoming_damage = sum(enemy_threats.values()) + hand_status_dmg
+    block = player.get("block", 0)
+    pet_hp = sum(p.get("hp", 0) + p.get("block", 0) for p in player.get("pets", []) if p.get("alive"))
+    eot_auto_block = compute_eot_auto_block(player, orbs=orbs, hand=hand)
+    effective_block = block + pet_hp + eot_auto_block
+    unblocked = max(0, incoming_damage - effective_block)
+
+    run_history["last_combat_state"] = {
+        "player": player,
+        "battle": battle,
+        "energy": energy,
+        "stars": stars,
+        "hand": hand,
+        "orbs": orbs,
+        "unblocked": unblocked,
+    }
+
+    log(
+        f"Combat: Round {round_num}, HP: {hp}/{max_hp}, Block: {block}"
+        f"{f'+Osty:{pet_hp}' if pet_hp else ''}{f'+AutoBlk:{eot_auto_block}' if eot_auto_block else ''}, "
+        f"Energy: {energy}, Stars: {stars}, Incoming Dmg: {incoming_damage} (Unblocked: {unblocked}, DPS Race: {is_dps_race})"
+    )
+
+    # If all alive enemies are already guaranteed to die BEFORE attacking (via EOT Orbs/Powers or Start-of-Turn Poison) and hand_status_dmg is blocked, end turn!
+    if all(enemy_will_die_before_attack(e) for e in alive_enemies) and unblocked == 0:
+        log("*** All enemies will die to Passive Orbs / Powers / Poison before attacking! Ending turn ***")
+        res = api_post({"action": "end_turn"})
+        time.sleep(0.8)
+        return
+
+    alive_non_thorns = [e for e in alive_enemies if get_enemy_thorns(e) == 0]
+    alive_thorns = [e for e in alive_enemies if get_enemy_thorns(e) > 0]
+
+    has_fogmog_alive = any("fogmog" in e.get("entity_id", "").lower() or "fogmog" in e.get("name", "").lower() for e in alive_enemies)
+
+    def is_enemy_asleep(e):
+        if enemy_has_status(e, "SLUMBER") or enemy_has_status(e, "ASLEEP") or enemy_has_status(e, "SLEEP"):
+            return True
+        for it in (e.get("intents") or []):
+            if "sleep" in str(it.get("type", "")).lower():
+                return True
+        return False
+
+    has_awake_enemy = any(not is_enemy_asleep(e) for e in alive_enemies)
+
+    def enemy_priority(e):
+        if enemy_will_die_before_attack(e):
+            return -1000
+        # If enemy is already guaranteed to die to Doom at the END of its turn (`hp <= doom`), do NOT waste attacks on it unless we can kill it pre-attack!
+        if enemy_already_doomed_post_attack(e):
+            return -600
+        # Never wake up a sleeping enemy (e.g. Slumbering Beetle) while other awake enemies (e.g. Bowlbug) are alive!
+        if is_enemy_asleep(e) and has_awake_enemy and len(alive_enemies) > 1:
+            return -550
+        eid = e.get("entity_id", "").lower()
+        name = e.get("name", "").lower()
+        threat = enemy_threats.get(e.get("entity_id"), 0)
+        p = 0
+        if ("eye_with_teeth" in eid or "eye with teeth" in name) and has_fogmog_alive:
+            return -500
+        if "fat_gremlin" in eid or "fat gremlin" in name:
+            p += 200  # Steals gold and flees!
+        elif "gas_bomb" in eid or "gas bomb" in name:
+            p += 180  # Living Fog exploding bomb!
+        elif "damp" in name or "damp" in eid:
+            p += 150
+        elif "sneaky_gremlin" in eid or "sneaky gremlin" in name:
+            p += 130
+        elif "byrdonis" in name:
+            p += 120
+        elif "nob" in name:
+            p += 100
+        elif "kin_follower" in eid or "follower" in name:
+            p += 95   # Eliminate The Kin's front attackers fast!
+        elif "calcified" in name or "cultist" in name:
+            p += 90
+        elif "jaxfruit" in eid or "jaxfruit" in name or "rat" in name:
+            p += 85
+        elif "shrinker" in eid or "shrinker" in name or "assassin" in eid or "crossbow" in eid:
+            p += 80
+        elif "seapunk" in name or "strangler" in eid:
+            p += 70
+        elif "fogmog" in eid or "fogmog" in name:
+            p += 125  # High-priority summoner: focus down main body!
+        elif "haunted" in name:
+            p += 60
+        elif "slime" in name or "slug" in eid or "inklet" in eid:
+            p += 45
+        p += get_adaptive_enemy_focus_bonus(eid or name)
+        p += float(e.get("focus_priority_bonus", 0.0))
+        p += monster_engine.get_monster_combat_focus_bonus(e, round_num=round_num)
+        p += threat * 2
+        ef_hp = max(1, enemy_remaining_hp_before_attack(e)) + e.get("block", 0)
+        if e.get("hp", 0) < e.get("max_hp", 0):
+            p += 45
+        p += max(0, 120 - ef_hp) * 2
+        return p
+
+    max_enemy_mhp = max((e.get("max_hp", 0) for e in alive_enemies), default=0)
+
+    def is_minion_enemy(e):
+        if e.get("is_minion") is False:
+            return False
+        eid = e.get("entity_id", "").lower()
+        name = e.get("name", "").lower()
+        if any(w in eid or w in name for w in ["eye_with_teeth", "eye with teeth", "gas_bomb", "gas bomb", "minion", "illusion", "turret", "hatchling", "tough_egg", "egg", "larva"]):
+            return True
+        for st in e.get("status", []):
+            sid = str(st.get("id", "")).upper()
+            if any(w in sid for w in ["MINION", "ILLUSION", "SUMMON"]):
+                return True
+        if len(alive_enemies) > 1 and max_enemy_mhp >= 40 and e.get("max_hp", 0) * 2 <= max_enemy_mhp:
+            return True
+        return False
+
+    if alive_non_thorns:
+        attack_target = max(alive_non_thorns, key=enemy_priority)
+    else:
+        attack_target = min(alive_thorns, key=lambda x: x.get("hp", 999) + x.get("block", 0))
+
+    # Main-Monster Pre-Attack Lethal Lock: if any non-minion main monster can be killed BEFORE attacking, lock onto it so damage is NEVER diverted to minions!
+    main_candidates = [
+        e for e in alive_non_thorns
+        if not is_minion_enemy(e)
+        and not enemy_will_die_before_attack(e)
+        and not (is_enemy_asleep(e) and has_awake_enemy and len(alive_enemies) > 1)
+    ]
+    lethal_main_lock = None
+    lethal_spent_e = 0
+    lethal_atk_hits = 0
+    for me in sorted(main_candidates, key=lambda x: (x.get("max_hp", 0), enemy_priority(x)), reverse=True):
+        is_l, l_card, l_dmg, l_se, l_ah = solve_lethal_knapsack(
+            hand, energy, stars, me, orbs=orbs, alive_enemy_count=len(alive_enemies),
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False
+        )
+        if is_l and l_card:
+            # Safety check in multi-enemy fights: if killing `me` still leaves OTHER non-minion enemies dealing lethal or heavy unblocked damage,
+            # do not blindly lock if `me` isn't even attacking this turn!
+            me_id = me.get("entity_id")
+            other_main_dmg = sum(
+                enemy_threats.get(oe.get("entity_id"), 0)
+                for oe in alive_enemies
+                if oe.get("entity_id") != me_id and not is_minion_enemy(oe)
+            ) + hand_status_dmg
+            other_unblk = max(0, other_main_dmg - effective_block)
+            if other_unblk >= hp and (energy - l_se) * 6 < (other_unblk - hp + 1):
+                continue
+            if enemy_threats.get(me_id, 0) == 0 and other_unblk >= 8 and len(main_candidates) > 1:
+                continue
+            lethal_main_lock = (me, is_l, l_card, l_dmg, l_se, l_ah)
+            break
+
+    if lethal_main_lock:
+        attack_target, is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = lethal_main_lock
+    elif not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target):
+        is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
+            hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False
+        )
+        other_main_dmg = sum(
+            enemy_threats.get(oe.get("entity_id"), 0)
+            for oe in alive_enemies
+            if oe.get("entity_id") != attack_target.get("entity_id") and not is_minion_enemy(oe)
+        ) + hand_status_dmg
+        other_unblk = max(0, other_main_dmg - effective_block)
+        if is_lethal_primary and other_unblk >= hp and (energy - lethal_spent_e) * 6 < (other_unblk - hp + 1):
+            is_lethal_primary = False
+    else:
+        # Even if `attack_target` is already doomed post-attack, check if we can kill it PRE-ATTACK when it is attacking us for unblocked damage!
+        if unblocked > 0 and enemy_threats.get(attack_target.get("entity_id"), 0) > 0:
+            is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
+                hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
+                alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False
+            )
+        else:
+            is_lethal_primary, lethal_card_primary, lethal_dmg_primary = False, None, 0
+
+    target_id = attack_target.get("entity_id")
+    target_thorns = get_enemy_thorns(attack_target)
+    can_attack = True
+    if target_thorns > 0:
+        if not is_lethal_primary:
+            # 未达斩杀线时保守：仅在能坦住反伤时才攻击反伤怪
+            if (effective_block - incoming_damage) >= (target_thorns * 2) and hp >= 35:
+                can_attack = True
+            else:
+                log(f"Holding back attacks against {attack_target.get('name')} due to {target_thorns} Thorns/Spikes (Anti-Self-Harm)")
+                can_attack = False
+        elif lethal_card_primary:
+            # 斩杀反伤怪：先算反伤总量，护甲不够则先起防或本回合苟下回合斩杀，绝不裸砍吃反伤
+            ehp = int(attack_target.get("hp", 0)) + int(attack_target.get("block", 0))
+            atk_dmg_per_hit = max(1, int(estimate_card_damage(
+                lethal_card_primary, current_energy=energy, enemy=attack_target, force_vulnerable=True,
+                orbs=orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive_enemies, player=player
+            )))
+            hits_needed = max(1, math.ceil(ehp / atk_dmg_per_hit))
+            other_incoming = sum(v for k, v in enemy_threats.items() if k != target_id) + hand_status_dmg
+            thorns_to_player = target_thorns * hits_needed + other_incoming
+            block = player.get("block", 0)
+
+            if block < thorns_to_player:
+                # Case 1：有 0 费格挡牌，或 1 费格挡技能牌且砍掉它后还能斩杀 → 先起防再斩杀
+                block_cards_in_hand = [
+                    c for c in hand
+                    if c.get("can_play") and is_block_card(c) and c.get("type") == "Skill"
+                    and get_card_energy_cost(c, energy) <= energy
+                ]
+                best_blk_card = None
+                for c in sorted(block_cards_in_hand, key=lambda x: get_card_energy_cost(x, energy)):
+                    c_cost = get_card_energy_cost(c, energy)
+                    if c_cost == 0:
+                        best_blk_card = c
+                        break
+                    if c_cost == 1 and energy >= 1:
+                        hand_without = [x for x in hand if x.get("index") != c.get("index")]
+                        is_l2, _, _, _, _ = solve_lethal_knapsack(
+                            hand_without, energy - 1, stars, attack_target, orbs=orbs,
+                            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies,
+                            player=player, round_num=round_num, allow_post_attack_doom=False,
+                        )
+                        if is_l2:
+                            best_blk_card = c
+                            break
+                if best_blk_card is not None:
+                    log(f"*** 反伤怪 {attack_target.get('name')} 需先起防：打 {best_blk_card.get('name')} 起防后再斩杀 ***")
+                    if play_card_safely(best_blk_card, target_id):
+                        return
+                else:
+                    # Case 2：起防 + 斩杀费用不够，但现有格挡能全挡本回合伤害 → 本回合全起防，下回合无伤斩杀
+                    playable_skill_block = sum(
+                        estimate_card_block(c, current_energy=energy, player=player)
+                        for c in hand
+                        if c.get("can_play") and is_block_card(c) and c.get("type") == "Skill"
+                        and get_card_energy_cost(c, energy) <= energy
+                    )
+                    if block + playable_skill_block + pet_hp + eot_auto_block >= incoming_damage:
+                        is_lethal_primary = False
+                        can_attack = False
+                        log(
+                            f"*** 无法无伤斩杀反伤怪 {attack_target.get('name')}（需抵挡 {thorns_to_player} 伤，现护甲 {block}），"
+                            f"本回合全起防，下回合再斩杀 ***"
+                        )
+                    else:
+                        log(f"*** 护甲不足挡反伤且无格挡牌可打，暂不攻击反伤怪 {attack_target.get('name')} ***")
+                        can_attack = False
+
+    # === POTIONS (Includes Potion-Assisted Lethal Solver + Proactive Combat Potions) ===
+    potions = player.get("potions", [])
+    already_lethal_all = (can_attack and is_lethal_primary and all(is_minion_enemy(e) or enemy_will_die_before_attack(e) or e.get("entity_id") == target_id for e in alive_enemies))
+    if potions and not already_lethal_all:
+        character = player.get("character", run_history.get("character", ""))
+        max_potions = player.get("max_potion_slots", 3)
+        potions_full = len(potions) >= max_potions
+
+        # 0. POTION-ASSISTED LETHAL CHECK: If hand alone is not lethal on `attack_target`, check if throwing an offensive potion + hand achieves lethal!
+        if can_attack and not is_lethal_primary and not enemy_will_die_before_attack(attack_target):
+            for pot in potions:
+                if not pot.get("can_use_in_combat"):
+                    continue
+                pid = str(pot.get("id") or "").upper()
+                pdesc = str(pot.get("description") or "")
+                pdesc_low = pdesc.lower()
+                sim_enemy = dict(attack_target)
+                sim_enemy["status"] = [dict(s) for s in attack_target.get("status", [])]
+                modified = False
+                if "FOUL_POTION" in pid and hp <= 12 + unblocked:
+                    continue
+                m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
+                if m_pdmg:
+                    pdmg = int(m_pdmg.group(1))
+                    eblk = int(sim_enemy.get("block") or 0)
+                    if pdmg <= eblk:
+                        sim_enemy["block"] = eblk - pdmg
+                    else:
+                        sim_enemy["block"] = 0
+                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - (pdmg - eblk))
+                    modified = True
+                m_ppois = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", pdesc)
+                if m_ppois:
+                    p_add = int(m_ppois.group(1)) + (1 if player_has_relic(player, "SNECKO_SKULL") else 0)
+                    sim_enemy["status"].append({"id": "POISON_POWER", "name": "Poison", "amount": p_add})
+                    modified = True
+                if "vulnerable" in pdesc_low:
+                    sim_enemy["status"].append({"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2})
+                    modified = True
+                m_pdoom = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", pdesc)
+                if m_pdoom and unblocked == 0:
+                    sim_enemy["status"].append({"id": "DOOM_POWER", "name": "Doom", "amount": int(m_pdoom.group(1))})
+                    modified = True
+                if modified:
+                    pot_kills_alone = (int(sim_enemy.get("hp") or 0) <= 0) or enemy_will_die_before_attack(sim_enemy)
+                    pot_lethal, _, _, _, _ = solve_lethal_knapsack(
+                        hand, energy, stars, sim_enemy, orbs=orbs, alive_enemy_count=len(alive_enemies),
+                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
+                    )
+                    if pot_kills_alone or pot_lethal:
+                        payload = {"action": "use_potion", "slot": pot["slot"]}
+                        if pot.get("target_type") == "AnyEnemy":
+                            payload["target"] = target_id
+                        res = api_post(payload)
+                        if res.get("status") == "ok":
+                            log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
+                            time.sleep(0.5)
+                            return
+
+        total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
+        is_emergency = unblocked >= (hp - 4) or (hp_pct <= 0.45 and unblocked >= 8)
+        is_elite_boss_opener = stype in ["elite", "boss"] and round_num <= 2
+        has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
+        playable_hand_block = sum(estimate_card_block(c, current_energy=energy, player=player) for c in hand if c.get("can_play") and is_block_card(c) and get_card_energy_cost(c, energy) <= energy)
+        discard_count = len(player.get("discard_pile", [])) or player.get("discard_pile_count", 0)
+
+        def potion_order(p):
+            pd = (p.get("description") or "").lower()
+            if any(k in pd for k in ["dexterity", "strength", "focus", "weak", "vulnerable", "energy", "draw"]):
+                return (0, evaluate_potion_quality(p, character))
+            return (1, evaluate_potion_quality(p, character))
+        for pot in sorted(potions, key=potion_order):
+            if not pot.get("can_use_in_combat"):
+                continue
+            pname = (pot.get("name") or pot.get("id") or "").lower()
+            pdesc = (pot.get("description") or "").lower()
+            pot_q = evaluate_potion_quality(pot, character)
+            if "fairy" in pname or "revive" in pdesc:
+                continue
+            if ("discard pile" in pdesc or "liquid memories" in pname) and (discard_count == 0 or round_num <= 1):
+                continue
+            if "orb slot" in pdesc and "defect" not in character.lower() and not orbs:
+                continue
+            if ("block" in pname or "block" in pdesc) and unblocked == 0 and "dexterity" not in pdesc:
+                continue
+            if ("heal" in pdesc or "regen" in pname or "blood" in pname) and hp_pct > 0.65:
+                continue
+            is_mult_block_potion = ("fortifier" in pname or "triple" in pdesc or "double your block" in pdesc or "triple your block" in pdesc)
+            if is_mult_block_potion:
+                # 三倍/翻倍格挡药水：必须已有格挡且仍有未格挡伤害才使用，绝不在 block == 0 时空交！
+                if block < 6 or unblocked <= 2:
+                    continue
+            if ("block" in pname or "block" in pdesc) and not is_mult_block_potion and "dexterity" not in pdesc:
+                # 伤害极低或手牌格挡已足够全防时，不要白交 Ship in a Bottle / Block Potion！
+                if unblocked <= 3 or (playable_hand_block >= unblocked and energy >= 2 and not is_emergency):
+                    continue
+
+            is_dex_potion = "dexterity" in pdesc or "speed" in pname
+            # 敏捷药水：unblocked <= 3 或手牌无格挡牌时绝不空交，杜绝 unblocked == 0 白喝 Speed Potion！
+            if is_dex_potion and (unblocked <= 3 or not has_block_in_hand):
+                continue
+            # Low-tier potions (q <= 55) or full belt: use freely to block >= 5 chip or accelerate Round 1-2 combat!
+            proactive_low_tier = (pot_q <= 55 or potions_full) and (
+                unblocked >= 5 or (round_num <= 2 and total_enemy_hp >= 36)
+            )
+            # Mid-tier potions (q <= 75): use when taking >= 9 unblocked damage or against multi-enemy waves
+            # 高价值持续药水 (q >= 70, 如 Strength/Dexterity)：不要在单怪/低威胁普通战第一回合随意交掉！
+            proactive_mid_tier = (
+                (pot_q <= 68 and (unblocked >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2)))
+                or (pot_q <= 75 and (potions_full or stype in ["elite", "boss"] or unblocked >= 14))
+            )
+            # Boss preparation potion lock:
+            # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
+            floor_num = int(state.get("floor") or run_history.get("floor", 1) or 1)
+            is_near_boss = (floor_num % 17 >= 11) or run_history.get("next_node_is_boss", False)
+            if is_near_boss and stype not in ["elite", "boss"]:
+                if hp_pct > 0.45 and unblocked < (hp - 15):
+                    if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):
+                        continue
+
+            should_use = (
+                is_emergency
+                or is_elite_boss_opener
+                or proactive_low_tier
+                or proactive_mid_tier
+                or (is_dex_potion and unblocked >= 6 and has_block_in_hand)
+            )
+            if not should_use:
+                continue
+            payload = {"action": "use_potion", "slot": pot["slot"]}
+            if pot.get("target_type") == "AnyEnemy":
+                payload["target"] = target_id
+            res = api_post(payload)
+            if res.get("status") == "ok":
+                log(f"Combat Potion used: {pot.get('name')} (q={pot_q}) -> ok")
+                time.sleep(0.5)
+                return
+    # Mandatory Play-First Curse (Enthralled: "must be played before other cards")
+    for card in hand:
+        if card.get("can_play") and "ENTHRALLED" in card.get("id", "").upper():
+            if play_card_safely(card, target_id):
+                return
+
+    # =========================================================================
+    # PRIMARY LETHAL LOCK PREEMPTION (主目标已达斩杀线时置顶执行，严禁被 Stage 1 过牌/能力牌抢费或分流给爪牙)
+    # =========================================================================
+    if can_attack and is_lethal_primary and lethal_card_primary:
+        target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
+        log(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}, Energy {energy}) ***")
+        if play_card_safely(lethal_card_primary, target_id):
+            return
+
+    # =========================================================================
+    # STAGE 1: DRAW, ENERGY & 0-COST BUFF ACCELERATORS (首发增益、过牌与能量启动)
+    # =========================================================================
+    # 1A-4. Mandatory Play-First Curse (Enthralled: "must be played before other cards")
+    for card in hand:
+        if card.get("can_play") and "ENTHRALLED" in card.get("id", "").upper():
+            if play_card_safely(card, target_id):
+                return
+
+    # 1A-1. Pure 0-Cost Buffs, Energy & Free Accelerators (zero cost, zero self-harm, zero draw ban, zero side effects)
+    for card in hand:
+        if not card.get("can_play"):
+            continue
+        cost = get_card_energy_cost(card, energy)
+        if cost == 0 and str(card.get("cost")) == "0":
+            cid = card.get("id", "").upper()
+            desc = card.get("description", "").lower()
+            if "(hits 0 times)" in desc:
+                continue
+            # Side effect cards (draw ban, card cost change, osty death, sacrifice, self harm, discard, exhaust)
+            # must be sequenced by Beam Search, NOT fired in Stage 1!
+            if any(w in desc for w in ["cannot draw", "additional", "osty dies", "he dies", "lose hp", "lose [hp", "damage to yourself", "discard", "exhaust"]):
+                continue
+            if cid in ["BATTLE_TRANCE", "BORROWED_TIME", "BONE_SHARDS", "SACRIFICE", "PREPARED", "BEGONE", "BLOODLETTING", "OFFERING"]:
+                continue
+            if is_osty_attack(card) and any(
+                x.get("index") != card.get("index") and x.get("can_play") and x.get("id", "").upper() == "SIC_EM"
+                for x in hand
+            ):
+                continue
+            if is_nob and card.get("type") == "Skill" and cid not in ["ADRENALINE", "TURBO", "OVERCLOCK", "SCRAWL", "HOTFIX"]:
+                continue
+            if cid in ["DUALCAST", "SYNCHRONIZE"] and not orbs:
+                continue
+            if (
+                any(w in desc for w in ["strength", "focus", "forge", "draw", "energy", "star", "channel", "upgrade all"])
+                or is_draw_or_energy_card(card)
+                or any(w in cid for w in ["HOTFIX", "REFINE_BLADE", "ADRENALINE", "CONVERGENCE", "ZAP", "TURBO", "OVERCLOCK", "SCRAWL", "MASTER_OF_STRATEGY"])
+            ):
+                if play_card_safely(card, target_id):
+                    return
+
+    # STAGE 2: ENERGY-CONSTRAINED KNAPSACK LETHAL SOLVER (严谨能量约束下的斩杀计算)
+    # =========================================================================
+    # Note: If `unblocked == 0` (we have no unblocked incoming attack this turn!), we can ALSO accept a Post-Attack Doom Kill (`allow_post_attack_doom=True`)!
+    if can_attack and not is_lethal_primary and unblocked == 0 and not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target):
+        is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
+            hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=True
+        )
+
+    if can_attack and is_lethal_primary and lethal_card_primary:
+        target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
+        log(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}, Energy {energy}) ***")
+        if play_card_safely(lethal_card_primary, target_id):
+            return
+
+    for other_e in alive_non_thorns:
+        other_id = other_e.get("entity_id")
+        other_eid_low = (other_id or "").lower()
+        if other_id == target_id or enemy_will_die_before_attack(other_e) or enemy_already_doomed_post_attack(other_e):
+            continue
+        # Eye with Teeth (Fogmog 幻象): 绝不花 1 点能量或 1 颗星去单点它！
+        # 仅当 0 费 0 星 低伤单卡 (lethal_dmg_sec <= 8) 能顺手点破时才允许打！
+        is_base_eye = "eye_with_teeth" in other_eid_low and has_fogmog_alive
+        if not is_base_eye and enemy_threats.get(other_id, 0) <= 0:
+            continue
+        is_lethal_sec, lethal_card_sec, lethal_dmg_sec, _, _ = solve_lethal_knapsack(
+            hand, energy, stars, other_e, orbs=orbs, alive_enemy_count=len(alive_enemies),
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
+        )
+        if is_lethal_sec and lethal_card_sec:
+            if is_base_eye:
+                # 仅 0 费 0 星 低伤单卡 (dmg <= 8) 顺手点破才允许，否则跳过，集火 Fogmog 本体！
+                if not (get_card_energy_cost(lethal_card_sec, energy) == 0 and get_card_star_cost(lethal_card_sec) == 0 and lethal_dmg_sec <= 8):
+                    continue
+            other_ehp = other_e.get("hp", 0) + other_e.get("block", 0)
+            log(f"*** KNAPSACK LETHAL on secondary {other_e.get('name')} (EHP {other_ehp} <= Constrained Dmg {lethal_dmg_sec}) ***")
+            if play_card_safely(lethal_card_sec, other_id):
+                return
+    # STAGE 3 & 4 PRE-GUARDS + TURN-LEVEL BEAM SEARCH (单回合状态树束搜索推演)
+    # =========================================================================
+    if hp_pct <= 0.28 or hp <= 14 or unblocked >= hp:
+        acceptable_chip = 0
+    elif is_dps_race and hp_pct >= 0.50:
+        acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
+    else:
+        acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
+
+    if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
+        for card in hand:
+            if not card.get("can_play"):
+                continue
+            cid = card.get("id", "").upper()
+            if card.get("type") == "Attack" and get_card_energy_cost(card, energy) == 0 and cid in ["SHIV", "BACKSTAB", "NEUTRALIZE"]:
+                if play_card_safely(card, target_id):
+                    return
+
+    _begone_skip = False
+    for _c in hand:
+        if _c.get("can_play") and _c.get("id", "").upper() == "BEGONE":
+            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
+            _has_low_target = False
+            for _x in _others:
+                _xid = _x.get("id", "").upper()
+                _xname = _x.get("name", "").replace("+", "").strip()
+                _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
+                _xscore = evaluate_card(_x)
+                if _is_basic or _xscore < 60:
+                    _has_low_target = True
+                    break
+            if not _has_low_target:
+                _begone_skip = True
+            break
+
+    bs_card, bs_target, bs_score, bs_trace, bs_unblk = beam_search_best_turn_action(
+        hand=hand,
+        energy=energy,
+        stars=stars,
+        player=player,
+        alive_enemies=alive_enemies,
+        enemy_threats=enemy_threats,
+        enemy_priority_fn=enemy_priority,
+        is_minion_fn=is_minion_enemy,
+        effective_block=effective_block,
+        hand_status_dmg=hand_status_dmg,
+        orbs=orbs,
+        orb_empty_slots=orb_empty_slots,
+        round_num=round_num,
+        is_dps_race=is_dps_race,
+        is_nob=is_nob,
+        acceptable_chip=acceptable_chip,
+        begone_skip=_begone_skip,
+        has_fogmog_alive=has_fogmog_alive,
+    )
+    if bs_card is not None:
+        log(f"[Beam Search] Plan (score={bs_score}, est_unblocked={bs_unblk}): {' -> '.join(bs_trace)}")
+        if play_card_safely(bs_card, bs_target or target_id):
+            return
+
+    # STAGE 3 FALLBACK: BUFFS, DEBUFFS, POWERS & CORE SCALING SKILLS (前置增益与破甲挂毒)
+    # =========================================================================
+    attacking_enemies = [e for e in alive_enemies if enemy_is_attacking(e)]
+
+    # 3A. Damage-mitigating Debuffs (Weak / Strength down) when enemy is attacking
+    if incoming_damage > 0:
+        for card in hand:
+            if not card.get("can_play"):
+                continue
+            cid = card.get("id", "").upper()
+            if is_nob and card.get("type") == "Skill" and cid not in ["LEG_SWEEP", "PIERCING_WAIL", "MALAISE", "TAUNT"]:
+                continue
+            if applies_weak_or_str_down(card):
+                if card.get("type") == "Attack" and not can_attack:
+                    continue
+                non_weak_attackers = [e for e in attacking_enemies if not enemy_has_status(e, "WEAK")]
+                debuff_target = max(non_weak_attackers or attacking_enemies or alive_enemies, key=lambda e: enemy_threats.get(e.get("entity_id"), 0)).get("entity_id")
+                if play_card_safely(card, debuff_target or target_id):
+                    return
+
+    # 3B. Powers & Scaling Setup
+    # 3B. Powers & Scaling Setup (play whenever long-term benefit outweighs immediate unblocked damage)
+    for card in hand:
+        if card.get("can_play") and card.get("type") == "Power":
+            cost = get_card_energy_cost(card, energy)
+            rem_block_cap = max(0, energy - cost) * 5
+            defensive_power = any(w in card.get("id", "").upper() for w in ["BUFFER", "WRAITH_FORM", "FOOTWORK", "AFTERIMAGE", "FEEL_NO_PAIN", "DEFRAGMENT", "STONE_ARMOR", "ABRASIVE", "SHROUD", "CRIMSON_MANTLE", "ETERNAL_ARMOR", "PARRY", "PILLAR_OF_CREATION", "CHILD_OF_THE_STARS", "DANSE_MACABRE"])
+            if (
+                unblocked == 0
+                or incoming_damage == 0
+                or (unblocked < hp - 8 and (unblocked - rem_block_cap) <= max(10, int(hp * 0.35)))
+                or (defensive_power and (hp >= 20 or unblocked <= 10))
+            ):
+                if play_card_safely(card, target_id):
+                    return
+    # 3C. Vulnerable Setup & High-Impact Core Class Skills
+    if hp <= 18 or unblocked >= hp:
+        acceptable_chip = 0
+    elif is_dps_race and hp >= 38:
+        acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
+    else:
+        acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
+
+    can_spare_for_setup = (unblocked <= acceptable_chip) or (hp >= 35 and unblocked <= 8 and is_dps_race)
+
+    # 3C-0. Playable Self-Harm Statuses in Hand (Beckon: lose 6 HP ignoring Block!)
+    # Toxic / Frantic Escape: NEVER play before defense! Toxic's end-of-turn 5 dmg is already counted in unblocked damage.
+    for card in hand:
+        if not card.get("can_play"):
+            continue
+        cid = card.get("id", "").upper()
+        if cid == "BECKON":
+            if play_card_safely(card, target_id):
+                return
+
+    if can_attack and not enemy_has_status(attack_target, "VULNERABLE"):
+        for card in hand:
+            if not card.get("can_play"):
+                continue
+            if is_nob and card.get("type") == "Skill":
+                continue
+            if applies_vulnerable(card):
+                # Do not waste pure Block+Vuln skills (Taunt) when Incoming Dmg == 0 and no follow-up attack energy remains!
+                if is_block_card(card) and unblocked == 0 and energy - get_card_energy_cost(card, energy) < 1:
+                    continue
+                cost = get_card_energy_cost(card, energy)
+                if can_spare_for_setup or (energy - cost >= 1 and unblocked <= 11 and hp >= 30):
+                    if play_card_safely(card, target_id):
+                        return
+
+
+    # Blade Dance / 造牌溢出保护：手牌 >= 8 且持有造牌技能时，必须先打掉已有 0 费攻击牌腾出手牌空间，再开造牌，避免手牌满 10 张溢出！
+    if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
+        for card in hand:
+            if not card.get("can_play"):
+                continue
+            cid = card.get("id", "").upper()
+            if card.get("type") == "Attack" and get_card_energy_cost(card, energy) == 0 and cid in ["SHIV", "BACKSTAB", "NEUTRALIZE"]:
+                if play_card_safely(card, target_id):
+                    return
+    # BEGONE! 安全检查：仅当手牌中有低价值可变形牌（基础 Strike/Defend、状态/诅咒牌、或 evaluate_card < 60）时才打出
+    # 若手牌里其他牌全是高价值主力牌（evaluate_card >= 65 且非基础 Strike/Defend），本回合跳过 BEGONE，绝不自毁长城
+    _begone_skip = False
+    for _c in hand:
+        if _c.get("can_play") and _c.get("id", "").upper() == "BEGONE":
+            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
+            _has_low_target = False
+            for _x in _others:
+                _xid = _x.get("id", "").upper()
+                _xname = _x.get("name", "").replace("+", "").strip()
+                _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
+                _xscore = evaluate_card(_x)
+                if _is_basic or _xscore < 60:
+                    _has_low_target = True
+                    break
+            if not _has_low_target:
+                _begone_skip = True
+            break
+
+
+    if not is_nob:
+        engine_skills = [
+            c for c in hand
+            if c.get("can_play")
+            and is_scaling_or_engine_skill(c, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=energy)
+            and not is_block_card(c)
+        ]
+        engine_skills.sort(key=lambda c: evaluate_card(c), reverse=True)
+        for card in engine_skills:
+            cid = card.get("id", "").upper()
+            # Sleight of Flesh 没有任何减益牌时就是 2 费空过废牌；本回合高额不可避免伤害时也不应花 2 费开它
+            if cid == "SLEIGHT_OF_FLESH" and (not _has_any_debuff_card(player) or unblocked >= 5):
+                continue
+            if cid == "BEGONE" and _begone_skip:
+                continue
+            cost = get_card_energy_cost(card, energy)
+            if can_spare_for_setup or cost == 0 or (energy - cost >= 1 and unblocked <= 9 and hp >= 28):
+                if play_card_safely(card, target_id):
+                    return
+
+    # =========================================================================
+    # STAGE 4: BALANCED OFFENSE & DEFENSE (精细化攻防权衡)
+    # =========================================================================
+    # 4A. Defense when unblocked damage exceeds acceptable chip threshold
+    if unblocked > acceptable_chip:
+        block_cards = [c for c in hand if c.get("can_play") and is_block_card(c)]
+
+        def block_card_priority(c):
+            cost = get_card_energy_cost(c, energy)
+            blk = estimate_card_block(c, current_energy=energy, player=player, alive_enemies=alive_enemies)
+            cid = c.get("id", "").upper()
+            desc_b = (c.get("description") or "").lower()
+            # Play Second Wind LAST among block cards so it doesn't exhaust good block/skill cards still in hand!
+            if "SECOND_WIND" in cid:
+                return (False, -1, 0, blk / max(1, cost), 0)
+            not_retained = 0 if "retain" in desc_b else 1
+            is_hybrid = 1 if (c.get("type") == "Attack" or is_draw_or_energy_card(c) or any(k in cid for k in ["GLACIER", "GLASSWORK", "FLAME_BARRIER", "LEG_SWEEP", "CLOAK_AND_DAGGER", "CHARGE_BATTERY", "ARMAMENTS", "DEFY", "TAUNT", "BULWARK", "BODYGUARD"])) else 0
+            return (cost == 0, is_hybrid, not_retained, blk / max(1, cost), evaluate_card(c))
+        block_cards.sort(key=block_card_priority, reverse=True)
+        has_strong_attack = can_attack and any(
+            c.get("can_play") and c.get("type") == "Attack" and estimate_card_damage(
+                c, energy, attack_target, orbs=orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive_enemies, player=player
+            ) >= 8
+            for c in hand
+        )
+        for card in block_cards:
+            cid = card.get("id", "").upper()
+            # Never play Second Wind if there are 0 other non-Attack cards in hand (it would grant 0 Block and waste 1 Energy)!
+            if "SECOND_WIND" in cid:
+                other_non_atks = sum(1 for c in hand if c.get("index") != card.get("index") and c.get("type") != "Attack")
+                if other_non_atks == 0:
+                    continue
+            cost = get_card_energy_cost(card, energy)
+            blk = estimate_card_block(card, current_energy=energy, player=player)
+            if blk <= 0:
+                continue
+            if is_nob and unblocked <= 5 and card.get("type") == "Skill":
+                continue
+            if cost >= 1 and unblocked <= 2 and hp > 18:
+                continue
+            # Anti-Frail-turtling: in a DPS race when Frail reduces a 1-cost basic Defend to <= 3 Block and it won't prevent death, prioritize attacking!
+            if is_dps_race and cost >= 1 and blk <= 3 and card.get("type") == "Skill" and has_strong_attack and unblocked < (hp - 6):
+                continue
+            if play_card_safely(card, target_id):
+                return
+    # 4B. High-Value Attacks & Remaining Engine Skills (Offensive Tempo)
+    # Skip attacking if `attack_target` is already guaranteed to die to Doom/Poison/Orbs!
+    if can_attack and not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target):
+        offensive_pool = []
+        for card in hand:
+            if not card.get("can_play"):
+                continue
+            cid = card.get("id", "").upper()
+            ctype = card.get("type", "")
+            desc_low = (card.get("description") or "").lower()
+            if "(hits 0 times)" in desc_low:
+                continue
+            if cid in ["ACCELERANT", "BUBBLE_BUBBLE", "MIRAGE"] and not any(enemy_has_status(e, "POISON") for e in alive_enemies):
+                continue
+            if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"] and not orbs:
+                continue
+            if ctype == "Attack" or (not is_nob and is_scaling_or_engine_skill(card, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=energy)):
+                offensive_pool.append(card)
+
+        def offense_priority(c):
+            cost = max(0.5, get_card_energy_cost(c, energy))
+            dmg = estimate_card_damage(
+                c, current_energy=energy, enemy=attack_target, orbs=orbs,
+                orb_empty_slots=orb_empty_slots, alive_enemies=alive_enemies, player=player
+            )
+            p_add, acc_add, _ = estimate_card_poison(c, enemy=attack_target, player=player, alive_enemy_count=len(alive_enemies))
+            d_add, _ = estimate_card_doom(c, enemy=attack_target, player=player, attack_dmg_dealt=dmg)
+            if c.get("target_type") == "AllEnemies" and len(alive_enemies) > 1:
+                dmg *= len(alive_enemies)
+            engine_bonus = 12 if (c.get("type") == "Skill" and is_scaling_or_engine_skill(c, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=energy)) else 0
+            vuln_bonus = 8 if (applies_vulnerable(c) and not enemy_has_status(attack_target, "VULNERABLE")) else 0
+            draw_bonus = 5 if is_draw_or_energy_card(c) else 0
+            # Osty / Sic 'Em 出牌顺序：SIC_EM/HIGH_FIVE 优先挂易伤/召唤，UNLEASH/RATTLE 在 Osty 血量叠满后再打最高爆发
+            cid = c.get("id", "").upper()
+            other_osty_playable = any(
+                x.get("index") != c.get("index") and x.get("can_play") and is_osty_attack(x)
+                for x in hand
+            )
+            osty_bonus = 0
+            if cid in ["SIC_EM", "HIGH_FIVE"] and (other_osty_playable or energy >= 1):
+                osty_bonus = 25
+            elif cid in ["UNLEASH", "RATTLE"] and (other_osty_playable or energy >= 1):
+                osty_bonus = -20
+            return (dmg + p_add * 1.5 + acc_add * 6 + d_add * 0.8 + engine_bonus + vuln_bonus + draw_bonus + osty_bonus) / cost
+
+        # Blade Dance / 造牌溢出保护：手牌 >= 8 且持有造牌技能时，先打掉手里已有的 0 费攻击牌再造牌，避免手牌满 10 张溢出导致 card_index 错位！
+        if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
+            for card in hand:
+                if not card.get("can_play"):
+                    continue
+                cid = card.get("id", "").upper()
+                if card.get("type") == "Attack" and get_card_energy_cost(card, energy) == 0 and cid in ["SHIV", "BACKSTAB", "NEUTRALIZE"]:
+                    if play_card_safely(card, target_id):
+                        return
+        offensive_pool.sort(key=offense_priority, reverse=True)
+        for card in offensive_pool:
+            cid = card.get("id", "").upper()
+            if cid == "SLEIGHT_OF_FLESH" and (not _has_any_debuff_card(player) or unblocked >= 5):
+                continue
+            if cid == "BEGONE" and _begone_skip:
+                continue
+            if play_card_safely(card, target_id):
+                return
+
+    # 4C. Cleanup Utility / Exhaustable Statuses / Residual Block if Energy Remains
+    for card in hand:
+        if not card.get("can_play"):
+            continue
+        ctype = card.get("type", "")
+        cid = card.get("id", "").upper()
+        if cid == "BEGONE" and _begone_skip:
+            continue
+        desc = card.get("description", "").lower()
+        if ctype in ["Status", "Curse"]:
+            is_self_harm = cid == "TOXIC" or "take " in desc or "lose " in desc
+            if is_self_harm:
+                surplus_block = effective_block - incoming_damage
+                if not ((unblocked == 0 and surplus_block >= 5) or hp >= 45):
+                    continue
+            if play_card_safely(card, target_id):
+                return
+            continue
+        if ctype != "Skill" or is_nob:
+            continue
+        # Never play self-harm skills (Bloodletting, Offering, Brand) or turn-ending skills in 4C cleanup!
+        if any(w in desc for w in ["lose hp", "lose [hp", "lose 1 hp", "lose 2 hp", "lose 3 hp", "lose 6 hp", "damage to yourself", "end your turn"]) or cid in ["BLOODLETTING", "OFFERING", "BRAND"]:
+            continue
+        if cid in ["ACCELERANT", "BUBBLE_BUBBLE", "MIRAGE"] and not any(enemy_has_status(e, "POISON") for e in alive_enemies):
+            continue
+        if "HAVOC" in cid and get_card_energy_cost(card, energy) > 0:
+            continue
+        if "SECOND_WIND" in cid:
+            other_non_atks = sum(1 for c in hand if c.get("index") != card.get("index") and c.get("type") != "Attack")
+            if other_non_atks == 0:
+                continue
+        if "(hits 0 times)" in desc:
+            continue
+        if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"] and not orbs:
+            continue
+        if cid in ["ANTICIPATE", "RAGE", "DOUBLE_ENERGY"] and unblocked == 0:
+            continue
+        if is_block_card(card) and unblocked == 0:
+            if not any(w in desc for w in ["draw", "energy", "star", "channel", "summon", "upgrade", "next turn", "retain", "forge"]) and cid not in ["BLUR", "CHARGE_BATTERY", "GLACIER", "GLASSWORK", "COOLHEADED", "BACKFLIP", "SHRUG_IT_OFF", "ARMAMENTS", "DEFY", "BULWARK", "BODYGUARD"]:
+                continue
+        if play_card_safely(card, target_id):
+            return
+    res = api_post({"action": "end_turn"})
+    log(f"Ending turn -> {res.get('status')}")
+    time.sleep(0.8)
