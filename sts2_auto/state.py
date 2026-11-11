@@ -381,40 +381,12 @@ def _extract_telemetry_from_run_file(run_file_data):
     }
 
 
-def record_victory_telemetry():
-    """Calibrates strategy_params.json on a winning run as well."""
-    time.sleep(1.0)
-    run_file_data = get_latest_run_data()
-    if run_file_data:
-        t = _extract_telemetry_from_run_file(run_file_data)
-        raw_dmgs = [(d, re.sub(r"第\d+层【([^】]+)】.*", r"\1", s)) for d, s in t["damage_events"]]
-        update_from_run_telemetry(
-            seed=t["seed"],
-            character=t["character"],
-            total_floor=t["total_floor"],
-            is_win=True,
-            picked_cards=t["picked_cards"],
-            ancient_relic=t["ancient_name"],
-            damage_events=raw_dmgs,
-            event_choices=t["structured_events"],
-            killer_name="",
-            killer_dmg=0,
-            floor_records=t["floor_records"],
-            relics_obtained=t.get("relics_obtained", []),
-        )
-        log(f"[Adaptive AI] Calibrated victory telemetry for seed {t['seed']} ({t['character']}, Floor {t['total_floor']}).")
-    else:
-        update_from_run_telemetry(
-            seed=run_history["seed"] or "UNKNOWN",
-            character=run_history["character"] or "UNKNOWN",
-            total_floor=run_history["floor"],
-            is_win=True,
-            picked_cards=run_history["picked_cards"],
-            ancient_relic=run_history.get("ancient_choice", ""),
-        )
-
-
-def write_loss_recap():
+def write_run_recap(is_win=False):
+    """
+    Writes run telemetry and recap markdown for all completed runs (both victories and defeats).
+    For winning runs, failure analysis metrics (such as killer and mid-run damage events) are omitted,
+    and only '通关' is recorded for the outcome.
+    """
     os.makedirs(RECAP_DIR, exist_ok=True)
     time.sleep(1.2)
     run_file_data = get_latest_run_data()
@@ -425,8 +397,8 @@ def write_loss_recap():
         start_time_str = t["start_time_str"]
         character = t["character"]
         total_floor = t["total_floor"]
-        killer_name = t["killer_name"]
-        final_dmg = t["final_dmg"]
+        killer_name = "" if is_win else t["killer_name"]
+        final_dmg = 0 if is_win else t["final_dmg"]
         ancient_name = t["ancient_name"]
         picked_cards = t["picked_cards"]
         damage_events = t["damage_events"]
@@ -436,7 +408,7 @@ def write_loss_recap():
         damage_str = "、".join(top_damage) if top_damage else "无"
         cards_str = "、".join(picked_cards) if picked_cards else ("、".join(run_history["picked_cards"]) if run_history["picked_cards"] else "无")
         events_str = "、".join(event_notes) if event_notes else "无"
-        killer_str = f"【{killer_name}】(-{final_dmg}血)"
+        killer_str = f"【{killer_name}】(-{final_dmg}血)" if killer_name else "未知"
         ancient_str = ancient_name or "无"
         act = len(run_file_data.get("map_point_history", [])) or run_history["act"]
         floor = total_floor
@@ -446,7 +418,7 @@ def write_loss_recap():
             seed=seed,
             character=character,
             total_floor=total_floor,
-            is_win=False,
+            is_win=is_win,
             picked_cards=picked_cards,
             ancient_relic=ancient_name,
             damage_events=raw_dmgs,
@@ -456,16 +428,18 @@ def write_loss_recap():
             floor_records=t["floor_records"],
             relics_obtained=t.get("relics_obtained", []),
         )
+        if is_win:
+            log(f"[Adaptive AI] Calibrated victory telemetry for seed {seed} ({character}, Floor {total_floor}).")
     else:
-        start_time_str = run_history["start_time"] or time.strftime("%Y-%m-%d %H:%M")
-        seed = run_history["seed"] or "UNKNOWN"
-        character = run_history["character"] or "未知职业"
-        act = run_history["act"]
-        floor = run_history["floor"]
-        cards_str = "、".join(run_history["picked_cards"]) if run_history["picked_cards"] else "无"
-        last_enemy = run_history["last_enemy"]
+        start_time_str = run_history.get("start_time") or time.strftime("%Y-%m-%d %H:%M")
+        seed = run_history.get("seed") or "UNKNOWN"
+        character = run_history.get("character") or "未知职业"
+        act = run_history.get("act", 1)
+        floor = run_history.get("floor", 1)
+        cards_str = "、".join(run_history.get("picked_cards", [])) if run_history.get("picked_cards") else "无"
+        last_enemy = "" if is_win else run_history.get("last_enemy", "未知敌人")
         ancient_pick = run_history.get("ancient_choice", "")
-        killer_str = f"【{last_enemy}】"
+        killer_str = f"【{last_enemy}】" if last_enemy else "未知"
         ancient_str = ancient_pick or "无"
         events_str = "、".join(run_history.get("events", [])) if run_history.get("events") else "无"
         damage_str = "无"
@@ -473,8 +447,8 @@ def write_loss_recap():
             seed=seed,
             character=character,
             total_floor=floor,
-            is_win=False,
-            picked_cards=run_history["picked_cards"],
+            is_win=is_win,
+            picked_cards=run_history.get("picked_cards", []),
             ancient_relic=ancient_pick,
             killer_name=last_enemy,
         )
@@ -483,7 +457,20 @@ def write_loss_recap():
     filename = f"recap_batch_{batch_num}.md"
     filepath = os.path.join(RECAP_DIR, filename)
 
-    entry = f"""### 对局 {current_count + 1}
+    if is_win:
+        entry = f"""### 对局 {current_count + 1}
+- **开始时间**：{start_time_str}
+- **职业**：{character}
+- **种子**：`{seed}`
+- **对局结果**：通关
+- **开局遗物**：{ancient_str}
+- **抓牌记录**：{cards_str}
+- **事件选择**：{events_str}
+<!-- 达成：第{act}幕 第{floor}层 -->
+---
+"""
+    else:
+        entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
 - **职业**：{character}
 - **种子**：`{seed}`
@@ -500,8 +487,16 @@ def write_loss_recap():
             f.write(f"# Slay the Spire 2 对局记录 (批次 {batch_num})\n\n")
     with open(filepath, "a", encoding="utf-8") as f:
         f.write(entry)
-    log(f"Loss recap written to {filepath} successfully.")
+    log(f"{'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
 
     if current_count + 1 >= 10:
         _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)
         log(f"[Adaptive AI] Batch {batch_num} (10 runs) macro evolution completed: {note}")
+
+
+def write_loss_recap():
+    return write_run_recap(is_win=False)
+
+
+def record_victory_telemetry():
+    return write_run_recap(is_win=True)

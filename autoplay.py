@@ -15,6 +15,7 @@ from sts2_auto.state import (
     reset_run_history,
     init_tracked_deck,
     get_current_deck,
+    write_run_recap,
     write_loss_recap,
     record_victory_telemetry,
 )
@@ -215,10 +216,7 @@ def main():
             is_win = hp > 0
             completed_runs += 1
             log(f"!!! GAME OVER [{completed_runs}/{target_runs}] reached: {'VICTORY' if is_win else 'DEFEAT'} (Final HP: {hp}) !!!")
-            if not is_win:
-                write_loss_recap()
-            else:
-                record_victory_telemetry()
+            write_run_recap(is_win=is_win)
             api_post({"action": "menu_select", "option": "main_menu"})
             reset_run_history()
             log(f"Returned to main menu ({completed_runs}/{target_runs} runs finished).")

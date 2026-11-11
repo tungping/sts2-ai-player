@@ -30,7 +30,7 @@ python3 -u autoplay.py 10
 - **自动开局与续局**：若主菜单存在未完成存档，脚本会自动点击 `Continue` 接管对局；否则自动进入单人标准模式、选择进阶 10 与随机职业启程。
 - **日志与对局记录自动归档（每 10 局一个批次，均已排除在 Git 之外）**：
   - **运行日志**：自动写入 `./logs/log_batch_<N>.log`
-  - **战败对局记录**：每局战败后自动从本地 `.run` 存档提取客观基本信息（开始时间、职业、种子、止步层数、战败原因、开局遗物、抓牌记录、事件选择、道中大战损），追加写入 `./STS2 Losses Recap/recap_batch_<N>.md`
+  - **全量对局复盘记录**：每局结束后自动从本地 `.run` 存档提取客观基本信息（开始时间、职业、种子、通关结果或止步层数/战败原因/道中战损、开局遗物、抓牌记录、事件选择），追加写入 `./STS2 Recap/recap_batch_<N>.md`
   - **在线自适应参数**：每局结束时自动更新 `./strategy_params.json`（同样已排除在 Git 之外）
 
 ---
@@ -52,7 +52,7 @@ python3 -u autoplay.py 10
 ├── HANDOVER.md              # 详细技术架构、接口协议与迭代设计文档
 ├── strategy_params.json     # 运行时在线自校准参数与协同权重（.gitignore 忽略）
 ├── logs/                    # 运行日志目录（.gitignore 忽略）
-└── STS2 Losses Recap/       # 战败对局基本信息记录目录（.gitignore 忽略）
+└── STS2 Recap/              # 对局基本信息复盘目录（.gitignore 忽略）
 ```
 
 ---

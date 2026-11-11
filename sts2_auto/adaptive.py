@@ -1033,11 +1033,19 @@ def parse_recap_markdown_runs(filepath):
     for blk in blocks[1:]:
         m_char = re.search(r"\*\*职业\*\*：([^\n]+)", blk)
         m_seed = re.search(r"\*\*种子\*\*：`([^`]+)`", blk)
-        m_floor = re.search(r"\*\*止步层数\*\*：第\s*(\d+)\s*幕\s*第\s*(\d+)\s*层", blk)
+        is_win = bool(re.search(r"\*\*(?:对局结果|战况|战绩|结果)\*\*：\s*通关", blk) or "通关" in blk)
+        m_floor = re.search(r"(?:\*\*止步层数\*\*：|第)\s*(\d+)\s*幕\s*第\s*(\d+)\s*层", blk)
         character = m_char.group(1).strip() if m_char else "UNKNOWN"
         seed = m_seed.group(1).strip() if m_seed else "UNKNOWN"
-        act = int(m_floor.group(1)) if m_floor else 1
-        floor = int(m_floor.group(2)) if m_floor else 1
+        if m_floor:
+            act = int(m_floor.group(1))
+            floor = int(m_floor.group(2))
+        elif is_win:
+            act = 3
+            floor = 33
+        else:
+            act = 1
+            floor = 1
 
         killer_name = ""
         killer_dmg = 0
@@ -1070,15 +1078,16 @@ def parse_recap_markdown_runs(filepath):
                     if m_d:
                         damage_events.append((int(m_d.group(2)), m_d.group(1)))
         else:
-            m_k_bullet = re.search(r"\*\*战败原因\*\*：(?:【([^】]+)】)?(?:\(-(\d+)血\))?", blk)
-            if m_k_bullet and m_k_bullet.group(1):
-                killer_name = m_k_bullet.group(1).strip()
-                killer_dmg = int(m_k_bullet.group(2) or 0)
-            else:
-                m_k = re.search(r"面对【([^】]+)】战败\(-(\d+)血\)", blk)
-                if m_k:
-                    killer_name = m_k.group(1).strip()
-                    killer_dmg = int(m_k.group(2))
+            if not is_win:
+                m_k_bullet = re.search(r"\*\*战败原因\*\*：(?:【([^】]+)】)?(?:\(-(\d+)血\))?", blk)
+                if m_k_bullet and m_k_bullet.group(1):
+                    killer_name = m_k_bullet.group(1).strip()
+                    killer_dmg = int(m_k_bullet.group(2) or 0)
+                else:
+                    m_k = re.search(r"面对【([^】]+)】战败\(-(\d+)血\)", blk)
+                    if m_k:
+                        killer_name = m_k.group(1).strip()
+                        killer_dmg = int(m_k.group(2))
 
             m_a_bullet = re.search(r"\*\*开局遗物\*\*：([^\n]+)", blk)
             if m_a_bullet:
@@ -1109,13 +1118,15 @@ def parse_recap_markdown_runs(filepath):
                         if m_ev:
                             event_choices.append((m_ev.group(1), m_ev.group(2), int(m_ev.group(3) or 0)))
 
-            for m_d in re.finditer(r"第\d+层【([^】]+)】\(-(\d+)血\)", blk):
-                damage_events.append((int(m_d.group(2)), m_d.group(1)))
+            if not is_win:
+                for m_d in re.finditer(r"第\d+层【([^】]+)】\(-(\d+)血\)", blk):
+                    damage_events.append((int(m_d.group(2)), m_d.group(1)))
         runs.append({
             "seed": seed,
             "character": character,
             "act": act,
             "floor": floor,
+            "is_win": is_win,
             "killer_name": killer_name,
             "killer_dmg": killer_dmg,
             "ancient_relic": ancient_relic,
@@ -1144,12 +1155,12 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
 
     n = len(runs)
     avg_floor = sum(r["floor"] for r in runs) / n
-    act1_boss_reaches = sum(1 for r in runs if r["floor"] >= 17 or r["act"] >= 2)
+    act1_boss_reaches = sum(1 for r in runs if r.get("is_win") or r["floor"] >= 17 or r["act"] >= 2)
     act1_boss_rate = act1_boss_reaches / n
     avg_major_dmg = sum(sum(d for d, _ in r["damage_events"]) for r in runs) / n
 
-    early_hallway_deaths = sum(1 for r in runs if r["floor"] <= 11 and "BOSS" not in r["killer_name"].upper())
-    boss_deaths = sum(1 for r in runs if "BOSS" in r["killer_name"].upper() or r["floor"] == 17)
+    early_hallway_deaths = sum(1 for r in runs if not r.get("is_win") and r["floor"] <= 11 and "BOSS" not in r["killer_name"].upper())
+    boss_deaths = sum(1 for r in runs if not r.get("is_win") and ("BOSS" in r["killer_name"].upper() or r["floor"] == 17))
     heavy_deck_runs = sum(1 for r in runs if len(r["picked_cards"]) >= 11)
     event_self_harm_runs = sum(
         1 for r in runs
@@ -1254,7 +1265,7 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
 
 def bootstrap_from_existing_recaps():
     """
-    Bootstraps strategy_params.json from all existing STS2 Losses Recap/recap_batch_*.md files
+    Bootstraps strategy_params.json from all existing STS2 Recap/recap_batch_*.md files
     so the AI starts with calibrated weights from the 34+ runs already played.
     """
     params = load_strategy_params(force_reload=True)

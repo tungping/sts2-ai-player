@@ -4,7 +4,7 @@ BASE_URL = "http://127.0.0.1:15526/api/v1/singleplayer"
 WIKI_URL = "http://127.0.0.1:15526/api/v1/wiki"
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(PACKAGE_DIR)
-RECAP_DIR = os.path.join(PROJECT_DIR, "STS2 Losses Recap")
+RECAP_DIR = os.path.join(PROJECT_DIR, "STS2 Recap")
 LOG_DIR = os.path.join(PROJECT_DIR, "logs")
 STEAM_HISTORY_BASE = "/Users/tenan/Library/Application Support/SlayTheSpire2/steam/76561198323890826"
 
