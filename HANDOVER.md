@@ -70,7 +70,7 @@
 * **多段效果卡双向寻猎**：中期无放大器时白板多段卡扣 `-18` 分；当牌组多段/小刀卡 $\ge 2$ 张时，反向对二代力量源、`Akabeko`、`Envenom`、`Cruelty`、`Kunai`/`Shuriken`/`Ornamental Fan`/`Kusarigama` 及附魔 `Sharp`/`Spiral` 赋予 **`+18 ~ +35` 分** 追猎加分。
 * **X 费卡与 `Chemical X` 双向绑定**：牌组 `x_cost_cards >= 1` 且无 `Chemical X` 时，后续 X 费能量卡扣 **`-30` 分** 互斥惩罚；商店中若 `x_cost_cards >= 1`，将 `CHEMICAL_X` 置顶为 **`115` 分** 第一时间秒买（0 张时扣 `-35` 分禁买）。
 * **吃升级卡（Upgrade-Hungry）折现**：结合蛋类遗物、未来 1\~3 层火堆距离与血量余量、牌组升级排队债（`UpgradeDebt`）动态折现。
-* **一代独有词条清理**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`（保留二代确认存在的 `DEMON_FORM`、`HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
+* **一代独有词条清理**：剔除 `cards.py:737` 的 `BIRD_FACED_URN`（严格遵循 `.agents/AGENTS.md` 肃清 `DEMON_FORM`、`CORRUPTION`、`LIMIT_BREAK` 等一代词条；保留二代原生确认存在的 `HAND_OF_GREED`、`MUMMIFIED_HAND`、`FROZEN_EGG`）。
 
 ## 3. 打牌策略（Combat Playing）核心缺陷深度剖析
 
@@ -143,16 +143,17 @@
 
 * **污染机制**：当 Batch 3 随到较多静默猎手和死灵术士导致道中战损偏高时，`adaptive.py` 将全局 `rest_hp_threshold` 上调到 `0.57`、把事件卖血惩罚调高——结果 Batch 4 随到铁甲战士时，80 血自带回血的铁甲战士也变得畏首畏尾，不敢在事件卖血换遗物、刚掉到 45 血就去火堆睡觉！
 
-### 8.3 科学拆分方案：“1 个公共物理内核 + 5 个职业插件脚本 + 5 套独立自适应参数池”
+### 8.3 科学拆分方案：“1 个公共物理内核 + 5 个职业插件脚本 + 5 套独立自适应参数池 + 怪物机制引擎”
 
-为了**既彻底实现职业定制化与参数隔离，又避免把通用代码复制粘贴 5 份（否则修 1 个通用 Bug 要改 5 个文件）**，最优工程架构是 **“内核共享、策略与参数按职业解耦”**：
+为了**既彻底实现职业定制化与参数隔离，又避免把通用代码复制粘贴 5 份（否则修 1 个通用 Bug 要改 5 个文件）**，最优工程架构是 **“内核共享、策略与参数按职业解耦、怪物机制穿透闭环”**：
 
 ```text
 sts2_auto/
 ├── core/                       # 【公共物理内核：全职业共享，只写 1 份】
 │   ├── combat_engine.py        # 通用 Beam Search、Knapsack、12 原语分句解析器、实机状态差分观测器
 │   ├── event_engine.py         # 两阶段前瞻事件与 22 种附魔目标评估器
-│   └── route_shop_engine.py    # 地图寻路、商店预算分配与通用升级边际框架
+│   ├── route_shop_engine.py    # 地图寻路、商店预算分配与通用升级边际框架
+│   └── monster_engine.py       # 怪物机制特征库、逃跑/偷牌截击、分裂/引爆卡点与跨阶段留存重估
 ├── profiles/                   # 【五职业专属策略插件：按职业拆分，互不干扰】
 │   ├── base_profile.py         # 职业插件基类接口 (CharacterProfile)
 │   ├── ironclad.py             # 战后 +6 HP 折算、自伤/消耗(Exhaust)协同、力量多段放大权重
@@ -174,34 +175,103 @@ sts2_auto/
   2. **代码极度清晰且易调试**：当你发现死灵术士打得不好时，直接打开 150 行的 `profiles/necrobinder.py` 和 `params/necrobinder_params.json` 即可，再也不用去 2500 行的 `combat.py` 大泥球里翻找哪个 `if` 分支影响了别的职业。
   3. **零重复维护成本**：所有通用机制（如附魔 `Slither`、充能球队列推进、通用子句解析、商店限购）都在 `core/` 下唯一维护，修一次全职业同时受益。
 
-## 9. 代码级重构路线图与优先级排期（P0 \~ P2）
+### 8.4 采样门控滚动窗口参数演化机制（Sample-Gated Rolling Window Parameter Evolution）
 
-### P0 级（紧急救火 —— 消除必死控制流、营火绝对血量强睡/空睡、奥斯蒂献祭逆序、《预借时间》乱打与伪斩杀 Bug）
+针对职业独立建模后的自适应参数更新机制，废除旧版“每 10 局混合对局触发一次全局粗暴演化”的落后机制，改建为**采样门控滚动窗口演化机制**：
 
-1. **修复 `navigation.py:292-298` 绝对血量休养与满血空睡 Bug（解放低血上限职业营火锻造）**：
-   * 立即废除 `hp <= 30`、`hp < 50`、`hp <= 48` 等按 80 血职业硬编码的绝对生命值判断，全部统一改用相对于 `max_hp` 的百分比阈值 `hp_pct < threshold`（且当 `hp >= max_hp - 2` 时强制禁止选 `Rest` 空睡觉）！
-2. **重构回合末自残状态牌（可打出的 `Beckon` / `Toxic` 与不可打出的 `Burn`）处理及弃牌/消耗/变形净化联动（`combat.py` + `events.py`）**：
-   * 删除 `combat.py:2203-2207` 在 Beam Search 前无条件耗费强打 `Beckon` 的循环；在 Beam Search 中接入弃牌/消耗/变形消除手牌回合末自残状态牌（含 `Unplayable` 的 `Burn`）的排雷收益；将 `handle_hand_select`（含 `transform` 分支）中回合末自残状态牌的清除优先级提至 **`-4000`**。
-3. **拔除 STAGE 1 前置硬编码对有费卡/状态突变卡的抢先截断，并补齐《预借时间 Borrowed Time》等回合规则突变原语（`combat.py`）**：
-   * 精简 `combat.py:2015-2155` 的 STAGE 1 循环，将 `Battle Trance`（禁抽牌）、有费过牌/能力牌全部交还 Beam Search 统一排序；
-   * 在 `sim` 中实装 `"cards cost an additional (\d+).*this turn"` $\to$ `sim["turn_cost_delta"] += k`（同步联动 `Danse Macabre` 的 $\ge 2$ 费加甲）、`"cannot draw additional cards"` $\to$ `sim["no_draw"] = True`、`"exhaust (?:all .* in )?your hand"` $\to$ 移除被消耗手牌。
-4. **修复《骨片飞溅（Bone Shards）》与《献祭（Sacrifice）》的奥斯蒂死亡状态转移（`combat.py`）**：
-   * 将 `sim["block"]` 拆分为 `sim["player_block"]` 与 `sim["osty_hp"]`、`sim["osty_alive"]`；模拟打出 `Bone Shards` / `Sacrifice` 时立即置 `sim["osty_alive"] = False; sim["osty_hp"] = 0`，迫使 Beam Search 100% 先打完 `Snap` / `Unleash` / `Poke` 最后才用 `Bone Shards` 收尾。
-5. **实装“子句切分 + 12 状态原语”战斗动态计数器解锁与充能球动态队列模拟（`combat.py`）**：
-   * 移除对 `"(hits 0 times)"` 的静态屏蔽，维护 `stars_gained_this_turn`、`exhausted_this_turn` 等计数器动态解锁 `Radiate`、`Evil Eye`、`Forgotten Ritual`、`Dismantle`；在 `solve_lethal_knapsack` 的 DFS 递归中传入动态 `(cur_orbs, cur_empty_slots)` 根除伪斩杀。
-6. **修复 `Entrench` 翻倍格挡计算、`Accuracy` 小刀增伤传递与残血生存锁（`combat.py`）**。
+1. **单职业独立样本缓冲区（`pending_runs[character]`）**：
+   * 采用“满 10 局单职业门控触发”：各职业在 `sts2_auto/adaptive.py` 中维护独立的未演化运行记录队列。每当局结算时，根据本局角色仅压入对应职业的缓冲区（如 `necrobinder` 局只进死灵术士队列）；
+   * 只有当该职业独立累积满 10 局有效对局（`len(pending_runs[char]) >= 10`）时，才触发该职业的参数演化与适应度结算 $\text{Fitness}_{\text{char}}$；
+   * 彻底消除五职业轮换下“单职业仅 1~2 局样本就计算梯度”的高方差震荡和跨职业踩踏（如死灵术士战损调高导致铁甲战士畏缩）。
+2. **知识解耦分层沉淀（Objective Shared Knowledge vs. Subjective Macro Params）**：
+   * **客观共享知识（`shared_knowledge.json`）**：卡牌 12 原语物理语义签名、打牌前后实机状态差分观测器输出（`observed_card_effects`）、通用中立事件选择期望。此类属于《杀戮尖塔 2》底层硬规则，全职业对局均向该文件持续累加无偏观测，实现零冷启动；
+   * **主观策略参数（`<character>_params.json`）**：基础休养血线 `rest_hp_threshold`、跳卡门槛 `card_skip_thresholds`、战斗卖血容忍度 `acceptable_chip`、能力牌软上限 `power_base_soft_cap` 等，完全交由各职业独立演进与快照回滚（`best_batch_snapshot`）。
 
-### P1 级（架构解耦与核心质变 —— 职业拆分、事件与附魔两阶段建模、微缩沙盒试打选牌、商店与升级重构）
+### 8.5 二代原生无色卡三层分层偏置建模体系（Colorless Card 3-Tier Hierarchical Prior-Residual Model）
 
-1. **按职业拆分参数池与策略插件（`profiles/<class>.py` + 按职业独立的 `macro_params`）**：
-   * 在 `adaptive.py` 中将 `macro_params` 与 `best_batch_snapshot` 按五大职业独立存储与演进，抽出五职业专属 `CharacterProfile` 插件。
-2. **实装事件与附魔“两阶段前瞻边际收益模型”（`events.py` + `cards.py`）**：
-   * 新增 `evaluate_enchant_target_gain(card, enchant_type, deck)`，打通《木雕 Wood Carvings》（有 $\ge 2$ 费好卡必选 `Slither` 并贴给最高费卡）、《自助书籍 Self-Help Book》、《螺旋漩涡 Spiraling Whirlpool》、《水淹抄写室 Waterlogged Scriptorium》、《共生体 Symbiote》、《变形树林 Morphic Grove》等事件的选项评分与目标选卡。
-3. **实装“2ms 微缩手牌沙盒试打选牌（Micro-Hand Rollout）”与“实机状态差分观测器”（`cards.py` + `combat.py`）**。
-4. **重构 `evaluate_card_upgrade` 边际收益模型、多段卡/X费卡（含 `Chemical X` 115 分置顶秒买）/吃升级卡与商店限流（`cards.py` + `navigation.py`）**。
+严格基于《杀戮尖塔 2》原生 64 张无色卡牌库（如 `Automation`, `Catastrophe`, `Coordinate`, `Dark Shackles`, `Discovery`, `Dramatic Entrance`, `Equilibrium`, `Flash of Steel`, `Finesse`, `Master of Strategy`, `Apotheosis`, `Panache`, `Mayhem`, `The Bomb`, `Mind Blast`, `Hand of Greed`, `Secret Technique`, `Hidden Gem`, `Splash` 等），建立三层分层评分模型：
 
-### P2 级（战略进阶 —— 跨回合蓄力前瞻、Boss 靶向选牌与药水锁、遗物计数控轴与多怪准斩杀集火）
+1. **第一层：全局泛用先验底分（Universal Prior Base Score，跨职业共享）**：
+   * 高效润滑过牌卡（如 0 费抽 1 且产微效的 `Flash of Steel`、`Finesse`）、全场质变卡（如《神化 Apotheosis》）、前期高伤打金卡（如《贪婪之手 Hand of Greed》）在全职业享有通用的高质量底分（85~120 分），确保任何职业在商店或事件遇到时均能正确估值，免除五份重复定义。
+2. **第二层：二代专属机制强规则门控（Hard Rule Exclusion Gate）**：
+   * 二代许多无色卡与特殊机制强相关。模型建立硬门控检查：
+     * 依赖星能（`Star`）收益的卡牌 $\to$ 仅限摄政王（Regent），其余职业评估直接赋予 **`-500` 分** 绝对熔断；
+     * 依赖奥斯蒂/灵魂/掩埋（`Osty` / `Soul` / `Buried`）的卡牌 $\to$ 仅限死灵术士（Necrobinder），其余职业赋予 **`-500` 分** 熔断；
+     * 依赖充能球/集中（`Orb` / `Focus`）的卡牌 $\to$ 仅限故障机器人（Defect），其余职业赋予 **`-500` 分** 熔断。
+3. **第三层：职业专属协同残差与偏置偏好（Class-Specific Synergy Residuals）**：
+   * 静默猎手：对《暗影镣铐 Dark Shackles》（配合弃牌防守）及 0 费手牌流卡牌（`Flash of Steel` 配合高频出牌/小刀体系）赋予额外 `+15 ~ +25` 分残差提权；
+   * 死灵术士：由于本体初始最大生命仅 **66 HP**（进阶 10 仅 52 HP），且易受扣上限事件降至 45~50 HP，对无色事件卡《灵体 Apparition》（扣减最大生命）的生命代价极其敏感，设置随当前 `max_hp` 的动态阶梯惩罚；反之，对纯防守或奥斯蒂协同无色卡赋予专属偏好；
+   * 铁甲战士：结合高力量放大，对《贪婪之手 Hand of Greed》等高额伤害无色卡赋予更高的斩杀与滚雪球权重。
 
-1. **跨回合蓄力前瞻与保留锁（`combat.py`）**：在敌人蓄力回合（`unblocked == 0`）保护 `Retain` 防牌与高血量奥斯蒂，提权跨回合护甲/能量卡。
-2. **关底 Boss 靶向选牌与战前药水保护锁（`cards.py` + `combat.py`）**：根据 `map_data["boss"]["id"]` 定向提权克制组件，并在第 11\~16 层道中普通战锁住高阶药水留给 Boss。
-3. **遗物计数器（`Pen Nib` / `Kusarigama`）精确对齐与多怪“准斩杀非线性引力”集火（`combat.py`）**。
+### 8.6 怪物机制深度建模与跨阶段决策闭环（Monster Modeling & Cross-Stage Closed-Loop）
+
+在《杀戮尖塔 2》中，怪物机制建模不仅是战斗内的回合出牌优化，更会直接反向穿透到**战前选卡路线、战时集火与卡轴控制、战后奖励界面卡牌留存重估**的全生命周期闭环中。设立专门的 `core/monster_engine.py` 驱动以下二代专属怪物的定制化策略：
+
+1. **偷窃蝗虫（Thieving Hopper - Act 2 Hive）：“借机删牌”跨阶段闭环**：
+   * **机制**：第 1 回合造成 17~19 点爆发伤害，并固定从玩家抽牌堆/弃牌堆中**偷走一张未附魔罕见卡（Uncommon Card）**；战斗持续至第 5 回合逃跑。
+   * **战斗推演三分枝**：
+     1. 未偷前速杀（1 回合爆发斩杀，零损失）；
+     2. 被偷后 5 回合内将其击杀（战胜后，战斗结算奖励界面提供被偷卡牌的取回选项）；
+     3. 被偷后未能在第 5 回合前斩杀致其逃跑（卡牌永久损毁丢失）。
+   * **跨阶段决策与“借机删牌”核心闭环**：
+     在分支 2 中，战胜后的奖励界面**绝对不能无脑点取回（Take）**！系统必须调用 `evaluate_deck_card_retention(stolen_card, current_deck)` 对该罕见卡进行当前卡组留存重估。如果被偷走的是一张第 1 幕拿来过渡、在第 2 幕已沦为稀释牌库卡手的打手牌，AI 将**主动选择跳过（Skip）取回**——通过怪物的偷牌机制，**零金币成本实现一次价值 75~100 金币的定点精准删牌（Deck Purge）**！
+2. **地精雇佣兵（Gremlin Merc - Act 1 Underdocks）：控血卡轴与眩晕全清**：
+   * **机制**：两只小地精伪装（Two Gremlins in a Trenchcoat），每次攻击发动 Gimme 偷取 20 金币；生命值降为 0 时不直接死亡，而是**分裂为 Sneaky Gremlin 与 Fat Gremlin**（两只小地精进场当回合处于 **Stunned 眩晕** 状态）。
+   * **战时卡轴与控血**：出牌引擎需预测分裂节点，严禁在无后续费用或手牌耗尽时打出分裂击杀；应当控血并在具有 AOE 或充裕手牌时击破本体，利用两只小地精眩晕的 1 回合窗口期迅速全清，夺回被盗金币并拿到满额战利品。
+3. **活体毒雾与毒气弹（Living Fog & Gas Bomb）：拆弹 vs 斩杀 Knapsack 裁决**：
+   * **机制**：Living Fog 召唤 Gas Bomb，Gas Bomb 具有固定倒计时引爆意图（归零时造成团灭级 AOE 自爆伤害）。
+   * **裁决引擎**：在引爆倒计时前，Knapsack 算法动态对比“本回合能否直接斩杀 Living Fog 本体”与“拆解 Gas Bomb 所需伤害”。若无法瞬杀本体，强制将 Gas Bomb 设为第一集火目标（Focus Priority），确保在引爆前回合无伤拆弹。
+4. **沉睡甲虫（Slumbering Beetle）：甲壳免伤期蓄力与觉醒爆发**：
+   * **机制**：沉睡阶段具备超高甲壳减伤，数回合后苏醒发动极高伤害爆发。
+   * **蓄力与控手牌**：沉睡期不盲目交大伤害牌硬打减伤甲壳，转为修整状态、保留优质防牌/力量积攒；苏醒前夕集中爆发破壳。
+5. **十足虫（Decimillipede - Act 2）、迷雾巨怪（Fogmog）、食腐蛞蝓（Corpse Slugs）等二代专属怪物的意图响应与抗性建模**。
+6. **关底 Boss 针对性克制**：
+   * 魂鱼（`Soul Fysh`）：针对其手牌塞入恶臭/自残牌机制，前置提权弃牌与消耗净化组件；
+   * 瀑布巨人（`Waterfall Giant`）：针对其多段反制与巨额单段重击，前置提权大额单段格挡与爆发输出；
+   * 仪式巨兽（`Ceremonial Beast`）、拉加维林母虫（`Lagavulin Matriarch`）、幻影（`Vantom`）等。
+
+## 9. 代码级重构路线图与执行状态（P0 \~ P2）
+
+### P0 级（紧急救火）——【已完成并验证提交】Commit: `dae3392`
+
+* **完成内容**：
+  1. 修复 `navigation.py:292-298` 绝对血量休养与满血空睡 Bug，全面换装百分比阈值 `hp_pct < threshold` 并强制满血防空睡；
+  2. 回合末自残状态牌（可打出的 `Beckon`/`Toxic` 与不可打出的 `Burn`）处理及弃牌/消耗/变形净化联动（`combat.py` + `events.py`），手牌清除优先级提至 `-4000`；
+  3. 拔除 STAGE 1 前置硬编码，在 `sim` 中实装《预借时间 Borrowed Time》等回合规则突变原语（费用动态加成与能量爆发）；
+  4. 修复《骨片飞溅 Bone Shards》与《献祭 Sacrifice》的奥斯蒂死亡状态转移，拆分玩家格挡与奥斯蒂肉盾血量；
+  5. 实装 12 状态原语动态计数器（`stars_gained_this_turn`, `exhausted_this_turn` 等）动态解锁 `Radiate`、`Evil Eye`，并在 Knapsack 斩杀求解器中动态推进充能球队列；
+  6. 修复事件卡 `Entrench` 翻倍格挡计算与 Beam Search 内部增伤传递。
+* **验收结果**：
+  * 编写 `tests/test_gate1.py` 共 7/7 单元测试用例，涵盖营火血比计算、状态牌排雷、奥斯蒂死亡状态机、充能球推进、巩固翻倍甲与预借时间费用突变，全部绿灯通过。
+  * 提交哈希：`dae3392` (`fix(p0): combat simulation fidelity, status cleansing, and campfire percentage [Antigravity (Gemini 3.8 Flash (High))]`)。
+
+### P1 级（架构解耦与核心质变）——【已完成并验证提交】Commit: `6b67c01`
+
+* **完成内容**：
+  1. 实装事件与附魔“两阶段前瞻边际收益模型”（`events.py` + `cards.py`），全面支持 9 种二代附魔（`SLITHER`, `SHARP`, `NIMBLE`, `SWIFT`, `SPIRAL`, `STEADY`, `CORRUPTED`, `PERFECT_FIT`, `SOULS_POWER`）前瞻评估与选项联动；
+  2. 重构 `evaluate_card_upgrade` 边际收益模型，下调底分锚定权重至 0.20，定性跃升（Armaments +60, True Grit +38, Apparition +55），引入周转乘区（Exhaust 0.68, 0~1 费 1.28）；
+  3. X 费卡与 `Chemical X` 双向耦合绑定（无 Chemical X 多张 X 费卡 -30 互斥，商店 Chemical X 115 分秒买）；
+  4. 关底 Boss 针对性备战选牌加分（如 `Soul Fysh` 弃牌/消耗手牌净化 +14 分）与关底 5 层内普通战斗评分 $\ge 68$ 核心药水锁定；
+  5. 笔尖 `Pen Nib` 10 次攻击模拟（9 次垫刀、第 10 次双倍）及攻击计数遗物（手里剑、苦无、花饰扇、锁镰、双截棍）；
+  6. 商店限流单卡配额与先删 Strike 纪律。
+* **验收结果**：
+  * 编写 `tests/test_gate2.py` 共 7/7 单元测试用例全部通过；Gate 1 + Gate 2 累计 14/14 单元测试全部绿灯通过。
+  * 提交哈希：`6b67c01` (`feat(p1): two-stage enchantment model, shop discipline, and upgrade marginal re-anchoring [Antigravity (Gemini 3.8 Flash (High))]`)。
+
+### P2 级（现 Step 3：按职业拆分策略插件、参数演化与怪物深度建模）——【设计就绪，待执行】
+
+1. **公共内核与五职业策略插件拆分（`sts2_auto/core/` & `sts2_auto/profiles/`）**：
+   * 建立 `sts2_auto/core/` 目录，抽离 `combat_engine.py`、`event_engine.py`、`route_shop_engine.py`、`monster_engine.py`；
+   * 建立 `sts2_auto/profiles/` 目录，实现 `base_profile.py` 抽象基类及铁甲战士（`ironclad.py`）、静默猎手（`silent.py`）、故障机器人（`defect.py`）、死灵术士（`necrobinder.py`）、摄政王（`regent.py`）五大策略插件。
+2. **采样门控滚动窗口参数演化系统（`sts2_auto/adaptive.py` & `params/`）**：
+   * 建立 `sts2_auto/params/`，分离 `shared_knowledge.json`（客观语义与实机差分）与五职业独立参数池（`ironclad_params.json` 等）；
+   * 在 `adaptive.py` 中建立 `pending_runs[character]` 缓冲区，严格以单职业独立满 10 局为门控触发该职业专属的参数演化与快照归档。
+3. **二代原生无色卡三层分层偏置模型落地（`core/` & `profiles/`）**：
+   * 严格基于二代原生 64 张无色卡，实现全局泛用底分 + 机制强门控（$-500$ 熔断） + 职业专属残差（死灵术士扣上限敏感度惩罚、静默猎手技能周转协同等）。
+4. **怪物机制深度引擎（`core/monster_engine.py`）与跨阶段闭环**：
+   * 偷窃蝗虫（`Thieving Hopper`）偷牌并在奖励界面基于 `evaluate_deck_card_retention` 实现“借机删牌”闭环；
+   * 地精雇佣兵（`Gremlin Merc`）偷金与分裂眩晕窗口期全清集火；
+   * 活体毒雾与毒气弹（`Living Fog & Gas Bomb`）倒计时拆弹与斩杀优先级；
+   * 沉睡甲虫（`Slumbering Beetle`）、十足虫（`Decimillipede`）、魂鱼（`Soul Fysh`）等专项应对。
+5. **单元测试与回归套件（`tests/test_gate3.py`）**：
+   * 编写 Gate 3 验证套件，覆盖五职业独立参数池隔离、采样门控演化、无色卡机制排除与职业残差、偷窃蝗虫借机删牌与怪物集火逻辑。
