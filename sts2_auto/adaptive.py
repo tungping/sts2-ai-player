@@ -678,12 +678,13 @@ def parse_recap_markdown_runs(filepath):
     blocks = content.split("### 对局")
     runs = []
     for blk in blocks[1:]:
-        blk_facts = re.sub(r"- \*\*AI 复盘结论\*\*：[^\n]*", "", blk)
+        blk_facts = re.sub(r"- \*\*(?:AI 复盘结论|模型版本)\*\*：[^\n]*", "", blk)
         m_char = re.search(r"\*\*职业\*\*：([^\n]+)", blk_facts)
         m_seed = re.search(r"\*\*种子\*\*：`([^`]+)`", blk_facts)
         is_win = bool(re.search(r"\*\*(?:对局结果|战况|战绩|结果)\*\*：\s*通关", blk_facts) or "通关" in blk_facts)
         m_floor = re.search(r"(?:\*\*止步层数\*\*：|第)\s*(\d+)\s*幕\s*第\s*(\d+)\s*层", blk_facts)
         m_ref = re.search(r"- \*\*AI 复盘结论\*\*：([^\n]+)", blk)
+        m_model = re.search(r"- \*\*模型版本\*\*：([^\n]+)", blk)
         character = m_char.group(1).strip() if m_char else "UNKNOWN"
         seed = m_seed.group(1).strip() if m_seed else "UNKNOWN"
         if m_floor:
@@ -783,6 +784,7 @@ def parse_recap_markdown_runs(filepath):
             "damage_events": damage_events,
             "event_choices": event_choices,
             "ai_reflection": m_ref.group(1).strip() if m_ref else "",
+            "model_version": m_model.group(1).strip() if m_model else "",
         })
     return runs
 

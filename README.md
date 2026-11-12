@@ -26,11 +26,11 @@
 所有子命令仅向 `stdout` 输出结构化 JSON 报文，运行日志自动写入 `stderr` 与 `./logs/`。
 
 ```bash
-# 1. 启动巡航：自动快进确定性战斗与单行道，在首个需裁决节点（含跨幕 ACT_TRANSITION 与战败复盘 LOSS_RECAP_SUMMARY）挂起输出 JSON；加 --no-act-yield 可跳过跨幕断点
-python3 autoplay.py step --mode coach --max-steps 100
+# 1. 启动巡航：自动快进确定性战斗与单行道，在首个需裁决节点（含跨幕 ACT_TRANSITION 与战败复盘 LOSS_RECAP_SUMMARY）挂起输出 JSON；建议同时通过 --model 如实声明运行模型版本；加 --no-act-yield 可跳过跨幕断点
+python3 autoplay.py step --mode coach --max-steps 100 --model "<your-model-version>"
 
-# 2. 若游戏停留在主菜单且无存档，可允许 CLI 自动开新局并指定职业
-python3 autoplay.py step --mode coach --auto-start --character SILENT
+# 2. 若游戏停留在主菜单且无存档，默认按随机角色（RANDOM_CHARACTER）+ 最高进阶启程（可用 --character 指定职业）
+python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<your-model-version>"
 
 # 3. 注入 Agent 决策或战斗 JIT 标量，并默认继续推进至下一个挂起节点或结算
 python3 autoplay.py inject --payload '{"decision": "pick", "index": 0}' --continue --mode coach

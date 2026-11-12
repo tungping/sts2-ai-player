@@ -255,6 +255,105 @@ class TestAcceptanceGate1(unittest.TestCase):
         if len(trace) > 1:
             self.assertTrue(trace[1].startswith("Entrench"))
 
+    def test_8_finisher_attack_sequence_and_lethal(self):
+        """
+        断言 8: Finisher 必须在同回合其它攻击牌之后打出以最大化命中次数 (回合初 Hits 0 times 与回合中 Hits 1 time 均适用)
+        """
+        player = {"hp": 50, "max_hp": 80, "block": 0, "status": []}
+        enemy = {"entity_id": "toad_0", "name": "Spiny Toad", "hp": 37, "block": 0, "status": [], "intents": [{"label": "10"}]}
+        threats = {"toad_0": 10}
+
+        # Case A: 回合初 Finisher (Hits 0 times) — 不能把 Finisher 排在第一位或直接滤掉，应先打 Backstab / Dagger Spray 再打 Finisher
+        hand_start = [
+            {"index": 0, "id": "FINISHER", "name": "Finisher", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Deal 6 damage for each Attack already played this turn. (Hits 0 times)"},
+            {"index": 1, "id": "BACKSTAB", "name": "Backstab", "cost": "0", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Innate. Deal 11 damage. Exhaust."},
+            {"index": 2, "id": "DAGGER_SPRAY", "name": "Dagger Spray", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AllEnemies", "description": "Deal 4 damage to ALL enemies twice."},
+        ]
+        enemy_31 = dict(enemy, hp=31)
+        is_lethal_start, first_start, dmg_start, _, _ = solve_lethal_knapsack(
+            hand_start, 2, 0, enemy_31, alive_enemy_count=1, alive_enemies=[enemy_31], player=player
+        )
+        self.assertTrue(is_lethal_start)
+        self.assertIn(first_start["id"], ["BACKSTAB", "DAGGER_SPRAY"])
+        self.assertGreaterEqual(dmg_start, 31)
+
+        best_start, _, _, trace_start, _ = beam_search_best_turn_action(
+            hand=hand_start, energy=2, stars=0, player=player, alive_enemies=[enemy_31],
+            enemy_threats=threats, enemy_priority_fn=lambda e: 100, is_minion_fn=lambda e: False,
+            effective_block=0, hand_status_dmg=0,
+        )
+        self.assertIsNotNone(best_start)
+        self.assertNotEqual(best_start["id"], "FINISHER")
+        self.assertTrue(any(step.startswith("Finisher") for step in trace_start))
+        self.assertTrue(trace_start[-1].startswith("Finisher"), f"Expected Finisher last in {trace_start}")
+
+        # Case B: 回合中已打出过 1 张攻击牌，Finisher 显示 (Hits 1 time)，手里仍有 Backstab(0) + Dagger Spray(1) -> Finisher 仍应放在最后打 (11+8+18=37 vs 6+11+8=25)
+        hand_mid = [
+            {"index": 0, "id": "FINISHER", "name": "Finisher", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Deal 6 damage for each Attack already played this turn. (Hits 1 time)"},
+            {"index": 1, "id": "BACKSTAB", "name": "Backstab", "cost": "0", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Innate. Deal 11 damage. Exhaust."},
+            {"index": 2, "id": "DAGGER_SPRAY", "name": "Dagger Spray", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AllEnemies", "description": "Deal 4 damage to ALL enemies twice."},
+        ]
+        is_lethal_mid, first_mid, dmg_mid, _, _ = solve_lethal_knapsack(
+            hand_mid, 2, 0, enemy, alive_enemy_count=1, alive_enemies=[enemy], player=player
+        )
+        self.assertTrue(is_lethal_mid)
+        self.assertNotEqual(first_mid["id"], "FINISHER")
+        self.assertGreaterEqual(dmg_mid, 37)
+
+        best_mid, _, _, trace_mid, _ = beam_search_best_turn_action(
+            hand=hand_mid, energy=2, stars=0, player=player, alive_enemies=[enemy],
+            enemy_threats=threats, enemy_priority_fn=lambda e: 100, is_minion_fn=lambda e: False,
+            effective_block=0, hand_status_dmg=0,
+        )
+        self.assertIsNotNone(best_mid)
+        self.assertNotEqual(best_mid["id"], "FINISHER")
+        self.assertEqual(len(trace_mid), 3)
+        self.assertTrue(trace_mid[-1].startswith("Finisher"), f"Expected Finisher strictly LAST in {trace_mid}")
+
+    def test_9_vigorous_enchant_prefers_multihit(self):
+        """
+        断言 9: Vigorous 附魔（Stone of All Time）优先选择多段攻击牌 (如 Dagger Spray)，排除已附魔卡与非攻击牌
+        """
+        from sts2_auto.core.draft_engine import evaluate_enchant_target_gain
+        from sts2_auto.core.event_engine import handle_card_select
+
+        dagger_spray = {"index": 0, "id": "DAGGER_SPRAY", "name": "Dagger Spray", "type": "Attack", "cost": "1", "target_type": "AllEnemies", "description": "Deal 4 damage to ALL enemies twice."}
+        flick_flack = {"index": 1, "id": "FLICK_FLACK", "name": "Flick-Flack+", "type": "Attack", "cost": "1", "target_type": "AllEnemies", "description": "Deal 9 damage to ALL enemies.", "is_upgraded": True}
+        strike = {"index": 2, "id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."}
+        skewer_enc = {"index": 3, "id": "SKEWER", "name": "Skewer+", "type": "Attack", "cost": "X", "enchantment": "SHARP", "is_enchanted": True, "description": "Deal 10 damage X times."}
+        survivor = {"index": 4, "id": "SURVIVOR", "name": "Survivor", "type": "Skill", "cost": "1", "description": "Gain 8 Block. Discard 1 card."}
+
+        deck = [dagger_spray, flick_flack, strike, skewer_enc, survivor]
+        g_spray = evaluate_enchant_target_gain(dagger_spray, "VIGOROUS", deck=deck, character="The Silent")
+        g_flick = evaluate_enchant_target_gain(flick_flack, "VIGOROUS", deck=deck, character="The Silent")
+        g_strike = evaluate_enchant_target_gain(strike, "VIGOROUS", deck=deck, character="The Silent")
+        g_skewer = evaluate_enchant_target_gain(skewer_enc, "VIGOROUS", deck=deck, character="The Silent")
+        g_skill = evaluate_enchant_target_gain(survivor, "VIGOROUS", deck=deck, character="The Silent")
+
+        self.assertGreater(g_spray, g_flick + 30.0)
+        self.assertGreater(g_flick, g_strike)
+        self.assertLessEqual(g_skewer, -500.0)
+        self.assertLessEqual(g_skill, -500.0)
+
+        posted = []
+        run_history["pending_enchant_type"] = "VIGOROUS"
+        state_sel = {
+            "player": {"character": "The Silent", "deck": deck},
+            "card_select": {
+                "prompt": "Enchant an Attack with Vigorous 8.",
+                "screen_type": "enchant",
+                "cards": [flick_flack, strike, dagger_spray],
+                "selected_indices": [],
+                "target_count": 1,
+                "can_confirm": False,
+            },
+        }
+        try:
+            handle_card_select(state_sel, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1])
+        finally:
+            run_history["pending_enchant_type"] = None
+        self.assertTrue(any(p.get("action") == "select_card" and p.get("index") == 0 for p in posted), f"Expected Dagger Spray (index 0), got {posted}")
+
 
 if __name__ == "__main__":
     unittest.main()

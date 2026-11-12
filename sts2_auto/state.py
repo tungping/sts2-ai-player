@@ -49,6 +49,8 @@ run_history = {
     "last_acknowledged_act": 0,
     "loss_recap_pending": False,
     "_journal_digest_cursor": 0,
+    "model_version": "",
+    "ascension": None,
 }
 
 import sys
@@ -202,6 +204,8 @@ def reset_run_history():
     run_history["last_acknowledged_act"] = 0
     run_history["loss_recap_pending"] = False
     run_history["_journal_digest_cursor"] = 0
+    run_history["model_version"] = ""
+    run_history["ascension"] = None
 
 def init_tracked_deck(character):
     c = character.lower()
@@ -463,9 +467,10 @@ def _extract_telemetry_from_run_file(run_file_data):
     }
 
 
-def write_run_recap(is_win=False, ai_reflection=None, recap_dir=None, sleep_delay=None):
+def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_dir=None, sleep_delay=None):
     """
     Writes run telemetry and recap markdown for all completed runs (both victories and defeats).
+    Both victory and defeat runs record the declared AI model version (`- **模型版本**：...`).
     For winning runs, failure analysis metrics (such as killer, mid-run damage events, and AI reflection)
     are omitted, and only '通关' is recorded for the outcome.
     For defeat runs, optional `ai_reflection` is whitespace-folded and hard-clamped to <= 300 chars.
@@ -544,9 +549,14 @@ def write_run_recap(is_win=False, ai_reflection=None, recap_dir=None, sleep_dela
     filename = f"recap_batch_{batch_num}.md"
     filepath = os.path.join(target_dir, filename)
 
+    raw_model = model_version if model_version is not None else run_history.get("model_version", "")
+    clean_model = re.sub(r"\s+", " ", str(raw_model or "")).strip()
+    model_str = clean_model if clean_model else "未注明"
+
     if is_win:
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
+- **模型版本**：{model_str}
 - **职业**：{character}
 - **种子**：`{seed}`
 - **对局结果**：通关
@@ -565,6 +575,7 @@ def write_run_recap(is_win=False, ai_reflection=None, recap_dir=None, sleep_dela
         reflection_line = f"- **AI 复盘结论**：{clean_reflection}\n" if clean_reflection else ""
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
+- **模型版本**：{model_str}
 - **职业**：{character}
 - **种子**：`{seed}`
 - **止步层数**：第 {act} 幕 第 {floor} 层

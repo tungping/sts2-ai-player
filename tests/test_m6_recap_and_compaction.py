@@ -592,7 +592,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
 
         reset_run_history()
         res_done = autoplay.inject_and_continue(
-            {"reflection": long_reflection},
+            {"model": "Gemini 3.1 Pro", "reflection": long_reflection},
             continue_run=True,
             mode="coach",
             max_steps=5,
@@ -603,6 +603,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         self.assertEqual(res_done["status"], "RUN_COMPLETE")
         self.assertFalse(res_done["victory"])
         self.assertTrue(res_done["ai_reflection_recorded"])
+        self.assertEqual(res_done["model_version"], "Gemini 3.1 Pro")
         self.assertIn({"action": "menu_select", "option": "main_menu"}, posted_actions)
 
         # Cache run_state, last_yield, and act_transition/loss_recap transients must be wiped
@@ -613,11 +614,12 @@ class TestM6RecapAndCompaction(unittest.TestCase):
             any(k.startswith(("act_transition::", "loss_recap::")) for k in reloaded_cache.transient_combat_decisions)
         )
 
-        # Verify recap markdown written, single-line <= 300 chars, and parsed accurately
+        # Verify recap markdown written, model version recorded, single-line <= 300 chars, and parsed accurately
         recap_path = os.path.join(self.recap_dir, "recap_batch_1.md")
         self.assertTrue(os.path.exists(recap_path))
         with open(recap_path, "r", encoding="utf-8") as fp:
             recap_txt = fp.read()
+        self.assertIn("- **模型版本**：Gemini 3.1 Pro", recap_txt)
         self.assertIn("- **AI 复盘结论**：", recap_txt)
         ref_line = [ln for ln in recap_txt.splitlines() if ln.startswith("- **AI 复盘结论**：")][0]
         written_ref = ref_line.split("- **AI 复盘结论**：", 1)[1]
@@ -629,6 +631,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         self.assertFalse(parsed[0]["is_win"])
         self.assertEqual(parsed[0]["killer_name"], "Kaiser Crab Boss")
         self.assertEqual(parsed[0]["floor"], 33)
+        self.assertEqual(parsed[0]["model_version"], "Gemini 3.1 Pro")
         self.assertEqual(parsed[0]["ai_reflection"], written_ref)
 
     @patch("sts2_auto.state.get_latest_run_data", return_value=None)
@@ -787,6 +790,135 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         self.assertEqual(out_map["yield_type"], "OUT_OF_COMBAT_DECISION")
         self.assertIsNone(run_history.get("shop_session_summary"))
         self.assertIn("F7 Shop (spent 90g): bought [Pommel Strike]", run_history["decision_journal"])
+
+    @patch("sts2_auto.state.get_latest_run_data", return_value=None)
+    @patch("sts2_auto.state.update_from_run_telemetry")
+    def test_7_playing_rules_model_version_on_wins_and_default_random_max_ascension(self, mock_telemetry, mock_run_data):
+        """
+        Verifies AI Playing Rules:
+        1. Menu start defaults to RANDOM_CHARACTER + exposes default_rules (RANDOM_CHARACTER + MAX ascension);
+        2. Model version declared via start_run/CLI --model persists across cold restarts and is recorded
+           in BOTH victory recaps (even with no LOSS_RECAP_SUMMARY yield) and defeat recaps;
+        3. AGENTS.md and SKILL.md both document the playing rules.
+        """
+        config.RECAP_DIR = self.recap_dir
+        state_mod.RECAP_DIR = self.recap_dir
+
+        menu_posted = []
+        phase = {"step": "menu"}
+
+        def get_win_flow_state():
+            if phase["step"] == "menu":
+                return {"state_type": "menu", "menu_screen": "main", "options": ["start_new_run"]}
+            if phase["step"] == "map":
+                return {
+                    "state_type": "map",
+                    "run": {"act": 1, "floor": 1, "ascension": 10, "seed": "RULE_WIN_SEED"},
+                    "player": {"character": "Ironclad", "hp": 80, "max_hp": 80, "gold": 99, "deck": []},
+                    "map": {
+                        "boss": {"id": "VANTOM_BOSS"},
+                        "nodes": [],
+                        "next_options": [
+                            {"index": 0, "type": "Monster", "col": 0, "row": 1},
+                            {"index": 1, "type": "Event", "col": 1, "row": 1},
+                        ],
+                    },
+                }
+            return {
+                "state_type": "game_over",
+                "run": {"act": 3, "floor": 35, "ascension": 10, "seed": "RULE_WIN_SEED"},
+                "player": {"character": "Ironclad", "hp": 50, "max_hp": 80, "deck": []},
+            }
+
+        def post_win_flow(payload):
+            menu_posted.append(dict(payload))
+            if payload.get("action") == "menu_select" and payload.get("option") == "embark":
+                phase["step"] = "map"
+            return {"status": "ok"}
+
+        # 1. Menu yield advertises RANDOM_CHARACTER + MAX ascension default rules
+        reset_run_history()
+        y_menu = autoplay.step_autopilot(
+            mode="coach",
+            auto_start=False,
+            api_get_fn=get_win_flow_state,
+            api_post_fn=post_win_flow,
+            cache_path=self.cache_path,
+        )
+        self.assertEqual(y_menu["screen_type"], "menu")
+        self.assertEqual(y_menu["state_context"]["default_rules"], {"character": "RANDOM_CHARACTER", "ascension": "MAX"})
+
+        # 2. Inject start_run (defaulting to RANDOM_CHARACTER) with explicit model version
+        reset_run_history()
+        y_map = autoplay.inject_and_continue(
+            {"decision": "start_run", "model": "Claude Sonnet 4.6"},
+            continue_run=True,
+            mode="coach",
+            max_steps=10,
+            api_get_fn=get_win_flow_state,
+            api_post_fn=post_win_flow,
+            cache_path=self.cache_path,
+        )
+        self.assertIn({"action": "menu_select", "option": "RANDOM_CHARACTER"}, menu_posted)
+        self.assertEqual(y_map["screen_type"], "map")
+
+        # 3. Cold restart to victory game_over -> victory recap MUST include model version!
+        reset_run_history()
+        phase["step"] = "game_over"
+        res_win = autoplay.step_autopilot(
+            mode="coach",
+            max_steps=5,
+            api_get_fn=get_win_flow_state,
+            api_post_fn=post_win_flow,
+            cache_path=self.cache_path,
+        )
+        self.assertEqual(res_win["status"], "RUN_COMPLETE")
+        self.assertTrue(res_win["victory"])
+        self.assertEqual(res_win["model_version"], "Claude Sonnet 4.6")
+        self.assertEqual(res_win["ascension"], 10)
+
+        recap_path = os.path.join(self.recap_dir, "recap_batch_1.md")
+        with open(recap_path, "r", encoding="utf-8") as fp:
+            recap_txt = fp.read()
+        self.assertIn("- **模型版本**：Claude Sonnet 4.6", recap_txt)
+        self.assertIn("- **对局结果**：通关", recap_txt)
+
+        parsed = parse_recap_markdown_runs(recap_path)
+        self.assertEqual(len(parsed), 1)
+        self.assertTrue(parsed[0]["is_win"])
+        self.assertEqual(parsed[0]["model_version"], "Claude Sonnet 4.6")
+
+        # 4. Also verify `--model` CLI flag passes through cleanly on step & AGENTS.md rules exist
+        reset_run_history()
+        cli_state = {
+            "state_type": "game_over",
+            "run": {"act": 3, "floor": 35, "ascension": 10, "seed": "CLI_MODEL_WIN_SEED"},
+            "player": {"character": "Silent", "hp": 33, "max_hp": 70, "deck": []},
+        }
+        buf = io.StringIO()
+        with patch("sys.stdout", new=buf):
+            rc = autoplay.main(
+                ["step", "--mode", "coach", "--model", "GPT-5 Codex", "--cache-path", self.cache_path],
+                api_get_fn=lambda: cli_state,
+                api_post_fn=lambda p: {"status": "ok"},
+            )
+        self.assertEqual(rc, 0)
+        cli_out = json.loads(buf.getvalue())
+        self.assertEqual(cli_out["model_version"], "GPT-5 Codex")
+        parsed2 = parse_recap_markdown_runs(recap_path)
+        self.assertEqual(parsed2[1]["model_version"], "GPT-5 Codex")
+
+        # 5. AGENTS.md and SKILL.md document both playing rules
+        with open(os.path.join(PROJECT_ROOT, ".agents", "AGENTS.md"), "r", encoding="utf-8") as fp:
+            agents_txt = fp.read()
+        self.assertIn("模型版本", agents_txt)
+        self.assertIn("RANDOM_CHARACTER", agents_txt)
+        self.assertIn("最高进阶", agents_txt)
+
+        with open(os.path.join(PROJECT_ROOT, ".agents", "skills", "sts2-climb", "SKILL.md"), "r", encoding="utf-8") as fp:
+            skill_txt = fp.read()
+        self.assertIn("--model", skill_txt)
+        self.assertIn("最高进阶", skill_txt)
 
 
 if __name__ == "__main__":

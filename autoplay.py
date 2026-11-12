@@ -123,6 +123,8 @@ PERSISTENT_RUN_STATE_KEYS = (
     "last_acknowledged_act",
     "loss_recap_pending",
     "_journal_digest_cursor",
+    "model_version",
+    "ascension",
 )
 
 ANCIENT_STARTING_RELIC_IDS = {
@@ -163,6 +165,32 @@ def _normalize_character_option(char_val: Any) -> str:
     if norm in VALID_CHARACTERS:
         return norm
     return "RANDOM_CHARACTER"
+
+
+def _clean_model_version(val: Any) -> str:
+    """Folds whitespace and strips control characters from a declared AI model version."""
+    return re.sub(r"\s+", " ", str(val or "")).strip()
+
+
+def _extract_model_from_payload(data: Any) -> str:
+    """Extracts an explicitly declared AI model version from an agent inject dict."""
+    if not isinstance(data, dict):
+        return ""
+    for key in ("model", "model_version", "ai_model"):
+        cleaned = _clean_model_version(data.get(key))
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def _set_run_model_version(model_val: Any, session_cache: Optional[SessionCache] = None) -> str:
+    """Records a non-empty AI model version into run_history (and persists to cache if provided)."""
+    cleaned = _clean_model_version(model_val)
+    if cleaned:
+        run_history["model_version"] = cleaned
+        if session_cache is not None and hasattr(session_cache, "save_run_state"):
+            save_run_history_to_cache(session_cache)
+    return str(run_history.get("model_version") or "")
 
 
 def restore_run_history_from_cache(session_cache: Optional[SessionCache]) -> bool:
@@ -235,6 +263,11 @@ def sync_run_history_from_state(
     if run_data:
         run_history["act"] = run_data.get("act", run_history["act"])
         run_history["floor"] = run_data.get("floor", run_history["floor"])
+        if run_data.get("ascension") is not None:
+            try:
+                run_history["ascension"] = int(run_data["ascension"])
+            except Exception:
+                pass
 
     cur_act = int(run_history.get("act") or 1)
     if int(run_history.get("last_acknowledged_act") or 0) <= 0:
@@ -594,8 +627,8 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
             "type": "LOSS_RECAP_SUMMARY",
             "max_reflection_chars": 300,
             "options": [
-                {"reflection": "<<=300 chars causal summary: killer + key mistake + fix>"},
-                {"decision": "skip"},
+                {"model": "<your exact model version>", "reflection": "<<=300 chars causal summary: killer + key mistake + fix>"},
+                {"decision": "skip", "model": "<your exact model version>"},
             ],
         }
 
@@ -610,8 +643,8 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
         "card_select": [{"target_card_ids": ["CARD_ID"]}, {"indices": [0]}, {"indices": []}, {"decision": "confirm"}],
         "relic_select": [{"relic_index": 0}, {"decision": "skip"}],
         "menu": [
-            {"decision": "start_run", "character": "RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER"},
-            {"decision": "continue"},
+            {"decision": "start_run", "character": "RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER", "model": "<your exact model version>"},
+            {"decision": "continue", "model": "<your exact model version>"},
         ],
     }
     return {
@@ -660,12 +693,20 @@ def start_new_run(
     api_post_fn=None,
     character: str = "RANDOM_CHARACTER",
     clear_cache: Optional[SessionCache] = None,
+    model_version: Optional[str] = None,
 ):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     menu_screen = str((state or {}).get("menu_screen") or "").lower()
     options = [str(o).lower() for o in (state or {}).get("options", [])]
+    preserved_model = (
+        _clean_model_version(model_version)
+        or _clean_model_version(run_history.get("model_version"))
+        or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
+    )
     if "continue" in options:
+        if preserved_model:
+            run_history["model_version"] = preserved_model
         res = api_post({"action": "menu_select", "option": "continue"})
         log(f"Resuming saved run from menu (continue): {res.get('status')}")
         if _should_sleep:
@@ -678,6 +719,10 @@ def start_new_run(
             clear_cache.clear_run_state()
         if hasattr(clear_cache, "clear_combat_potion_decisions"):
             clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+    if preserved_model:
+        run_history["model_version"] = preserved_model
+        if clear_cache is not None and hasattr(clear_cache, "save_run_state"):
+            save_run_history_to_cache(clear_cache)
 
     char_opt = _normalize_character_option(character)
     if menu_screen == "character_select":
@@ -743,6 +788,7 @@ def dispatch_state(
     auto_start: bool = False,
     character: str = "RANDOM_CHARACTER",
     no_act_yield: bool = False,
+    model_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes one frame against the appropriate engine.
@@ -763,10 +809,14 @@ def dispatch_state(
                 if isinstance(inj_menu, dict):
                     dec = str(inj_menu.get("decision") or inj_menu.get("action") or "").strip().lower()
                     inj_char = inj_menu.get("character") or character
+                    inj_model = _extract_model_from_payload(inj_menu) or model_version
                 else:
                     dec = str(inj_menu).strip().lower()
                     inj_char = character
+                    inj_model = model_version
                 if dec in ("continue", "resume"):
+                    if inj_model:
+                        _set_run_model_version(inj_model, session_cache=session_cache)
                     res = api_post({"action": "menu_select", "option": "continue"})
                     log(f"Injected Menu Decision -> continue ({res.get('status')})")
                     if _should_sleep:
@@ -778,6 +828,7 @@ def dispatch_state(
                         api_post_fn=api_post_fn,
                         character=inj_char,
                         clear_cache=session_cache,
+                        model_version=inj_model,
                     )
                     return {"kind": "STEP"}
 
@@ -803,6 +854,7 @@ def dispatch_state(
                     api_post_fn=api_post_fn,
                     character=character,
                     clear_cache=session_cache,
+                    model_version=model_version,
                 )
                 return {"kind": "STEP"}
             return {"kind": "MENU", "menu_screen": menu_screen}
@@ -816,6 +868,7 @@ def dispatch_state(
                 "menu_screen": menu_screen,
                 "options": state.get("options") or [],
                 "available_characters": list(VALID_CHARACTERS),
+                "default_rules": {"character": "RANDOM_CHARACTER", "ascension": "MAX"},
             },
         }
 
@@ -931,6 +984,7 @@ def step_autopilot(
     character: str = "RANDOM_CHARACTER",
     no_act_yield: bool = False,
     recap_dir: Optional[str] = None,
+    model_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Fast-forwards deterministic game states until hitting a YIELD_FOR_AGENT node,
@@ -942,6 +996,9 @@ def step_autopilot(
     max_steps = max(1, int(max_steps or 100))
 
     _restore_if_cold_process(cache)
+    cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
+    if cli_or_env_model:
+        _set_run_model_version(cli_or_env_model)
 
     steps = 0
     stuck_counter = 0
@@ -978,7 +1035,10 @@ def step_autopilot(
             auto_start=auto_start,
             character=character,
             no_act_yield=no_act_yield,
+            model_version=(cli_or_env_model or run_history.get("model_version") or None),
         )
+        if cli_or_env_model and not run_history.get("model_version"):
+            _set_run_model_version(cli_or_env_model)
         kind = outcome["kind"]
 
         if kind == "YIELD":
@@ -1033,6 +1093,7 @@ def step_autopilot(
                         "act_digests": list(run_history.get("act_digests") or []),
                         "decision_journal": list(run_history.get("decision_journal") or []),
                         "deck_profile": deck_profile,
+                        "model_version": _clean_model_version(run_history.get("model_version")) or cli_or_env_model,
                         "max_reflection_chars": 300,
                     }
                     envelope = build_yield_envelope(
@@ -1045,6 +1106,10 @@ def step_autopilot(
                     return envelope
 
                 raw_ref = ""
+                recap_model = _extract_model_from_payload(inj_recap)
+                resolved_model = recap_model or _clean_model_version(run_history.get("model_version")) or cli_or_env_model
+                if resolved_model:
+                    run_history["model_version"] = resolved_model
                 if isinstance(inj_recap, dict) and inj_recap.get("decision") != "skip":
                     raw_ref = str(inj_recap.get("reflection") or inj_recap.get("ai_reflection") or inj_recap.get("summary") or "")
                 clean_ref = re.sub(r"\s+", " ", raw_ref).strip()[:300]
@@ -1054,13 +1119,18 @@ def step_autopilot(
                     write_run_recap(
                         is_win=False,
                         ai_reflection=clean_ref or None,
+                        model_version=resolved_model or None,
                         recap_dir=effective_recap_dir,
                         sleep_delay=(0.0 if is_mock else None),
                     )
             else:
+                resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
+                if resolved_model:
+                    run_history["model_version"] = resolved_model
                 if should_write_recap:
                     write_run_recap(
                         is_win=True,
+                        model_version=resolved_model or None,
                         recap_dir=effective_recap_dir,
                         sleep_delay=(0.0 if is_mock else None),
                     )
@@ -1071,8 +1141,10 @@ def step_autopilot(
                 "final_hp": outcome["final_hp"],
                 "act": run_history.get("act", 1),
                 "floor": run_history.get("floor", 1),
+                "ascension": run_history.get("ascension"),
                 "character": run_history.get("character", ""),
                 "seed": run_history.get("seed", ""),
+                "model_version": resolved_model or "未注明",
                 "autonomy_mode": autonomy_mode,
                 "steps_executed": steps,
             }
@@ -1264,6 +1336,10 @@ def normalize_and_apply_injection(
     unknown_statuses = ly_ctx.get("unknown_enemy_statuses") or []
     default_bucket = str(ly_ctx.get("state_bucket") or "DEFAULT")
 
+    inj_model = _extract_model_from_payload(data)
+    if inj_model:
+        _set_run_model_version(inj_model, session_cache=session_cache)
+
     # 0A. Cross-Act Context Compaction Checkpoint (ACT_TRANSITION)
     act_dec = str(data.get("decision") or data.get("action") or "").strip().lower() if isinstance(data, dict) else str(data or "").strip().lower()
     is_act_payload = (
@@ -1338,13 +1414,13 @@ def normalize_and_apply_injection(
                 raw_ref = data.get("summary")
             rec_dec = str(data.get("decision") or data.get("action") or "").strip().lower()
             if rec_dec in ("skip", "none") and raw_ref is None:
-                norm_recap = {"decision": "skip", "reflection": ""}
+                norm_recap = {"decision": "skip", "reflection": "", "model": inj_model}
             else:
                 clean_ref = re.sub(r"\s+", " ", str(raw_ref or "")).strip()[:300]
-                norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref}
+                norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref, "model": inj_model}
         else:
             clean_ref = re.sub(r"\s+", " ", str(data or "")).strip()[:300]
-            norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref}
+            norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref, "model": inj_model}
         run_history["loss_recap_pending"] = False
         save_run_history_to_cache(session_cache)
         session_cache.set_combat_decision("loss_recap", "active", norm_recap)
@@ -1353,6 +1429,7 @@ def normalize_and_apply_injection(
             "applied_type": "LOSS_RECAP_SUMMARY",
             "decision": norm_recap["decision"],
             "reflection_chars": len(norm_recap["reflection"]),
+            "model_version": inj_model or run_history.get("model_version", ""),
         }
 
     # 1. Potion Stop-Loss Decision
@@ -1512,6 +1589,7 @@ def inject_and_continue(
     character: str = "RANDOM_CHARACTER",
     no_act_yield: bool = False,
     recap_dir: Optional[str] = None,
+    model_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Injects Agent decision/scalars into SessionCache and (unless `continue_run=False`)
@@ -1519,6 +1597,8 @@ def inject_and_continue(
     """
     cache = _resolve_session_cache(session_cache, cache_path=cache_path)
     _restore_if_cold_process(cache)
+    if _clean_model_version(model_version):
+        _set_run_model_version(model_version, session_cache=cache)
     cur_state = None
     last_y = cache.get_last_yield()
 
@@ -1559,6 +1639,7 @@ def inject_and_continue(
         character=character,
         no_act_yield=no_act_yield,
         recap_dir=recap_dir,
+        model_version=model_version or run_history.get("model_version") or None,
     )
     return result
 
@@ -1584,6 +1665,7 @@ def get_status_report(
             "state_type": state.get("state_type", "unknown"),
             "act": run_data.get("act", run_history.get("act", 1)),
             "floor": run_data.get("floor", run_history.get("floor", 1)),
+            "ascension": run_data.get("ascension", run_history.get("ascension")),
             "seed": seed,
             "character": player.get("character", run_history.get("character", "")),
             "hp": player.get("hp"),
@@ -1603,6 +1685,8 @@ def get_status_report(
         "seed": game_state_summary.get("seed") or stats.get("run_seed") or run_history.get("seed", ""),
         "floor": game_state_summary.get("floor", run_history.get("floor", 1)),
         "act": game_state_summary.get("act", run_history.get("act", 1)),
+        "ascension": game_state_summary.get("ascension", run_history.get("ascension")),
+        "model_version": run_history.get("model_version", ""),
         "last_acknowledged_act": int(run_history.get("last_acknowledged_act") or 0),
         "act_digests": list(run_history.get("act_digests") or []),
         "decision_journal": list(run_history.get("decision_journal") or []),
@@ -1684,6 +1768,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--auto-start", action="store_true", default=False)
     p_step.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
     p_step.add_argument("--no-act-yield", action="store_true", default=False)
+    p_step.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
 
     p_inj = sub.add_parser("inject", help="Inject Agent scalar/decision payload and resume")
     p_inj.add_argument("--payload", required=True, help="JSON string payload")
@@ -1696,6 +1781,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--auto-start", action="store_true", default=False)
     p_inj.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
     p_inj.add_argument("--no-act-yield", action="store_true", default=False)
+    p_inj.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
 
     p_stat = sub.add_parser("status", help="Read-only telemetry & SessionCache summary")
     p_stat.add_argument("--cache-path", default=None)
@@ -1735,6 +1821,7 @@ def main(
                 auto_start=args.auto_start,
                 character=args.character,
                 no_act_yield=args.no_act_yield,
+                model_version=args.model,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
@@ -1758,6 +1845,7 @@ def main(
                 auto_start=args.auto_start,
                 character=args.character,
                 no_act_yield=args.no_act_yield,
+                model_version=args.model,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0

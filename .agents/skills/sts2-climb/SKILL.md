@@ -20,12 +20,12 @@ description: >
 ### 1.1 常用命令
 
 ```bash
-# 1. 自动推进直到遇到需要 Agent 裁决的挂起节点（默认 coach 模式；可加 --no-act-yield 跳过跨幕断点）
-python3 autoplay.py step --mode coach --max-steps 100
+# 1. 自动推进直到遇到需要 Agent 裁决的挂起节点（建议开局即传 --model 声明实际模型版本，覆盖通关与战败双场景；可加 --no-act-yield 跳过跨幕断点）
+python3 autoplay.py step --mode coach --max-steps 100 --model "<实际模型版本>"
 
-# 2. 若在主菜单无存档开局，可显式允许自动开新局并指定职业
-#    可选职业: RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER
-python3 autoplay.py step --mode coach --auto-start --character SILENT
+# 2. 若在主菜单无存档开局：除非用户指定职业与低进阶，一律默认 RANDOM_CHARACTER + 最高进阶
+#    可选职业: RANDOM_CHARACTER (默认) | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER
+python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<实际模型版本>"
 
 # 3. 注入决策或战斗标量，并默认继续自动快进到下一个挂起节点
 python3 autoplay.py inject --payload '{"decision": "pick", "index": 0}' --continue --mode coach
@@ -137,7 +137,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `COMBAT_CARD_SELECT_DECISION` | 战斗内选牌弹窗（如非平凡弃牌堆捞牌 / 消耗选牌） | `{"indices": [0]}` / `{"target_card_ids": ["CARD_ID"]}` / `{"decision": "confirm"}` |
 | `COMBAT_HAND_SELECT_DECISION` | 战斗内手牌多选竞权（如 $\ge 2$ 张非基础功能牌竞争保留/放牌堆顶） | `{"indices": [0]}` / `{"target_card_ids": ["CARD_ID"]}` / `{"decision": "confirm"}` |
 | `ACT_TRANSITION` | 同局跨越幕数进入新幕（`cur_act > last_acknowledged_act`，未加 `--no-act-yield`） | `{"decision": "ack", "act_note": "<可选一句话幕间策略备忘>"}` 或 `{"decision": "continue"}` |
-| `LOSS_RECAP_SUMMARY` | 战败进入 `game_over (hp == 0)` 等待 AI 总结因果复盘（通关局绝不触发） | `{"reflection": "<不超过 300 字的单行因果结论>"}` 或 `{"decision": "skip"}` |
+| `LOSS_RECAP_SUMMARY` | 战败进入 `game_over (hp == 0)` 等待 AI 总结因果复盘（通关局绝不触发） | `{"model": "<实际模型版本>", "reflection": "<不超过 300 字的单行因果结论>"}` 或 `{"decision": "skip", "model": "<实际模型版本>"}` |
 
 ### 2.4 `ACT_TRANSITION` 与 `LOSS_RECAP_SUMMARY` 专项 Schema 说明
 
@@ -145,8 +145,8 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
   - `state_context` 携带：`from_act`、`to_act`、`act_digest`（`act`, `end_hp`, `max_hp`, `gold`, `deck_size`, `key_cards`, `highlights`）、完整 `act_digests`、`decision_journal`、`deck_profile` 与 `compaction_recommended: true`；
   - `inject` 响应后脚本将 `last_acknowledged_act` 更新为 `to_act`（并将 `act_note` 记入上一幕 `act_digest.agent_note`），跨进程同幕不再重复触发；**从第 2/3 幕中途接管存档时会自动初始化为当前幕数，绝不误触发**。
 - **`LOSS_RECAP_SUMMARY`**（`screen_type: "game_over"`，仅战败触发）：
-  - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`max_reflection_chars: 300`；
-  - `inject` 提交 `reflection` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，写入 `recap_batch_<N>.md` 的 `- **AI 复盘结论**：...` 行并清理本局缓存；**通关局直接结束返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**。
+  - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`model_version`、`max_reflection_chars: 300`；
+  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；**通关局也会写入 `- **模型版本**：...`，随后直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**。
 
 ---
 
@@ -163,7 +163,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |
 | `card_select` | `prompt`, `screen_mode`, `target_count`, `is_up_to`, 候选牌池 | `{"target_card_ids": ["CARD_ID"]}` / `{"indices": [0]}` / `{"indices": []}`（早停跳过）/ `{"decision": "confirm"}` |
 | `relic_select` | 遗物候选列表、`deck_profile` | `{"relic_index": 0}` 或 `{"decision": "skip"}` |
-| `menu` | `options`（如 `start_new_run`, `continue`） | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER"}` 或 `{"decision": "continue"}` |
+| `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 
@@ -269,13 +269,18 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 
 ---
 
-## 7. 战败 300 字因果复盘写作规范（Loss Recap Standard）
+## 7. 游玩铁律与复盘写作规范（Playing Rules & Recap Standard）
 
-收到 `yield_type == "LOSS_RECAP_SUMMARY"` 时，Agent 必须基于《败局因果案卷》中的 `killer`、`act_digests`、`decision_journal` 与 `deck_profile` 撰写一针见血的**单行纯文本因果总结**（`<= 300` 字符，严禁换行与空洞套话，严禁混入任何一代非原生词条）：
-
-1. **三段式硬结构**：
+1. **开新局默认规则（随机角色 + 最高进阶）**：
+   - 除非用户明确指定具体职业或要求特定低进阶，开新局**必须选择 `RANDOM_CHARACTER`** 并在当前档案最高可用进阶（Max Ascension）下进行。
+   - 因 `STS2_MCP` 单人选人接口暂不提供调节进阶按钮，游戏会沿用客户端上次进阶设置；若首帧检测到 `run.ascension` 低于 `/api/v1/profile` 中对应 `max_ascension`，须立即提醒用户在游戏界面调至最高进阶。
+2. **复盘必须由运行模型如实注明模型版本（通关局与战败局均适用）**：
+   - 必须由当前实际运行本局的模型**自己如实声明模型版本**（如 `Claude Sonnet 4.6` / `Gemini 3.1 Pro` 等），严禁留空、伪造或沿用旧模型名称；
+   - 建议开局调用 `step --model "<实际模型版本>"` 或在 `start_run` / 任意 `inject` 载荷带上 `"model"`，确保**通关局**无需二次挂起也能准确写入 `- **模型版本**：...`；战败收到 `LOSS_RECAP_SUMMARY` 时同步在 `{"model": "<实际模型版本>", "reflection": "..."}` 提交。
+3. **战败 300 字因果复盘三段式硬结构**：
+   收到 `yield_type == "LOSS_RECAP_SUMMARY"` 时，Agent 必须基于《败局因果案卷》中的 `killer`、`act_digests`、`decision_journal` 与 `deck_profile` 撰写一针见血的**单行纯文本因果总结**（`<= 300` 字符，严禁换行与空洞套话，严禁混入任何一代非原生词条）：
    - **直接死因**：点明第几幕第几层被何名敌人（或负面机制）击杀及当时残血局面；
    - **关键败笔**：追溯 `decision_journal` 与 `act_digests` 中的决定性失误（例如道中重度战损留药未喝、低血营火贪敲未回血、过度抓低效进攻牌导致防御曲线断裂，或古神/事件高风险代价未对冲）；
    - **可落地的改进对策**：给出下一局面对类似局面时具体可执行的构筑或资源门槛调整建议。
-2. **示例风格**（不超过 300 字）：
+4. **示例风格**（不超过 300 字）：
    `F16 Boss Vantom -18HP 斩杀致败。根因是 F5 精英 Byrdonis 满手牌强贪未喝 Skill Potion 白丢 22HP 导致后续节奏崩盘，且 F4 半血营火贪敲未回血、牌库过牌与格挡密度不足。下次精英高伤回合直接止损用牌/药水保血，并优先补防与稳定过牌。`

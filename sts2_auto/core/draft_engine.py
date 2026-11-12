@@ -1298,6 +1298,35 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
             return -500.0
         return 25.0
 
+    # 12. VIGOROUS (Stone of All Time: The first time this card is played, it deals X additional damage)
+    # Only Attacks can be enchanted; multi-hit and AoE Attacks yield the highest burst value.
+    if "VIGOROUS" in etype:
+        if ctype != "Attack":
+            return -500.0
+        eff_hits = 1.0
+        if "twice" in desc or cid in ["TWIN_STRIKE", "DAGGER_SPRAY"]:
+            eff_hits = 2.0
+        elif "thrice" in desc or "three times" in desc or "3 times" in desc or cid == "SWORD_BOOMERANG":
+            eff_hits = 3.0
+        else:
+            m_h = re.search(r"(\d+)\s+times", desc)
+            if m_h:
+                eff_hits = float(max(1, int(m_h.group(1))))
+            elif is_x_cost and "x times" in desc:
+                eff_hits = 3.0
+            elif "for each attack" in desc or cid == "FINISHER":
+                eff_hits = 2.5
+
+        is_aoe = ("all enemies" in desc) or (str(c.get("target_type") or "") == "AllEnemies")
+        aoe_bonus = 10.0 if is_aoe else 0.0
+        cost_adj = 8.0 if raw_cost == 0 else (0.0 if raw_cost == 1 else -4.0)
+        is_starter_strike = cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike"
+        starter_pen = -4.0 if is_starter_strike else 0.0
+        setup_pen = -6.0 if ("for each attack" in desc or cid == "FINISHER") else 0.0
+        if eff_hits >= 2.0:
+            return 45.0 + eff_hits * 18.0 + aoe_bonus + cost_adj + setup_pen
+        return 28.0 + aoe_bonus + cost_adj + starter_pen
+
     # Default general enchant
     return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) * 0.4
 

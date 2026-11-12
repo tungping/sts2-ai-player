@@ -1007,6 +1007,17 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 elif any(w in title for w in ["accept", "forgotten soul"]):
                     score += 42.0
 
+            if "STONE_OF_ALL_TIME" in event_id:
+                if "push" in title or "vigorous" in desc:
+                    gains = [evaluate_enchant_target_gain(c, "VIGOROUS", deck=deck, character=character) for c in (deck or [])]
+                    max_vigorous = max(gains) if gains else 0.0
+                    if max_vigorous > 0:
+                        score += min(95.0, max_vigorous) - (18.0 if hp <= 14 else 0.0)
+                    else:
+                        score -= 30.0
+                elif "drink and lift" in title or "max hp" in desc:
+                    score += 36.0
+
             if "TINKER_TIME" in event_id:
                 # Intro step
                 if "accept" in title or "create a custom card" in desc:
@@ -1231,6 +1242,8 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
             run_history["pending_enchant_type"] = "PERFECT_FIT"
         elif "GRAVE_OF_THE_FORGOTTEN" in event_id and any(w in b_text for w in ["confront", "truth", "soul"]):
             run_history["pending_enchant_type"] = "SOULS_POWER"
+        elif "STONE_OF_ALL_TIME" in event_id and any(w in b_text for w in ["push", "vigorous"]):
+            run_history["pending_enchant_type"] = "VIGOROUS"
 
     run_history["skipped_card_rewards_count"] = 0
     run_history["last_claimed_card_items_count"] = None
@@ -1859,11 +1872,11 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 t_deck.pop(idx_d)
                 break
         time.sleep(0.4)
-    elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or "instinct" in prompt or "goopy" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
+    elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or "instinct" in prompt or "goopy" in prompt or "vigorous" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
         enchant_type = run_history.get("pending_enchant_type")
         if not enchant_type:
             p_up = prompt.upper()
-            for et in ["SLITHER", "SHARP", "NIMBLE", "SWIFT", "SPIRAL", "STEADY", "CORRUPTED", "PERFECT_FIT", "SOULS_POWER", "INSTINCT", "GOOPY"]:
+            for et in ["SLITHER", "SHARP", "NIMBLE", "SWIFT", "SPIRAL", "STEADY", "CORRUPTED", "PERFECT_FIT", "SOULS_POWER", "INSTINCT", "GOOPY", "VIGOROUS"]:
                 if et in p_up:
                     enchant_type = et
                     break
