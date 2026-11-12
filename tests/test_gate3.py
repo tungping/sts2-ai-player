@@ -73,7 +73,7 @@ class TestGate3(unittest.TestCase):
                 adaptive._CACHED_PARAMS = None
                 adaptive._CACHED_SHARED = None
                 adaptive._CACHED_SHARED_MTIME = 0.0
-                adaptive._CACHED_PARAMS_MTIME = 0.0
+                adaptive._CACHED_MTIME = 0.0
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 
@@ -160,7 +160,7 @@ class TestGate3(unittest.TestCase):
                 adaptive._CACHED_PARAMS = None
                 adaptive._CACHED_SHARED = None
                 adaptive._CACHED_SHARED_MTIME = 0.0
-                adaptive._CACHED_PARAMS_MTIME = 0.0
+                adaptive._CACHED_MTIME = 0.0
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 

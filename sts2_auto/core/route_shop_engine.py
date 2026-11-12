@@ -1,12 +1,52 @@
 import time
 import re
 from ..config import STATUS_AND_CURSE_IDS
-from ..state import log, api_post as _default_api_post, run_history, get_current_deck
+from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
 from ..adaptive import get_macro_param, compute_deck_relic_synergy
+from .context_compiler import (
+    compile_deck_profile,
+    compile_route_outlook,
+    compile_shop_manifest,
+    compile_upgrade_candidates,
+    safe_advisory,
+    consume_ooc_decision,
+    set_ooc_binding,
+    get_ooc_binding,
+    consume_ooc_binding,
+    record_deck_additions,
+)
 
 
-def handle_map(state, api_post_fn=None):
+def flush_shop_session_summary() -> bool:
+    """
+    Idempotently pops `run_history["shop_session_summary"]` and appends a concise
+    shop summary entry to `decision_journal` if gold was spent, items were bought,
+    or a card was removed. Returns True if an entry was appended.
+    """
+    shop_sum = run_history.pop("shop_session_summary", None)
+    if not isinstance(shop_sum, dict):
+        return False
+    bought_items = list(shop_sum.get("bought") or [])
+    removed_items = list(shop_sum.get("removed") or [])
+    if not removed_items and shop_sum.get("expecting_removal") and shop_sum.get("pending_remove_target"):
+        removed_items.append(str(shop_sum["pending_remove_target"]))
+    spent_g = int(shop_sum.get("spent") or 0)
+    if spent_g > 0 or bought_items or removed_items:
+        parts = []
+        if bought_items:
+            parts.append(f"bought [{', '.join(bought_items)}]")
+        if removed_items:
+            parts.append(f"removed [{', '.join(removed_items)}]")
+        summary_body = ", ".join(parts) if parts else "visited"
+        append_decision_journal(
+            f"F{shop_sum.get('floor', run_history.get('floor', 1))} Shop (spent {spent_g}g): {summary_body}"
+        )
+        return True
+    return False
+
+
+def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     map_data = state.get("map", {})
     boss_info = map_data.get("boss") or {}
@@ -26,6 +66,9 @@ def handle_map(state, api_post_fn=None):
     run_history["rerolled_pack_sigs"] = []
     run_history["sacrificed_pack_sigs"] = []
     run_history["last_combat_state"] = {}
+    flush_shop_session_summary()
+    for _stale_k in ("shop_plan_queue", "shop_removal", "rest_smith", "event_card_select", "card_select_pending"):
+        consume_ooc_binding(session_cache, _stale_k)
     player = state.get("player", {})
     hp = player.get("hp", 50)
     max_hp = max(1, player.get("max_hp", 75))
@@ -71,6 +114,100 @@ def handle_map(state, api_post_fn=None):
     for rel in player.get("relics", []):
         if "WINGED_BOOTS" in str(rel.get("id", "")).upper():
             winged_charges = rel.get("counter") or 0
+
+    def _update_route_tracking(chosen_opt):
+        leads = chosen_opt.get("leads_to", [])
+        run_history["next_node_forced_elite"] = bool(leads and all(l.get("type") == "Elite" for l in leads))
+        run_history["next_node_is_boss"] = bool(leads and any(l.get("type") == "Boss" for l in leads))
+        def _min_dist(sc, sr, target_type, max_steps=3):
+            frontier = [(sc, sr, 0)]
+            seen = {(sc, sr)}
+            while frontier:
+                cc, cr, dist = frontier.pop(0)
+                if dist >= max_steps:
+                    continue
+                nd = node_lookup.get((cc, cr))
+                if not nd:
+                    continue
+                for ch in nd.get("children", []):
+                    if isinstance(ch, (list, tuple)) and len(ch) >= 2:
+                        nc, nr = ch[0], ch[1]
+                        cn = node_lookup.get((nc, nr))
+                        if cn and cn.get("type") == target_type:
+                            return dist + 1
+                        if (nc, nr) not in seen:
+                            seen.add((nc, nr))
+                            frontier.append((nc, nr, dist + 1))
+            return 99
+        bc, br = chosen_opt.get("col", 0), chosen_opt.get("row", current_floor)
+        s_dist = _min_dist(bc, br, "Shop", 3)
+        r_dist = _min_dist(bc, br, "RestSite", 2)
+        if s_dist == 99 and any(l.get("type") == "Shop" for l in leads):
+            s_dist = 1
+        if r_dist == 99 and any(l.get("type") == "RestSite" for l in leads):
+            r_dist = 1
+        run_history["route_context"] = {
+            "has_shop_ahead": s_dist <= 3,
+            "has_rest_ahead": r_dist <= 2,
+            "shop_distance": s_dist,
+            "rest_distance": r_dist,
+        }
+
+    inj_map = consume_ooc_decision(
+        state, session_cache, ("map", "out_of_combat_map", "out_of_combat"), ("map_decision",)
+    )
+    if inj_map is not None:
+        raw_idx = inj_map if isinstance(inj_map, int) else (
+            inj_map.get("node_index")
+            if isinstance(inj_map, dict) and inj_map.get("node_index") is not None
+            else (
+                inj_map.get("option_idx")
+                if isinstance(inj_map, dict) and inj_map.get("option_idx") is not None
+                else (inj_map.get("index") if isinstance(inj_map, dict) else None)
+            )
+        )
+        chosen_opt = None
+        if raw_idx is not None:
+            try:
+                req_idx = int(raw_idx)
+                chosen_opt = next((o for o in next_options if o.get("index") == req_idx), None)
+                if chosen_opt is None and 0 <= req_idx < len(next_options):
+                    chosen_opt = next_options[req_idx]
+            except (TypeError, ValueError):
+                chosen_opt = None
+        if chosen_opt is not None:
+            _update_route_tracking(chosen_opt)
+            res = api_post({"action": "choose_map_node", "index": chosen_opt.get("index", 0)})
+            log(f"AI Map Choice: {chosen_opt.get('type')} at ({chosen_opt.get('col')},{chosen_opt.get('row')}) -> {res.get('status')}")
+            if api_post_fn is None:
+                time.sleep(1.0)
+            return
+
+    if yield_for_agent:
+        outlook = compile_route_outlook(map_data)
+        if len(next_options) == 1 and outlook and not outlook[0].get("requires_wing_boots"):
+            only_opt = next_options[0]
+            _update_route_tracking(only_opt)
+            res = api_post({"action": "choose_map_node", "index": only_opt.get("index", 0)})
+            log(f"Auto-advanced single map path: {only_opt.get('type')} at ({only_opt.get('col')},{only_opt.get('row')}) -> {res.get('status')}")
+            if api_post_fn is None:
+                time.sleep(1.0)
+            return
+        return {
+            "status": "YIELD_FOR_AGENT",
+            "yield_type": "OUT_OF_COMBAT_DECISION",
+            "screen_type": "map",
+            "boss": boss_id,
+            "route_outlook": outlook,
+            "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
+            "player": {
+                "hp": hp,
+                "max_hp": max_hp,
+                "gold": gold,
+                "winged_boots_charges": winged_charges,
+            },
+            "actuarial_advisory": safe_advisory(state),
+        }
 
     def base_node_score(ntype, row_val, is_lookahead=False):
         if ntype == "Boss":
@@ -255,7 +392,7 @@ def handle_map(state, api_post_fn=None):
     time.sleep(1.0)
 
 
-def handle_rest_site(state, api_post_fn=None):
+def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     rest_data = state.get("rest_site", {})
     if rest_data.get("can_proceed"):
@@ -274,17 +411,116 @@ def handle_rest_site(state, api_post_fn=None):
     rest_opt = None
     smith_opt = None
     other_opt = None
+    enabled_by_idx = {}
     for opt in options:
         opt_id = opt.get("id", "").upper()
         opt_enabled = opt.get("is_enabled", False) or opt.get("enabled", False)
         if not opt_enabled:
             continue
+        enabled_by_idx[opt.get("index")] = opt
         if "HEAL" in opt_id or "REST" in opt_id:
             rest_opt = opt
         elif "SMITH" in opt_id or "UPGRADE" in opt_id:
             smith_opt = opt
         elif not other_opt:
             other_opt = opt
+
+    inj_rest = consume_ooc_decision(
+        state, session_cache, ("rest_site", "campfire", "out_of_combat"), ("rest_decision", "rest_site_decision")
+    )
+    if inj_rest is not None:
+        dec = (
+            str(inj_rest.get("decision") or inj_rest.get("action") or "").lower()
+            if isinstance(inj_rest, dict)
+            else str(inj_rest).lower()
+        )
+        opt_idx = inj_rest.get("option_index") if isinstance(inj_rest, dict) else None
+        if dec in ("proceed", "skip", "leave"):
+            api_post({"action": "proceed"})
+            if api_post_fn is None:
+                time.sleep(0.8)
+            return
+        if dec in ("smith", "upgrade"):
+            target_opt = enabled_by_idx.get(opt_idx) or smith_opt
+            if target_opt is not None:
+                smith_target_id = inj_rest.get("target_card_id") if isinstance(inj_rest, dict) else None
+                smith_target_idx = inj_rest.get("target_card_index") if isinstance(inj_rest, dict) else None
+                hp_cur = int(player.get("hp") or 0)
+                hp_max = max(1, int(player.get("max_hp") or 80))
+                greedy_ctx = None
+                if hp_cur <= 0.55 * hp_max:
+                    target_label = None
+                    for dc in get_current_deck(state) or []:
+                        if not isinstance(dc, dict):
+                            continue
+                        dc_id = str(dc.get("id") or "").upper().replace("CARD.", "").strip()
+                        if smith_target_id and dc_id == str(smith_target_id).upper().replace("CARD.", "").strip():
+                            target_label = str(dc.get("name") or smith_target_id)
+                            break
+                        if smith_target_idx is not None and dc.get("index") == smith_target_idx:
+                            target_label = str(dc.get("name") or dc_id or "Card")
+                            break
+                    if not target_label and smith_target_id:
+                        target_label = str(smith_target_id).replace("_", " ").title()
+                    if target_label:
+                        append_decision_journal(
+                            f"F{run_history.get('floor', 1)} RestSite ({hp_cur}/{hp_max} HP): chose Smith ({target_label}) over Rest"
+                        )
+                    else:
+                        greedy_ctx = {"floor": run_history.get("floor", 1), "hp": hp_cur, "max_hp": hp_max}
+                set_ooc_binding(
+                    session_cache,
+                    "rest_smith",
+                    {
+                        "action": "smith",
+                        "target_card_id": smith_target_id,
+                        "target_card_index": smith_target_idx,
+                        "log_greedy_smith": greedy_ctx,
+                    },
+                )
+                res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
+                log(f"AI Campfire Smith -> {res.get('status')}")
+                if api_post_fn is None:
+                    time.sleep(1.0)
+                return
+        elif dec in ("rest", "heal"):
+            target_opt = enabled_by_idx.get(opt_idx) or rest_opt
+            if target_opt is not None:
+                res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
+                log(f"AI Campfire Rest -> {res.get('status')}")
+                if api_post_fn is None:
+                    time.sleep(1.0)
+                return
+        elif opt_idx in enabled_by_idx:
+            res = api_post({"action": "choose_rest_option", "index": opt_idx})
+            log(f"AI Campfire Option {opt_idx} -> {res.get('status')}")
+            if api_post_fn is None:
+                time.sleep(1.0)
+            return
+
+    if yield_for_agent:
+        deck = get_current_deck(state)
+        character = player.get("character", run_history.get("character", ""))
+        return {
+            "status": "YIELD_FOR_AGENT",
+            "yield_type": "OUT_OF_COMBAT_DECISION",
+            "screen_type": "rest_site",
+            "options": [
+                {
+                    "index": o.get("index"),
+                    "id": o.get("id", ""),
+                    "name": o.get("name", ""),
+                    "description": o.get("description", ""),
+                    "is_enabled": bool(o.get("is_enabled") or o.get("enabled")),
+                }
+                for o in options
+            ],
+            "upgrade_candidates": compile_upgrade_candidates(deck),
+            "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
+            "player": {"hp": hp, "max_hp": max_hp, "gold": player.get("gold", 0)},
+            "route_context": state.get("route_context") or run_history.get("route_context") or {},
+            "actuarial_advisory": safe_advisory(state),
+        }
 
     forced_elite_ahead = run_history.get("next_node_forced_elite", False)
     boss_ahead = run_history.get("next_node_is_boss", False) or (current_floor in [14, 15])
@@ -367,20 +603,213 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
     return score
 
 
-def handle_shop(state, api_post_fn=None):
+def _is_shop_item_purchasable(it, gold=None):
+    """Checks whether a shop item is stocked and affordable."""
+    if not isinstance(it, dict):
+        return False
+    if not bool(it.get("is_stocked", True)):
+        return False
+    if "can_afford" in it:
+        return bool(it.get("can_afford"))
+    if gold is not None:
+        price = int(it.get("price") if it.get("price") is not None else it.get("cost", 0) or 0)
+        return int(gold) >= price
+    return True
+
+
+def _resolve_shop_step_index(step, items, gold=None):
+    """
+    Resolves a shop_plan step against current shop inventory.
+    Returns (item_index, matched_item_dict) or (None, None) if missing/sold/unaffordable.
+    """
+    act = str(step.get("action") or step.get("decision") or "").lower()
+    want_cats = ()
+    if "relic" in act:
+        want_cats = ("relic",)
+    elif "potion" in act:
+        want_cats = ("potion",)
+    elif "card" in act and "remove" not in act:
+        want_cats = ("card",)
+    elif "remove" in act or "purge" in act:
+        want_cats = ("card_removal", "purge", "remove")
+
+    want_id = str(
+        step.get("id")
+        or step.get("relic_id")
+        or step.get("card_id")
+        or step.get("potion_id")
+        or (step.get("target_card_id") if "remove" not in act and "purge" not in act else "")
+        or ""
+    ).upper().replace("CARD.", "").strip()
+
+    raw_idx = step.get("index")
+    if raw_idx is not None:
+        for it in items:
+            if it.get("index") == raw_idx:
+                if not _is_shop_item_purchasable(it, gold=gold):
+                    return None, None
+                cat = str(it.get("category") or it.get("type") or "").lower()
+                if want_cats and cat not in want_cats:
+                    return None, None
+                if want_id:
+                    it_id = str(it.get("card_id") or it.get("relic_id") or it.get("potion_id") or it.get("id") or "").upper().replace("CARD.", "").strip()
+                    if it_id != want_id:
+                        return None, None
+                return it.get("index"), it
+        return None, None
+
+    for it in items:
+        if not _is_shop_item_purchasable(it, gold=gold):
+            continue
+        cat = str(it.get("category") or it.get("type") or "").lower()
+        if want_cats and cat not in want_cats:
+            continue
+        if want_id:
+            it_id = str(it.get("card_id") or it.get("relic_id") or it.get("potion_id") or it.get("id") or "").upper().replace("CARD.", "").strip()
+            if it_id == want_id:
+                return it.get("index"), it
+        else:
+            return it.get("index"), it
+    return None, None
+
+
+def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     shop_data = state.get("shop", {})
     player = state.get("player", {})
-    gold = player.get("gold", 0)
+    gold = int(shop_data.get("gold") if shop_data.get("gold") is not None else player.get("gold", 0) or 0)
     hp_pct = player.get("hp", 50) / max(1, player.get("max_hp", 75))
     items = shop_data.get("items", []) or shop_data.get("entries", [])
     deck = get_current_deck(state)
     character = player.get("character", run_history.get("character", ""))
 
+    inj_shop = consume_ooc_decision(
+        state, session_cache, ("shop", "shop_plan", "out_of_combat"), ("shop_decision", "shop_plan")
+    )
+    queue = None
+    if inj_shop is not None:
+        if isinstance(inj_shop, dict) and isinstance(inj_shop.get("shop_plan"), list):
+            queue = list(inj_shop["shop_plan"])
+        elif isinstance(inj_shop, list):
+            queue = list(inj_shop)
+        elif isinstance(inj_shop, dict):
+            queue = [dict(inj_shop)]
+        else:
+            queue = [{"action": str(inj_shop)}]
+    else:
+        pending_q = get_ooc_binding(session_cache, "shop_plan_queue")
+        if isinstance(pending_q, list) and pending_q:
+            queue = list(pending_q)
+
+    if queue is not None:
+        while queue:
+            step = queue.pop(0)
+            if not isinstance(step, dict):
+                step = {"action": str(step)}
+            act = str(step.get("action") or step.get("decision") or "").lower()
+            if act in ("leave_shop", "leave", "proceed", "skip"):
+                consume_ooc_binding(session_cache, "shop_plan_queue")
+                flush_shop_session_summary()
+                res = api_post({"action": "proceed"})
+                log(f"AI Shop Plan: Leaving shop -> {res.get('status')}")
+                if api_post_fn is None:
+                    time.sleep(0.8)
+                return
+
+            item_idx, matched_item = _resolve_shop_step_index(step, items, gold=gold)
+            if item_idx is None:
+                log(f"AI Shop Plan: Skipping unavailable/unaffordable step {step}")
+                continue
+
+            if queue:
+                set_ooc_binding(session_cache, "shop_plan_queue", queue)
+            else:
+                consume_ooc_binding(session_cache, "shop_plan_queue")
+
+            cur_floor = run_history.get("floor", 1)
+            shop_sum = run_history.get("shop_session_summary")
+            if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
+                shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
+                run_history["shop_session_summary"] = shop_sum
+            item_price = int((matched_item or {}).get("price") or 0)
+            shop_sum["spent"] = int(shop_sum.get("spent") or 0) + item_price
+
+            if act in ("remove_card", "purge", "remove"):
+                shop_sum["expecting_removal"] = True
+                if step.get("target_card_id"):
+                    shop_sum["pending_remove_target"] = str(step.get("target_card_id"))
+                set_ooc_binding(
+                    session_cache,
+                    "shop_removal",
+                    {
+                        "action": "remove_card",
+                        "target_card_id": step.get("target_card_id"),
+                        "target_card_index": step.get("target_card_index"),
+                    },
+                )
+                res = api_post({"action": "shop_purchase", "index": item_idx})
+                log(f"AI Shop Plan: Purchased card removal (idx {item_idx}, target={step.get('target_card_id')}) -> {res.get('status')}")
+                if api_post_fn is None:
+                    time.sleep(0.6)
+                return
+
+            if act == "buy_potion" and step.get("replace_slot") is not None:
+                api_post({"action": "discard_potion", "slot": int(step["replace_slot"])})
+                if api_post_fn is None:
+                    time.sleep(0.4)
+
+            res = api_post({"action": "shop_purchase", "index": item_idx})
+            item_label = str(
+                (matched_item or {}).get("relic_name")
+                or (matched_item or {}).get("card_name")
+                or (matched_item or {}).get("potion_name")
+                or (matched_item or {}).get("name")
+                or (matched_item or {}).get("id")
+                or act
+            ).strip()
+            if item_label:
+                shop_sum.setdefault("bought", []).append(item_label)
+            item_cat = str((matched_item or {}).get("category") or (matched_item or {}).get("type") or "").lower()
+            if act == "buy_card" or item_cat == "card":
+                bought_card = {
+                    "id": (matched_item or {}).get("card_id") or (matched_item or {}).get("id", ""),
+                    "name": (matched_item or {}).get("card_name") or (matched_item or {}).get("name", "Card"),
+                    "type": (matched_item or {}).get("card_type") or (matched_item or {}).get("type", "Skill"),
+                    "cost": (matched_item or {}).get("card_cost") if (matched_item or {}).get("card_cost") is not None else (matched_item or {}).get("cost", "1"),
+                    "star_cost": (matched_item or {}).get("card_star_cost"),
+                    "rarity": (matched_item or {}).get("card_rarity") or (matched_item or {}).get("rarity", "Common"),
+                    "description": (matched_item or {}).get("card_description") or (matched_item or {}).get("description", ""),
+                }
+                record_deck_additions([bought_card])
+            log(f"AI Shop Plan: {act} (idx {item_idx}) -> {res.get('status')}")
+            if api_post_fn is None:
+                time.sleep(0.6)
+            return
+
+        # Queue exhausted (e.g. only skipped/invalid items with no trailing leave_shop)
+        consume_ooc_binding(session_cache, "shop_plan_queue")
+
+    if yield_for_agent:
+        if not items:
+            flush_shop_session_summary()
+            res = api_post({"action": "proceed"})
+            log(f"Empty shop inventory, proceeding -> {res.get('status')}")
+            if api_post_fn is None:
+                time.sleep(1.0)
+            return
+        return {
+            "status": "YIELD_FOR_AGENT",
+            "yield_type": "OUT_OF_COMBAT_DECISION",
+            "screen_type": "shop",
+            "shop_manifest": compile_shop_manifest(state),
+        }
+
     if not items:
+        flush_shop_session_summary()
         res = api_post({"action": "proceed"})
         log(f"Empty shop inventory, proceeding -> {res.get('status')}")
-        time.sleep(1.0)
+        if api_post_fn is None:
+            time.sleep(1.0)
         return
 
     log(f"Visiting Shop (Gold: {gold}). Items offered: {len(items)}")
@@ -549,12 +978,13 @@ def handle_shop(state, api_post_fn=None):
         log(f"Purchased card removal -> {res.get('status')}")
         time.sleep(1.0)
         return
+    flush_shop_session_summary()
     res = api_post({"action": "proceed"})
     log(f"Proceeding/Leaving shop -> {res.get('status')}")
     time.sleep(1.0)
 
 
-def handle_fake_merchant(state, api_post_fn=None):
+def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     fm = state.get("fake_merchant", {})
     shop_data = fm.get("shop", {})
@@ -562,6 +992,26 @@ def handle_fake_merchant(state, api_post_fn=None):
     deck = get_current_deck(state)
     held_relics = state.get("player", {}).get("relics", [])
     character = state.get("player", {}).get("character", run_history.get("character", ""))
+    inj = consume_ooc_decision(state, session_cache, ("fake_merchant", "shop", "out_of_combat"), ("shop_decision",))
+    if inj is not None:
+        act = str(inj.get("action") or inj.get("decision") or "").lower() if isinstance(inj, dict) else str(inj).lower()
+        if act in ("leave", "leave_shop", "proceed", "skip"):
+            api_post({"action": "proceed"})
+            return
+        idx = inj.get("index") if isinstance(inj, dict) else None
+        if idx is not None:
+            api_post({"action": "shop_purchase", "index": idx})
+            return
+    if yield_for_agent:
+        if not items:
+            api_post({"action": "proceed"})
+            return
+        return {
+            "status": "YIELD_FOR_AGENT",
+            "yield_type": "OUT_OF_COMBAT_DECISION",
+            "screen_type": "fake_merchant",
+            "shop_manifest": compile_shop_manifest(state),
+        }
     if items:
         best = max(items, key=lambda it: evaluate_shop_relic(it, deck=deck, held_relics=held_relics, character=character))
         if evaluate_shop_relic(best, deck=deck, held_relics=held_relics, character=character) >= 70:

@@ -42,16 +42,52 @@ run_history = {
     "shop_cards_bought_on_floor": {},
     "skipped_special_card_floor": -1,
     "skipped_potion_on_floor": -1,
+    "decision_journal": [],
+    "combat_entry_snapshot": None,
+    "shop_session_summary": None,
+    "act_digests": [],
+    "last_acknowledged_act": 0,
+    "loss_recap_pending": False,
+    "_journal_digest_cursor": 0,
 }
+
+import sys
 
 WIKI_CARD_CACHE = {}
 
+_LOG_STREAM = None
+_LOG_WRITE_FILES = True
 
-def get_active_batch_info():
+
+def set_log_options(stream=None, write_files=True):
+    """Configures output stream (`None` = sys.stdout) and whether logs append to disk."""
+    global _LOG_STREAM, _LOG_WRITE_FILES
+    _LOG_STREAM = stream
+    _LOG_WRITE_FILES = bool(write_files)
+
+
+def append_decision_journal(entry, max_entries=30):
+    """Appends a concise single-line high-value causal note to run_history['decision_journal']."""
+    clean = re.sub(r"\s+", " ", str(entry or "")).strip()
+    if not clean:
+        return
+    journal = run_history.setdefault("decision_journal", [])
+    if journal and journal[-1] == clean:
+        return
+    journal.append(clean)
+    overflow = len(journal) - max(1, int(max_entries))
+    if overflow > 0:
+        del journal[:overflow]
+        cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
+        run_history["_journal_digest_cursor"] = max(0, cursor - overflow)
+
+
+def get_active_batch_info(recap_dir=None):
     """Returns (batch_num, current_count_in_batch) based on recap_batch_*.md files (10 runs per batch)."""
-    os.makedirs(RECAP_DIR, exist_ok=True)
+    target_dir = recap_dir or RECAP_DIR
+    os.makedirs(target_dir, exist_ok=True)
     existing_files = sorted(
-        [f for f in os.listdir(RECAP_DIR) if f.startswith("recap_batch_") and f.endswith(".md")],
+        [f for f in os.listdir(target_dir) if f.startswith("recap_batch_") and f.endswith(".md")],
         key=lambda name: int(name.replace("recap_batch_", "").replace(".md", "")) if name.replace("recap_batch_", "").replace(".md", "").isdigit() else 1
     )
     batch_num = 1
@@ -60,7 +96,7 @@ def get_active_batch_info():
         latest = existing_files[-1]
         num_str = latest.replace("recap_batch_", "").replace(".md", "")
         batch_num = int(num_str) if num_str.isdigit() else len(existing_files)
-        with open(os.path.join(RECAP_DIR, latest), "r", encoding="utf-8") as f:
+        with open(os.path.join(target_dir, latest), "r", encoding="utf-8") as f:
             content = f.read()
             current_count = content.count("### 对局")
         if current_count >= 10:
@@ -72,7 +108,10 @@ def get_active_batch_info():
 def log(msg):
     t = time.strftime("%H:%M:%S")
     line = f"[{t}] {msg}"
-    print(line, flush=True)
+    target_stream = _LOG_STREAM if _LOG_STREAM is not None else sys.stdout
+    print(line, file=target_stream, flush=True)
+    if not _LOG_WRITE_FILES:
+        return
     try:
         batch_num, _ = get_active_batch_info()
         os.makedirs(LOG_DIR, exist_ok=True)
@@ -156,6 +195,13 @@ def reset_run_history():
     run_history["shop_cards_bought_on_floor"] = {}
     run_history["skipped_special_card_floor"] = -1
     run_history["skipped_potion_on_floor"] = -1
+    run_history["decision_journal"] = []
+    run_history["combat_entry_snapshot"] = None
+    run_history["shop_session_summary"] = None
+    run_history["act_digests"] = []
+    run_history["last_acknowledged_act"] = 0
+    run_history["loss_recap_pending"] = False
+    run_history["_journal_digest_cursor"] = 0
 
 def init_tracked_deck(character):
     c = character.lower()
@@ -417,14 +463,18 @@ def _extract_telemetry_from_run_file(run_file_data):
     }
 
 
-def write_run_recap(is_win=False):
+def write_run_recap(is_win=False, ai_reflection=None, recap_dir=None, sleep_delay=None):
     """
     Writes run telemetry and recap markdown for all completed runs (both victories and defeats).
-    For winning runs, failure analysis metrics (such as killer and mid-run damage events) are omitted,
-    and only '通关' is recorded for the outcome.
+    For winning runs, failure analysis metrics (such as killer, mid-run damage events, and AI reflection)
+    are omitted, and only '通关' is recorded for the outcome.
+    For defeat runs, optional `ai_reflection` is whitespace-folded and hard-clamped to <= 300 chars.
     """
-    os.makedirs(RECAP_DIR, exist_ok=True)
-    time.sleep(1.2)
+    target_dir = recap_dir or RECAP_DIR
+    os.makedirs(target_dir, exist_ok=True)
+    delay = (0.0 if not _LOG_WRITE_FILES else 1.2) if sleep_delay is None else max(0.0, float(sleep_delay))
+    if delay > 0.0:
+        time.sleep(delay)
     run_file_data = get_latest_run_data(expected_seed=run_history.get("seed"))
 
     if run_file_data:
@@ -478,7 +528,8 @@ def write_run_recap(is_win=False):
         killer_str = f"【{last_enemy}】" if last_enemy else "未知"
         ancient_str = ancient_pick or "无"
         events_str = "、".join(run_history.get("events", [])) if run_history.get("events") else "无"
-        damage_str = "无"
+        journal_dmgs = [j for j in (run_history.get("decision_journal") or []) if re.search(r"-\d+\s*HP", j)]
+        damage_str = "、".join(journal_dmgs[-3:]) if journal_dmgs else "无"
         update_from_run_telemetry(
             seed=seed,
             character=character,
@@ -489,9 +540,9 @@ def write_run_recap(is_win=False):
             killer_name=last_enemy,
         )
 
-    batch_num, current_count = get_active_batch_info()
+    batch_num, current_count = get_active_batch_info(recap_dir=target_dir)
     filename = f"recap_batch_{batch_num}.md"
-    filepath = os.path.join(RECAP_DIR, filename)
+    filepath = os.path.join(target_dir, filename)
 
     if is_win:
         entry = f"""### 对局 {current_count + 1}
@@ -506,6 +557,12 @@ def write_run_recap(is_win=False):
 ---
 """
     else:
+        clean_reflection = ""
+        if ai_reflection is not None:
+            clean_reflection = re.sub(r"\s+", " ", str(ai_reflection)).strip()
+            if len(clean_reflection) > 300:
+                clean_reflection = clean_reflection[:300]
+        reflection_line = f"- **AI 复盘结论**：{clean_reflection}\n" if clean_reflection else ""
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
 - **职业**：{character}
@@ -516,7 +573,7 @@ def write_run_recap(is_win=False):
 - **抓牌记录**：{cards_str}
 - **事件选择**：{events_str}
 - **道中大战损**：{damage_str}
----
+{reflection_line}---
 """
     if not os.path.exists(filepath):
         with open(filepath, "w", encoding="utf-8") as f:

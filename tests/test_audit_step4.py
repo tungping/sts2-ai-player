@@ -21,12 +21,17 @@ from sts2_auto.state import run_history
 
 class TestAuditStep4(unittest.TestCase):
     def setUp(self):
+        self.sleep_patcher = mock.patch("time.sleep", return_value=None)
+        self.sleep_patcher.start()
         run_history.clear()
         run_history["character"] = "Ironclad"
         run_history["picked_cards"] = []
         run_history["tracked_deck"] = []
         run_history["tracked_relics"] = []
         run_history["events"] = []
+
+    def tearDown(self):
+        self.sleep_patcher.stop()
 
     def test_1_paels_claw_survival_guard_and_tri_boomerang_instinct(self):
         # 1. Pael's Claw defense exhaustion guard

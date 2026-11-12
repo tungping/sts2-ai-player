@@ -1,6 +1,10 @@
-# Slay the Spire 2 AI Autoplayer (`sts2_auto`)
+# Slay the Spire 2 AI Autoplayer (`sts2_auto` v2.6.0)
 
-《杀戮尖塔 2》（Slay the Spire 2）全流程无人值守自动化 AI 决策系统，支持 **进阶 10（Ascension 10）** 与 **全随机职业**（铁甲战士 Ironclad、静默猎手 Silent、故障机器人 Defect、摄政王 Regent、死灵术士 Necrobinder）。
+《杀戮尖塔 2》（Slay the Spire 2）“底层快速计算 + 外部 Agent 高阶决策”混合驱动自动化爬塔系统，支持 **进阶 10（Ascension 10）** 与全 5 职业（`IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER`）。
+
+- **本地执行引擎**：毫秒级原子词条剥离、实时抽/弃牌堆超几何过牌期望、能量/星能双约束束搜索（Beam Search）与背包斩杀求解、DAG 寻路、局外情报汇总与多步弹窗执行器。
+- **断点协程 CLI（Autopilot & Yield）**：确定性战斗与单行道本地极速推演，高维构筑/残余机制自动以纯 JSON 报文挂起，供外部 AI Agent 按 `.agents/skills/sts2-climb/SKILL.md` 注入标量与战略指令后无缝续跑。
+- **零外部 LLM API 调用**：`sts2_auto` 与 `autoplay.py` 本体不发起任何外部大模型网络请求，仅在本地无第三方依赖运行。
 
 ---
 
@@ -15,9 +19,36 @@
 
 ---
 
-## 2. 运行方法
+## 2. 运行方式
 
-确保游戏已启动并处于主菜单或对局中，在项目根目录下执行：
+### 2.1 断点协程 CLI 模式（推荐：Agent / 人类协作）
+
+所有子命令仅向 `stdout` 输出结构化 JSON 报文，运行日志自动写入 `stderr` 与 `./logs/`。
+
+```bash
+# 1. 启动巡航：自动快进确定性战斗与单行道，在首个需裁决节点（含跨幕 ACT_TRANSITION 与战败复盘 LOSS_RECAP_SUMMARY）挂起输出 JSON；加 --no-act-yield 可跳过跨幕断点
+python3 autoplay.py step --mode coach --max-steps 100
+
+# 2. 若游戏停留在主菜单且无存档，可允许 CLI 自动开新局并指定职业
+python3 autoplay.py step --mode coach --auto-start --character SILENT
+
+# 3. 注入 Agent 决策或战斗 JIT 标量，并默认继续推进至下一个挂起节点或结算
+python3 autoplay.py inject --payload '{"decision": "pick", "index": 0}' --continue --mode coach
+
+# 4. 仅写入缓存而不推进（--no-continue）
+python3 autoplay.py inject --payload '{"card_scalars": {"SPIRIT_OF_ASH": {"utility_delta": 8.0, "context_sensitive": false}}}' --no-continue
+
+# 5. 只读查询当前游戏状态、对局 Seed、层数与 SessionCache 统计
+python3 autoplay.py status
+```
+
+#### 三档自治模式（`--mode`）
+
+- `coach`（默认）：日常战斗标量与常规选牌直接推进；遇到先古遗物、高自残/重塑牌库事件、`Tinker Time` 或预算 $\ge 200$ 金币的商店时，在报文 `escalation_hint.should_consider_asking_user` 标为 `true` 提示向玩家请示。
+- `full_auto`：`escalation_hint.should_consider_asking_user` 恒为 `false`，全程全自动推演。
+- `co_pilot`：所有局外构筑节点均标为 `true`，全程与玩家协同拍板。
+
+### 2.2 传统全自动连续模式（兼容入口）
 
 ```bash
 # 默认连续自动运行 1 局
@@ -27,11 +58,8 @@ python3 -u autoplay.py
 python3 -u autoplay.py 10
 ```
 
-- **自动开局与续局**：若主菜单存在未完成存档，脚本会自动点击 `Continue` 接管对局；否则自动进入单人标准模式、选择进阶 10 与随机职业启程。
-- **日志与对局记录自动归档（每 10 局一个批次，均已排除在 Git 之外）**：
-  - **运行日志**：自动写入 `./logs/log_batch_<N>.log`
-  - **全量对局复盘记录**：每局结束后自动从本地 `.run` 存档提取客观基本信息（开始时间、职业、种子、通关结果或止步层数/战败原因/道中战损、开局遗物、抓牌记录、事件选择），追加写入 `./STS2 Recap/recap_batch_<N>.md`
-  - **在线自适应参数**：每局结束时自动更新 `./strategy_params.json`（同样已排除在 Git 之外）
+- 若主菜单存在 `"continue"` 存档，脚本自动接管续局；否则自动进入单人标准模式随机职业启程。
+- 每局结束自动生成客观复盘到 `./STS2 Recap/recap_batch_<N>.md`，并每 10 局对 `./strategy_params.json` 中的少量宏观风控基线执行批次级校准。
 
 ---
 
@@ -39,29 +67,51 @@ python3 -u autoplay.py 10
 
 ```text
 .
-├── autoplay.py              # 自动化对局顶层入口与状态机主循环
-├── sts2_auto/               # 模块化 AI 决策核心包
+├── autoplay.py                              # 断点协程 CLI (step/inject/status) 与连续运行顶层入口
+├── .agents/
+│   ├── AGENTS.md                            # 严格二代机制范围规范
+│   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
+├── sts2_auto/                               # 模块化核心引擎包 (v2.6.0)
 │   ├── __init__.py
-│   ├── config.py            # 全局常量、路径配置与 2 代全卡池基准评分表
-│   ├── state.py             # 状态追踪、无代理直连 API/Wiki 通信、分批日志与对局记录生成
-│   ├── adaptive.py          # 跨维度机制协同引擎（遗物↔卡牌↔事件）、零延迟重做检测与在线 EMA+UCB 自校准
-│   ├── cards.py             # 5 职业流派分析、跨职业死卡拦截、实时 Wiki 升级收益与删卡/变卡留存价值评估
-│   ├── combat.py            # 单回合束搜索（Beam Search）+ 4 阶段战斗流水线、能量/星能背包斩杀求解器与药水策略
-│   ├── navigation.py        # 全地图 DAG 寻路（含最少强制精英求解与飞靴次数守恒）、营火与商店性价比决策
-│   └── events.py            # 事件自残动态红线、多包卡牌奖励遍历、Pael's Wing 献祭、Driftwood 重随与古神遗物评估
-├── HANDOVER.md              # 详细技术架构、接口协议与迭代设计文档
-├── strategy_params.json     # 运行时在线自校准参数与协同权重（.gitignore 忽略）
-├── logs/                    # 运行日志目录（.gitignore 忽略）
-└── STS2 Recap/              # 对局基本信息复盘目录（.gitignore 忽略）
+│   ├── config.py                            # 全局路径配置与 STS2 基础常量
+│   ├── state.py                             # API/Wiki 通信、run_history 状态追踪、日志与战报输出
+│   ├── adaptive.py                          # 宏观风控基线、批次级自校准与精算提示（零微观偏置表）
+│   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
+│   ├── core/
+│   │   ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
+│   │   ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
+│   │   ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
+│   │   ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
+│   │   ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
+│   │   ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
+│   │   ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
+│   │   └── monster_engine.py                # 怪物机制与威胁辅助建模
+│   └── params/                              # 职业宏观参数与精算基线配置
+├── tests/                                   # 离线全链路回归测试套件（总耗时 < 0.5s）
+│   ├── test_m1_sieve_and_macro.py           # M1：词条剥离、升级差分、缓存与宏观裁剪验收
+│   ├── test_m2_combat_jit.py                # M2：超几何抽牌、JIT 顺序钩子、5 大战术与战斗弹窗验收
+│   ├── test_m3_out_of_combat.py             # M3：情报汇总、shop_plan、DAG 分叉与 up-to-K 早停验收
+│   ├── test_m4_cli_harness.py               # M4：CLI 协程挂起/注入、跨进程持久与三档模式验收
+│   ├── test_m5_e2e_scaffold.py              # M5：端到端迷你爬塔模拟、SKILL 对齐与全仓门禁验收
+│   └── test_m6_recap_and_compaction.py      # M6：因果账本、跨幕上下文瘦身断点与战败 <=300 字复盘验收
+├── IMPLEMENTATION_PLAN.md                   # M1–M6 重构实施蓝图与验收台账
+├── handover.md                              # 架构设计演进与各里程碑审计记录
+├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
+├── .session_cache.json                      # 运行时断点缓存（.gitignore 忽略）
+├── logs/                                    # 运行日志目录（.gitignore 忽略）
+└── STS2 Recap/                              # 对局复盘目录（.gitignore 忽略）
 ```
 
 ---
 
-## 4. 核心决策特性
+## 4. 核心机制与单测门禁
 
-- **战斗内单回合束搜索（Turn-level Beam Search）与精确斩杀求解**：
-  - 在 `energy` 与 `stars` 双重约束下通过状态置换表束搜索（`beam_width=24, max_depth=6`）与背包斩杀求解器（`solve_lethal_knapsack`）推演最优出牌序列，精确区分 2 代 **Poison**（敌方回合初出手前结算）与 **Doom 灾厄**（敌方回合末出手后结算）、**Glass / Lightning / Dark / Frost / Plasma** 充能球激发及 **Osty** 骨宠护盾与连击机制。
-- **轻量级跨维度协同发现引擎（Relic ↔ Card ↔ Event）**：
-  - 实时解析持有遗物、候选卡牌与事件选项的 22 维机制标签（`poison`、`shiv`、`discard`、`exhaust`、`osty`、`doom`、`soul`、`orb`、`focus`、`star_gen`、`star_spend`、`forge`、`create_card`、`power`、`self_hp_loss` 等），在选牌、逛商店、古神选遗物与事件抉择时双向计算协同加分并拦截无配合的空头遗物，同时通过单局遥测在线学习二阶协同权重 `learned_synergy_deltas`。
-- **多组卡牌奖励与特殊遗物机制完整支持**：
-  - 支持同层多组卡牌奖励（如 `Colorful Philosophers`、`Prayer Wheel` 等）逐包查看评估，支持 `Driftwood`（浮木）单包免费重随与 `Pael's Wing`（帕尔之翼）计入机会成本的献祭换遗物策略。
+- **原子词条消去 + JIT 残余定量**：`semantic_sieve` 精确剥离原子伤害/格挡/多图标能量与星能/`Channel N`/`X times`/`Replay K` 并保留残余子句；未知残余效果按需挂起交由 Agent 按 `SKILL.md` 标量锚点定量后写入 `SessionCache`。
+- **完整二代原生战斗与构筑支持**：区分 `Poison`（敌回合初）与 `Doom`（敌回合末与阈值处决），支持 Regent `Stars` 跨回合蓄力、Necrobinder `Osty` 护盾承伤与资产保留、`Sly` 弃牌免费触发、`Glass`/`Dark` 充能球、多包卡选、`Driftwood` 重随、`Pael's Wing` 献祭、`Tinker Time` 自定义 `Mad Science` 及各类附魔交互。
+- **离线单元测试运行**：
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时 `< 0.5s` 且不污染工作区文件。

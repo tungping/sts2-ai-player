@@ -1,7 +1,13 @@
+import argparse
+import json
 import os
+import re
 import sys
 import time
-from sts2_auto.config import BASE_URL, RECAP_DIR, CARD_PRIORITIES, STARTER_CARD_NAMES, STATUS_AND_CURSE_IDS
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import sts2_auto.state as _state_mod
+from sts2_auto.config import RECAP_DIR, STARTER_CARD_NAMES, STATUS_AND_CURSE_IDS
 from sts2_auto.adaptive import (
     load_strategy_params,
     bootstrap_from_existing_recaps,
@@ -9,6 +15,8 @@ from sts2_auto.adaptive import (
 from sts2_auto.state import (
     run_history,
     log,
+    set_log_options,
+    append_decision_journal,
     api_get,
     api_post,
     get_wiki_card,
@@ -44,6 +52,7 @@ from sts2_auto.navigation import (
     handle_shop,
     handle_fake_merchant,
 )
+from sts2_auto.core.route_shop_engine import flush_shop_session_summary
 from sts2_auto.events import (
     handle_rewards,
     handle_card_reward,
@@ -55,39 +64,1564 @@ from sts2_auto.events import (
     handle_relic_select,
     handle_crystal_sphere,
 )
+from sts2_auto.core.context_compiler import compile_deck_profile
+from sts2_auto.core.session_cache import SessionCache
+
+_default_api_get = api_get
+_default_api_post = api_post
+_DEFAULT_RECAP_DIR = RECAP_DIR
 
 
-def start_new_run(state=None):
-    reset_run_history()
+VALID_AUTONOMY_MODES = ("full_auto", "coach", "co_pilot")
+
+VALID_CHARACTERS = (
+    "RANDOM_CHARACTER",
+    "IRONCLAD",
+    "SILENT",
+    "DEFECT",
+    "REGENT",
+    "NECROBINDER",
+)
+
+PERSISTENT_RUN_STATE_KEYS = (
+    "character",
+    "start_time",
+    "seed",
+    "act",
+    "floor",
+    "picked_cards",
+    "tracked_deck",
+    "tracked_relics",
+    "events",
+    "ancient_choice",
+    "act_boss",
+    "route_context",
+    "next_node_is_boss",
+    "next_node_forced_elite",
+    "skipped_card_on_floor",
+    "skipped_card_rewards_floor",
+    "skipped_card_rewards_count",
+    "last_claimed_card_items_count",
+    "current_pack_rerolled",
+    "rerolled_pack_sigs",
+    "sacrificed_pack_sigs",
+    "skipped_potion_on_floor",
+    "skipped_special_card_floor",
+    "shop_cards_bought_on_floor",
+    "pending_enchant_type",
+    "harvest_stall_turns",
+    "_harvest_last_stall_round",
+    "_harvest_prev_round",
+    "_harvest_encounter_sig",
+    "_potion_held_rounds",
+    "last_enemy",
+    "death_cause",
+    "decision_journal",
+    "combat_entry_snapshot",
+    "shop_session_summary",
+    "act_digests",
+    "last_acknowledged_act",
+    "loss_recap_pending",
+    "_journal_digest_cursor",
+)
+
+ANCIENT_STARTING_RELIC_IDS = {
+    "CURSED_PEARL", "GOLDEN_PEARL", "NUTRITIOUS_OYSTER", "PRECISE_SCISSORS",
+    "ARCANE_SCROLL", "SMALL_CAPSULE", "NEOWS_TALISMAN", "LOST_COFFER",
+    "POMANDER", "BOOMING_CONCH", "FISHING_ROD", "LAVA_ROCK", "PHIAL_HOLSTER",
+    "KALEIDOSCOPE", "NEW_LEAF", "WINGED_BOOTS", "STONE_HUMIDIFIER",
+    "SILVER_CRUCIBLE", "SCROLL_BOXES", "LEAD_PAPERWEIGHT", "DOWSING_ROD",
+}
+
+COMBAT_JIT_SCALAR_KEYS = {
+    "dmg_delta", "blk_delta", "energy_delta", "star_delta", "self_hp_loss", "utility_delta",
+    "post_card_cost_delta", "post_card_dmg_proc", "post_attack_blk_proc", "post_lock_draw",
+    "blk_per_rem_non_atk", "dmg_per_rem_card", "consumes_rem_hand",
+}
+
+ENEMY_JIT_SCALAR_KEYS = {
+    "target_priority_delta", "per_skill_enrage_dmg", "per_unblocked_hit_penalty", "avoid_kill_until_clear",
+}
+
+OUT_OF_COMBAT_SCREENS = {
+    "rewards", "card_reward", "map", "rest_site", "shop", "fake_merchant",
+    "event", "treasure", "relic_select", "bundle_select", "game_over",
+}
+
+
+def _resolve_session_cache(
+    session_cache: Optional[SessionCache] = None,
+    cache_path: Optional[str] = None,
+) -> SessionCache:
+    if session_cache is not None:
+        return session_cache
+    return SessionCache(cache_path=cache_path)
+
+
+def _normalize_character_option(char_val: Any) -> str:
+    norm = str(char_val or "RANDOM_CHARACTER").strip().upper().replace(" ", "_")
+    if norm in VALID_CHARACTERS:
+        return norm
+    return "RANDOM_CHARACTER"
+
+
+def restore_run_history_from_cache(session_cache: Optional[SessionCache]) -> bool:
+    """Restores persisted run_history fields from SessionCache across CLI processes."""
+    if session_cache is None or not hasattr(session_cache, "load_run_state"):
+        return False
+    snap = session_cache.load_run_state()
+    if not snap:
+        return False
+    for k in PERSISTENT_RUN_STATE_KEYS:
+        if k in snap:
+            val = snap[k]
+            if isinstance(val, list):
+                run_history[k] = list(val)
+            elif isinstance(val, dict):
+                run_history[k] = dict(val)
+            else:
+                run_history[k] = val
+    return True
+
+
+def save_run_history_to_cache(session_cache: Optional[SessionCache]) -> None:
+    """Persists critical run_history telemetry into SessionCache for next CLI process."""
+    if session_cache is None or not hasattr(session_cache, "save_run_state"):
+        return
+    snap: Dict[str, Any] = {}
+    for k in PERSISTENT_RUN_STATE_KEYS:
+        if k in run_history:
+            val = run_history[k]
+            if isinstance(val, list):
+                snap[k] = list(val)
+            elif isinstance(val, dict):
+                snap[k] = dict(val)
+            elif isinstance(val, set):
+                snap[k] = sorted(val)
+            else:
+                snap[k] = val
+    session_cache.save_run_state(snap)
+
+
+def _restore_if_cold_process(session_cache: Optional[SessionCache]) -> None:
+    is_cold = (
+        not run_history.get("character")
+        and not run_history.get("tracked_deck")
+        and run_history.get("last_claimed_card_items_count") is None
+        and not run_history.get("events")
+    )
+    if is_cold:
+        restore_run_history_from_cache(session_cache)
+
+
+def sync_run_history_from_state(
+    state: Dict[str, Any],
+    session_cache: Optional[SessionCache] = None,
+) -> str:
+    """Synchronizes in-memory run_history and SessionCache seed with live game state."""
+    run_data = state.get("run", {}) or {}
+    raw_seed = str(run_data.get("seed") or state.get("seed") or "").strip()
+
+    if raw_seed and session_cache is not None:
+        prev_cache_seed = session_cache.run_seed
+        if prev_cache_seed and prev_cache_seed != raw_seed:
+            reset_run_history()
+            session_cache.sync_seed(raw_seed)
+        else:
+            session_cache.sync_seed(raw_seed)
+
+    _restore_if_cold_process(session_cache)
+
+    if run_data:
+        run_history["act"] = run_data.get("act", run_history["act"])
+        run_history["floor"] = run_data.get("floor", run_history["floor"])
+
+    cur_act = int(run_history.get("act") or 1)
+    if int(run_history.get("last_acknowledged_act") or 0) <= 0:
+        run_history["last_acknowledged_act"] = cur_act
+
+    seed = raw_seed or str(run_history.get("seed") or "").strip()
+    if seed:
+        run_history["seed"] = seed
+
+    player = state.get("player", {}) or {}
+    master_deck = player.get("deck") or state.get("deck") or []
+    if player and not run_history["character"]:
+        char_name = player.get("character", "Random")
+        run_history["character"] = char_name
+        run_history["start_time"] = time.strftime("%Y-%m-%d %H:%M")
+        init_tracked_deck(char_name)
+
+        for r in player.get("relics", []):
+            rid = str(r.get("id", "")).upper()
+            if rid in ANCIENT_STARTING_RELIC_IDS:
+                run_history["ancient_choice"] = r.get("name", rid)
+
+        if master_deck:
+            run_history["tracked_deck"] = list(master_deck)
+        all_known_cards = master_deck if master_deck else (
+            player.get("hand", [])
+            + player.get("draw_pile", [])
+            + player.get("discard_pile", [])
+            + player.get("exhaust_pile", [])
+        )
+        token_and_curse_ids = set(STATUS_AND_CURSE_IDS) | {
+            "SHIV", "SOVEREIGN_BLADE", "SOUL", "SWEEPING_GAZE", "ASCENDERS_BANE",
+        }
+        for c in all_known_cards:
+            cname = c.get("name", "")
+            cid = str(c.get("id", "")).upper().replace("CARD.", "").strip()
+            ctype = c.get("type", "")
+            if ctype in ("Status", "Curse") or cid in token_and_curse_ids:
+                continue
+            if (
+                cname
+                and cname not in STARTER_CARD_NAMES
+                and not cid.startswith(("STRIKE_", "DEFEND_"))
+                and cname not in run_history["picked_cards"]
+            ):
+                run_history["picked_cards"].append(cname)
+
+        log(
+            f"Run Identified: Character = {char_name}, Floor = {run_history['floor']}, "
+            f"Ancient = {run_history.get('ancient_choice', 'None')}, Cards = {len(run_history['picked_cards'])}"
+        )
+    elif master_deck:
+        # Refresh authoritative master_deck only when live state explicitly includes it
+        run_history["tracked_deck"] = list(master_deck)
+
+    return seed
+
+
+def _clear_stale_combat_transients(session_cache: Optional[SessionCache], state: Dict[str, Any]) -> None:
+    """Clears per-combat potion/popup transient keys when truly outside of combat."""
+    stype = str(state.get("state_type", "")).lower()
+    if stype not in OUT_OF_COMBAT_SCREENS:
+        return
+    battle = state.get("battle") or {}
+    in_active_battle = bool(battle.get("enemies"))
+    if in_active_battle:
+        return
+
+    run_history.pop("_potion_held_buckets", None)
+    run_history.pop("_potion_held_rounds", None)
+    run_history.pop("_harvest_encounter_sig", None)
+    run_history["harvest_stall_turns"] = 0
+    run_history["_harvest_last_stall_round"] = 0
+
+    if session_cache is not None and hasattr(session_cache, "clear_combat_potion_decisions"):
+        session_cache.clear_combat_potion_decisions(
+            keep_active=False,
+            clear_all_combat_transient=True,
+            preserve_run_yields=True,
+        )
+    if stype in ("map", "game_over") and session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+        session_cache.consume_combat_decision("ooc_state", "rerolled_pack_sigs")
+        session_cache.consume_combat_decision("ooc_state", "sacrificed_pack_sigs")
+
+
+def _update_combat_journal_snapshot(state: Dict[str, Any]) -> None:
+    """
+    Captures combat entry telemetry on frame 1 of combat and records heavy HP loss
+    (`>= 10` HP) + held potion opportunity cost into `decision_journal` upon leaving combat.
+    """
+    stype = str(state.get("state_type") or "").lower()
+    player = state.get("player") or {}
+    battle = state.get("battle") or {}
+    enemies = battle.get("enemies") or []
+    alive_enemies = [e for e in enemies if (e.get("hp") or 0) > 0]
+    in_combat_screen = stype in ("monster", "elite", "boss")
+    in_active_battle = bool(alive_enemies) or (in_combat_screen and bool(enemies))
+
+    if in_combat_screen and in_active_battle:
+        cur_act = int(run_history.get("act") or 1)
+        cur_floor = int(run_history.get("floor") or 1)
+        enc_sig = f"{cur_act}:{cur_floor}:{stype}:" + "|".join(
+            f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
+            for e in enemies
+        )
+        snap = run_history.get("combat_entry_snapshot")
+        if not isinstance(snap, dict) or snap.get("enc_sig") != enc_sig:
+            enc_label = " & ".join(
+                str(e.get("name") or e.get("entity_id") or "Monster")
+                for e in (alive_enemies or enemies)
+            )
+            pots = [
+                str(p.get("name") or p.get("id") or "").strip()
+                for p in (player.get("potions") or [])
+                if p and (p.get("name") or p.get("id"))
+            ]
+            run_history["combat_entry_snapshot"] = {
+                "enc_sig": enc_sig,
+                "floor": cur_floor,
+                "act": cur_act,
+                "room_type": stype,
+                "hp": int(player.get("hp") or 0),
+                "encounter": enc_label or "Enemy",
+                "held_potions": pots,
+                "explicit_hold": False,
+                "used_potion": False,
+            }
+        return
+
+    is_in_combat_popup = bool(enemies) or bool((state.get("card_reward") or {}).get("in_combat"))
+    if stype in OUT_OF_COMBAT_SCREENS and not is_in_combat_popup:
+        snap = run_history.get("combat_entry_snapshot")
+        if isinstance(snap, dict):
+            if player.get("hp") is not None:
+                exit_hp = int(player.get("hp") or 0)
+                hp_lost = int(snap.get("hp") or 0) - exit_hp
+                if hp_lost >= 10:
+                    room_label = {"monster": "Monster", "elite": "Elite", "boss": "Boss"}.get(
+                        str(snap.get("room_type") or ""), "Combat"
+                    )
+                    exit_pots = [
+                        str(p.get("name") or p.get("id") or "").strip()
+                        for p in (player.get("potions") or [])
+                        if p and (p.get("name") or p.get("id"))
+                    ]
+                    held_pots = exit_pots
+                    if not held_pots and snap.get("held_potions") and (
+                        snap.get("explicit_hold") or (not snap.get("used_potion") and "potions" not in player)
+                    ):
+                        held_pots = list(snap.get("held_potions") or [])
+                    held_note = f" (held {', '.join(held_pots)})" if held_pots else ""
+                    append_decision_journal(
+                        f"F{snap.get('floor', run_history.get('floor', 1))} {room_label} {snap.get('encounter', 'Enemy')}: -{hp_lost} HP{held_note}"
+                    )
+            run_history["combat_entry_snapshot"] = None
+
+
+def _extract_shop_gold(raw_yield: Dict[str, Any], state: Dict[str, Any]) -> int:
+    manifest = raw_yield.get("shop_manifest") or {}
+    if isinstance(manifest.get("player"), dict) and manifest["player"].get("gold") is not None:
+        return int(manifest["player"]["gold"] or 0)
+    if manifest.get("gold") is not None:
+        return int(manifest["gold"] or 0)
+    shop = state.get("shop") or {}
+    if shop.get("gold") is not None:
+        return int(shop.get("gold") or 0)
+    return int((state.get("player") or {}).get("gold") or 0)
+
+
+def _has_heavy_event_risk_or_deck_alteration(raw_yield: Dict[str, Any], state: Dict[str, Any]) -> Optional[str]:
+    ev_id = str(raw_yield.get("event_id") or (state.get("event") or {}).get("id") or "").upper()
+    title = str(raw_yield.get("title") or (state.get("event") or {}).get("title") or "")
+    desc = str(raw_yield.get("description") or (state.get("event") or {}).get("description") or "")
+    options = raw_yield.get("options") or (state.get("event") or {}).get("options") or []
+
+    if "TINKER" in ev_id or "tinker time" in title.lower():
+        return "Tinker Time custom card creation choice"
+
+    combined_parts = [title, desc]
+    for o in options:
+        if isinstance(o, dict):
+            combined_parts.append(str(o.get("title") or ""))
+            combined_parts.append(str(o.get("description") or ""))
+            if o.get("relic_name"):
+                combined_parts.append(str(o.get("relic_name")))
+    combined = " \n ".join(combined_parts).lower()
+
+    if any(kw in combined for kw in ("pael's claw", "tanx's claws", "the gambit", "amalgamator", "sea glass", "touch of orobas")):
+        return f"High-variance deck-rewriting event ({title or ev_id or 'Event'})"
+
+    m_hp = re.search(r"lose\s+(\d+)\s+hp", combined)
+    if m_hp and int(m_hp.group(1)) >= 15:
+        return f"Heavy self-harm event option (lose {m_hp.group(1)} HP)"
+    if re.search(r"lose\s+\d+%?\s*(?:of\s+)?(?:your\s+)?max\s+hp|lose\s+half", combined):
+        return f"Max HP sacrifice event ({title or ev_id or 'Event'})"
+
+    deck_mutations = ("transform", "remove a card", "remove 2 cards", "duplicate", "upgrade all", "combine", "fuse", "enchant all")
+    if any(kw in combined for kw in deck_mutations):
+        return f"Major deck-altering event ({title or ev_id or 'Event'})"
+
+    return None
+
+
+def compute_escalation_hint(
+    raw_yield: Dict[str, Any],
+    state: Dict[str, Any],
+    autonomy_mode: str = "coach",
+) -> Dict[str, Any]:
+    """
+    Implements the 3-tier human escalation protocol (`full_auto` / `coach` / `co_pilot`).
+    """
+    mode = str(autonomy_mode or "coach").strip().lower()
+    if mode not in VALID_AUTONOMY_MODES:
+        mode = "coach"
+
+    yield_type = str(raw_yield.get("yield_type") or "OUT_OF_COMBAT_DECISION")
+    screen = str(raw_yield.get("screen_type") or state.get("state_type") or "")
+
+    if mode == "full_auto":
+        return {
+            "should_consider_asking_user": False,
+            "reason": "full_auto mode: autonomous run never escalates to user",
+        }
+
+    if mode == "co_pilot":
+        is_ooc = yield_type in ("OUT_OF_COMBAT_DECISION", "ACT_TRANSITION")
+        return {
+            "should_consider_asking_user": is_ooc,
+            "reason": (
+                f"co_pilot mode: confirm out-of-combat strategic node ({screen or 'unknown'})"
+                if is_ooc
+                else "co_pilot mode: in-combat micro handled by Agent"
+            ),
+        }
+
+    if yield_type == "ACT_TRANSITION":
+        return {
+            "should_consider_asking_user": False,
+            "reason": "coach mode: cross-act context compaction checkpoint handled by Agent",
+        }
+
+    if yield_type == "LOSS_RECAP_SUMMARY":
+        return {
+            "should_consider_asking_user": False,
+            "reason": "coach mode: defeat causal recap written by Agent",
+        }
+
+    # coach mode: escalate only on high-variance watershed decisions
+    if screen == "relic_select":
+        act = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
+        return {
+            "should_consider_asking_user": True,
+            "reason": f"Act {act} Boss/Relic choice with run-shaping impact",
+        }
+
+    if screen == "event":
+        if raw_yield.get("is_ancient"):
+            ev_name = raw_yield.get("title") or raw_yield.get("event_id") or "Ancient Relic"
+            return {
+                "should_consider_asking_user": True,
+                "reason": f"Ancient Relic choice ({ev_name}) with high deck-altering variance",
+            }
+        risk_reason = _has_heavy_event_risk_or_deck_alteration(raw_yield, state)
+        if risk_reason:
+            return {
+                "should_consider_asking_user": True,
+                "reason": risk_reason,
+            }
+
+    if screen in ("shop", "fake_merchant"):
+        gold = _extract_shop_gold(raw_yield, state)
+        if gold >= 200:
+            return {
+                "should_consider_asking_user": True,
+                "reason": f"Large-budget shop ({gold} gold >= 200) with cross-category trade-offs",
+            }
+
+    if screen == "card_select":
+        prompt_l = str(raw_yield.get("prompt") or "").lower()
+        mode_l = str(raw_yield.get("screen_mode") or "").lower()
+        target_cnt = int(raw_yield.get("target_count") or 1)
+        if any(kw in prompt_l or kw in mode_l for kw in ("transform", "combine", "fuse", "sea glass", "tanx", "amalgamator")) and (
+            target_cnt >= 2 or raw_yield.get("is_up_to")
+        ):
+            return {
+                "should_consider_asking_user": True,
+                "reason": f"Multi-card deck rewrite selection ({raw_yield.get('prompt') or mode_l})",
+            }
+
+    return {
+        "should_consider_asking_user": False,
+        "reason": "coach mode: routine decision within autonomous Agent threshold",
+    }
+
+
+def build_required_response_schema(yield_type: str, screen_type: Optional[str] = None) -> Dict[str, Any]:
+    """Describes the structured JSON payload expected via `autoplay.py inject --payload`."""
+    yt = str(yield_type or "")
+    st = str(screen_type or "")
+
+    if yt == "COMBAT_JIT_PRICING":
+        return {
+            "type": "COMBAT_JIT_PRICING",
+            "examples": [
+                {
+                    "card_scalars": {
+                        "CARD_ID": {
+                            "dmg_delta": 0.0,
+                            "blk_delta": 0.0,
+                            "energy_delta": 0.0,
+                            "utility_delta": 8.0,
+                            "blk_per_rem_non_atk": 0.0,
+                            "context_sensitive": False,
+                        }
+                    },
+                    "enemy_statuses": {
+                        "STATUS_CACHE_KEY": {
+                            "target_priority_delta": 0.0,
+                            "per_skill_enrage_dmg": 0.0,
+                            "per_unblocked_hit_penalty": 0.0,
+                            "avoid_kill_until_clear": 0.0,
+                        }
+                    },
+                }
+            ],
+            "allowed_card_fields": sorted(COMBAT_JIT_SCALAR_KEYS | {"context_sensitive", "residual_text"}),
+            "allowed_enemy_status_fields": sorted(ENEMY_JIT_SCALAR_KEYS | {"context_sensitive"}),
+        }
+    if yt == "POTION_STOP_LOSS":
+        return {
+            "type": "POTION_STOP_LOSS",
+            "options": [
+                {"decision": "use", "slot": 0, "target": "<optional enemy_id>"},
+                {"decision": "hold"},
+            ],
+        }
+    if yt == "COMBAT_GENERATED_CARD_CHOICE":
+        return {
+            "type": "COMBAT_GENERATED_CARD_CHOICE",
+            "options": [{"decision": "pick", "index": 0}, {"decision": "skip"}],
+        }
+    if yt in ("COMBAT_CARD_SELECT_DECISION", "COMBAT_HAND_SELECT_DECISION"):
+        return {
+            "type": yt,
+            "options": [{"indices": [0]}, {"target_card_ids": ["CARD_ID"]}, {"decision": "confirm"}],
+        }
+    if yt == "ACT_TRANSITION":
+        return {
+            "type": "ACT_TRANSITION",
+            "options": [
+                {"decision": "ack", "act_note": "<optional 1-line act strategy memo>"},
+                {"decision": "continue"},
+            ],
+        }
+    if yt == "LOSS_RECAP_SUMMARY":
+        return {
+            "type": "LOSS_RECAP_SUMMARY",
+            "max_reflection_chars": 300,
+            "options": [
+                {"reflection": "<<=300 chars causal summary: killer + key mistake + fix>"},
+                {"decision": "skip"},
+            ],
+        }
+
+    ooc_schemas = {
+        "card_reward": [{"decision": "pick", "index": 0}, {"decision": "skip"}, {"decision": "reroll"}, {"decision": "sacrifice"}],
+        "shop": [{"shop_plan": [{"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "leave_shop"}]}],
+        "fake_merchant": [{"index": 0}, {"decision": "leave_shop"}],
+        "rest_site": [{"decision": "rest"}, {"decision": "smith", "target_card_id": "CARD_ID"}, {"option_index": 0}],
+        "map": [{"node_index": 0}],
+        "event": [{"option_index": 0, "target_card_ids": ["<optional follow-up card_id>"]}],
+        "bundle_select": [{"bundle_index": 0}],
+        "card_select": [{"target_card_ids": ["CARD_ID"]}, {"indices": [0]}, {"indices": []}, {"decision": "confirm"}],
+        "relic_select": [{"relic_index": 0}, {"decision": "skip"}],
+        "menu": [
+            {"decision": "start_run", "character": "RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER"},
+            {"decision": "continue"},
+        ],
+    }
+    return {
+        "type": "OUT_OF_COMBAT_DECISION",
+        "screen_type": st,
+        "options": ooc_schemas.get(st, [{"decision": "pick", "index": 0}]),
+    }
+
+
+def build_yield_envelope(
+    raw_yield: Dict[str, Any],
+    state: Dict[str, Any],
+    autonomy_mode: str = "coach",
+    steps_executed: int = 0,
+) -> Dict[str, Any]:
+    """Formats any engine YIELD_FOR_AGENT payload into the standardized M4 CLI envelope."""
+    mode = str(autonomy_mode or "coach").strip().lower()
+    if mode not in VALID_AUTONOMY_MODES:
+        mode = "coach"
+    yield_type = str(raw_yield.get("yield_type") or "OUT_OF_COMBAT_DECISION")
+    screen_type = str(raw_yield.get("screen_type") or state.get("state_type") or "")
+
+    state_context = {
+        k: v for k, v in raw_yield.items() if k not in ("status", "yield_type")
+    }
+    state_context.setdefault("state_type", state.get("state_type", ""))
+    state_context.setdefault("act", run_history.get("act", 1))
+    state_context.setdefault("floor", run_history.get("floor", 1))
+    if run_history.get("seed"):
+        state_context.setdefault("seed", run_history["seed"])
+
+    return {
+        "status": "YIELD_FOR_AGENT",
+        "yield_type": yield_type,
+        "autonomy_mode": mode,
+        "screen_type": screen_type,
+        "escalation_hint": compute_escalation_hint(raw_yield, state, autonomy_mode=mode),
+        "state_context": state_context,
+        "required_response_schema": build_required_response_schema(yield_type, screen_type),
+        "steps_executed": steps_executed,
+    }
+
+
+def start_new_run(
+    state=None,
+    api_post_fn=None,
+    character: str = "RANDOM_CHARACTER",
+    clear_cache: Optional[SessionCache] = None,
+):
+    api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
+    menu_screen = str((state or {}).get("menu_screen") or "").lower()
     options = [str(o).lower() for o in (state or {}).get("options", [])]
     if "continue" in options:
         res = api_post({"action": "menu_select", "option": "continue"})
         log(f"Resuming saved run from menu (continue): {res.get('status')}")
-        time.sleep(1.5)
+        if _should_sleep:
+            time.sleep(1.5)
         return
-    log("Initiating new run from menu...")
+
+    reset_run_history()
+    if clear_cache is not None:
+        if hasattr(clear_cache, "clear_run_state"):
+            clear_cache.clear_run_state()
+        if hasattr(clear_cache, "clear_combat_potion_decisions"):
+            clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+
+    char_opt = _normalize_character_option(character)
+    if menu_screen == "character_select":
+        res1 = api_post({"action": "menu_select", "option": char_opt})
+        log(f"Selected Character ({char_opt}): {res1.get('status')}")
+        if _should_sleep:
+            time.sleep(0.5)
+        res2 = api_post({"action": "menu_select", "option": "embark"})
+        log(f"Embarked on run: {res2.get('status')}")
+        if _should_sleep:
+            time.sleep(1.5)
+        return
+
+    log(f"Initiating new run from menu (character={char_opt})...")
     api_post({"action": "menu_select", "option": "singleplayer"})
-    time.sleep(0.6)
+    if _should_sleep:
+        time.sleep(0.6)
     api_post({"action": "menu_select", "option": "standard"})
-    time.sleep(0.6)
-    res1 = api_post({"action": "menu_select", "option": "RANDOM_CHARACTER"})
-    log(f"Selected Random Character: {res1.get('status')}")
-    time.sleep(0.6)
+    if _should_sleep:
+        time.sleep(0.6)
+    res1 = api_post({"action": "menu_select", "option": char_opt})
+    log(f"Selected Character ({char_opt}): {res1.get('status')}")
+    if _should_sleep:
+        time.sleep(0.6)
     res2 = api_post({"action": "menu_select", "option": "embark"})
     log(f"Embarked on run: {res2.get('status')}")
-    time.sleep(1.5)
+    if _should_sleep:
+        time.sleep(1.5)
 
 
-def main():
-    target_runs = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 1
+def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
+    """Archives an end-of-act summary snapshot into `run_history['act_digests']` idempotently."""
+    digests = run_history.setdefault("act_digests", [])
+    existing = next((d for d in digests if d.get("act") == act_num), None)
+    if existing is not None:
+        return dict(existing)
+    player = state.get("player") or {}
+    deck = get_current_deck(state)
+    char = player.get("character", run_history.get("character", ""))
+    deck_profile = compile_deck_profile(deck, relics=player.get("relics"), character=char)
+    journal = list(run_history.get("decision_journal") or [])
+    cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
+    highlights = journal[cursor:] if 0 <= cursor <= len(journal) else journal[-8:]
+    run_history["_journal_digest_cursor"] = len(journal)
+    digest_entry = {
+        "act": act_num,
+        "end_hp": int(player.get("hp") or 0),
+        "max_hp": int(player.get("max_hp") or 0),
+        "gold": int(player.get("gold") or 0),
+        "deck_size": int(deck_profile.get("total_cards") or len(deck)),
+        "key_cards": list(deck_profile.get("non_starter_cards") or run_history.get("picked_cards") or []),
+        "highlights": highlights,
+    }
+    digests.append(digest_entry)
+    return dict(digest_entry)
+
+
+def dispatch_state(
+    state: Dict[str, Any],
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    yield_for_agent: bool = True,
+    auto_start: bool = False,
+    character: str = "RANDOM_CHARACTER",
+    no_act_yield: bool = False,
+) -> Dict[str, Any]:
+    """
+    Executes one frame against the appropriate engine.
+    Returns `{"kind": "YIELD", "payload": ...}`, `{"kind": "GAME_OVER", ...}`,
+    `{"kind": "MENU", ...}`, or `{"kind": "STEP"}`.
+    """
+    api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
+    stype = state.get("state_type", "unknown")
+
+    if stype == "menu":
+        menu_screen = str(state.get("menu_screen", "") or "").lower()
+        options = [str(o).lower() for o in (state.get("options") or [])]
+
+        if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+            inj_menu = session_cache.consume_combat_decision("menu", "active")
+            if inj_menu is not None:
+                if isinstance(inj_menu, dict):
+                    dec = str(inj_menu.get("decision") or inj_menu.get("action") or "").strip().lower()
+                    inj_char = inj_menu.get("character") or character
+                else:
+                    dec = str(inj_menu).strip().lower()
+                    inj_char = character
+                if dec in ("continue", "resume"):
+                    res = api_post({"action": "menu_select", "option": "continue"})
+                    log(f"Injected Menu Decision -> continue ({res.get('status')})")
+                    if _should_sleep:
+                        time.sleep(1.5)
+                    return {"kind": "STEP"}
+                if dec in ("start_run", "new_run", "start", "embark") or (isinstance(inj_menu, dict) and inj_menu.get("character")):
+                    start_new_run(
+                        {"menu_screen": menu_screen, "options": [o for o in options if o != "continue"]},
+                        api_post_fn=api_post_fn,
+                        character=inj_char,
+                        clear_cache=session_cache,
+                    )
+                    return {"kind": "STEP"}
+
+        if "continue" in options:
+            res = api_post({"action": "menu_select", "option": "continue"})
+            log(f"Resuming saved run from menu (continue): {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.5)
+            return {"kind": "STEP"}
+
+        if menu_screen == "compendium":
+            log("At compendium menu, sending Escape to return to main menu...")
+            if api_post_fn is None:
+                os.system("osascript -e 'tell application \"SlayTheSpire2\" to activate' -e 'delay 0.3' -e 'tell application \"System Events\" to key code 53'")
+            if _should_sleep:
+                time.sleep(1.0)
+            return {"kind": "STEP"}
+
+        if (not yield_for_agent) or auto_start:
+            if menu_screen in ("main", "singleplayer", "settings", "character_select", ""):
+                start_new_run(
+                    state,
+                    api_post_fn=api_post_fn,
+                    character=character,
+                    clear_cache=session_cache,
+                )
+                return {"kind": "STEP"}
+            return {"kind": "MENU", "menu_screen": menu_screen}
+
+        return {
+            "kind": "YIELD",
+            "payload": {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "OUT_OF_COMBAT_DECISION",
+                "screen_type": "menu",
+                "menu_screen": menu_screen,
+                "options": state.get("options") or [],
+                "available_characters": list(VALID_CHARACTERS),
+            },
+        }
+
+    sync_run_history_from_state(state, session_cache=session_cache)
+    _update_combat_journal_snapshot(state)
+    _clear_stale_combat_transients(session_cache, state)
+
+    cur_act = int(run_history.get("act") or 1)
+    last_ack = int(run_history.get("last_acknowledged_act") or cur_act)
+    in_active_battle = bool((state.get("battle") or {}).get("enemies"))
+    if cur_act > last_ack and stype == "map" and not in_active_battle:
+        digest_entry = _archive_act_digest(last_ack, state)
+        inj_act = None
+        if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+            for _act_key in (f"to_{cur_act}", "pending_ack", "active"):
+                cand = session_cache.consume_combat_decision("act_transition", _act_key)
+                if inj_act is None and cand is not None:
+                    inj_act = cand
+        if no_act_yield or (not yield_for_agent):
+            run_history["last_acknowledged_act"] = cur_act
+        elif inj_act is not None:
+            dec = str(inj_act.get("decision") or inj_act.get("action") or "ack").strip().lower() if isinstance(inj_act, dict) else str(inj_act).strip().lower()
+            if dec in ("ack", "acknowledge", "continue", "continue_act", "ok", "proceed", ""):
+                note = str(inj_act.get("act_note") or inj_act.get("note") or "").strip() if isinstance(inj_act, dict) else ""
+                if note:
+                    digest_entry["agent_note"] = note
+                run_history["last_acknowledged_act"] = cur_act
+        else:
+            player = state.get("player") or {}
+            deck_profile = compile_deck_profile(
+                get_current_deck(state),
+                relics=player.get("relics"),
+                character=player.get("character", run_history.get("character", "")),
+            )
+            return {
+                "kind": "YIELD",
+                "payload": {
+                    "status": "YIELD_FOR_AGENT",
+                    "yield_type": "ACT_TRANSITION",
+                    "screen_type": "act_transition",
+                    "from_act": last_ack,
+                    "to_act": cur_act,
+                    "act_digest": digest_entry,
+                    "act_digests": list(run_history.get("act_digests") or []),
+                    "decision_journal": list(run_history.get("decision_journal") or []),
+                    "deck_profile": deck_profile,
+                    "compaction_recommended": True,
+                },
+            }
+    elif cur_act <= last_ack and session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+        for _stale_act_key in (f"to_{cur_act}", "pending_ack", "active"):
+            session_cache.consume_combat_decision("act_transition", _stale_act_key)
+
+    res = None
+    if stype in ("monster", "elite", "boss"):
+        res = handle_combat(state, api_post_fn=api_post_fn, session_cache=session_cache, yield_for_agent=yield_for_agent)
+    elif stype == "hand_select":
+        res = handle_hand_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "rewards":
+        res = handle_rewards(state, api_post_fn=api_post_fn)
+    elif stype == "card_reward":
+        res = handle_card_reward(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "map":
+        res = handle_map(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "rest_site":
+        res = handle_rest_site(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "shop":
+        res = handle_shop(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "fake_merchant":
+        res = handle_fake_merchant(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "crystal_sphere":
+        res = handle_crystal_sphere(state, api_post_fn=api_post_fn)
+    elif stype == "card_select":
+        res = handle_card_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "bundle_select":
+        res = handle_bundle_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "event":
+        res = handle_event(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "treasure":
+        api_post({"action": "claim_treasure_relic", "index": 0})
+        if _should_sleep:
+            time.sleep(0.5)
+        api_post({"action": "proceed"})
+        log("Claimed treasure relic and proceeding")
+        if _should_sleep:
+            time.sleep(0.8)
+    elif stype == "relic_select":
+        res = handle_relic_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+    elif stype == "overlay":
+        api_post({"action": "proceed"})
+        if _should_sleep:
+            time.sleep(0.8)
+    elif stype == "game_over":
+        hp = int((state.get("player") or {}).get("hp") or 0)
+        return {"kind": "GAME_OVER", "victory": hp > 0, "final_hp": hp}
+    else:
+        if _should_sleep:
+            time.sleep(0.5)
+
+    if isinstance(res, dict) and res.get("status") == "YIELD_FOR_AGENT":
+        return {"kind": "YIELD", "payload": res}
+    return {"kind": "STEP"}
+
+
+def step_autopilot(
+    mode: str = "coach",
+    max_steps: int = 100,
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    cache_path: Optional[str] = None,
+    auto_start: bool = False,
+    character: str = "RANDOM_CHARACTER",
+    no_act_yield: bool = False,
+    recap_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Fast-forwards deterministic game states until hitting a YIELD_FOR_AGENT node,
+    game_over (`RUN_COMPLETE`), or `max_steps`.
+    """
+    autonomy_mode = mode if mode in VALID_AUTONOMY_MODES else "coach"
+    api_get = api_get_fn or _default_api_get
+    cache = _resolve_session_cache(session_cache, cache_path=cache_path)
+    max_steps = max(1, int(max_steps or 100))
+
+    _restore_if_cold_process(cache)
+
+    steps = 0
+    stuck_counter = 0
+    last_state_type = None
+    post_for_dispatch = api_post_fn
+
+    while steps < max_steps:
+        try:
+            state = api_get()
+        except Exception as exc:
+            return {
+                "status": "ERROR",
+                "error": f"Failed to fetch game state: {exc}",
+                "autonomy_mode": autonomy_mode,
+                "steps_executed": steps,
+            }
+
+        stype = state.get("state_type", "unknown")
+        if stype == last_state_type and stype not in ("monster", "elite", "boss"):
+            stuck_counter += 1
+            if stuck_counter > 25:
+                post_fn = post_for_dispatch or _default_api_post
+                post_fn({"action": "proceed"})
+                stuck_counter = 0
+        else:
+            stuck_counter = 0
+            last_state_type = stype
+
+        outcome = dispatch_state(
+            state,
+            api_post_fn=post_for_dispatch,
+            session_cache=cache,
+            yield_for_agent=True,
+            auto_start=auto_start,
+            character=character,
+            no_act_yield=no_act_yield,
+        )
+        kind = outcome["kind"]
+
+        if kind == "YIELD":
+            if stype != "menu":
+                save_run_history_to_cache(cache)
+            envelope = build_yield_envelope(
+                outcome["payload"],
+                state,
+                autonomy_mode=autonomy_mode,
+                steps_executed=steps,
+            )
+            cache.set_last_yield(envelope)
+            return envelope
+
+        if kind == "GAME_OVER":
+            flush_shop_session_summary()
+            is_mock = (api_post_fn is not None or api_get_fn is not None)
+            effective_recap_dir = recap_dir or (_state_mod.RECAP_DIR if _state_mod.RECAP_DIR != _DEFAULT_RECAP_DIR else None)
+            should_write_recap = (not is_mock) or (effective_recap_dir is not None)
+            go_data = state.get("game_over") or {}
+            if go_data.get("killer") or go_data.get("killed_by"):
+                run_history["last_enemy"] = str(go_data.get("killer") or go_data.get("killed_by"))
+
+            ai_reflection_recorded = False
+            if not outcome["victory"]:
+                inj_recap = (
+                    cache.consume_combat_decision("loss_recap", "active")
+                    if hasattr(cache, "consume_combat_decision")
+                    else None
+                )
+                if inj_recap is None:
+                    run_history["loss_recap_pending"] = True
+                    save_run_history_to_cache(cache)
+                    player = state.get("player") or {}
+                    deck_profile = compile_deck_profile(
+                        get_current_deck(state),
+                        relics=player.get("relics"),
+                        character=player.get("character", run_history.get("character", "")),
+                    )
+                    recap_yield = {
+                        "status": "YIELD_FOR_AGENT",
+                        "yield_type": "LOSS_RECAP_SUMMARY",
+                        "screen_type": "game_over",
+                        "act": run_history.get("act", 1),
+                        "floor": run_history.get("floor", 1),
+                        "character": run_history.get("character", ""),
+                        "seed": run_history.get("seed", ""),
+                        "killer": run_history.get("last_enemy", "未知敌人"),
+                        "death_cause": run_history.get("death_cause", ""),
+                        "ancient_choice": run_history.get("ancient_choice", ""),
+                        "picked_cards": list(run_history.get("picked_cards") or []),
+                        "act_digests": list(run_history.get("act_digests") or []),
+                        "decision_journal": list(run_history.get("decision_journal") or []),
+                        "deck_profile": deck_profile,
+                        "max_reflection_chars": 300,
+                    }
+                    envelope = build_yield_envelope(
+                        recap_yield,
+                        state,
+                        autonomy_mode=autonomy_mode,
+                        steps_executed=steps,
+                    )
+                    cache.set_last_yield(envelope)
+                    return envelope
+
+                raw_ref = ""
+                if isinstance(inj_recap, dict) and inj_recap.get("decision") != "skip":
+                    raw_ref = str(inj_recap.get("reflection") or inj_recap.get("ai_reflection") or inj_recap.get("summary") or "")
+                clean_ref = re.sub(r"\s+", " ", raw_ref).strip()[:300]
+                ai_reflection_recorded = bool(clean_ref)
+                run_history["loss_recap_pending"] = False
+                if should_write_recap:
+                    write_run_recap(
+                        is_win=False,
+                        ai_reflection=clean_ref or None,
+                        recap_dir=effective_recap_dir,
+                        sleep_delay=(0.0 if is_mock else None),
+                    )
+            else:
+                if should_write_recap:
+                    write_run_recap(
+                        is_win=True,
+                        recap_dir=effective_recap_dir,
+                        sleep_delay=(0.0 if is_mock else None),
+                    )
+
+            res_summary = {
+                "status": "RUN_COMPLETE",
+                "victory": outcome["victory"],
+                "final_hp": outcome["final_hp"],
+                "act": run_history.get("act", 1),
+                "floor": run_history.get("floor", 1),
+                "character": run_history.get("character", ""),
+                "seed": run_history.get("seed", ""),
+                "autonomy_mode": autonomy_mode,
+                "steps_executed": steps,
+            }
+            if not outcome["victory"]:
+                res_summary["ai_reflection_recorded"] = ai_reflection_recorded
+            try:
+                (post_for_dispatch or _default_api_post)({"action": "menu_select", "option": "main_menu"})
+            except Exception as exc:
+                log(f"GAME_OVER main_menu return skipped: {exc}")
+            cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+            cache.clear_run_state()
+            cache.clear_last_yield()
+            reset_run_history()
+            return res_summary
+
+        if kind == "MENU":
+            return {
+                "status": "AT_MENU",
+                "menu_screen": outcome.get("menu_screen", ""),
+                "autonomy_mode": autonomy_mode,
+                "steps_executed": steps,
+            }
+
+        if stype != "menu":
+            save_run_history_to_cache(cache)
+
+        steps += 1
+
+    save_run_history_to_cache(cache)
+    return {
+        "status": "MAX_STEPS_REACHED",
+        "autonomy_mode": autonomy_mode,
+        "steps_executed": steps,
+        "last_state_type": last_state_type or "",
+    }
+
+
+def _find_matching_unknown_card(
+    card_id: str,
+    unknown_cards: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    cid_norm = str(card_id or "").upper().replace("CARD.", "").strip()
+    for uc in unknown_cards or []:
+        uc_id = str(uc.get("card_id") or "").upper().replace("CARD.", "").strip()
+        if cid_norm and uc_id == cid_norm:
+            return uc
+    return None
+
+
+def _store_card_scalar_entry(
+    session_cache: SessionCache,
+    card_id: str,
+    scalar_entry: Dict[str, Any],
+    unknown_cards: List[Dict[str, Any]],
+    default_bucket: str,
+) -> Dict[str, Any]:
+    norm_cid = str(card_id or "").upper().replace("CARD.", "").strip()
+    clean_entry = dict(scalar_entry or {})
+    ctx_sens_explicit = clean_entry.pop("context_sensitive", None)
+    explicit_rtext = clean_entry.pop("residual_text", None) or clean_entry.pop("description", None)
+    bucket = str(clean_entry.pop("state_bucket", "") or default_bucket or "DEFAULT")
+
+    matched = _find_matching_unknown_card(norm_cid, unknown_cards)
+    if ctx_sens_explicit is not None:
+        ctx_sens = bool(ctx_sens_explicit)
+    elif matched is not None:
+        ctx_sens = bool(matched.get("context_sensitive", False))
+    else:
+        ctx_sens = False
+
+    scalars = dict(clean_entry.get("scalars")) if isinstance(clean_entry.get("scalars"), dict) else clean_entry
+    residual_text = explicit_rtext
+    if not residual_text and matched is not None:
+        residual_text = matched.get("residual_key") or matched.get("description") or ""
+    if residual_text is None:
+        residual_text = ""
+
+    session_cache.set_combat_scalar(
+        norm_cid,
+        residual_text,
+        scalars,
+        context_sensitive=ctx_sens,
+        state_bucket=bucket,
+    )
+    # Also seed raw description key when distinct from residual_key so lookup always hits cleanly
+    if matched is not None and not explicit_rtext:
+        raw_desc = str(matched.get("description") or "")
+        if raw_desc and raw_desc != residual_text:
+            session_cache.set_combat_scalar(
+                norm_cid,
+                raw_desc,
+                scalars,
+                context_sensitive=ctx_sens,
+                state_bucket=bucket,
+            )
+
+    return {"card_id": norm_cid, "context_sensitive": ctx_sens, "bucket": bucket}
+
+
+def _store_enemy_scalar_entry(
+    session_cache: SessionCache,
+    status_key: str,
+    scalar_entry: Dict[str, Any],
+    unknown_statuses: List[Dict[str, Any]],
+    default_bucket: str,
+) -> Dict[str, Any]:
+    clean = dict(scalar_entry or {})
+    ctx_sens = bool(clean.pop("context_sensitive", False))
+    explicit_rtext = clean.pop("residual_text", None) or clean.pop("description", None)
+    bucket = str(clean.pop("state_bucket", "") or default_bucket or "DEFAULT")
+    scalars = dict(clean.get("scalars")) if isinstance(clean.get("scalars"), dict) else clean
+
+    matched = None
+    for st in unknown_statuses or []:
+        if status_key in (st.get("cache_key"), st.get("status_id"), st.get("name")):
+            matched = st
+            break
+
+    ckey = (matched.get("cache_key") if matched else status_key) or status_key
+    rtext = explicit_rtext or (
+        (matched.get("description") or matched.get("name") or matched.get("status_id") or "")
+        if matched
+        else status_key
+    )
+    session_cache.set_combat_scalar(
+        ckey, rtext, scalars, context_sensitive=ctx_sens, state_bucket=bucket
+    )
+    if matched is not None and matched.get("status_id") and matched["status_id"] != rtext:
+        session_cache.set_combat_scalar(
+            ckey, matched["status_id"], scalars, context_sensitive=ctx_sens, state_bucket=bucket
+        )
+    return {"status_key": ckey, "context_sensitive": ctx_sens}
+
+
+def _infer_ooc_decision_key(
+    payload: Any,
+    screen_hint: Optional[str] = None,
+) -> str:
+    if screen_hint and screen_hint in OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "hand_select", "menu"}:
+        return screen_hint
+    if isinstance(payload, dict):
+        if "shop_plan" in payload:
+            return "shop"
+        if "node_index" in payload or "option_idx" in payload:
+            return "map"
+        if "bundle_index" in payload:
+            return "bundle_select"
+        if "relic_index" in payload:
+            return "relic_select"
+        dec = str(payload.get("decision") or payload.get("action") or "").lower()
+        if dec in ("start_run", "new_run", "start", "embark", "continue", "resume") or (
+            "character" in payload and "card_id" not in payload
+        ):
+            return "menu"
+        if dec in ("smith", "rest", "upgrade", "heal"):
+            return "rest_site"
+        if "option_index" in payload:
+            return "event"
+        if "target_card_ids" in payload or "indices" in payload or "target_card_id" in payload:
+            return "card_select"
+        if dec in ("reroll", "reroll_card_reward", "sacrifice", "sacrifice_card_reward", "paels_wing", "pick", "skip", "skip_card_reward"):
+            return "card_reward"
+    return "out_of_combat"
+
+
+def normalize_and_apply_injection(
+    payload: Any,
+    session_cache: SessionCache,
+    last_yield: Optional[Dict[str, Any]] = None,
+    current_state: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Normalizes an AI Agent JSON payload and stores scalars / decisions in SessionCache.
+    """
+    data = json.loads(payload) if isinstance(payload, str) else payload
+    ly = last_yield if last_yield is not None else session_cache.get_last_yield()
+    ly_ctx = (ly or {}).get("state_context") or {}
+    ly_type = str((ly or {}).get("yield_type") or "")
+    ly_screen = str((ly or {}).get("screen_type") or "")
+    cur_stype = str((current_state or {}).get("state_type") or "")
+
+    explicit_type = str(data.get("yield_type") or "") if isinstance(data, dict) else ""
+    explicit_screen = str(data.get("screen_type") or "") if isinstance(data, dict) else ""
+
+    target_yield_type = explicit_type or ly_type
+    target_screen = explicit_screen or ly_screen or (cur_stype if cur_stype in OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "menu"} else "")
+
+    unknown_cards = ly_ctx.get("unknown_cards") or []
+    unknown_statuses = ly_ctx.get("unknown_enemy_statuses") or []
+    default_bucket = str(ly_ctx.get("state_bucket") or "DEFAULT")
+
+    # 0A. Cross-Act Context Compaction Checkpoint (ACT_TRANSITION)
+    act_dec = str(data.get("decision") or data.get("action") or "").strip().lower() if isinstance(data, dict) else str(data or "").strip().lower()
+    is_act_payload = (
+        target_yield_type == "ACT_TRANSITION"
+        or target_screen == "act_transition"
+        or (isinstance(data, dict) and "act_note" in data)
+        or act_dec in ("ack", "acknowledge", "continue_act")
+    )
+    if is_act_payload:
+        act_note = str(data.get("act_note") or data.get("note") or "").strip() if isinstance(data, dict) else ""
+        to_act_val = ly_ctx.get("to_act") or (data.get("to_act") if isinstance(data, dict) else None)
+        from_act_val = ly_ctx.get("from_act") or (data.get("from_act") if isinstance(data, dict) else None)
+        to_act_int: Optional[int] = None
+        if to_act_val is not None:
+            try:
+                to_act_int = int(to_act_val)
+                run_history["last_acknowledged_act"] = max(
+                    int(run_history.get("last_acknowledged_act") or 0),
+                    to_act_int,
+                )
+            except Exception:
+                to_act_int = None
+
+        digests = run_history.get("act_digests") or []
+        if act_note and digests:
+            target_from_act: Optional[int] = None
+            if from_act_val is not None:
+                try:
+                    target_from_act = int(from_act_val)
+                except Exception:
+                    target_from_act = None
+            elif to_act_int is not None:
+                target_from_act = to_act_int - 1
+
+            matched_digest = None
+            if target_from_act is not None:
+                for d in digests:
+                    if isinstance(d, dict) and d.get("act") == target_from_act:
+                        matched_digest = d
+                        break
+            if matched_digest is not None:
+                matched_digest["agent_note"] = act_note
+            else:
+                digests[-1]["agent_note"] = act_note
+
+        save_run_history_to_cache(session_cache)
+        if to_act_int is not None:
+            for _act_key in (f"to_{to_act_int}", "pending_ack", "active"):
+                session_cache.consume_combat_decision("act_transition", _act_key)
+        else:
+            norm_act = {"decision": "ack", "act_note": act_note}
+            session_cache.set_combat_decision("act_transition", "pending_ack", norm_act)
+        session_cache.clear_last_yield()
+        return {
+            "applied_type": "ACT_TRANSITION",
+            "acknowledged_act": run_history.get("last_acknowledged_act"),
+            "act_note": act_note,
+        }
+
+    # 0B. Defeat Causal Recap Summary (LOSS_RECAP_SUMMARY)
+    is_loss_recap_payload = (
+        target_yield_type == "LOSS_RECAP_SUMMARY"
+        or target_screen == "game_over"
+        or (isinstance(data, dict) and any(k in data for k in ("reflection", "ai_reflection")))
+    )
+    if is_loss_recap_payload:
+        if isinstance(data, dict):
+            raw_ref = data.get("reflection")
+            if raw_ref is None:
+                raw_ref = data.get("ai_reflection")
+            if raw_ref is None:
+                raw_ref = data.get("summary")
+            rec_dec = str(data.get("decision") or data.get("action") or "").strip().lower()
+            if rec_dec in ("skip", "none") and raw_ref is None:
+                norm_recap = {"decision": "skip", "reflection": ""}
+            else:
+                clean_ref = re.sub(r"\s+", " ", str(raw_ref or "")).strip()[:300]
+                norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref}
+        else:
+            clean_ref = re.sub(r"\s+", " ", str(data or "")).strip()[:300]
+            norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref}
+        run_history["loss_recap_pending"] = False
+        save_run_history_to_cache(session_cache)
+        session_cache.set_combat_decision("loss_recap", "active", norm_recap)
+        session_cache.clear_last_yield()
+        return {
+            "applied_type": "LOSS_RECAP_SUMMARY",
+            "decision": norm_recap["decision"],
+            "reflection_chars": len(norm_recap["reflection"]),
+        }
+
+    # 1. Potion Stop-Loss Decision
+    is_potion_payload = False
+    if isinstance(data, dict):
+        pot_dec = str(data.get("decision") or data.get("action") or "").lower()
+        if target_yield_type == "POTION_STOP_LOSS" or pot_dec in ("use_potion", "hold_potions") or (
+            pot_dec in ("use", "hold") and ("slot" in data or target_yield_type == "POTION_STOP_LOSS")
+        ):
+            is_potion_payload = True
+    elif target_yield_type == "POTION_STOP_LOSS" and isinstance(data, str):
+        is_potion_payload = True
+
+    if is_potion_payload:
+        session_cache.set_combat_decision("potion", "active", data)
+        session_cache.clear_last_yield()
+        return {"applied_type": "POTION_STOP_LOSS", "decision_key": "potion"}
+
+    # 2. Combat JIT Scalar Pricing
+    is_jit_payload = False
+    if isinstance(data, dict):
+        has_jit_envelope_keys = any(
+            k in data for k in ("card_scalars", "cards", "unknown_cards", "enemy_scalars", "enemy_statuses", "unknown_enemy_statuses", "scalars", "card_id")
+        )
+        has_direct_scalar_keys = any(k in data for k in COMBAT_JIT_SCALAR_KEYS | ENEMY_JIT_SCALAR_KEYS)
+        if target_yield_type == "COMBAT_JIT_PRICING" or has_jit_envelope_keys or has_direct_scalar_keys:
+            is_jit_payload = True
+
+    if is_jit_payload and isinstance(data, dict):
+        recorded_cards: List[Dict[str, Any]] = []
+        recorded_statuses: List[Dict[str, Any]] = []
+        top_bucket = str(data.get("state_bucket") or default_bucket or "DEFAULT")
+
+        for list_key in ("cards", "unknown_cards"):
+            raw_c = data.get(list_key)
+            if isinstance(raw_c, list):
+                for item in raw_c:
+                    if isinstance(item, dict) and item.get("card_id"):
+                        recorded_cards.append(
+                            _store_card_scalar_entry(session_cache, item["card_id"], item, unknown_cards, top_bucket)
+                        )
+            elif isinstance(raw_c, dict):
+                for cid, entry in raw_c.items():
+                    if isinstance(entry, dict):
+                        recorded_cards.append(
+                            _store_card_scalar_entry(session_cache, cid, entry, unknown_cards, top_bucket)
+                        )
+
+        if isinstance(data.get("card_scalars"), dict):
+            for cid, entry in data["card_scalars"].items():
+                if isinstance(entry, dict):
+                    recorded_cards.append(
+                        _store_card_scalar_entry(session_cache, cid, entry, unknown_cards, top_bucket)
+                    )
+
+        for st_key in ("enemy_statuses", "enemy_scalars", "unknown_enemy_statuses"):
+            raw_es = data.get(st_key)
+            if isinstance(raw_es, list):
+                for item in raw_es:
+                    if isinstance(item, dict):
+                        skey = item.get("cache_key") or item.get("status_id") or item.get("name") or ""
+                        if skey:
+                            recorded_statuses.append(
+                                _store_enemy_scalar_entry(session_cache, skey, item, unknown_statuses, top_bucket)
+                            )
+            elif isinstance(raw_es, dict):
+                for skey, entry in raw_es.items():
+                    if isinstance(entry, dict):
+                        recorded_statuses.append(
+                            _store_enemy_scalar_entry(session_cache, skey, entry, unknown_statuses, top_bucket)
+                        )
+
+        if data.get("card_id"):
+            recorded_cards.append(
+                _store_card_scalar_entry(session_cache, data["card_id"], data, unknown_cards, top_bucket)
+            )
+        elif isinstance(data.get("scalars"), dict):
+            sc = data["scalars"]
+            if sc and all(isinstance(v, dict) for v in sc.values()):
+                for cid, entry in sc.items():
+                    recorded_cards.append(
+                        _store_card_scalar_entry(session_cache, cid, entry, unknown_cards, top_bucket)
+                    )
+            elif unknown_cards:
+                merged = dict(sc)
+                if "context_sensitive" in data:
+                    merged["context_sensitive"] = data["context_sensitive"]
+                for uc in unknown_cards[:1]:
+                    recorded_cards.append(
+                        _store_card_scalar_entry(session_cache, uc["card_id"], merged, unknown_cards, top_bucket)
+                    )
+        elif not recorded_cards and not recorded_statuses:
+            if any(k in data for k in ENEMY_JIT_SCALAR_KEYS) and unknown_statuses:
+                for st in unknown_statuses[:1]:
+                    recorded_statuses.append(
+                        _store_enemy_scalar_entry(session_cache, st["cache_key"], data, unknown_statuses, top_bucket)
+                    )
+            elif unknown_cards:
+                for uc in unknown_cards[:1]:
+                    recorded_cards.append(
+                        _store_card_scalar_entry(session_cache, uc["card_id"], data, unknown_cards, top_bucket)
+                    )
+
+        session_cache.clear_last_yield()
+        return {
+            "applied_type": "COMBAT_JIT_PRICING",
+            "cards_cached": recorded_cards,
+            "enemy_statuses_cached": recorded_statuses,
+        }
+
+    # 3. Handover Hint #2: Normalize empty `{"indices": []}` for card_select -> `{"decision": "confirm"}`
+    norm_data = dict(data) if isinstance(data, dict) else data
+    is_card_select_target = (
+        target_screen == "card_select"
+        or target_yield_type == "COMBAT_CARD_SELECT_DECISION"
+        or (isinstance(norm_data, dict) and "indices" in norm_data and target_screen not in ("hand_select",))
+    )
+    if (
+        is_card_select_target
+        and isinstance(norm_data, dict)
+        and isinstance(norm_data.get("indices"), list)
+        and len(norm_data["indices"]) == 0
+        and not norm_data.get("decision")
+        and not norm_data.get("action")
+    ):
+        norm_data = {"decision": "confirm"}
+
+    # 4. Route combat popup vs out-of-combat decision key
+    if target_yield_type == "COMBAT_GENERATED_CARD_CHOICE":
+        dec_key = "combat_generated_card_choice"
+    elif target_yield_type == "COMBAT_CARD_SELECT_DECISION":
+        dec_key = "combat_card_select"
+    elif target_yield_type == "COMBAT_HAND_SELECT_DECISION":
+        dec_key = "combat_hand_select"
+    else:
+        dec_key = _infer_ooc_decision_key(norm_data, screen_hint=target_screen)
+
+    session_cache.set_combat_decision(dec_key, "active", norm_data)
+    session_cache.clear_last_yield()
+    return {
+        "applied_type": target_yield_type or "OUT_OF_COMBAT_DECISION",
+        "decision_key": dec_key,
+        "normalized_payload": norm_data,
+    }
+
+
+def inject_and_continue(
+    payload: Any,
+    continue_run: bool = True,
+    mode: str = "coach",
+    max_steps: int = 100,
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    cache_path: Optional[str] = None,
+    auto_start: bool = False,
+    character: str = "RANDOM_CHARACTER",
+    no_act_yield: bool = False,
+    recap_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Injects Agent decision/scalars into SessionCache and (unless `continue_run=False`)
+    immediately resumes autopilot fast-forward until the next yield or run end.
+    """
+    cache = _resolve_session_cache(session_cache, cache_path=cache_path)
+    _restore_if_cold_process(cache)
+    cur_state = None
+    last_y = cache.get_last_yield()
+
+    if last_y is None and api_get_fn is not None:
+        try:
+            cur_state = api_get_fn()
+            sync_run_history_from_state(cur_state, session_cache=cache)
+        except Exception:
+            cur_state = None
+    elif api_get_fn is None and api_post_fn is None and last_y is None:
+        try:
+            cur_state = _default_api_get()
+            sync_run_history_from_state(cur_state, session_cache=cache)
+        except Exception:
+            cur_state = None
+
+    applied = normalize_and_apply_injection(
+        payload,
+        session_cache=cache,
+        last_yield=last_y,
+        current_state=cur_state,
+    )
+    if not continue_run:
+        return {
+            "status": "INJECTED",
+            **applied,
+            "cache_stats": cache.get_stats(),
+        }
+
+    result = step_autopilot(
+        mode=mode,
+        max_steps=max_steps,
+        api_get_fn=api_get_fn,
+        api_post_fn=api_post_fn,
+        session_cache=cache,
+        cache_path=cache_path,
+        auto_start=auto_start,
+        character=character,
+        no_act_yield=no_act_yield,
+        recap_dir=recap_dir,
+    )
+    return result
+
+
+def get_status_report(
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    cache_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read-only snapshot of live game state summary, run seed, floor, and SessionCache stats."""
+    cache = _resolve_session_cache(session_cache, cache_path=cache_path)
+    _restore_if_cold_process(cache)
+    api_get = api_get_fn or _default_api_get
+
+    game_state_summary: Dict[str, Any] = {"connected": False}
+    try:
+        state = api_get()
+        run_data = state.get("run") or {}
+        player = state.get("player") or {}
+        seed = str(run_data.get("seed") or state.get("seed") or cache.run_seed or "")
+        game_state_summary = {
+            "connected": True,
+            "state_type": state.get("state_type", "unknown"),
+            "act": run_data.get("act", run_history.get("act", 1)),
+            "floor": run_data.get("floor", run_history.get("floor", 1)),
+            "seed": seed,
+            "character": player.get("character", run_history.get("character", "")),
+            "hp": player.get("hp"),
+            "max_hp": player.get("max_hp"),
+            "gold": player.get("gold"),
+        }
+    except Exception as exc:
+        game_state_summary = {
+            "connected": False,
+            "error": str(exc),
+        }
+
+    stats = cache.get_stats()
+    return {
+        "status": "OK",
+        "game": game_state_summary,
+        "seed": game_state_summary.get("seed") or stats.get("run_seed") or run_history.get("seed", ""),
+        "floor": game_state_summary.get("floor", run_history.get("floor", 1)),
+        "act": game_state_summary.get("act", run_history.get("act", 1)),
+        "last_acknowledged_act": int(run_history.get("last_acknowledged_act") or 0),
+        "act_digests": list(run_history.get("act_digests") or []),
+        "decision_journal": list(run_history.get("decision_journal") or []),
+        "cache_stats": stats,
+        "pending_yield_type": (cache.get_last_yield() or {}).get("yield_type"),
+    }
+
+
+def run_continuous(target_runs: int = 1) -> None:
+    """Legacy continuous autoplayer loop preserved for backwards compatibility."""
     completed_runs = 0
+    cache = _resolve_session_cache()
 
     params = load_strategy_params()
     if params.get("total_runs_calibrated", 0) == 0:
         params = bootstrap_from_existing_recaps()
     macro = params.get("macro_params", {})
     log(
-        f"=== Slay the Spire 2 AI Autoplayer (Adaptive v4) Started (Target Runs: {target_runs}, "
+        f"=== Slay the Spire 2 AI Autoplayer Started (Target Runs: {target_runs}, "
         f"Calibrated Runs: {params.get('total_runs_calibrated', 0)}, "
         f"RestHP: {macro.get('rest_hp_threshold')}, SkipThresh: {macro.get('card_skip_thresholds')}) ==="
     )
@@ -97,143 +1631,150 @@ def main():
 
     while True:
         try:
-            state = api_get()
+            state = _default_api_get()
         except Exception as e:
             log(f"Waiting for game API connection: {e}")
             time.sleep(1.5)
             continue
 
         stype = state.get("state_type", "unknown")
-
-        if stype == "menu":
-            menu_screen = state.get("menu_screen", "")
-            if menu_screen == "character_select":
-                api_post({"action": "menu_select", "option": "RANDOM_CHARACTER"})
-                time.sleep(0.5)
-                res = api_post({"action": "menu_select", "option": "embark"})
-                log(f"Embarked from character select: {res.get('status')}")
-                time.sleep(2.0)
-                continue
-            elif menu_screen in ["main", "singleplayer", "settings"]:
-                start_new_run(state)
-                time.sleep(2.0)
-                continue
-            elif menu_screen == "compendium":
-                log("At compendium menu, sending Escape to return to main menu...")
-                os.system("osascript -e 'tell application \"SlayTheSpire2\" to activate' -e 'delay 0.3' -e 'tell application \"System Events\" to key code 53'")
-                time.sleep(1.0)
-                continue
-            else:
-                log(f"At menu screen: {menu_screen}. Stopping.")
-                break
-
-        run_data = state.get("run", {})
-        if run_data:
-            run_history["act"] = run_data.get("act", run_history["act"])
-            run_history["floor"] = run_data.get("floor", run_history["floor"])
-
-        player = state.get("player", {})
-        if player and not run_history["character"]:
-            char_name = player.get("character", "Random")
-            run_history["character"] = char_name
-            run_history["start_time"] = time.strftime("%Y-%m-%d %H:%M")
-            run_history["seed"] = run_data.get("seed", "")
-            init_tracked_deck(char_name)
-
-            for r in player.get("relics", []):
-                rid = r.get("id", "").upper()
-                if rid in [
-                    "CURSED_PEARL", "GOLDEN_PEARL", "NUTRITIOUS_OYSTER", "PRECISE_SCISSORS",
-                    "ARCANE_SCROLL", "SMALL_CAPSULE", "NEOWS_TALISMAN", "LOST_COFFER",
-                    "POMANDER", "BOOMING_CONCH", "FISHING_ROD", "LAVA_ROCK", "PHIAL_HOLSTER",
-                    "KALEIDOSCOPE", "NEW_LEAF", "WINGED_BOOTS", "STONE_HUMIDIFIER",
-                    "SILVER_CRUCIBLE", "SCROLL_BOXES", "LEAD_PAPERWEIGHT", "DOWSING_ROD"
-                ]:
-                    run_history["ancient_choice"] = r.get("name", rid)
-
-            master_deck = player.get("deck") or state.get("deck") or []
-            if master_deck:
-                run_history["tracked_deck"] = list(master_deck)
-            all_known_cards = master_deck if master_deck else (
-                player.get("hand", [])
-                + player.get("draw_pile", [])
-                + player.get("discard_pile", [])
-                + player.get("exhaust_pile", [])
-            )
-            TOKEN_AND_CURSE_IDS = set(STATUS_AND_CURSE_IDS) | {"SHIV", "SOVEREIGN_BLADE", "SOUL", "SWEEPING_GAZE", "ASCENDERS_BANE"}
-            for c in all_known_cards:
-                cname = c.get("name", "")
-                cid = str(c.get("id", "")).upper().replace("CARD.", "").strip()
-                ctype = c.get("type", "")
-                if ctype in ("Status", "Curse") or cid in TOKEN_AND_CURSE_IDS:
-                    continue
-                if cname and cname not in STARTER_CARD_NAMES and not cid.startswith(("STRIKE_", "DEFEND_")) and cname not in run_history["picked_cards"]:
-                    run_history["picked_cards"].append(cname)
-
-            log(f"Run Identified: Character = {char_name}, Floor = {run_history['floor']}, Ancient = {run_history.get('ancient_choice', 'None')}, Cards = {len(run_history['picked_cards'])}")
-
         if stype == last_state_type:
             stuck_counter += 1
             if stuck_counter > 25:
-                if stype not in ["monster", "elite", "boss"]:
+                if stype not in ("monster", "elite", "boss"):
                     log(f"[WARNING] Potential soft-lock in {stype}, trying fallback proceed...")
-                    api_post({"action": "proceed"})
+                    _default_api_post({"action": "proceed"})
                 stuck_counter = 0
                 time.sleep(1)
         else:
             stuck_counter = 0
             last_state_type = stype
 
-        if stype in ["monster", "elite", "boss"]:
-            handle_combat(state)
-        elif stype == "hand_select":
-            handle_hand_select(state)
-        elif stype == "rewards":
-            handle_rewards(state)
-        elif stype == "card_reward":
-            handle_card_reward(state)
-        elif stype == "map":
-            handle_map(state)
-        elif stype == "rest_site":
-            handle_rest_site(state)
-        elif stype == "shop":
-            handle_shop(state)
-        elif stype == "fake_merchant":
-            handle_fake_merchant(state)
-        elif stype == "crystal_sphere":
-            handle_crystal_sphere(state)
-        elif stype == "card_select":
-            handle_card_select(state)
-        elif stype == "bundle_select":
-            handle_bundle_select(state)
-        elif stype == "event":
-            handle_event(state)
-        elif stype == "treasure":
-            api_post({"action": "claim_treasure_relic", "index": 0})
-            time.sleep(0.5)
-            api_post({"action": "proceed"})
-            log("Claimed treasure relic and proceeding")
-            time.sleep(0.8)
-        elif stype == "relic_select":
-            handle_relic_select(state)
-        elif stype == "overlay":
-            api_post({"action": "proceed"})
-            time.sleep(0.8)
-        elif stype == "game_over":
-            hp = player.get("hp", 0)
-            is_win = hp > 0
+        outcome = dispatch_state(state, session_cache=cache, yield_for_agent=False)
+        if outcome["kind"] == "MENU":
+            log(f"At menu screen: {outcome.get('menu_screen')}. Stopping.")
+            break
+        if outcome["kind"] == "GAME_OVER":
             completed_runs += 1
-            log(f"!!! GAME OVER [{completed_runs}/{target_runs}] reached: {'VICTORY' if is_win else 'DEFEAT'} (Final HP: {hp}) !!!")
-            write_run_recap(is_win=is_win)
-            api_post({"action": "menu_select", "option": "main_menu"})
+            log(
+                f"!!! GAME OVER [{completed_runs}/{target_runs}] reached: "
+                f"{'VICTORY' if outcome['victory'] else 'DEFEAT'} (Final HP: {outcome['final_hp']}) !!!"
+            )
+            write_run_recap(is_win=outcome["victory"])
+            _default_api_post({"action": "menu_select", "option": "main_menu"})
+            cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
             reset_run_history()
             log(f"Returned to main menu ({completed_runs}/{target_runs} runs finished).")
             if completed_runs >= target_runs:
                 break
             time.sleep(2.5)
-        else:
-            time.sleep(0.5)
+
+
+def build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="autoplay.py",
+        description="Slay the Spire 2 Agent-Callable Breakpoint Coroutine CLI",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_step = sub.add_parser("step", help="Fast-forward deterministic steps until yield or run end")
+    p_step.add_argument("--mode", choices=VALID_AUTONOMY_MODES, default="coach")
+    p_step.add_argument("--max-steps", type=int, default=100)
+    p_step.add_argument("--cache-path", default=None)
+    p_step.add_argument("--auto-start", action="store_true", default=False)
+    p_step.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
+    p_step.add_argument("--no-act-yield", action="store_true", default=False)
+
+    p_inj = sub.add_parser("inject", help="Inject Agent scalar/decision payload and resume")
+    p_inj.add_argument("--payload", required=True, help="JSON string payload")
+    cont_group = p_inj.add_mutually_exclusive_group()
+    cont_group.add_argument("--continue", dest="do_continue", action="store_true", default=True)
+    cont_group.add_argument("--no-continue", dest="do_continue", action="store_false")
+    p_inj.add_argument("--mode", choices=VALID_AUTONOMY_MODES, default="coach")
+    p_inj.add_argument("--max-steps", type=int, default=100)
+    p_inj.add_argument("--cache-path", default=None)
+    p_inj.add_argument("--auto-start", action="store_true", default=False)
+    p_inj.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
+    p_inj.add_argument("--no-act-yield", action="store_true", default=False)
+
+    p_stat = sub.add_parser("status", help="Read-only telemetry & SessionCache summary")
+    p_stat.add_argument("--cache-path", default=None)
+
+    return parser
+
+
+def main(
+    argv: Optional[List[str]] = None,
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+
+    # Legacy continuous mode: `python3 autoplay.py` or `python3 autoplay.py 3`
+    if not raw_argv or raw_argv[0].isdigit():
+        target_runs = int(raw_argv[0]) if raw_argv and raw_argv[0].isdigit() else 1
+        run_continuous(target_runs=target_runs)
+        return 0
+
+    parser = build_cli_parser()
+    args = parser.parse_args(raw_argv)
+
+    # Route operational logs to stderr in coroutine CLI mode so stdout stays pure JSON
+    write_logs = (api_get_fn is None and api_post_fn is None)
+    set_log_options(stream=sys.stderr, write_files=write_logs)
+    try:
+        if args.command == "step":
+            res = step_autopilot(
+                mode=args.mode,
+                max_steps=args.max_steps,
+                api_get_fn=api_get_fn,
+                api_post_fn=api_post_fn,
+                session_cache=session_cache,
+                cache_path=args.cache_path,
+                auto_start=args.auto_start,
+                character=args.character,
+                no_act_yield=args.no_act_yield,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            return 1 if res.get("status") == "ERROR" else 0
+
+        if args.command == "inject":
+            try:
+                parsed_payload = json.loads(args.payload)
+            except Exception as exc:
+                err_out = {"status": "ERROR", "error": f"Invalid --payload JSON: {exc}"}
+                print(json.dumps(err_out, ensure_ascii=False, indent=2), flush=True)
+                return 1
+            res = inject_and_continue(
+                parsed_payload,
+                continue_run=args.do_continue,
+                mode=args.mode,
+                max_steps=args.max_steps,
+                api_get_fn=api_get_fn,
+                api_post_fn=api_post_fn,
+                session_cache=session_cache,
+                cache_path=args.cache_path,
+                auto_start=args.auto_start,
+                character=args.character,
+                no_act_yield=args.no_act_yield,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            return 1 if res.get("status") == "ERROR" else 0
+
+        if args.command == "status":
+            res = get_status_report(
+                api_get_fn=api_get_fn,
+                session_cache=session_cache,
+                cache_path=args.cache_path,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            return 0
+    finally:
+        set_log_options(stream=None, write_files=True)
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

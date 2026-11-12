@@ -11,6 +11,9 @@ from .core.event_engine import (
 )
 
 
+from .core.context_compiler import compile_deck_profile
+
+
 def handle_rewards(state, api_post_fn=None):
     return _ee.handle_rewards(state, api_post_fn=api_post_fn or api_post)
 
@@ -19,28 +22,40 @@ def _trigger_card_reward_alternative(card_reward, option_id, api_post_fn=None):
     return _ee._trigger_card_reward_alternative(card_reward, option_id, api_post_fn=api_post_fn or api_post)
 
 
-def handle_card_reward(state, api_post_fn=None):
-    return _ee.handle_card_reward(state, api_post_fn=api_post_fn or api_post)
+def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_card_reward(
+        state, api_post_fn=api_post_fn or api_post, yield_for_agent=yield_for_agent, session_cache=session_cache
+    )
 
 
-def handle_event(state, api_post_fn=None):
-    return _ee.handle_event(state, api_post_fn=api_post_fn or api_post)
+def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_event(
+        state, api_post_fn=api_post_fn or api_post, yield_for_agent=yield_for_agent, session_cache=session_cache
+    )
 
 
-def handle_bundle_select(state, api_post_fn=None):
-    return _ee.handle_bundle_select(state, api_post_fn=api_post_fn or api_post)
+def handle_bundle_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_bundle_select(
+        state, api_post_fn=api_post_fn or api_post, yield_for_agent=yield_for_agent, session_cache=session_cache
+    )
 
 
-def handle_card_select(state, api_post_fn=None):
-    return _ee.handle_card_select(state, api_post_fn=api_post_fn or api_post)
+def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_card_select(
+        state, api_post_fn=api_post_fn or api_post, yield_for_agent=yield_for_agent, session_cache=session_cache
+    )
 
 
-def handle_hand_select(state, api_post_fn=None):
-    return _ee.handle_hand_select(state, api_post_fn=api_post_fn or api_post)
+def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_hand_select(
+        state, api_post_fn=api_post_fn or api_post, yield_for_agent=yield_for_agent, session_cache=session_cache
+    )
 
 
-def handle_relic_select(state, api_post_fn=None):
-    return _ee.handle_relic_select(state, api_post_fn=api_post_fn or api_post)
+def handle_relic_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_relic_select(
+        state, api_post_fn=api_post_fn or api_post, yield_for_agent=yield_for_agent, session_cache=session_cache
+    )
 
 
 def handle_crystal_sphere(state, api_post_fn=None):

@@ -146,7 +146,7 @@ class TestAuditStep3(unittest.TestCase):
                 adaptive._CACHED_PARAMS = None
                 adaptive._CACHED_SHARED = None
                 adaptive._CACHED_SHARED_MTIME = 0.0
-                adaptive._CACHED_PARAMS_MTIME = 0.0
+                adaptive._CACHED_MTIME = 0.0
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 
@@ -163,14 +163,13 @@ class TestAuditStep3(unittest.TestCase):
                 )
 
                 shared = adaptive.load_shared_knowledge(force_reload=True)
-                self.assertIn("FEED", shared.get("learned_card_deltas", {}))
-                self.assertIn("CORPSE_SLUG", shared.get("learned_enemy_focus_deltas", {}))
+                # In v2.x architecture, micro EMA tables are pruned to prevent survivor bias
+                self.assertNotIn("learned_card_deltas", shared)
+                self.assertNotIn("learned_enemy_focus_deltas", shared)
+                self.assertEqual(shared.get("total_runs_calibrated"), 1)
+                self.assertIn("test_audit_seed_99", shared.get("processed_run_seeds", []))
 
-                # 2. Simulate rework: pop FEED from shared_knowledge.json
-                shared["learned_card_deltas"].pop("FEED", None)
-                adaptive.save_shared_knowledge(shared)
-
-                # 3. Second run telemetry without FEED
+                # 2. Second run telemetry
                 adaptive.update_from_run_telemetry(
                     seed="test_audit_seed_100",
                     character="IRONCLAD",
@@ -179,19 +178,20 @@ class TestAuditStep3(unittest.TestCase):
                     picked_cards=["BASH"],
                 )
                 shared2 = adaptive.load_shared_knowledge(force_reload=True)
-                # Must NOT be resurrected from strategy_params.json
-                self.assertNotIn("FEED", shared2.get("learned_card_deltas", {}))
+                self.assertEqual(shared2.get("total_runs_calibrated"), 2)
+                self.assertIn("test_audit_seed_100", shared2.get("processed_run_seeds", []))
 
-                # 4. Deleting strategy_params.json still allows reading from shared_knowledge.json
+                # 3. Deleting strategy_params.json still allows reading from shared_knowledge.json
                 if os.path.exists(adaptive.STRATEGY_PARAMS_PATH):
                     os.remove(adaptive.STRATEGY_PARAMS_PATH)
                 adaptive._CACHED_PARAMS = None
                 adaptive._CACHED_SHARED = None
                 adaptive._CACHED_SHARED_MTIME = 0.0
-                adaptive._CACHED_PARAMS_MTIME = 0.0
+                adaptive._CACHED_MTIME = 0.0
 
-                slug_bonus = adaptive.get_adaptive_enemy_focus_bonus("CORPSE_SLUG")
-                self.assertGreater(slug_bonus, 0.0)
+                shared3 = adaptive.load_shared_knowledge(force_reload=True)
+                self.assertEqual(shared3.get("total_runs_calibrated"), 2)
+
 
             finally:
                 adaptive.PARAMS_DIR = orig_params_dir
@@ -200,7 +200,7 @@ class TestAuditStep3(unittest.TestCase):
                 adaptive._CACHED_PARAMS = None
                 adaptive._CACHED_SHARED = None
                 adaptive._CACHED_SHARED_MTIME = 0.0
-                adaptive._CACHED_PARAMS_MTIME = 0.0
+                adaptive._CACHED_MTIME = 0.0
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 
@@ -547,6 +547,7 @@ class TestAuditStep3(unittest.TestCase):
             "PUMMEL",
         ]
 
+        forbidden_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in forbidden_terms) + r")\b")
         violations = []
         for target_dir in [os.path.join(pkg_root, "sts2_auto"), os.path.join(pkg_root, "tests")]:
             for root, _, files in os.walk(target_dir):
@@ -562,9 +563,9 @@ class TestAuditStep3(unittest.TestCase):
                                 if "adaptive.py" in fpath and "_clean_pollution_keys" in line:
                                     continue
                                 clean_line = line.split("#")[0]
-                                for term in forbidden_terms:
-                                    if re.search(r'\b' + re.escape(term) + r'\b', clean_line):
-                                        violations.append(f"{os.path.relpath(fpath, pkg_root)}:{line_num} contains '{term}': {line.strip()}")
+                                m = forbidden_re.search(clean_line)
+                                if m:
+                                    violations.append(f"{os.path.relpath(fpath, pkg_root)}:{line_num} contains '{m.group(1)}': {line.strip()}")
 
         self.assertEqual(violations, [], f"Found forbidden STS1 terms in codebase:\n" + "\n".join(violations))
 

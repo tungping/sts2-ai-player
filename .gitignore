@@ -19,6 +19,7 @@ STS2 Losses Recap/
 
 # Online learned/adaptive strategy parameters
 strategy_params.json
+.session_cache.json
 
 # Frequently changed files
 handover.md

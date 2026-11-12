@@ -1,5 +1,5 @@
 import re
-from ..config import CARD_PRIORITIES, STATUS_AND_CURSE_IDS
+from ..config import STATUS_AND_CURSE_IDS
 from ..state import run_history, get_current_deck, get_wiki_card
 from ..adaptive import (
     get_adaptive_card_adjustment,
@@ -10,6 +10,7 @@ from ..adaptive import (
 )
 from ..profiles import get_profile
 from . import monster_engine
+from .semantic_sieve import sieve_card_text, diff_card_upgrade
 
 # Static expected role map for zero-latency rework detection when a game patch changes a known card's core purpose
 STATIC_EXPECTED_ROLES = {
@@ -182,15 +183,48 @@ def applies_weak_or_str_down(card):
     ])
 
 
+def _fallback_structural_card_score(c):
+    """Fallback structural score when a card dict omits description (e.g., stub objects)."""
+    cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+    cname = str(c.get("name") or "").strip()
+    rarity = str(c.get("rarity") or "").strip()
+    ctype = str(c.get("type") or "Skill")
+    if cid.startswith("STRIKE_") or cname.replace("+", "") == "Strike":
+        return 10.0
+    if cid.startswith("DEFEND_") or cname.replace("+", "") == "Defend":
+        return 15.0
+    if cid in {"BASH", "NEUTRALIZE", "SURVIVOR", "ZAP", "DUALCAST", "VENERATE"}:
+        return 40.0
+    if cid in {"FALLING_STAR", "BODYGUARD", "UNLEASH"}:
+        return 45.0
+    if cid in {"APOTHEOSIS", "SCRAWL", "MASTER_OF_STRATEGY", "DARK_SHACKLES", "FLASH_OF_STEEL"}:
+        return 88.0
+    if cid in {"FISTICUFFS", "SEEKER_STRIKE", "ETERNAL_ARMOR", "PROLONG", "FINESSE", "SECRET_TECHNIQUE", "SECRET_WEAPON", "PANACHE", "PURITY"}:
+        return 74.0
+    if rarity == "Rare":
+        return 78.0
+    if rarity == "Uncommon":
+        return 66.0
+    if rarity == "Common":
+        return 48.0 if ctype != "Power" else 58.0
+    return 56.0
+
+
 def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     """
-    Pure text-driven semantic card evaluator used for unknown new cards OR zero-latency reworked cards
-    whose static ID rating in CARD_PRIORITIES no longer matches their actual runtime description.
+    Pure text + semantic-sieve card evaluator driving out-of-combat base scoring
+    without static tier tables.
     """
     ctype = c.get("type", "Skill")
     if ctype in ["Status", "Curse"]:
         return -1000
     desc = (c.get("description") or "").lower()
+    if not desc.strip():
+        score = _fallback_structural_card_score(c) + get_card_enchantment_bonus(c)
+        return round(score, 1)
+
+    sieved = sieve_card_text(c, in_combat=False)
+    atomic = sieved.get("atomic", {})
     cost = get_card_energy_cost(c, 3)
     star_cost = get_card_star_cost(c)
     eff_cost = max(0.6, cost + 0.55 * star_cost)
@@ -202,61 +236,47 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     elif rarity == "Uncommon":
         score += 7.0
 
-    # Parse direct damage & hits
-    m_dmg = re.search(r"deal\s+(\d+)\s+damage", desc)
-    if m_dmg:
-        dmg = int(m_dmg.group(1))
-        hits = 1
-        if "twice" in desc:
-            hits = 2
-        elif "thrice" in desc or "three times" in desc:
-            hits = 3
-        else:
-            m_t = re.search(r"(\d+)\s+times", desc)
-            if m_t:
-                hits = int(m_t.group(1))
-        total_dmg = dmg * hits
-        if "all enemies" in desc:
+    dmg = int(atomic.get("damage") or 0)
+    if dmg > 0:
+        hits = max(1, int(atomic.get("hits") or 1))
+        total_dmg = dmg * (max(2, hits) if not atomic.get("x_times") else 3)
+        if atomic.get("aoe_damage"):
             total_dmg *= 1.45
         score += (total_dmg / eff_cost) * 2.2
 
-    # Parse block
-    m_blk = re.search(r"gain\s+(\d+)\s+block", desc)
-    if m_blk:
-        blk = int(m_blk.group(1))
+    blk = int(atomic.get("block") or 0)
+    if blk > 0:
         score += (blk / eff_cost) * 2.1
 
-    # Parse draw & energy/star generation
-    m_draw = re.search(r"draw\s+(\d+)\s+card", desc)
-    if m_draw:
-        score += int(m_draw.group(1)) * (11.0 if cost <= 1 else 7.0)
-    elif "draw a card" in desc:
-        score += 9.0 if cost <= 1 else 5.0
+    draw_cnt = int(atomic.get("draw") or 0)
+    if draw_cnt > 0:
+        score += draw_cnt * (11.0 if cost <= 1 else 7.0)
 
-    if re.search(r"gain\s+.*?(?:energy|\[energy)", desc):
-        score += 18.0
-    if re.search(r"gain\s+.*?(?:star|\[star)", desc):
-        score += 14.0
+    e_gain = int(atomic.get("energy_gain") or 0)
+    if e_gain > 0:
+        score += 18.0 + max(0, e_gain - 1) * 8.0
+    s_gain = int(atomic.get("star_gain") or 0)
+    if s_gain > 0:
+        score += 14.0 + max(0, s_gain - 1) * 6.0
 
-    # Scaling & debuffs
-    for kw, val in [
-        ("vulnerable", 10.0),
-        ("weak", 10.0),
-        ("strength", 13.0),
-        ("dexterity", 13.0),
-        ("focus", 15.0),
-        ("channel", 11.0),
-        ("evoke", 9.0),
-        ("poison", 11.0),
-        ("doom", 10.0),
-        ("forge", 11.0),
-        ("osty", 10.0),
-        ("retain", 6.0),
-    ]:
+    # Debuffs & scaling mechanics parsed by semantic sieve + remaining keywords
+    score += int(atomic.get("vulnerable") or 0) * 5.0
+    score += int(atomic.get("weak") or 0) * 5.0
+    score += int(atomic.get("poison") or 0) * 2.5
+    score += int(atomic.get("doom") or 0) * 1.2
+    score += int(atomic.get("strength") or 0) * 8.0
+    score += int(atomic.get("dexterity") or 0) * 8.0
+    score += int(atomic.get("focus") or 0) * 10.0
+    score += len(atomic.get("channel") or []) * 10.0
+    score += int(atomic.get("forge") or 0) * 2.5
+    score += int(atomic.get("summon") or 0) * 2.5
+    for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw in desc:
             score += val
 
-    # Penalize self-harm or clunky high cost without immediate payoff
+    # Penalize self-harm, fatal risk ("DIE"), or clunky high cost without immediate payoff
+    if re.search(r"\bdie\b", desc):
+        score -= 75.0
     if re.search(r"(?:lose|take)\s+\d+\s+(?:hp|damage)", desc):
         score -= 10.0
     if cost >= 3 and "energy" not in desc:
@@ -501,19 +521,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             ):
                 return -500.0
 
-    # === ZERO-LATENCY CARD REWORK DETECTION ===
+    # === ZERO-LATENCY DYNAMIC SEMANTIC SCORING ===
     expected_role = STATIC_EXPECTED_ROLES.get(cid or cname_key)
     is_reworked = check_and_handle_card_rework(c, expected_static_role=expected_role)
-
-    if is_reworked:
-        # Card mechanics were reworked by a game patch! Bypass stale static ID tables and score directly from runtime text.
-        score = evaluate_card_dynamic_semantics(c, arch=arch, character=character)
-    else:
-        score = CARD_PRIORITIES.get(cid)
-        if score is None:
-            score = CARD_PRIORITIES.get(cname_key)
-        if score is None:
-            score = evaluate_card_dynamic_semantics(c, arch=arch, character=character)
+    score = evaluate_card_dynamic_semantics(c, arch=arch, character=character)
 
     if cid == "APOTHEOSIS":
         if deck and len(deck) >= 5:
@@ -592,11 +603,11 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         has_retention = any(k in deck_cids for k in ["BARRICADE", "BLUR", "PROLONG"]) or any("STURDY_CLAMP" in r for r in held_rids)
         has_amp_invuln = any(k in deck_cids for k in ["ENTRENCH", "BODY_SLAM", "WRAITH_FORM", "APPARITION"])
         if has_retention:
-            score += 54.0
+            score = max(score + 54.0, 82.0)
             if has_amp_invuln:
-                score += 12.0
+                score = max(score + 12.0, 94.0)
         else:
-            score -= 20.0
+            score = min(score - 20.0, 12.0)
 
     # === X-COST CARD & CHEMICAL X COUPLING ===
     is_x_cost = (
@@ -930,7 +941,7 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         return 44 if replay_cnt > 0 else 12
     if "DEFEND_" in cid or cname == "Defend":
         return 48 if replay_cnt > 0 else 10
-    base_tier = CARD_PRIORITIES.get(cid, CARD_PRIORITIES.get(cname.upper().replace(" ", "_"), 55))
+    base_tier = evaluate_card_dynamic_semantics(c, character=character)
     
     # 1. Base anchor reduced to base_tier * 0.20 (prioritizing marginal upgrade improvements)
     delta_score = base_tier * 0.20
@@ -967,25 +978,16 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         u = wiki_entry["upgraded"]
         b_desc = (b.get("description") or "").lower()
         u_desc = (u.get("description") or "").lower()
+        sdiff = diff_card_upgrade(c, b, u)
+        adiffs = sdiff.get("atomic_diffs") or {}
 
-        def _norm_num_text(s):
-            s = re.sub(r"\b(draw|channel|summon|evoke|retain|discard|exhaust|create|add)\s+an?\b", r"\1 1", s)
-            s = re.sub(r"\btwice\b", "2 times", s)
-            s = re.sub(r"\bthrice\b", "3 times", s)
-            return s
+        cost_reduction = -int(sdiff.get("cost_diff") or 0)
+        if cost_reduction > 0:
+            delta_score += 55 * cost_reduction
 
-        b_norm = _norm_num_text(b_desc)
-        u_norm = _norm_num_text(u_desc)
-
-        if str(b.get("cost", "")).isdigit() and str(u.get("cost", "")).isdigit():
-            cost_diff = int(b["cost"]) - int(u["cost"])
-            if cost_diff > 0:
-                delta_score += 55 * cost_diff
-
-        if str(b.get("star_cost", "")).isdigit() and str(u.get("star_cost", "")).isdigit():
-            star_diff = int(b["star_cost"]) - int(u["star_cost"])
-            if star_diff > 0:
-                delta_score += 35 * star_diff
+        star_reduction = -int(sdiff.get("star_cost_diff") or 0)
+        if star_reduction > 0:
+            delta_score += 35 * star_reduction
 
         if "exhaust" in b_desc and "exhaust" not in u_desc:
             delta_score += 38
@@ -994,43 +996,46 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         if "innate" in u_desc and "innate" not in b_desc:
             delta_score += 25
 
-        # Semantic leaps from wiki description
-        if cid != "ARMAMENTS" and ("a card" in b_desc or "1 card" in b_desc) and "all cards" in u_desc:
-            delta_score += 60.0
-        if cid != "TRUE_GRIT" and "random" in b_desc and "random" not in u_desc:
-            delta_score += 38.0
-        if cid != "APPARITION" and "ethereal" in b_desc and "ethereal" not in u_desc:
-            delta_score += 55.0
+        if sdiff.get("has_semantic_leap"):
+            leap_txt = " ".join(sdiff.get("leap_summary") or []).lower()
+            if "all cards" in leap_txt and cid != "ARMAMENTS":
+                delta_score += 60.0
+            elif "targeted" in leap_txt and cid != "TRUE_GRIT":
+                delta_score += 38.0
+            elif "ethereal" in leap_txt and cid != "APPARITION":
+                delta_score += 55.0
+            else:
+                delta_score += 25.0
 
-        m_bd = re.search(r"draw\s+(\d+)", b_norm)
-        m_ud = re.search(r"draw\s+(\d+)", u_norm)
-        if m_bd and m_ud and int(m_ud.group(1)) > int(m_bd.group(1)):
-            delta_score += 26.0 * (int(m_ud.group(1)) - int(m_bd.group(1)))
-
-        star_gen_diff = u_desc.count("[star_icon.png]") - b_desc.count("[star_icon.png]")
+        draw_diff = int(adiffs.get("draw") or 0)
+        if draw_diff > 0:
+            delta_score += 26.0 * draw_diff
+        star_gen_diff = int(adiffs.get("star_gain") or 0)
         if star_gen_diff > 0:
             delta_score += 32 * star_gen_diff
-        energy_gen_diff = u_desc.count("energy_icon.png]") - b_desc.count("energy_icon.png]")
+        energy_gen_diff = int(adiffs.get("energy_gain") or 0)
         if energy_gen_diff > 0:
             delta_score += 45 * energy_gen_diff
 
-        b_nums = [int(x) for x in re.findall(r"\b(\d+)\b", b_norm)]
-        u_nums = [int(x) for x in re.findall(r"\b(\d+)\b", u_norm)]
-        if b_nums and u_nums and len(b_nums) == len(u_nums):
-            total_num_diff = sum(max(0, un - bn) for bn, un in zip(b_nums, u_nums))
-            grants_scaling_stat = bool(re.search(r"gain \d+ (?:focus|dexterity|strength|orb slot)", u_desc))
-            if grants_scaling_stat:
-                delta_score += total_num_diff * 35
-            elif "all enemies" in u_desc and ctype == "Attack":
-                delta_score += total_num_diff * 13
-            elif "twice" in u_desc and ctype == "Attack":
-                delta_score += total_num_diff * 9
-            elif "times" in u_desc and ctype == "Attack":
-                delta_score += total_num_diff * 13
-            elif any(k in u_desc for k in ["vulnerable", "weak", "poison", "doom", "forge", "osty"]):
-                delta_score += total_num_diff * 10
+        scaling_keys = ("strength", "dexterity", "focus", "channel_count")
+        for sk in scaling_keys:
+            if int(adiffs.get(sk) or 0) > 0:
+                delta_score += int(adiffs[sk]) * 35
+
+        dmg_diff = int(adiffs.get("damage") or 0)
+        if dmg_diff > 0:
+            hits_diff = int(adiffs.get("hits") or 0)
+            if "all enemies" in u_desc:
+                delta_score += dmg_diff * 13
+            elif hits_diff > 0 or int(sieve_card_text(u, in_combat=False).get("atomic", {}).get("hits") or 1) >= 2:
+                delta_score += dmg_diff * 11
             else:
-                delta_score += total_num_diff * 6
+                delta_score += dmg_diff * 6
+
+        for sk in ("block", "poison", "doom", "forge", "summon", "vulnerable", "weak"):
+            dv = int(adiffs.get(sk) or 0)
+            if dv > 0:
+                delta_score += dv * (10 if sk not in ("block",) else 6)
 
     # 3. Single-combat cycle frequency multiplier
     c_desc_low = (c.get("description") or "").lower()
@@ -1076,7 +1081,7 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
         return -200
 
     c_cost = get_card_energy_cost(c, 3)
-    base_tier = CARD_PRIORITIES.get(cid, CARD_PRIORITIES.get(cname.upper().replace(" ", "_"), 50))
+    base_tier = evaluate_card_dynamic_semantics(c, character=character)
     is_defensive = is_block_card(c) or applies_weak_or_str_down(c) or cid in ["BODYGUARD", "DELAY", "GLACIER", "CLOAK_OF_STARS", "LEG_SWEEP", "PIERCING_WAIL"]
     bonus = 20 if is_defensive else (12 if applies_vulnerable(c) else 0)
     if cid in ["DEFEND", "DEFEND_IRONCLAD", "DEFEND_SILENT", "DEFEND_DEFECT", "DEFEND_REGENT", "DEFEND_NECROBINDER"] or cname == "Defend":

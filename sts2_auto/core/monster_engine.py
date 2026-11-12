@@ -178,3 +178,109 @@ def get_monster_combat_focus_bonus(enemy: Dict[str, Any], round_num: int = 1) ->
     if is_thieving_hopper(enemy):
         bonus += get_hopper_combat_focus(enemy, round_num)
     return bonus
+
+
+KNOWN_ENEMY_STATUS_IDS = frozenset(
+    {
+        "VULNERABLE",
+        "WEAK",
+        "FRAIL",
+        "POISON",
+        "DOOM",
+        "DEMISE",
+        "THORNS",
+        "SPIKES",
+        "SPIKE",
+        "SPINES",
+        "CURL_UP",
+        "CURLUP",
+        "SKITTISH",
+        "SLUMBER",
+        "SURPRISE",
+        "STRENGTH",
+        "DEXTERITY",
+        "PLATING",
+        "METALLICIZE",
+        "RITUAL",
+        "BARRICADE",
+        "ARTIFACT",
+        "INTANGIBLE",
+        "MINION",
+        "ILLUSION",
+        "SUMMON",
+        "ENRAGE",
+        "ANGER",
+        "SLEEP",
+        "ASLEEP",
+        "STUN",
+        "UNCONSCIOUS",
+        "FLIGHT",
+        "STRANGLE",
+        "SHACKLED",
+        "THIEVING",
+    }
+)
+
+
+def normalize_enemy_status_id(raw_id: Any) -> str:
+    """Normalizes an enemy status/power identifier for JIT cache matching."""
+    sid = str(raw_id or "").upper().strip()
+    for prefix in ("POWER.", "STATUS.", "MONSTER_POWER."):
+        if sid.startswith(prefix):
+            sid = sid[len(prefix):]
+    if sid.endswith("_POWER"):
+        sid = sid[: -len("_POWER")]
+    return sid.replace(" ", "_").replace("-", "_")
+
+
+def is_known_enemy_status(norm_sid: str) -> bool:
+    """Returns True if the normalized enemy status is already natively modeled."""
+    if not norm_sid:
+        return True
+    if norm_sid in KNOWN_ENEMY_STATUS_IDS:
+        return True
+    return any(tok in norm_sid for tok in KNOWN_ENEMY_STATUS_IDS)
+
+
+def find_unknown_enemy_statuses(alive_enemies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Scans alive enemies for unmodeled special statuses/powers requiring JIT scalarization.
+    """
+    unknowns: List[Dict[str, Any]] = []
+    seen = set()
+    for enemy in alive_enemies or []:
+        eid = str(enemy.get("entity_id") or enemy.get("id") or "")
+        ename = str(enemy.get("name") or eid or "Enemy")
+        statuses = enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []
+        for st in statuses:
+            if isinstance(st, dict):
+                raw_id = str(st.get("id") or st.get("name") or "")
+                norm_sid = normalize_enemy_status_id(raw_id)
+                desc = str(st.get("description") or "")
+                amt = st.get("amount") if st.get("amount") is not None else st.get("count", 1)
+                sname = str(st.get("name") or norm_sid)
+            else:
+                raw_id = str(st or "")
+                norm_sid = normalize_enemy_status_id(raw_id)
+                desc = ""
+                amt = 1
+                sname = raw_id
+            if not norm_sid or is_known_enemy_status(norm_sid):
+                continue
+            dedup_key = (eid, norm_sid)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            unknowns.append(
+                {
+                    "cache_key": f"ENEMY_STATUS::{norm_sid}",
+                    "status_id": norm_sid,
+                    "raw_id": raw_id,
+                    "name": sname,
+                    "amount": amt,
+                    "description": desc,
+                    "enemy_id": eid,
+                    "enemy_name": ename,
+                }
+            )
+    return unknowns

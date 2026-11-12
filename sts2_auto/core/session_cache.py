@@ -1,0 +1,399 @@
+"""
+Dual-Track Temporary Session Cache for STS2 AI Player.
+
+Features:
+1. Bound to current run seed (sync_seed clears all entries on seed change).
+2. Dual-track caching:
+   - Static entries (context_sensitive=False): keyed by (card_id, text_hash).
+   - Context-sensitive entries (context_sensitive=True): keyed by (card_id, text_hash, state_bucket).
+3. Discrete combat state bucketing: (hp_tier, threat_tier, energy_bucket, draw_bucket, discard_bucket, debuff_flags).
+"""
+
+import hashlib
+import json
+import os
+import re
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+try:
+    from ..config import PROJECT_DIR
+except ImportError:
+    PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+DEFAULT_SESSION_CACHE_PATH = os.path.join(PROJECT_DIR, ".session_cache.json")
+
+
+def _parse_intent_damage(val: Any) -> int:
+    """
+    Parses STS2 enemy intent damage strings into total incoming integer damage.
+    Supports flat integers/strings ("12") and multi-hit labels ("6x5", "8X3", "4×2").
+    """
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return max(0, int(val))
+    s = str(val or "").strip()
+    if not s:
+        return 0
+    m = re.match(r"^(\d+)\s*[xX×]\s*(\d+)$", s)
+    if m:
+        return int(m.group(1)) * int(m.group(2))
+    if s.isdigit():
+        return int(s)
+    return 0
+
+
+def compute_combat_state_bucket(
+    player: Optional[Dict[str, Any]],
+    alive_enemies: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Discretizes continuous combat telemetry into a stable state bucket:
+    (hp_tier, incoming_threat_tier, energy_bucket, draw_pile_bucket, discard_pile_bucket, enemy_debuff_flags)
+    """
+    player = player or {}
+    alive_enemies = alive_enemies or []
+
+    # 1. HP Tier
+    hp = int(player.get("hp", 0))
+    max_hp = max(1, int(player.get("max_hp", 80)))
+    hp_pct = hp / max_hp
+    if hp_pct <= 0.30:
+        hp_tier = "HP_CRITICAL"
+    elif hp_pct <= 0.65:
+        hp_tier = "HP_MID"
+    else:
+        hp_tier = "HP_HIGH"
+
+    # 2. Threat Tier (incoming damage sum)
+    incoming_threat = 0
+    for enemy in alive_enemies:
+        dmg = _parse_intent_damage(enemy.get("damage") or enemy.get("intent_damage") or 0)
+        if dmg > 0:
+            incoming_threat += dmg
+        else:
+            for it in (enemy.get("intents") or []):
+                if not isinstance(it, dict):
+                    continue
+                itype = str(it.get("type") or "")
+                itype_low = itype.lower()
+                is_attack_type = (
+                    "attack" in itype_low
+                    or "blow" in itype_low
+                    or (
+                        itype_low not in ("buff", "debuff", "defend", "block", "sleep", "stun", "escape", "heal", "unknown")
+                        and bool(it.get("label"))
+                    )
+                )
+                if is_attack_type:
+                    incoming_threat += _parse_intent_damage(it.get("label"))
+
+    if incoming_threat == 0:
+        threat_tier = "THREAT_SAFE"
+    elif incoming_threat <= 10:
+        threat_tier = "THREAT_LOW"
+    elif incoming_threat <= 25:
+        threat_tier = "THREAT_MID"
+    else:
+        threat_tier = "THREAT_FATAL"
+
+    # 3. Energy Bucket
+    energy = int(player.get("energy", 3))
+    if energy <= 1:
+        energy_bucket = "E_LOW"
+    elif energy <= 3:
+        energy_bucket = "E_MID"
+    else:
+        energy_bucket = "E_HIGH"
+
+    # 4. Draw Pile Bucket
+    draw_pile = player.get("draw_pile") or []
+    draw_cnt = len(draw_pile)
+    if draw_cnt <= 3:
+        draw_bucket = "DRAW_LOW"
+    elif draw_cnt <= 8:
+        draw_bucket = "DRAW_MID"
+    else:
+        draw_bucket = "DRAW_HIGH"
+
+    # 5. Discard Pile Bucket
+    discard_pile = player.get("discard_pile") or []
+    discard_cnt = len(discard_pile)
+    if discard_cnt <= 3:
+        discard_bucket = "DISC_LOW"
+    elif discard_cnt <= 8:
+        discard_bucket = "DISC_MID"
+    else:
+        discard_bucket = "DISC_HIGH"
+
+    # 6. Enemy Debuff Flags
+    debuff_set = set()
+    for enemy in alive_enemies:
+        all_statuses = (
+            list(enemy.get("status") or [])
+            + list(enemy.get("statuses") or [])
+            + list(enemy.get("powers") or [])
+        )
+        for s in all_statuses:
+            sid = str((s.get("id") or s.get("name") or "") if isinstance(s, dict) else s).upper()
+            for kw in ("VULN", "WEAK", "POISON", "DOOM"):
+                if kw in sid:
+                    debuff_set.add(kw)
+    debuff_flags = ",".join(sorted(debuff_set)) if debuff_set else "NO_DEBUFF"
+
+    return f"({hp_tier},{threat_tier},{energy_bucket},{draw_bucket},{discard_bucket},{debuff_flags})"
+
+
+class SessionCache:
+    """
+    Session cache managing combat scalar overrides and temporary calculations.
+    """
+
+    def __init__(self, cache_path: Optional[str] = None, seed: str = ""):
+        self.cache_path = cache_path or os.environ.get("STS2_SESSION_CACHE_PATH") or DEFAULT_SESSION_CACHE_PATH
+        self.run_seed: str = str(seed or "").strip()
+        self.static_scalars: Dict[str, Dict[str, Any]] = {}
+        self.context_scalars: Dict[str, Dict[str, Any]] = {}
+        self.transient_combat_decisions: Dict[str, Any] = {}
+        self.last_yield: Optional[Dict[str, Any]] = None
+        self.run_state: Dict[str, Any] = {}
+        self._load()
+
+    def _hash_text(self, text: str) -> str:
+        s = str(text or "").strip()
+        return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
+
+    def _load(self) -> None:
+        if not os.path.exists(self.cache_path):
+            return
+        try:
+            with open(self.cache_path, "r", encoding="utf-8") as fp:
+                data = json.load(fp)
+            loaded_seed = str(data.get("run_seed", "")).strip()
+            if self.run_seed and loaded_seed and loaded_seed != self.run_seed:
+                # Seed mismatch on init: clear
+                self.static_scalars = {}
+                self.context_scalars = {}
+                self.transient_combat_decisions = {}
+                self.last_yield = None
+                self.run_state = {}
+                self._save()
+                return
+            if not self.run_seed:
+                self.run_seed = loaded_seed
+            self.static_scalars = data.get("static_scalars", {})
+            self.context_scalars = data.get("context_scalars", {})
+            self.transient_combat_decisions = data.get("transient_combat_decisions", {}) or {}
+            self.last_yield = data.get("last_yield")
+            self.run_state = data.get("run_state", {}) or {}
+        except Exception:
+            self.static_scalars = {}
+            self.context_scalars = {}
+            self.transient_combat_decisions = {}
+            self.last_yield = None
+            self.run_state = {}
+
+    def _save(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(self.cache_path)), exist_ok=True)
+            payload = {
+                "run_seed": self.run_seed,
+                "static_scalars": self.static_scalars,
+                "context_scalars": self.context_scalars,
+                "transient_combat_decisions": self.transient_combat_decisions,
+                "last_yield": self.last_yield,
+                "run_state": self.run_state,
+            }
+            with open(self.cache_path, "w", encoding="utf-8") as fp:
+                json.dump(payload, fp, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def sync_seed(self, current_seed: str) -> None:
+        """
+        If current_seed is non-empty and differs from cached run_seed,
+        instantly flushes all cached scalar entries and resets to current_seed.
+        """
+        seed_str = str(current_seed or "").strip()
+        if not seed_str:
+            return
+        if self.run_seed != seed_str:
+            self.run_seed = seed_str
+            self.static_scalars.clear()
+            self.context_scalars.clear()
+            self.transient_combat_decisions.clear()
+            self.last_yield = None
+            self.run_state.clear()
+            self._save()
+
+    def save_run_state(self, snapshot: Dict[str, Any]) -> None:
+        """Persists lightweight cross-process run_history snapshot bound to run_seed."""
+        self.run_state = dict(snapshot or {})
+        self._save()
+
+    def load_run_state(self) -> Dict[str, Any]:
+        """Returns persisted run_state dictionary (empty dict if none)."""
+        return dict(self.run_state or {})
+
+    def clear_run_state(self) -> None:
+        """Clears persisted run_state snapshot on game over / new run."""
+        if self.run_state:
+            self.run_state.clear()
+            self._save()
+
+    def set_last_yield(self, yield_payload: Optional[Dict[str, Any]]) -> None:
+        """Persists the most recent YIELD_FOR_AGENT metadata for CLI inject resolution."""
+        self.last_yield = yield_payload
+        self._save()
+
+    def get_last_yield(self) -> Optional[Dict[str, Any]]:
+        """Returns the last persisted yield envelope, if any."""
+        return self.last_yield
+
+    def clear_last_yield(self) -> None:
+        """Clears the persisted last yield metadata."""
+        if self.last_yield is not None:
+            self.last_yield = None
+            self._save()
+
+    def clear_combat_potion_decisions(
+        self,
+        keep_active: bool = False,
+        clear_all_combat_transient: bool = False,
+        preserve_run_yields: bool = False,
+    ) -> int:
+        """
+        Clears stale in-combat transient decisions (especially `potion::{round}::{bucket}` holds)
+        so previous-floor decisions cannot bleed across encounters.
+        When `clear_all_combat_transient=True` and `preserve_run_yields=False`, also purges
+        cross-act (`act_transition::`) and end-of-run (`loss_recap::`) transient markers.
+        """
+        prefixes = ["potion::"]
+        if clear_all_combat_transient:
+            prefixes.extend([
+                "combat_card_reward::",
+                "combat_generated_card_choice::",
+                "combat_card_select::",
+                "combat_hand_select::",
+            ])
+            if not preserve_run_yields:
+                prefixes.extend([
+                    "act_transition::",
+                    "loss_recap::",
+                ])
+        removed = 0
+        for k in list(self.transient_combat_decisions.keys()):
+            if keep_active and k == "potion::active":
+                continue
+            if any(k.startswith(p) for p in prefixes):
+                self.transient_combat_decisions.pop(k, None)
+                removed += 1
+        if removed:
+            self._save()
+        return removed
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Returns read-only telemetry summary of cached entries and active seed."""
+        return {
+            "cache_path": self.cache_path,
+            "run_seed": self.run_seed,
+            "static_scalar_count": len(self.static_scalars),
+            "context_scalar_count": len(self.context_scalars),
+            "transient_decision_keys": sorted(self.transient_combat_decisions.keys()),
+            "has_pending_yield": bool(self.last_yield),
+        }
+
+    def set_combat_decision(self, decision_type: str, key: str, value: Any) -> None:
+        """Stores a transient in-combat yield decision (potion hold/use or popup pick)."""
+        dtype = str(decision_type or "").strip().lower()
+        dkey = str(key or "default").strip()
+        self.transient_combat_decisions[f"{dtype}::{dkey}"] = value
+        self._save()
+
+    def get_combat_decision(self, decision_type: str, key: str) -> Optional[Any]:
+        """Reads a transient in-combat decision without removing it."""
+        dtype = str(decision_type or "").strip().lower()
+        dkey = str(key or "default").strip()
+        return self.transient_combat_decisions.get(f"{dtype}::{dkey}")
+
+    def consume_combat_decision(self, decision_type: str, key: str) -> Optional[Any]:
+        """Pops and consumes a transient in-combat decision cleanly."""
+        dtype = str(decision_type or "").strip().lower()
+        dkey = str(key or "default").strip()
+        full_k = f"{dtype}::{dkey}"
+        if full_k in self.transient_combat_decisions:
+            val = self.transient_combat_decisions.pop(full_k)
+            self._save()
+            return val
+        return None
+
+    def get_combat_scalar(
+        self,
+        card_id: str,
+        residual_text: str,
+        state_bucket: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Fetches cached combat scalar.
+        - context_sensitive == False: matches by (card_id, text_hash).
+        - context_sensitive == True: matches by (card_id, text_hash, state_bucket).
+          If state_bucket changes or is missing, returns None.
+        """
+        cid = str(card_id or "").upper().strip()
+        thash = self._hash_text(residual_text)
+
+        # 1. Check static scalars
+        static_key = f"{cid}::{thash}"
+        if static_key in self.static_scalars:
+            entry = self.static_scalars[static_key]
+            return entry.get("scalars")
+
+        # 2. Check context-sensitive scalars
+        if state_bucket is not None:
+            ctx_key = f"{cid}::{thash}::{state_bucket}"
+            if ctx_key in self.context_scalars:
+                entry = self.context_scalars[ctx_key]
+                return entry.get("scalars")
+
+        return None
+
+    def set_combat_scalar(
+        self,
+        card_id: str,
+        residual_text: str,
+        scalar_val: Dict[str, Any],
+        context_sensitive: bool = False,
+        state_bucket: Optional[str] = None,
+    ) -> None:
+        """
+        Stores combat scalar override.
+        """
+        cid = str(card_id or "").upper().strip()
+        thash = self._hash_text(residual_text)
+
+        if not context_sensitive:
+            static_key = f"{cid}::{thash}"
+            self.static_scalars[static_key] = {
+                "card_id": cid,
+                "text_hash": thash,
+                "scalars": scalar_val,
+                "context_sensitive": False,
+            }
+        else:
+            b_key = str(state_bucket or "DEFAULT")
+            ctx_key = f"{cid}::{thash}::{b_key}"
+            self.context_scalars[ctx_key] = {
+                "card_id": cid,
+                "text_hash": thash,
+                "state_bucket": b_key,
+                "scalars": scalar_val,
+                "context_sensitive": True,
+            }
+        self._save()
+
+    def compute_combat_state_bucket(
+        self,
+        player: Optional[Dict[str, Any]],
+        alive_enemies: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        return compute_combat_state_bucket(player, alive_enemies)
