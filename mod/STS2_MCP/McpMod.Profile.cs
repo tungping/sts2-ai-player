@@ -10,6 +10,8 @@ using MegaCrit.Sts2.Core.Nodes.Screens.ProfileScreen;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Managers;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Timeline.Epochs;
 
 namespace STS2_MCP;
 
@@ -364,6 +366,60 @@ public static partial class McpMod
         result["fastest_victory"] = progress.FastestVictory;
         result["best_win_streak"] = progress.BestWinStreak;
         result["number_of_runs"] = progress.NumberOfRuns;
+
+        var saveMgr = SaveManager.Instance;
+        result["has_run_save"] = saveMgr?.HasRunSave ?? false;
+
+        var unlockedModes = new List<string> { "standard" };
+        try
+        {
+            if (saveMgr != null)
+            {
+                if (saveMgr.IsEpochRevealed<DailyRunEpoch>()) unlockedModes.Add("daily");
+                if (saveMgr.IsEpochRevealed<CustomAndSeedsEpoch>()) unlockedModes.Add("custom");
+                if (saveMgr.IsEpochRevealed<BlitzEpoch>()) unlockedModes.Add("blitz");
+                if (saveMgr.IsEpochRevealed<DreadEpoch>()) unlockedModes.Add("dread");
+            }
+        }
+        catch { }
+        result["unlocked_game_modes"] = unlockedModes;
+
+        var unlockedChars = new List<string>();
+        bool randomCharUnlocked = false;
+        try
+        {
+            var unlockState = saveMgr?.GenerateUnlockStateFromProgress();
+            if (unlockState != null)
+            {
+                var unlockedSet = unlockState.Characters.ToList();
+                unlockedChars = unlockedSet.Select(c => c.Id.Entry).ToList();
+                randomCharUnlocked = ModelDb.AllCharacters.All(c => unlockedSet.Contains(c));
+            }
+        }
+        catch { }
+        if (unlockedChars.Count == 0 && characters.Count > 0)
+        {
+            unlockedChars = characters
+                .Select(c => c["id"]?.ToString() ?? "")
+                .Where(id => !string.IsNullOrEmpty(id))
+                .ToList();
+        }
+        result["unlocked_characters"] = unlockedChars;
+        result["random_character_unlocked"] = randomCharUnlocked;
+
+        var maxAscByChar = new Dictionary<string, int>();
+        int maxAscAll = 0;
+        foreach (var ch in characters)
+        {
+            var cid = ch["id"]?.ToString() ?? "";
+            if (string.IsNullOrEmpty(cid)) continue;
+            var ma = ch["max_ascension"] is int mVal ? mVal : 0;
+            maxAscByChar[cid] = ma;
+            if (unlockedChars.Contains(cid, StringComparer.OrdinalIgnoreCase) && ma > maxAscAll)
+                maxAscAll = ma;
+        }
+        result["max_ascension_by_character"] = maxAscByChar;
+        result["max_ascension_across_all_characters"] = maxAscAll;
 
         return result;
     }

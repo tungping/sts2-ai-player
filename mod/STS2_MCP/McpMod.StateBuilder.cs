@@ -41,6 +41,10 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Models.RelicPools;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Nodes.Screens.DailyRun;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
+using MegaCrit.Sts2.Core.Nodes.Screens.Blitz;
+using MegaCrit.Sts2.Core.Nodes.Screens.Dread;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
@@ -87,7 +91,15 @@ public static partial class McpMod
                     result["message"] = "Select game mode.";
 
                     var modeOptions = new List<Dictionary<string, object?>>();
-                    var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_customButton", "custom") };
+                    var unlockedModes = new List<string>();
+                    var modeFields = new[]
+                    {
+                        ("_standardButton", "standard"),
+                        ("_dailyButton", "daily"),
+                        ("_customButton", "custom"),
+                        ("_blitzButton", "blitz"),
+                        ("_dreadButton", "dread")
+                    };
                     foreach (var (fieldName, label) in modeFields)
                     {
                         try
@@ -96,15 +108,20 @@ public static partial class McpMod
                             if (btn is Control ctrl && IsNodeVisible(ctrl))
                             {
                                 var isEnabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
-                                modeOptions.Add(new Dictionary<string, object?>
+                                if (isEnabled ?? true)
                                 {
-                                    ["name"] = label,
-                                    ["enabled"] = isEnabled ?? true
-                                });
+                                    unlockedModes.Add(label);
+                                    modeOptions.Add(new Dictionary<string, object?>
+                                    {
+                                        ["name"] = label,
+                                        ["enabled"] = true
+                                    });
+                                }
                             }
                         }
                         catch { }
                     }
+                    result["unlocked_game_modes"] = unlockedModes;
                     AddMenuOptionIfVisible(modeOptions, spSubmenu, "_backButton", "back");
                     result["options"] = modeOptions;
                 }
@@ -202,12 +219,64 @@ public static partial class McpMod
                     {
                         AddCharacterSelectMenuState(result, charSelect);
                     }
-                    else
+                }
+                if (result.ContainsKey("menu_screen") == false)
+                {
+                    var dailyScreen = FindFirst<NDailyRunScreen>(tree.Root);
+                    var customScreen = FindFirst<NCustomRunScreen>(tree.Root);
+                    var blitzScreen = FindFirst<NBlitzScreen>(tree.Root);
+                    var dreadScreen = FindFirst<NDreadScreen>(tree.Root);
+                    if (dailyScreen != null && IsNodeVisible(dailyScreen))
                     {
-                        // Check for other screens
-                        var timelineScreen = FindFirst<NTimelineScreen>(tree.Root);
-                        var compendiumSubmenu = FindFirst<NCompendiumSubmenu>(tree.Root);
-                        var settingsScreen = FindFirst<NSettingsScreen>(tree.Root);
+                        result["menu_screen"] = "daily_run";
+                        result["message"] = "Daily run screen.";
+                        var dOpts = new List<Dictionary<string, object?>>();
+                        AddMenuOptionIfVisible(dOpts, dailyScreen, "_embarkButton", "embark");
+                        AddMenuOptionIfVisible(dOpts, dailyScreen, "_embarkButton", "confirm");
+                        AddMenuOptionIfVisible(dOpts, dailyScreen, "_backButton", "back");
+                        if (dOpts.Count > 0) result["options"] = dOpts;
+                    }
+                    else if (customScreen != null && IsNodeVisible(customScreen))
+                    {
+                        result["menu_screen"] = "custom_run";
+                        result["message"] = "Custom run screen.";
+                        var cOpts = new List<Dictionary<string, object?>>();
+                        PopulateLobbyCharacterOptions(result, customScreen, cOpts);
+                        var rndBtn = GetInstanceFieldValue(customScreen, "_randomizeButton") as NClickableControl;
+                        bool canRnd = rndBtn != null && IsNodeVisible(rndBtn) && rndBtn.IsEnabled;
+                        result["random_character_unlocked"] = canRnd;
+                        if (canRnd)
+                            cOpts.Add(new Dictionary<string, object?> { ["name"] = "RANDOM_CHARACTER", ["enabled"] = true });
+                        AddMenuOptionIfVisible(cOpts, customScreen, "_confirmButton", "embark");
+                        AddMenuOptionIfVisible(cOpts, customScreen, "_confirmButton", "confirm");
+                        AddMenuOptionIfVisible(cOpts, customScreen, "_backButton", "back");
+                        if (cOpts.Count > 0) result["options"] = cOpts;
+                        try
+                        {
+                            var cLobby = customScreen.Lobby;
+                            if (cLobby != null)
+                            {
+                                result["ascension"] = cLobby.Ascension;
+                                result["max_ascension"] = cLobby.MaxAscension;
+                                result["game_mode"] = "custom";
+                            }
+                        }
+                        catch { }
+                    }
+                    else if (blitzScreen != null && IsNodeVisible(blitzScreen))
+                    {
+                        AddBlitzMenuState(result, blitzScreen);
+                    }
+                    else if (dreadScreen != null && IsNodeVisible(dreadScreen))
+                    {
+                        AddDreadMenuState(result, dreadScreen);
+                    }
+                }
+                if (result.ContainsKey("menu_screen") == false)
+                {
+                    var timelineScreen = FindFirst<NTimelineScreen>(tree.Root);
+                    var compendiumSubmenu = FindFirst<NCompendiumSubmenu>(tree.Root);
+                    var settingsScreen = FindFirst<NSettingsScreen>(tree.Root);
 
                         if (timelineScreen != null && IsNodeVisible(timelineScreen))
                         {
@@ -373,11 +442,10 @@ public static partial class McpMod
                             if (blockedOptions.Count > 0)
                                 result["blocked_options"] = blockedOptions;
                         }
-                        }
                     }
                 }
-            }
             } // close if (!result.ContainsKey("menu_screen"))
+            }
             else
             {
                 result["message"] = "No run in progress.";
@@ -599,6 +667,7 @@ public static partial class McpMod
         {
             ["act"] = runState.CurrentActIndex + 1,
             ["floor"] = runState.TotalFloor,
+            ["game_mode"] = runState.IsCustomGame ? "custom" : runState.GameMode.ToString().ToLowerInvariant(),
             ["ascension"] = runState.AscensionLevel
         };
 
@@ -612,21 +681,20 @@ public static partial class McpMod
         return result;
     }
 
-    private static void AddCharacterSelectMenuState(
+    private static void PopulateLobbyCharacterOptions(
         Dictionary<string, object?> result,
-        NCharacterSelectScreen charSelect)
+        Node screen,
+        List<Dictionary<string, object?>> options,
+        NCharacterSelectButton? skipSpecialBtn = null)
     {
-        result["state_type"] = "menu";
-        result["menu_screen"] = "character_select";
-        result["message"] = "Select a character.";
-
-        var buttons = FindAll<NCharacterSelectButton>(charSelect);
+        var buttons = FindAll<NCharacterSelectButton>(screen);
         var characters = new List<Dictionary<string, object?>>();
-        var options = new List<Dictionary<string, object?>>();
         foreach (var btn in buttons)
         {
             try
             {
+                if (btn.IsRandom || (skipSpecialBtn != null && ReferenceEquals(btn, skipSpecialBtn)))
+                    continue;
                 if (btn.Character is { } cm && IsNodeVisible(btn))
                 {
                     var characterId = cm.Id.Entry;
@@ -697,7 +765,117 @@ public static partial class McpMod
         }
         if (characters.Count > 0)
             result["characters"] = characters;
+    }
 
+    private static void AddBlitzMenuState(
+        Dictionary<string, object?> result,
+        NBlitzScreen blitzScreen)
+    {
+        result["state_type"] = "menu";
+        result["menu_screen"] = "blitz";
+        result["message"] = "Blitz character select.";
+        var options = new List<Dictionary<string, object?>>();
+        var randomBtn = GetInstanceFieldValue(blitzScreen, "_randomCharacterButton") as NCharacterSelectButton;
+        PopulateLobbyCharacterOptions(result, blitzScreen, options, randomBtn);
+
+        bool randomCharUnlocked = false;
+        if (randomBtn != null && IsNodeVisible(randomBtn) && !randomBtn.IsLocked)
+        {
+            randomCharUnlocked = true;
+            options.Add(new Dictionary<string, object?> { ["name"] = "RANDOM_CHARACTER", ["enabled"] = true });
+        }
+        result["random_character_unlocked"] = randomCharUnlocked;
+        try
+        {
+            var lobby = blitzScreen.Lobby;
+            if (lobby != null)
+            {
+                result["ascension"] = lobby.Ascension;
+                result["max_ascension"] = lobby.MaxAscension;
+                result["game_mode"] = "blitz";
+            }
+            else
+            {
+                var ascPanel = GetInstanceFieldValue(blitzScreen, "_ascensionPanel") as NAscensionPanel;
+                if (ascPanel != null)
+                    result["ascension"] = ascPanel.Ascension;
+            }
+        }
+        catch { }
+        AddMenuOptionIfVisible(options, blitzScreen, "_embarkButton", "confirm");
+        AddMenuOptionIfVisible(options, blitzScreen, "_embarkButton", "embark");
+        AddMenuOptionIfVisible(options, blitzScreen, "_backButton", "back");
+        if (options.Count > 0)
+            result["options"] = options;
+    }
+
+    private static void AddDreadMenuState(
+        Dictionary<string, object?> result,
+        NDreadScreen dreadScreen)
+    {
+        result["state_type"] = "menu";
+        result["menu_screen"] = "dread";
+        result["message"] = "Dread character select.";
+        var options = new List<Dictionary<string, object?>>();
+        var rotatingBtn = GetInstanceFieldValue(dreadScreen, "_rotatingCharacterButton") as NCharacterSelectButton;
+        PopulateLobbyCharacterOptions(result, dreadScreen, options, rotatingBtn);
+
+        bool rotatingUnlocked = rotatingBtn != null && IsNodeVisible(rotatingBtn) && !rotatingBtn.IsLocked;
+        result["random_character_unlocked"] = rotatingUnlocked;
+        if (rotatingUnlocked)
+            options.Add(new Dictionary<string, object?> { ["name"] = "RANDOM_CHARACTER", ["enabled"] = true });
+        result["game_mode"] = "dread";
+        AddMenuOptionIfVisible(options, dreadScreen, "_embarkButton", "confirm");
+        AddMenuOptionIfVisible(options, dreadScreen, "_embarkButton", "embark");
+        AddMenuOptionIfVisible(options, dreadScreen, "_backButton", "back");
+        if (options.Count > 0)
+            result["options"] = options;
+    }
+
+    private static void AddCharacterSelectMenuState(
+        Dictionary<string, object?> result,
+        NCharacterSelectScreen charSelect)
+    {
+        result["state_type"] = "menu";
+        result["menu_screen"] = "character_select";
+        result["message"] = "Select a character.";
+
+        var options = new List<Dictionary<string, object?>>();
+        var randomBtn = GetInstanceFieldValue(charSelect, "_randomCharacterButton") as NCharacterSelectButton;
+        PopulateLobbyCharacterOptions(result, charSelect, options, randomBtn);
+        bool randomCharUnlocked = false;
+        try
+        {
+            if (randomBtn != null && IsNodeVisible(randomBtn) && !randomBtn.IsLocked)
+            {
+                randomCharUnlocked = true;
+                options.Add(new Dictionary<string, object?>
+                {
+                    ["name"] = "RANDOM_CHARACTER",
+                    ["enabled"] = true
+                });
+            }
+        }
+        catch { }
+        result["random_character_unlocked"] = randomCharUnlocked;
+
+        try
+        {
+            var spLobby = charSelect.Lobby;
+            if (spLobby != null)
+            {
+                result["ascension"] = spLobby.Ascension;
+                result["max_ascension"] = spLobby.MaxAscension;
+                result["game_mode"] = spLobby.GameMode.ToString().ToLowerInvariant();
+            }
+            else
+            {
+                var ascPanel = GetInstanceFieldValue(charSelect, "_ascensionPanel") as NAscensionPanel;
+                if (ascPanel != null)
+                    result["ascension"] = ascPanel.Ascension;
+            }
+        }
+        catch { }
         var embarkBtn = GetInstanceFieldValue(charSelect, "_embarkButton");
         if (embarkBtn is NClickableControl embarkClickable && IsNodeVisible(embarkClickable))
         {

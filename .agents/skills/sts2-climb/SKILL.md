@@ -20,11 +20,14 @@ description: >
 ### 1.1 常用命令
 
 ```bash
-# 1. 自动推进直到遇到需要 Agent 裁决的挂起节点（建议开局即传 --model 声明实际模型版本，覆盖通关与战败双场景；可加 --no-act-yield 跳过跨幕断点）
+# 0. 交互式启动（不传 --mode 或加 --ask-setup 时触发 RUN_SETUP_PROMPT，须用单选提问向用户确认：运行模式、游戏内模式、角色、进阶，且只列出当前存档已解锁选项）
+python3 autoplay.py step --model "<实际模型版本>"
+python3 autoplay.py step --ask-setup --model "<实际模型版本>"
+
+# 1. 直接指定模式推进直到遇到需要 Agent 裁决的挂起节点（建议开局即传 --model 声明实际模型版本，覆盖通关与战败双场景；可加 --no-act-yield 跳过跨幕断点）
 python3 autoplay.py step --mode coach --max-steps 100 --model "<实际模型版本>"
 #    --combat-mode 控制战斗接管粒度: smart (默认) | full_ai | heuristic（持久化于 .session_cache.json）
-python3 autoplay.py step --mode coach --combat-mode smart --max-steps 100 --model "<实际模型版本>"
-
+python3 autoplay.py step --mode coach --combat-mode smart --game-mode standard --ascension MAX --max-steps 100 --model "<实际模型版本>"
 # 2. 若在主菜单无存档开局：除非用户指定职业与低进阶，一律默认 RANDOM_CHARACTER + 最高进阶
 #    可选职业: RANDOM_CHARACTER (默认) | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER | FOOL
 python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<实际模型版本>"
@@ -44,6 +47,11 @@ python3 autoplay.py step --mode combat_only --combat-mode smart --model "<实际
 python3 autoplay.py step --mode combat_only --wait-ooc -1 --model "<实际模型版本>"
 #    方式 B（终端常驻自动战斗守护）：局外静默只读+战后仅拾金币，一旦用户点进战斗自动打完并停在奖励页
 python3 autoplay.py watch --model "<实际模型版本>"
+
+# 7. 只管局外模式（ooc_only：用户只负责战斗，AI/脚本仅负责局外决策）
+python3 autoplay.py step --mode ooc_only --model "<实际模型版本>"
+python3 autoplay.py step --mode ooc_only --wait-combat -1 --model "<实际模型版本>"
+python3 autoplay.py watch-ooc --model "<实际模型版本>"
 ```
 
 ### 1.2 返回状态（`status` 字段）
@@ -190,6 +198,8 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `ACT_TRANSITION` | 同局跨越幕数进入新幕（`cur_act > last_acknowledged_act`，未加 `--no-act-yield`） | `{"decision": "ack", "act_note": "<可选一句话幕间策略备忘>"}` 或 `{"decision": "continue"}` |
 | `LOSS_RECAP_SUMMARY` | 战败进入 `game_over (hp == 0)` 等待 AI 总结因果复盘（通关局绝不触发） | `{"model": "<实际模型版本>", "reflection": "<不超过 300 字的单行因果结论>"}` 或 `{"decision": "skip", "model": "<实际模型版本>"}` |
 | `USER_OUT_OF_COMBAT` | `--mode combat_only` 下处于局外界面（仅 `rewards` 自动拾金币，不点选牌/proceed/地图/商店/事件/菜单） | 用户直接在游戏客户端完成局外操作后重新运行 `step --mode combat_only`，或注入 `{"decision": "resume"}` |
+| `RUN_SETUP_PROMPT` | 启动配置挂起（不带 `--mode` 的冷启动或 `--ask-setup`），要求 AI 以单选提问向用户确认运行模式、游戏内模式、角色与进阶（**仅列出当前存档已解锁项**） | `{"run_mode": "coach\|full_auto\|co_pilot\|combat_only\|ooc_only", "game_mode": "standard", "combat_mode": "smart", "character": "<已解锁角色>", "ascension": "MAX", "model": "<实际模型版本>"}` |
+| `USER_IN_COMBAT` | `--mode ooc_only` 下处于战斗或战斗内弹窗（脚本零战斗操作，等玩家手动打完） | 玩家打完战斗后重新运行 `step --mode ooc_only`，或注入 `{"decision": "resume"}` |
 
 ### 2.4 `ACT_TRANSITION` 与 `LOSS_RECAP_SUMMARY` 专项 Schema 说明
 
@@ -284,7 +294,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 
 ## 5. 人类主教练请示规范（Coach Escalation Protocol）
 
-本引擎支持四档自治模式（`--mode`）：
+本引擎支持五档运行模式（`--mode`）：
 
 - **`full_auto`**：`escalation_hint.should_consider_asking_user` 恒为 `false`，Agent 全权裁决不打断用户。
 - **`coach`**（默认推荐）：日常战斗标量与普通选牌/小商店由 Agent 直接注入推进；仅当命中以下高方差局面时，`escalation_hint.should_consider_asking_user == true`：
@@ -295,6 +305,12 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
   5. **多牌卡组重塑选牌弹窗**（`transform/combine/fuse` 且目标数 $\ge 2$ 或 `is_up_to`）。
 - **`co_pilot`**：所有局外构筑节点一律置 `should_consider_asking_user: true`，由用户亲自把关流派。
 - **`combat_only`**（仅战斗模式）：用户直接在游戏客户端负责所有局外操作（主菜单、地图路径、战后选牌/遗物/药水/离开按钮、营火、商店、事件、宝箱与结算回主菜单）；脚本**仅在战后 `rewards` 自动拾取纯金币**，其余局外界面零操作、静默不插嘴建议（`USER_OUT_OF_COMBAT`），仅接管战斗回合与战斗内弹窗（`hand_select` / 战斗内 `card_reward` / 战斗内 `card_select`）。另有独立常驻命令 `python3 autoplay.py watch` 可在后台持续自动打完每场战斗。
+- **`ooc_only`**（仅局外模式，与 `combat_only` 相反）：用户直接在游戏客户端手打所有战斗（包括 `monster`/`elite`/`boss`、`hand_select`、战斗内 `card_reward`/`card_select`），脚本零战斗操作并挂起 `USER_IN_COMBAT`（或 `--wait-combat -1` 轮询等待）；AI 与脚本接管全部局外构筑与路线决策（或用 `python3 autoplay.py watch-ooc` 常驻自动托管局外）。
+
+### 5.0 启动单选提问与存档解锁门禁（`RUN_SETUP_PROMPT`）
+
+- 收到 `yield_type == "RUN_SETUP_PROMPT"`（或 `menu` 的 `unlocked_capabilities`）时，AI **必须通过单选表单/单选提问**让用户依次选择：**1) 运行模式（`run_mode`）**、**2) 游戏内模式（玩法 `game_mode` + 战斗 `combat_mode`）**、**3) 角色（`character`）**、**4) 进阶（`ascension`）**。
+- **严格按当前存档解锁状态过滤**：只能列出 `unlocked_capabilities` 中的已解锁玩法模式、已解锁角色与已解锁进阶上限；未解锁的玩法模式或未满足全角色解锁条件时的 `RANDOM_CHARACTER` **严禁出现在单选提示中**。
 
 ### 5.1 触发提问门槛与“3 秒决策简报”模板
 
@@ -324,12 +340,10 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 
 ## 7. 游玩铁律与复盘写作规范（Playing Rules & Recap Standard）
 
-1. **开新局默认规则（随机角色 + 最高进阶）**：
-   - 除非用户明确指定具体职业或要求特定低进阶，开新局**必须选择 `RANDOM_CHARACTER`** 并在当前档案最高可用进阶（Max Ascension）下进行。
-   - 因 `STS2_MCP` 单人选人接口暂不提供调节进阶按钮，游戏会沿用客户端上次进阶设置；若首帧检测到 `run.ascension` 低于 `/api/v1/profile` 中对应 `max_ascension`，须立即提醒用户在游戏界面调至最高进阶。
-2. **复盘必须包含游戏版本并由运行模型如实注明模型版本（通关局与战败局均适用）**：
-   - 脚手架自动从运行数据提取游戏版本写入 `- **游戏版本**：...`（如 `v0.113.0`），且必须由当前实际运行本局的模型**自己如实声明模型版本**（如 `Claude Sonnet 4.6` / `Gemini 3.1 Pro` 等），写入 `- **模型版本**：...` 字段，严禁留空、伪造或沿用旧模型名称；
-   - 建议开局调用 `step --model "<实际模型版本>"` 或在 `start_run` / 任意 `inject` 载荷带上 `"model"`，确保**通关局**无需二次挂起也能准确写入 `- **模型版本**：...`；战败收到 `LOSS_RECAP_SUMMARY` 时同步在 `{"model": "<实际模型版本>", "reflection": "..."}` 提交。运行日志（`logs/log_batch_<N>.log`）亦同步标明当前游戏版本。
+1. **开新局默认规则（优先尊重用户单选配置；无指定且已全解锁时默认随机角色 + 最高进阶）**：
+   - 启动配置优先采纳用户在 `RUN_SETUP_PROMPT` 中选定的运行模式、游戏内模式、角色与进阶；若未指定且当前存档已解锁 `RANDOM_CHARACTER`，则默认 `RANDOM_CHARACTER` + 当前最高已解锁进阶（现已支持通过 `STS2_MCP` 直接在选人界面同步设置单人进阶）。
+2. **复盘与日志必须记录运行模式、游戏内模式、进阶、游戏版本与模型版本**：
+   - 脚手架自动将 `- **运行模式**：...`、`- **游戏内模式**：...`、`- **进阶**：...`、`- **游戏版本**：...` 与 `- **模型版本**：...` 写入 `logs/log_batch_<N>.log` 与 `recap_batch_<N>.md`（通关局与战败局均记录）；必须由当前实际运行模型如实声明模型版本。
 3. **战败 300 字因果复盘三段式硬结构**：
    收到 `yield_type == "LOSS_RECAP_SUMMARY"` 时，Agent 必须基于《败局因果案卷》中的 `killer`、`act_digests`、`decision_journal` 与 `deck_profile` 撰写一针见血的**单行纯文本因果总结**（`<= 300` 字符，严禁换行与空洞套话，严禁混入任何一代非原生词条）：
    - **直接死因**：点明第几幕第几层被何名敌人（或负面机制）击杀及当时残血局面；

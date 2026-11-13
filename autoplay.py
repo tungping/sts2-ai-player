@@ -20,6 +20,7 @@ from sts2_auto.state import (
     append_decision_journal,
     api_get,
     api_post,
+    api_get_profile,
     get_wiki_card,
     reset_run_history,
     init_tracked_deck,
@@ -82,10 +83,10 @@ _default_api_post = api_post
 _DEFAULT_RECAP_DIR = RECAP_DIR
 
 
-VALID_AUTONOMY_MODES = ("full_auto", "coach", "co_pilot", "combat_only")
+VALID_AUTONOMY_MODES = ("full_auto", "coach", "co_pilot", "combat_only", "ooc_only")
 VALID_COMBAT_MODES = ("heuristic", "smart", "full_ai")
 INTERNAL_COMBAT_MODES = ("heuristic", "smart", "full_ai", "jit")
-
+VALID_GAME_MODES = ("standard", "daily", "custom", "blitz", "dread")
 VALID_CHARACTERS = (
     "RANDOM_CHARACTER",
     "IRONCLAD",
@@ -140,6 +141,11 @@ PERSISTENT_RUN_STATE_KEYS = (
     "ascension",
     "_pending_map_transition",
     "combat_mode",
+    "game_mode",
+    "setup_confirmed",
+    "target_ascension",
+    "target_game_mode",
+    "target_character",
     "autonomy_mode",
 )
 
@@ -239,6 +245,241 @@ def _resolve_autonomy_mode(
     return "coach"
 
 
+def _fetch_profile_safe(api_get_profile_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None) -> Optional[Dict[str, Any]]:
+    try:
+        fn = api_get_profile_fn or api_get_profile
+        data = fn()
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def build_unlocked_setup_choices(
+    state: Optional[Dict[str, Any]] = None,
+    profile_data: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Resolves ONLY the game modes, characters (including RANDOM_CHARACTER), and ascension levels
+    that are unlocked in the current save profile / live menu state. Locked options are omitted.
+    """
+    st = state if isinstance(state, dict) else {}
+    prof = profile_data if isinstance(profile_data, dict) else {}
+    menu_opts = _extract_menu_option_names(st.get("options") or [])
+    has_continue = ("continue" in menu_opts) or bool(prof.get("has_run_save"))
+
+    # 1. Unlocked STS2 game modes (never list locked daily/custom/blitz/dread)
+    unlocked_modes: List[str] = []
+    prof_modes = prof.get("unlocked_game_modes")
+    state_modes = st.get("unlocked_game_modes")
+    if isinstance(prof_modes, list) and prof_modes:
+        for m in prof_modes:
+            ml = str(m or "").strip().lower()
+            if ml in VALID_GAME_MODES and ml not in unlocked_modes:
+                unlocked_modes.append(ml)
+    elif isinstance(state_modes, list) and state_modes:
+        for m in state_modes:
+            ml = str(m or "").strip().lower()
+            if ml in VALID_GAME_MODES and ml not in unlocked_modes:
+                unlocked_modes.append(ml)
+    elif str(st.get("menu_screen") or "").lower() == "singleplayer" and st.get("options"):
+        for o in (st.get("options") or []):
+            if isinstance(o, dict):
+                nm = str(o.get("name") or "").strip().lower()
+                en = o.get("enabled", True)
+            else:
+                nm = str(o or "").strip().lower()
+                en = True
+            if en and nm in VALID_GAME_MODES and nm not in unlocked_modes:
+                unlocked_modes.append(nm)
+    if not unlocked_modes:
+        unlocked_modes = ["standard"]
+
+    # 2. Unlocked characters + RANDOM_CHARACTER unlock status
+    unlocked_chars: List[str] = []
+    random_unlocked = False
+    prof_chars = prof.get("unlocked_characters")
+    state_chars = st.get("characters")
+    if isinstance(prof_chars, list) and prof_chars:
+        for c in prof_chars:
+            raw_c = str(c or "").strip().upper().replace(" ", "_")
+            if raw_c in ("RANDOM", "RANDOM_CHARACTER", "ROTATING_CHARACTER"):
+                continue
+            cu = _normalize_character_option(raw_c)
+            if cu != "RANDOM_CHARACTER" and cu not in unlocked_chars:
+                unlocked_chars.append(cu)
+    elif isinstance(state_chars, list) and state_chars:
+        for c in state_chars:
+            if isinstance(c, dict) and not c.get("locked"):
+                raw_c = str(c.get("id") or c.get("name") or "").strip().upper().replace(" ", "_")
+                if raw_c in ("RANDOM", "RANDOM_CHARACTER", "ROTATING_CHARACTER"):
+                    continue
+                cu = _normalize_character_option(raw_c)
+                if cu != "RANDOM_CHARACTER" and cu not in unlocked_chars:
+                    unlocked_chars.append(cu)
+    else:
+        # Fallback when neither profile nor character_select metadata is available
+        unlocked_chars = [c for c in VALID_CHARACTERS if c != "RANDOM_CHARACTER"]
+
+    if "random_character_unlocked" in prof:
+        random_unlocked = bool(prof.get("random_character_unlocked"))
+    elif "random_character_unlocked" in st:
+        random_unlocked = bool(st.get("random_character_unlocked"))
+    elif "random_character" in menu_opts:
+        random_unlocked = True
+
+    character_choices: List[str] = (["RANDOM_CHARACTER"] if random_unlocked else []) + list(unlocked_chars)
+
+    # 3. Unlocked ascension levels
+    max_asc_by_char: Dict[str, int] = {}
+    raw_map = prof.get("max_ascension_by_character")
+    if isinstance(raw_map, dict):
+        for k, v in raw_map.items():
+            cu = str(k or "").strip().upper()
+            if cu in unlocked_chars:
+                try:
+                    max_asc_by_char[cu] = max(0, int(v or 0))
+                except Exception:
+                    pass
+    elif isinstance(prof.get("characters"), list):
+        for ch in prof["characters"]:
+            if isinstance(ch, dict) and ch.get("id"):
+                cu = str(ch["id"]).strip().upper()
+                if cu in unlocked_chars:
+                    try:
+                        max_asc_by_char[cu] = max(0, int(ch.get("max_ascension") or 0))
+                    except Exception:
+                        pass
+
+    max_asc = 0
+    if st.get("max_ascension") is not None:
+        try:
+            max_asc = max(0, int(st["max_ascension"]))
+        except Exception:
+            max_asc = 0
+    elif prof.get("max_ascension_across_all_characters") is not None:
+        try:
+            max_asc = max(0, int(prof["max_ascension_across_all_characters"]))
+        except Exception:
+            max_asc = 0
+    elif max_asc_by_char:
+        max_asc = max(max_asc_by_char.values())
+
+    ascension_choices: List[str] = (["MAX"] + [str(i) for i in range(max_asc, -1, -1)]) if max_asc > 0 else ["0"]
+    default_char = "RANDOM_CHARACTER" if random_unlocked else (unlocked_chars[0] if unlocked_chars else "IRONCLAD")
+    default_asc = "MAX" if max_asc > 0 else "0"
+
+    return {
+        "has_continue_save": has_continue,
+        "unlocked_game_modes": unlocked_modes,
+        "unlocked_characters": unlocked_chars,
+        "random_character_unlocked": random_unlocked,
+        "character_choices": character_choices,
+        "max_ascension": max_asc,
+        "max_ascension_by_character": max_asc_by_char,
+        "ascension_choices": ascension_choices,
+        "run_mode_choices": list(VALID_AUTONOMY_MODES),
+        "combat_mode_choices": list(VALID_COMBAT_MODES),
+        "default_rules": {
+            "run_mode": "coach",
+            "game_mode": "standard",
+            "combat_mode": "smart",
+            "character": default_char,
+            "ascension": default_asc,
+        },
+    }
+
+
+def build_run_setup_prompt_yield(
+    state: Optional[Dict[str, Any]] = None,
+    profile_data: Optional[Dict[str, Any]] = None,
+    in_progress_run: bool = False,
+) -> Dict[str, Any]:
+    """Builds the RUN_SETUP_PROMPT payload instructing the AI to ask the user single-choice questions."""
+    choices = build_unlocked_setup_choices(state=state, profile_data=profile_data)
+    game_mode_opts = list(choices["unlocked_game_modes"])
+    if choices["has_continue_save"] and "continue" not in game_mode_opts:
+        game_mode_opts = ["continue"] + game_mode_opts
+    max_by_char = choices.get("max_ascension_by_character") or {}
+
+    q_run_mode = {
+        "id": "run_mode",
+        "question": "请选择脚手架运行模式（Run Mode）",
+        "type": "single_choice",
+        "options": [
+            {"value": "coach", "label": "coach — AI教练模式（高方差局外节点请示）"},
+            {"value": "full_auto", "label": "full_auto — 全自动模式（AI+脚本自主决策）"},
+            {"value": "co_pilot", "label": "co_pilot — 协同模式（所有局外节点均请示）"},
+            {"value": "combat_only", "label": "combat_only — 仅战斗模式（你负责局外，AI/脚本只打战斗）"},
+            {"value": "ooc_only", "label": "ooc_only — 仅局外模式（你只负责战斗，AI/脚本负责局外）"},
+        ],
+        "default": "coach",
+    }
+    q_game_mode = {
+        "id": "game_mode",
+        "question": "请选择游戏内玩法模式（仅列出当前存档已解锁模式）",
+        "type": "single_choice",
+        "options": [{"value": gm, "label": gm} for gm in game_mode_opts],
+        "default": game_mode_opts[0] if game_mode_opts else "standard",
+    }
+    q_combat_mode = {
+        "id": "combat_mode",
+        "question": "请选择游戏内 AI 战斗接管模式（若选 ooc_only 则由你手动战斗）",
+        "type": "single_choice",
+        "options": [
+            {"value": "smart", "label": "smart — 智能门控（简单回合本地，复杂/高压回合AI规划）"},
+            {"value": "full_ai", "label": "full_ai — 全AI规划（每回合均挂起序列规划）"},
+            {"value": "heuristic", "label": "heuristic — 纯本地算法（极速自动战斗）"},
+        ],
+        "default": "smart",
+    }
+    q_character = {
+        "id": "character",
+        "question": "请选择角色（仅列出当前存档已解锁角色；随机角色仅在全解锁时显示）",
+        "type": "single_choice",
+        "options": [
+            {
+                "value": ch,
+                "label": (f"{ch} (最高进阶 {max_by_char[ch]})" if ch in max_by_char else ch),
+            }
+            for ch in choices["character_choices"]
+        ],
+        "default": choices["default_rules"]["character"],
+    }
+    q_ascension = {
+        "id": "ascension",
+        "question": "请选择进阶等级（按当前存档已解锁上限）",
+        "type": "single_choice",
+        "options": [
+            {"value": asc, "label": f"进阶 {asc}" if asc != "MAX" else f"MAX (当前最高 {choices['max_ascension']})"}
+            for asc in choices["ascension_choices"]
+        ],
+        "default": choices["default_rules"]["ascension"],
+    }
+
+    if in_progress_run:
+        questions = [q_run_mode, q_combat_mode]
+        instruction = (
+            "A run is already in progress. Ask the user via single-choice questions (radio/select) to choose: "
+            "1) 运行模式 (run_mode), 2) 战斗接管模式 (combat_mode)."
+        )
+    else:
+        questions = [q_run_mode, q_game_mode, q_combat_mode, q_character, q_ascension]
+        instruction = (
+            "Ask the user via single-choice questions (radio/select) to choose: "
+            "1) 运行模式 (run_mode), 2) 游戏内模式 (game_mode & combat_mode), 3) 角色 (character), 4) 进阶 (ascension). "
+            "ONLY list unlocked options from `unlocked_capabilities`; do NOT show locked game modes or RANDOM_CHARACTER if not unlocked."
+        )
+
+    return {
+        "status": "YIELD_FOR_AGENT",
+        "yield_type": "RUN_SETUP_PROMPT",
+        "screen_type": str((state or {}).get("state_type") or "menu"),
+        "in_progress_run": bool(in_progress_run),
+        "prompt_instruction": instruction,
+        "single_choice_questions": questions,
+        "unlocked_capabilities": choices,
+    }
+
 def _extract_menu_option_names(raw_options: Any) -> List[str]:
     names: List[str] = []
     for o in (raw_options or []):
@@ -327,6 +568,8 @@ def sync_run_history_from_state(
                 run_history["ascension"] = int(run_data["ascension"])
             except Exception:
                 pass
+        if run_data.get("game_mode"):
+            run_history["game_mode"] = str(run_data["game_mode"]).strip().lower()
 
     cur_act = int(run_history.get("act") or 1)
     if int(run_history.get("last_acknowledged_act") or 0) <= 0:
@@ -377,8 +620,14 @@ def sync_run_history_from_state(
         gv = run_history.get("game_version") or get_game_version()
         if gv:
             run_history["game_version"] = gv
+        rm_disp = run_history.get("autonomy_mode") or "coach"
+        gm_disp = run_history.get("game_mode") or run_history.get("target_game_mode") or "standard"
+        cm_disp = ("manual (ooc_only)" if rm_disp == "ooc_only" else (run_history.get("combat_mode") or "smart"))
+        asc_disp = run_history.get("ascension")
+        asc_txt = str(asc_disp) if asc_disp is not None else str(run_history.get("target_ascension") if run_history.get("target_ascension") is not None else "unknown")
         log(
-            f"[Game Version: {gv or 'unknown'}] Run Identified: Character = {char_name}, Floor = {run_history['floor']}, "
+            f"[Game Version: {gv or 'unknown'}] [RunMode: {rm_disp} | InGameMode: {gm_disp} / 战斗:{cm_disp} | Ascension: {asc_txt}] "
+            f"Run Identified: Character = {char_name}, Floor = {run_history['floor']}, "
             f"Ancient = {run_history.get('ancient_choice', 'None')}, Cards = {len(run_history['picked_cards'])}"
         )
     elif master_deck:
@@ -572,7 +821,7 @@ def compute_escalation_hint(
     autonomy_mode: str = "coach",
 ) -> Dict[str, Any]:
     """
-    Implements the 4-tier human escalation protocol (`full_auto` / `coach` / `co_pilot` / `combat_only`).
+    Implements the 5-tier human escalation protocol (`full_auto` / `coach` / `co_pilot` / `combat_only` / `ooc_only`).
     """
     mode = str(autonomy_mode or "coach").strip().lower()
     if mode not in VALID_AUTONOMY_MODES:
@@ -580,6 +829,18 @@ def compute_escalation_hint(
 
     yield_type = str(raw_yield.get("yield_type") or "OUT_OF_COMBAT_DECISION")
     screen = str(raw_yield.get("screen_type") or state.get("state_type") or "")
+    if yield_type == "RUN_SETUP_PROMPT":
+        return {
+            "should_consider_asking_user": True,
+            "reason": "Startup configuration: ask user via single-choice questions for run_mode, game_mode, combat_mode, character, and ascension",
+        }
+
+    if screen == "menu" and yield_type == "OUT_OF_COMBAT_DECISION":
+        return {
+            "should_consider_asking_user": mode != "full_auto",
+            "reason": "menu screen: confirm run_mode, unlocked game_mode, character, and ascension with user",
+        }
+
 
     if mode == "full_auto":
         return {
@@ -608,6 +869,19 @@ def compute_escalation_hint(
                 else f"combat_only mode: in-combat decision handled by Agent ({yield_type})"
             ),
         }
+
+    if mode == "ooc_only":
+        if yield_type == "USER_IN_COMBAT":
+            return {
+                "should_consider_asking_user": True,
+                "reason": f"ooc_only mode: user handles combat directly in game ({screen or 'unknown'})",
+            }
+        if yield_type in ("ACT_TRANSITION", "LOSS_RECAP_SUMMARY"):
+            return {
+                "should_consider_asking_user": False,
+                "reason": f"ooc_only mode: {yield_type} handled by Agent",
+            }
+        # Out-of-combat screens fall through to coach watershed escalation rules
 
     if yield_type == "ACT_TRANSITION":
         return {
@@ -686,6 +960,27 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
     yt = str(yield_type or "")
     st = str(screen_type or "")
 
+    if yt == "RUN_SETUP_PROMPT":
+        return {
+            "type": "RUN_SETUP_PROMPT",
+            "options": [
+                {
+                    "run_mode": "coach | full_auto | co_pilot | combat_only | ooc_only",
+                    "game_mode": "standard (unlocked modes only)",
+                    "combat_mode": "smart | full_ai | heuristic",
+                    "character": "<unlocked character id>",
+                    "ascension": "MAX | 0..max",
+                    "model": "<your exact model version>",
+                }
+            ],
+        }
+    if yt == "USER_IN_COMBAT":
+        return {
+            "type": "USER_IN_COMBAT",
+            "screen_type": st,
+            "note": "User plays combat directly in the game client, then resume with `autoplay.py step --mode ooc_only` (or wait with `--wait-combat`).",
+            "options": [{"decision": "resume"}],
+        }
     if yt == "USER_OUT_OF_COMBAT":
         return {
             "type": "USER_OUT_OF_COMBAT",
@@ -813,7 +1108,7 @@ def build_yield_envelope(
     yield_type = str(raw_yield.get("yield_type") or "OUT_OF_COMBAT_DECISION")
     screen_type = str(raw_yield.get("screen_type") or state.get("state_type") or "")
 
-    if yield_type == "USER_OUT_OF_COMBAT":
+    if yield_type in ("USER_OUT_OF_COMBAT", "USER_IN_COMBAT"):
         state_context: Dict[str, Any] = {
             "screen_type": screen_type,
             "state_type": state.get("state_type", ""),
@@ -825,7 +1120,7 @@ def build_yield_envelope(
         if raw_yield.get("menu_screen") is not None:
             state_context["menu_screen"] = raw_yield.get("menu_screen")
         if raw_yield.get("message"):
-            state_context["message"] = raw_yield["message"]
+            state_context["message"] = raw_yield.get("message")
     else:
         state_context = {
             k: v for k, v in raw_yield.items() if k not in ("status", "yield_type")
@@ -853,6 +1148,25 @@ def build_yield_envelope(
     }
 
 
+def _normalize_game_mode_option(gm_val: Any) -> str:
+    gm = str(gm_val or "standard").strip().lower()
+    if gm in VALID_GAME_MODES or gm == "continue":
+        return gm
+    return "standard"
+
+
+def _normalize_ascension_option(asc_val: Any) -> Optional[Any]:
+    if asc_val is None or asc_val == "":
+        return None
+    s = str(asc_val).strip().upper()
+    if s == "MAX":
+        return "MAX"
+    try:
+        return max(0, int(s))
+    except Exception:
+        return None
+
+
 def start_new_run(
     state=None,
     api_post_fn=None,
@@ -861,6 +1175,8 @@ def start_new_run(
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
     autonomy_mode: Optional[str] = None,
+    game_mode: Optional[str] = None,
+    ascension: Optional[Any] = None,
 ):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -875,7 +1191,13 @@ def start_new_run(
     preserved_combat_mode = raw_cm if raw_cm in INTERNAL_COMBAT_MODES else ""
     raw_am = str(autonomy_mode or run_history.get("autonomy_mode") or "").strip().lower()
     preserved_autonomy_mode = raw_am if raw_am in VALID_AUTONOMY_MODES else ""
-    if "continue" in options:
+    raw_gm = str(game_mode or run_history.get("target_game_mode") or run_history.get("game_mode") or "standard").strip().lower()
+    preserved_game_mode = raw_gm if raw_gm in VALID_GAME_MODES else "standard"
+    preserved_asc = _normalize_ascension_option(ascension if ascension is not None else run_history.get("target_ascension"))
+    preserved_setup_confirmed = bool(run_history.get("setup_confirmed"))
+    preserved_char_target = str(character or run_history.get("target_character") or "RANDOM_CHARACTER")
+
+    if "continue" in options and str(game_mode or "").strip().lower() in ("", "continue"):
         if preserved_model:
             run_history["model_version"] = preserved_model
         if preserved_combat_mode:
@@ -894,45 +1216,91 @@ def start_new_run(
             clear_cache.clear_run_state()
         if hasattr(clear_cache, "clear_combat_potion_decisions"):
             clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
-    if preserved_model or preserved_combat_mode or preserved_autonomy_mode:
-        if preserved_model:
-            run_history["model_version"] = preserved_model
-        if preserved_combat_mode:
-            run_history["combat_mode"] = preserved_combat_mode
-        if preserved_autonomy_mode:
-            run_history["autonomy_mode"] = preserved_autonomy_mode
-        if clear_cache is not None and hasattr(clear_cache, "save_run_state"):
-            save_run_history_to_cache(clear_cache)
+    run_history["game_mode"] = preserved_game_mode
+    run_history["target_game_mode"] = preserved_game_mode
+    run_history["target_character"] = preserved_char_target
+    run_history["setup_confirmed"] = preserved_setup_confirmed
+    if preserved_asc is not None:
+        run_history["target_ascension"] = preserved_asc
+        if isinstance(preserved_asc, int):
+            run_history["ascension"] = preserved_asc
+    if preserved_model:
+        run_history["model_version"] = preserved_model
+    if preserved_combat_mode:
+        run_history["combat_mode"] = preserved_combat_mode
+    if preserved_autonomy_mode:
+        run_history["autonomy_mode"] = preserved_autonomy_mode
+    if clear_cache is not None and hasattr(clear_cache, "save_run_state"):
+        save_run_history_to_cache(clear_cache)
 
     char_opt = _normalize_character_option(character)
-    if menu_screen == "character_select":
+    if char_opt == "RANDOM_CHARACTER" and state and state.get("random_character_unlocked") is False:
+        st_chars = [c.get("id") for c in (state.get("characters") or []) if isinstance(c, dict) and not c.get("locked") and c.get("id")]
+        char_opt = _normalize_character_option(st_chars[0]) if st_chars else "IRONCLAD"
+
+    def _apply_asc_if_set():
+        if preserved_game_mode == "dread" or menu_screen == "dread":
+            return
+        if preserved_asc == "MAX":
+            api_post({"action": "menu_select", "option": "ascension_max"})
+            if _should_sleep:
+                time.sleep(0.25)
+        elif isinstance(preserved_asc, int):
+            api_post({"action": "menu_select", "option": f"ascension_{preserved_asc}", "ascension": preserved_asc})
+            if _should_sleep:
+                time.sleep(0.25)
+
+    if menu_screen in ("daily_run", "daily"):
+        res2 = api_post({"action": "menu_select", "option": "embark"})
+        log(f"Embarked on daily run: {res2.get('status')}")
+        if _should_sleep:
+            time.sleep(1.5)
+        return
+
+    if menu_screen in ("character_select", "custom_run", "blitz", "dread"):
         res1 = api_post({"action": "menu_select", "option": char_opt})
         log(f"Selected Character ({char_opt}): {res1.get('status')}")
         if _should_sleep:
             time.sleep(0.5)
+        _apply_asc_if_set()
         res2 = api_post({"action": "menu_select", "option": "embark"})
         log(f"Embarked on run: {res2.get('status')}")
         if _should_sleep:
             time.sleep(1.5)
         return
 
-    log(f"Initiating new run from menu (character={char_opt})...")
+    log(f"Initiating new run from menu (game_mode={preserved_game_mode}, character={char_opt}, ascension={preserved_asc})...")
     if menu_screen != "singleplayer":
+        if "abandon_run" in options and "singleplayer" not in options:
+            ab_res = api_post({"action": "menu_select", "option": "abandon_run"})
+            log(f"Abandoning previous saved run before starting new run -> {ab_res.get('status')}")
+            if _should_sleep:
+                time.sleep(0.5)
+            yes_res = api_post({"action": "menu_select", "option": "yes"})
+            log(f"Confirmed abandon_run -> {yes_res.get('status')}")
+            if _should_sleep:
+                time.sleep(0.6)
         api_post({"action": "menu_select", "option": "singleplayer"})
         if _should_sleep:
             time.sleep(0.6)
-    api_post({"action": "menu_select", "option": "standard"})
+    api_post({"action": "menu_select", "option": preserved_game_mode})
     if _should_sleep:
         time.sleep(0.6)
+    if preserved_game_mode == "daily":
+        res2 = api_post({"action": "menu_select", "option": "embark"})
+        log(f"Embarked on daily run: {res2.get('status')}")
+        if _should_sleep:
+            time.sleep(1.5)
+        return
     res1 = api_post({"action": "menu_select", "option": char_opt})
     log(f"Selected Character ({char_opt}): {res1.get('status')}")
     if _should_sleep:
         time.sleep(0.6)
+    _apply_asc_if_set()
     res2 = api_post({"action": "menu_select", "option": "embark"})
     log(f"Embarked on run: {res2.get('status')}")
     if _should_sleep:
         time.sleep(1.5)
-
 def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
     """Archives an end-of-act summary snapshot into `run_history['act_digests']` idempotently."""
     digests = run_history.setdefault("act_digests", [])
@@ -971,6 +1339,9 @@ def dispatch_state(
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
     autonomy_mode: Optional[str] = None,
+    game_mode: Optional[str] = None,
+    ascension: Optional[Any] = None,
+    api_get_profile_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """
     Executes one frame against the appropriate engine.
@@ -1008,10 +1379,14 @@ def dispatch_state(
                     dec = str(inj_menu.get("decision") or inj_menu.get("action") or "").strip().lower()
                     inj_char = inj_menu.get("character") or character
                     inj_model = _extract_model_from_payload(inj_menu) or model_version
+                    inj_gm = inj_menu.get("game_mode") or game_mode
+                    inj_asc = inj_menu.get("ascension") if "ascension" in inj_menu else ascension
                 else:
                     dec = str(inj_menu).strip().lower()
                     inj_char = character
                     inj_model = model_version
+                    inj_gm = game_mode
+                    inj_asc = ascension
                 if dec in ("continue", "resume"):
                     if inj_model:
                         _set_run_model_version(inj_model, session_cache=session_cache)
@@ -1028,9 +1403,11 @@ def dispatch_state(
                         clear_cache=session_cache,
                         model_version=inj_model,
                         combat_mode=combat_mode,
+                        autonomy_mode=eff_autonomy,
+                        game_mode=inj_gm,
+                        ascension=inj_asc,
                     )
                     return {"kind": "STEP"}
-
         if "continue" in options:
             res = api_post({"action": "menu_select", "option": "continue"})
             log(f"Resuming saved run from menu (continue): {res.get('status')}")
@@ -1047,7 +1424,7 @@ def dispatch_state(
             return {"kind": "STEP"}
 
         if (not yield_for_agent) or auto_start:
-            if menu_screen in ("main", "singleplayer", "settings", "character_select", ""):
+            if menu_screen in ("main", "singleplayer", "settings", "character_select", "daily_run", "custom_run", "blitz", "dread", ""):
                 start_new_run(
                     state,
                     api_post_fn=api_post_fn,
@@ -1055,10 +1432,25 @@ def dispatch_state(
                     clear_cache=session_cache,
                     model_version=model_version,
                     combat_mode=combat_mode,
+                    autonomy_mode=eff_autonomy,
+                    game_mode=game_mode,
+                    ascension=ascension,
                 )
                 return {"kind": "STEP"}
             return {"kind": "MENU", "menu_screen": menu_screen}
 
+        prof_data = _fetch_profile_safe(api_get_profile_fn) if (api_get_profile_fn is not None or api_post_fn is None) else None
+        unlocked_choices = build_unlocked_setup_choices(state=state, profile_data=prof_data)
+        has_unlock_meta = (
+            prof_data is not None
+            or any(k in state for k in ("unlocked_game_modes", "characters", "random_character_unlocked", "max_ascension"))
+        )
+        avail_chars = list(unlocked_choices["character_choices"]) if has_unlock_meta else list(VALID_CHARACTERS)
+        def_rules = (
+            {"character": unlocked_choices["default_rules"]["character"], "ascension": unlocked_choices["default_rules"]["ascension"]}
+            if has_unlock_meta
+            else {"character": "RANDOM_CHARACTER", "ascension": "MAX"}
+        )
         return {
             "kind": "YIELD",
             "payload": {
@@ -1067,8 +1459,9 @@ def dispatch_state(
                 "screen_type": "menu",
                 "menu_screen": menu_screen,
                 "options": state.get("options") or [],
-                "available_characters": list(VALID_CHARACTERS),
-                "default_rules": {"character": "RANDOM_CHARACTER", "ascension": "MAX"},
+                "available_characters": avail_chars,
+                "unlocked_capabilities": unlocked_choices,
+                "default_rules": def_rules,
             },
         }
 
@@ -1153,6 +1546,17 @@ def dispatch_state(
                 "yield_type": "USER_OUT_OF_COMBAT",
                 "screen_type": stype,
                 "message": f"combat_only mode: waiting for user out-of-combat action ({stype}).",
+            },
+        }
+
+    if eff_autonomy == "ooc_only" and is_in_combat_context(state):
+        return {
+            "kind": "YIELD",
+            "payload": {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "USER_IN_COMBAT",
+                "screen_type": stype,
+                "message": f"ooc_only mode: waiting for user to finish combat ({stype}).",
             },
         }
 
@@ -1344,6 +1748,11 @@ def step_autopilot(
     combat_mode: Optional[str] = None,
     wait_ooc: float = 0.0,
     poll_interval: float = 0.5,
+    wait_combat: float = 0.0,
+    ask_setup: bool = False,
+    game_mode: Optional[str] = None,
+    ascension: Optional[Any] = None,
+    api_get_profile_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """
     Fast-forwards deterministic game states until hitting a YIELD_FOR_AGENT node,
@@ -1354,16 +1763,58 @@ def step_autopilot(
     max_steps = max(1, int(max_steps or 100))
 
     _restore_if_cold_process(cache)
+    has_saved_mode = bool(str(run_history.get("autonomy_mode") or "").strip())
+    need_setup_prompt = bool(ask_setup) or (
+        mode is None
+        and not has_saved_mode
+        and not bool(run_history.get("setup_confirmed"))
+    )
+
     autonomy_mode = _resolve_autonomy_mode(mode, session_cache=cache)
     eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=cache)
+    if game_mode:
+        ngm = _normalize_game_mode_option(game_mode)
+        run_history["game_mode"] = ngm
+        run_history["target_game_mode"] = ngm
+    if ascension is not None:
+        nasc = _normalize_ascension_option(ascension)
+        if nasc is not None:
+            run_history["target_ascension"] = nasc
+            if isinstance(nasc, int):
+                run_history["ascension"] = nasc
+    if character and character != "RANDOM_CHARACTER":
+        run_history["target_character"] = _normalize_character_option(character)
+
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     if cli_or_env_model:
         _set_run_model_version(cli_or_env_model)
 
     is_mock = (api_post_fn is not None or api_get_fn is not None)
+    if need_setup_prompt:
+        setup_state: Dict[str, Any] = {}
+        try:
+            setup_state = api_get()
+        except Exception:
+            setup_state = {"state_type": "menu", "menu_screen": "main"}
+        prof_data = _fetch_profile_safe(api_get_profile_fn) if (api_get_profile_fn is not None or not is_mock) else None
+        is_mid_run = isinstance(setup_state, dict) and str(setup_state.get("state_type") or "menu").lower() not in ("menu", "unknown", "")
+        raw_setup = build_run_setup_prompt_yield(state=setup_state, profile_data=prof_data, in_progress_run=is_mid_run)
+        envelope = build_yield_envelope(
+            raw_setup,
+            setup_state if isinstance(setup_state, dict) else {"state_type": "menu"},
+            autonomy_mode=autonomy_mode,
+            steps_executed=0,
+            combat_mode=eff_combat_mode,
+        )
+        cache.set_last_yield(envelope)
+        return envelope
+
     wait_val = float(wait_ooc or 0.0)
-    wait_enabled = (wait_val != 0.0) and (autonomy_mode == "combat_only")
-    wait_deadline = (time.monotonic() + wait_val) if (wait_enabled and wait_val > 0.0 and not is_mock) else None
+    wait_ooc_enabled = (wait_val != 0.0) and (autonomy_mode == "combat_only")
+    wait_cmb_val = float(wait_combat or 0.0)
+    wait_cmb_enabled = (wait_cmb_val != 0.0) and (autonomy_mode == "ooc_only")
+    active_wait_val = wait_val if wait_ooc_enabled else (wait_cmb_val if wait_cmb_enabled else 0.0)
+    wait_deadline = (time.monotonic() + active_wait_val) if ((wait_ooc_enabled or wait_cmb_enabled) and active_wait_val > 0.0 and not is_mock) else None
     poll_delay = max(0.05, float(poll_interval or 0.5))
 
     steps = 0
@@ -1395,7 +1846,7 @@ def step_autopilot(
                 "act": run_history.get("act", 1),
                 "floor": run_history.get("floor", 1),
             }
-            if wait_enabled and ((not is_mock and (wait_deadline is None or time.monotonic() < wait_deadline)) or (is_mock and ooc_polls < max_steps)):
+            if wait_ooc_enabled and ((not is_mock and (wait_deadline is None or time.monotonic() < wait_deadline)) or (is_mock and ooc_polls < max_steps)):
                 ooc_polls += 1
                 if not is_mock:
                     time.sleep(poll_delay)
@@ -1499,11 +1950,16 @@ def step_autopilot(
         if hasattr(cache, "consume_combat_decision"):
             cache.consume_combat_decision("shop_degraded", "active")
         stype = state.get("state_type", "unknown")
-        if is_in_combat_context(state):
+        in_cmb = is_in_combat_context(state)
+        if in_cmb:
             ly_prev = cache.get_last_yield()
             if isinstance(ly_prev, dict) and ly_prev.get("yield_type") == "USER_OUT_OF_COMBAT":
                 cache.clear_last_yield()
-        if stype == last_state_type and stype not in ("monster", "elite", "boss") and autonomy_mode != "combat_only":
+        else:
+            ly_prev = cache.get_last_yield()
+            if isinstance(ly_prev, dict) and ly_prev.get("yield_type") == "USER_IN_COMBAT":
+                cache.clear_last_yield()
+        if stype == last_state_type and (not in_cmb) and autonomy_mode != "combat_only":
             stuck_counter += 1
             if stuck_counter > 25:
                 post_fn = post_for_dispatch or _default_api_post
@@ -1513,25 +1969,34 @@ def step_autopilot(
             stuck_counter = 0
             last_state_type = stype
 
+        eff_char = character
+        if eff_char == "RANDOM_CHARACTER" and run_history.get("target_character"):
+            eff_char = str(run_history["target_character"])
+        eff_gm = game_mode or run_history.get("target_game_mode") or run_history.get("game_mode")
+        eff_asc = ascension if ascension is not None else run_history.get("target_ascension")
         outcome = dispatch_state(
             state,
             api_post_fn=post_for_dispatch,
             session_cache=cache,
             yield_for_agent=True,
             auto_start=auto_start,
-            character=character,
+            character=eff_char,
             no_act_yield=no_act_yield,
             model_version=(cli_or_env_model or run_history.get("model_version") or None),
             combat_mode=(combat_mode if (combat_mode and str(combat_mode).strip().lower() in INTERNAL_COMBAT_MODES) else None),
             autonomy_mode=autonomy_mode,
+            game_mode=eff_gm,
+            ascension=eff_asc,
+            api_get_profile_fn=api_get_profile_fn,
         )
         if cli_or_env_model and not run_history.get("model_version"):
             _set_run_model_version(cli_or_env_model)
         kind = outcome["kind"]
 
         if kind == "YIELD":
-            is_user_ooc_yield = (outcome["payload"].get("yield_type") == "USER_OUT_OF_COMBAT")
-            if is_user_ooc_yield and wait_enabled:
+            yt_pay = outcome["payload"].get("yield_type")
+            should_wait_poll = (yt_pay == "USER_OUT_OF_COMBAT" and wait_ooc_enabled) or (yt_pay == "USER_IN_COMBAT" and wait_cmb_enabled)
+            if should_wait_poll:
                 can_continue_wait = (
                     (ooc_polls < max_steps)
                     if is_mock
@@ -1626,6 +2091,10 @@ def step_autopilot(
                         model_version=resolved_model or None,
                         recap_dir=effective_recap_dir,
                         sleep_delay=(0.0 if is_mock else None),
+                        autonomy_mode=autonomy_mode,
+                        game_mode=run_history.get("game_mode") or run_history.get("target_game_mode"),
+                        combat_mode=("manual (ooc_only)" if autonomy_mode == "ooc_only" else eff_combat_mode),
+                        ascension=run_history.get("ascension"),
                     )
             else:
                 resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
@@ -1637,6 +2106,10 @@ def step_autopilot(
                         model_version=resolved_model or None,
                         recap_dir=effective_recap_dir,
                         sleep_delay=(0.0 if is_mock else None),
+                        autonomy_mode=autonomy_mode,
+                        game_mode=run_history.get("game_mode") or run_history.get("target_game_mode"),
+                        combat_mode=("manual (ooc_only)" if autonomy_mode == "ooc_only" else eff_combat_mode),
+                        ascension=run_history.get("ascension"),
                     )
 
             res_summary = {
@@ -1646,6 +2119,8 @@ def step_autopilot(
                 "act": run_history.get("act", 1),
                 "floor": run_history.get("floor", 1),
                 "ascension": run_history.get("ascension"),
+                "game_mode": run_history.get("game_mode") or run_history.get("target_game_mode") or "standard",
+                "combat_mode": ("manual (ooc_only)" if autonomy_mode == "ooc_only" else eff_combat_mode),
                 "character": run_history.get("character", ""),
                 "seed": run_history.get("seed", ""),
                 "model_version": resolved_model or "未注明",
@@ -1981,14 +2456,77 @@ def normalize_and_apply_injection(
                 "steps_queued": len(seq),
             }
 
-    # 0D. Combat-Only Mode Out-of-Combat Resume (USER_OUT_OF_COMBAT)
+
+    # 0S. Startup Single-Choice Setup Configuration (RUN_SETUP_PROMPT)
+    is_setup_payload = (
+        target_yield_type == "RUN_SETUP_PROMPT"
+        or (isinstance(data, dict) and any(k in data for k in ("run_mode", "setup_confirmed")))
+    )
+    if is_setup_payload and isinstance(data, dict):
+        at_menu = (ly_screen == "menu" or cur_stype == "menu")
+        has_explicit_gm = ("game_mode" in data and data.get("game_mode") not in (None, ""))
+        chosen_rm = str(data.get("run_mode") or data.get("mode") or run_history.get("autonomy_mode") or "coach").strip().lower()
+        if chosen_rm not in VALID_AUTONOMY_MODES:
+            chosen_rm = "coach"
+        if at_menu or has_explicit_gm:
+            chosen_gm = _normalize_game_mode_option(data.get("game_mode") or "standard")
+        else:
+            chosen_gm = str(run_history.get("game_mode") or "standard").strip().lower() or "standard"
+        chosen_cm = str(data.get("combat_mode") or run_history.get("combat_mode") or "smart").strip().lower()
+        if chosen_cm not in VALID_COMBAT_MODES:
+            chosen_cm = "smart"
+        chosen_char = _normalize_character_option(data.get("character") or run_history.get("target_character") or "RANDOM_CHARACTER")
+        chosen_asc = _normalize_ascension_option(data.get("ascension"))
+
+        run_history["autonomy_mode"] = chosen_rm
+        run_history["combat_mode"] = chosen_cm
+        if chosen_gm == "continue":
+            if run_history.get("target_game_mode") == "continue":
+                run_history["target_game_mode"] = ""
+        elif at_menu or has_explicit_gm:
+            run_history["target_game_mode"] = chosen_gm
+            run_history["game_mode"] = chosen_gm
+        if at_menu or ("character" in data):
+            run_history["target_character"] = chosen_char
+        if chosen_gm != "continue" and (at_menu or ("ascension" in data)):
+            run_history["target_ascension"] = chosen_asc
+            if isinstance(chosen_asc, int):
+                run_history["ascension"] = chosen_asc
+        run_history["setup_confirmed"] = True
+        save_run_history_to_cache(session_cache)
+
+        # If we were at menu during setup prompt, forward start/continue intent cleanly
+        if at_menu and chosen_rm != "combat_only":
+            menu_dec = "continue" if chosen_gm == "continue" else "start_run"
+            session_cache.set_combat_decision("menu", "active", {
+                "decision": menu_dec,
+                "character": chosen_char,
+                "game_mode": chosen_gm,
+                "ascension": chosen_asc,
+                "model": inj_model or run_history.get("model_version", ""),
+            })
+
+        log(
+            f"[Setup] RunMode={chosen_rm} | InGameMode={chosen_gm} / 战斗:{'manual (ooc_only)' if chosen_rm == 'ooc_only' else chosen_cm} "
+            f"| Character={chosen_char} | Ascension={chosen_asc}"
+        )
+        session_cache.clear_last_yield()
+        return {
+            "applied_type": "RUN_SETUP_PROMPT",
+            "run_mode": chosen_rm,
+            "game_mode": chosen_gm,
+            "combat_mode": chosen_cm,
+            "character": chosen_char,
+            "ascension": chosen_asc,
+        }
+    # 0D. Combat-Only / OOC-Only User Resume (USER_OUT_OF_COMBAT / USER_IN_COMBAT)
     ooc_res_dec = str(data.get("decision") or data.get("action") or "").strip().lower() if isinstance(data, dict) else str(data or "").strip().lower()
-    if target_yield_type == "USER_OUT_OF_COMBAT" or (
+    if target_yield_type in ("USER_OUT_OF_COMBAT", "USER_IN_COMBAT") or (
         ooc_res_dec == "resume" and target_screen != "menu" and target_yield_type != "OUT_OF_COMBAT_DECISION"
     ):
         session_cache.clear_last_yield()
         return {
-            "applied_type": "USER_OUT_OF_COMBAT",
+            "applied_type": target_yield_type or "USER_OUT_OF_COMBAT",
             "decision": ooc_res_dec or "resume",
         }
 
@@ -2155,6 +2693,11 @@ def inject_and_continue(
     combat_mode: Optional[str] = None,
     wait_ooc: float = 0.0,
     poll_interval: float = 0.5,
+    wait_combat: float = 0.0,
+    ask_setup: bool = False,
+    game_mode: Optional[str] = None,
+    ascension: Optional[Any] = None,
+    api_get_profile_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """
     Injects Agent decision/scalars into SessionCache and (unless `continue_run=False`)
@@ -2212,6 +2755,11 @@ def inject_and_continue(
         combat_mode=combat_mode,
         wait_ooc=wait_ooc,
         poll_interval=poll_interval,
+        wait_combat=wait_combat,
+        ask_setup=False,
+        game_mode=game_mode,
+        ascension=ascension,
+        api_get_profile_fn=api_get_profile_fn,
     )
     return result
 
@@ -2275,6 +2823,7 @@ def get_status_report(
         "model_version": run_history.get("model_version", ""),
         "combat_mode": _resolve_combat_mode(None, cache),
         "autonomy_mode": _resolve_autonomy_mode(None, cache),
+        "game_mode": run_history.get("game_mode") or run_history.get("target_game_mode") or "standard",
         "last_acknowledged_act": int(run_history.get("last_acknowledged_act") or 0),
         "act_digests": list(run_history.get("act_digests") or []),
         "decision_journal": list(run_history.get("decision_journal") or []),
@@ -2287,6 +2836,8 @@ def run_continuous(target_runs: int = 1) -> None:
     """Legacy continuous autoplayer loop preserved for backwards compatibility."""
     completed_runs = 0
     cache = _resolve_session_cache()
+    run_history["autonomy_mode"] = "full_auto"
+    run_history["combat_mode"] = "heuristic"
 
     params = load_strategy_params()
     if params.get("total_runs_calibrated", 0) == 0:
@@ -2332,10 +2883,18 @@ def run_continuous(target_runs: int = 1) -> None:
                 f"!!! GAME OVER [{completed_runs}/{target_runs}] reached: "
                 f"{'VICTORY' if outcome['victory'] else 'DEFEAT'} (Final HP: {outcome['final_hp']}) !!!"
             )
-            write_run_recap(is_win=outcome["victory"])
+            write_run_recap(
+                is_win=outcome["victory"],
+                autonomy_mode="full_auto",
+                game_mode=run_history.get("game_mode") or "standard",
+                combat_mode="heuristic",
+                ascension=run_history.get("ascension"),
+            )
             _default_api_post({"action": "menu_select", "option": "main_menu"})
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
             reset_run_history()
+            run_history["autonomy_mode"] = "full_auto"
+            run_history["combat_mode"] = "heuristic"
             log(f"Returned to main menu ({completed_runs}/{target_runs} runs finished).")
             if completed_runs >= target_runs:
                 break
@@ -2446,6 +3005,10 @@ def watch_combat_only(
                             model_version=resolved_model or None,
                             recap_dir=effective_recap_dir,
                             sleep_delay=(0.0 if is_mock else None),
+                            autonomy_mode="combat_only",
+                            game_mode=run_history.get("game_mode") or "standard",
+                            combat_mode="heuristic",
+                            ascension=run_history.get("ascension"),
                         )
                     runs_completed += 1
                     log(f"[watch] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
@@ -2512,6 +3075,206 @@ def watch_combat_only(
         "runs_completed": runs_completed,
     }
 
+
+def watch_ooc_only(
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    cache_path: Optional[str] = None,
+    poll_interval: float = 0.5,
+    ooc_poll_interval: float = 0.2,
+    auto_start: bool = False,
+    character: str = "RANDOM_CHARACTER",
+    game_mode: Optional[str] = None,
+    ascension: Optional[Any] = None,
+    recap_dir: Optional[str] = None,
+    model_version: Optional[str] = None,
+    max_cycles: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Dedicated companion loop for `ooc_only` mode (reverse of `watch`):
+    - In combat: purely passive read-only wait (0 api_post; user plays every battle).
+    - Out of combat: local script automatically handles rewards, card_reward, map, shop,
+      rest_site, event, treasure, card_select, relic_select, bundle_select, overlay.
+    - On `game_over`: writes objective run recap once (with RunMode/GameMode/Ascension)
+      without forcing return to `main_menu`.
+    """
+    api_get = api_get_fn or _default_api_get
+    post_fn = api_post_fn or _default_api_post
+    cache = _resolve_session_cache(session_cache, cache_path=cache_path)
+    is_mock = (api_get_fn is not None or api_post_fn is not None)
+    cmb_delay = max(0.05, float(poll_interval or 0.5))
+    ooc_delay = max(0.05, float(ooc_poll_interval or 0.2))
+
+    _restore_if_cold_process(cache)
+    _resolve_autonomy_mode("ooc_only", session_cache=cache)
+    eff_gm = _normalize_game_mode_option(game_mode or run_history.get("target_game_mode") or "standard")
+    run_history["target_game_mode"] = eff_gm
+    run_history["game_mode"] = eff_gm
+    if ascension is not None:
+        nasc = _normalize_ascension_option(ascension)
+        if nasc is not None:
+            run_history["target_ascension"] = nasc
+            if isinstance(nasc, int):
+                run_history["ascension"] = nasc
+    cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
+    if cli_or_env_model:
+        _set_run_model_version(cli_or_env_model, session_cache=cache)
+
+    effective_recap_dir = recap_dir or (_state_mod.RECAP_DIR if _state_mod.RECAP_DIR != _DEFAULT_RECAP_DIR else None)
+    should_write_recap = (not is_mock) or (effective_recap_dir is not None)
+
+    cycles = 0
+    ooc_acted = 0
+    runs_completed = 0
+    last_combat_label: Optional[str] = None
+    last_game_over_sig: Optional[str] = None
+    disconnected_logged = False
+
+    log("=== Slay the Spire 2 OOC-Only Watch Started (user handles combat, script handles out-of-combat) ===")
+    try:
+        while max_cycles is None or cycles < max_cycles:
+            cycles += 1
+            is_shop_err = False
+            try:
+                state = api_get()
+                is_shop_err, _ = _detect_shop_serialization_error(state)
+                disconnected_logged = False
+            except Exception as exc:
+                is_shop_err, _ = _detect_shop_serialization_error(exc)
+                if is_shop_err:
+                    state = {"state_type": "shop"}
+                    disconnected_logged = False
+                else:
+                    if not disconnected_logged:
+                        log(f"[watch-ooc] Waiting for game API connection: {exc}")
+                        disconnected_logged = True
+                    if not is_mock:
+                        time.sleep(cmb_delay)
+                    continue
+
+            if is_shop_err:
+                if last_combat_label != "shop_err":
+                    log("[watch-ooc] Shop serialization error detected; waiting for user to exit shop in-game...")
+                    last_combat_label = "shop_err"
+                if not is_mock:
+                    time.sleep(cmb_delay)
+                continue
+            if not isinstance(state, dict):
+                if not is_mock:
+                    time.sleep(cmb_delay)
+                continue
+
+            stype = str(state.get("state_type") or "unknown").lower()
+            if stype == "menu":
+                last_game_over_sig = None
+                if auto_start:
+                    dispatch_state(
+                        state,
+                        api_post_fn=post_fn,
+                        session_cache=cache,
+                        yield_for_agent=False,
+                        auto_start=True,
+                        character=character,
+                        model_version=(cli_or_env_model or run_history.get("model_version") or None),
+                        autonomy_mode="ooc_only",
+                        game_mode=eff_gm,
+                        ascension=ascension,
+                    )
+                    ooc_acted += 1
+                else:
+                    if last_combat_label != "menu":
+                        log("[watch-ooc] At menu — waiting for user to start/continue a run (or pass --auto-start)...")
+                        last_combat_label = "menu"
+                if not is_mock:
+                    time.sleep(cmb_delay)
+                continue
+
+            sync_run_history_from_state(state, session_cache=cache)
+            if cli_or_env_model and not run_history.get("model_version"):
+                run_history["model_version"] = cli_or_env_model
+            _update_combat_journal_snapshot(state)
+            _clear_stale_combat_transients(cache, state)
+
+            if stype == "game_over":
+                go_sig = f"{run_history.get('seed', '')}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
+                if go_sig != last_game_over_sig:
+                    last_game_over_sig = go_sig
+                    flush_shop_session_summary()
+                    go_data = state.get("game_over") or {}
+                    if go_data.get("killer") or go_data.get("killed_by"):
+                        run_history["last_enemy"] = str(go_data.get("killer") or go_data.get("killed_by"))
+                    hp = int((state.get("player") or {}).get("hp") or 0)
+                    is_win = hp > 0
+                    resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
+                    if should_write_recap:
+                        write_run_recap(
+                            is_win=is_win,
+                            model_version=resolved_model or None,
+                            recap_dir=effective_recap_dir,
+                            sleep_delay=(0.0 if is_mock else None),
+                            autonomy_mode="ooc_only",
+                            game_mode=run_history.get("game_mode") or eff_gm,
+                            combat_mode="manual (ooc_only)",
+                            ascension=run_history.get("ascension"),
+                        )
+                    runs_completed += 1
+                    log(f"[watch-ooc] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
+                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+                    cache.clear_run_state()
+                    cache.clear_last_yield()
+                    reset_run_history()
+                    _resolve_autonomy_mode("ooc_only", session_cache=cache)
+                    run_history["target_game_mode"] = eff_gm
+                    run_history["game_mode"] = eff_gm
+                last_combat_label = "game_over"
+                if not is_mock:
+                    time.sleep(cmb_delay)
+                continue
+
+            last_game_over_sig = None
+
+            if is_in_combat_context(state):
+                label = f"{stype}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
+                if last_combat_label != label:
+                    log(f"[watch-ooc] In combat ({stype}, Act {run_history.get('act', 1)} F{run_history.get('floor', 1)}) — waiting for user...")
+                    last_combat_label = label
+                save_run_history_to_cache(cache)
+                if not is_mock:
+                    time.sleep(cmb_delay)
+                continue
+
+            last_combat_label = None
+            ooc_acted += 1
+            dispatch_state(
+                state,
+                api_post_fn=post_fn,
+                session_cache=cache,
+                yield_for_agent=False,
+                auto_start=auto_start,
+                character=character,
+                no_act_yield=True,
+                model_version=(cli_or_env_model or run_history.get("model_version") or None),
+                autonomy_mode="ooc_only",
+                game_mode=eff_gm,
+                ascension=ascension,
+            )
+            save_run_history_to_cache(cache)
+            if not is_mock:
+                time.sleep(ooc_delay)
+    except KeyboardInterrupt:
+        log("[watch-ooc] Stopped by user (KeyboardInterrupt).")
+
+    return {
+        "status": "WATCH_OOC_STOPPED",
+        "autonomy_mode": "ooc_only",
+        "game_mode": eff_gm,
+        "combat_mode": "manual (ooc_only)",
+        "cycles": cycles,
+        "ooc_acted": ooc_acted,
+        "runs_completed": runs_completed,
+    }
+
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="autoplay.py",
@@ -2530,6 +3293,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
     p_step.add_argument("--wait-ooc", type=float, default=0.0, help="In combat_only mode, poll out-of-combat up to N seconds (-1 = wait indefinitely) until combat starts")
     p_step.add_argument("--poll-interval", type=float, default=0.5, help="Polling interval in seconds when waiting out-of-combat")
+    p_step.add_argument("--wait-combat", type=float, default=0.0, help="In ooc_only mode, poll in-combat up to N seconds (-1 = wait indefinitely) until combat ends")
+    p_step.add_argument("--ask-setup", action="store_true", default=False, help="Prompt AI to ask user single-choice startup configuration (run_mode, game_mode, combat_mode, character, ascension)")
+    p_step.add_argument("--game-mode", choices=VALID_GAME_MODES, default=None, help="STS2 in-game mode when starting a new run")
+    p_step.add_argument("--ascension", default=None, help="Target ascension level (MAX or 0..max_unlocked)")
 
     p_inj = sub.add_parser("inject", help="Inject Agent scalar/decision payload and resume")
     p_inj.add_argument("--payload", required=True, help="JSON string payload")
@@ -2546,6 +3313,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
     p_inj.add_argument("--wait-ooc", type=float, default=0.0, help="In combat_only mode, poll out-of-combat up to N seconds (-1 = wait indefinitely) until combat starts")
     p_inj.add_argument("--poll-interval", type=float, default=0.5, help="Polling interval in seconds when waiting out-of-combat")
+    p_inj.add_argument("--wait-combat", type=float, default=0.0, help="In ooc_only mode, poll in-combat up to N seconds (-1 = wait indefinitely) until combat ends")
+    p_inj.add_argument("--ask-setup", action="store_true", default=False)
+    p_inj.add_argument("--game-mode", choices=VALID_GAME_MODES, default=None, help="STS2 in-game mode when starting a new run")
+    p_inj.add_argument("--ascension", default=None, help="Target ascension level (MAX or 0..max_unlocked)")
 
     p_stat = sub.add_parser("status", help="Read-only telemetry & SessionCache summary")
     p_stat.add_argument("--cache-path", default=None)
@@ -2557,6 +3328,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--no-gold-loot", action="store_true", default=False, help="Disable auto-looting gold on rewards screen")
     p_watch.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
     p_watch.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
+
+    p_wooc = sub.add_parser("watch-ooc", help="Persistent ooc-only companion: user plays combat, script handles all out-of-combat decisions")
+    p_wooc.add_argument("--cache-path", default=None)
+    p_wooc.add_argument("--poll-interval", type=float, default=0.5, help="In-combat polling interval in seconds")
+    p_wooc.add_argument("--ooc-poll-interval", type=float, default=0.2, help="Out-of-combat polling interval in seconds")
+    p_wooc.add_argument("--auto-start", action="store_true", default=False)
+    p_wooc.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
+    p_wooc.add_argument("--game-mode", choices=VALID_GAME_MODES, default=None)
+    p_wooc.add_argument("--ascension", default=None)
+    p_wooc.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
+    p_wooc.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
 
     return parser
 
@@ -2597,6 +3379,10 @@ def main(
                 combat_mode=args.combat_mode,
                 wait_ooc=args.wait_ooc,
                 poll_interval=args.poll_interval,
+                wait_combat=args.wait_combat,
+                ask_setup=args.ask_setup,
+                game_mode=args.game_mode,
+                ascension=args.ascension,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
@@ -2624,6 +3410,10 @@ def main(
                 combat_mode=args.combat_mode,
                 wait_ooc=args.wait_ooc,
                 poll_interval=args.poll_interval,
+                wait_combat=args.wait_combat,
+                ask_setup=args.ask_setup,
+                game_mode=args.game_mode,
+                ascension=args.ascension,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
@@ -2645,6 +3435,23 @@ def main(
                 poll_interval=args.poll_interval,
                 combat_poll_interval=args.combat_poll_interval,
                 auto_loot_gold=(not args.no_gold_loot),
+                model_version=args.model,
+                max_cycles=args.max_cycles,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            return 0
+        if args.command == "watch-ooc":
+            res = watch_ooc_only(
+                api_get_fn=api_get_fn,
+                api_post_fn=api_post_fn,
+                session_cache=session_cache,
+                cache_path=args.cache_path,
+                poll_interval=args.poll_interval,
+                ooc_poll_interval=args.ooc_poll_interval,
+                auto_start=args.auto_start,
+                character=args.character,
+                game_mode=args.game_mode,
+                ascension=args.ascension,
                 model_version=args.model,
                 max_cycles=args.max_cycles,
             )

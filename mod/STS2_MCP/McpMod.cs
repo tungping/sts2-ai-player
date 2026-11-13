@@ -359,7 +359,8 @@ public static partial class McpMod
             {
                 var option = parsed.TryGetValue("option", out var optElem) ? optElem.GetString() ?? "" : "";
                 var seed = parsed.TryGetValue("seed", out var seedElem) ? seedElem.GetString() : null;
-                var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed));
+                int? asc = parsed.TryGetValue("ascension", out var ascElem) && ascElem.ValueKind == JsonValueKind.Number && ascElem.TryGetInt32(out var ascVal) ? ascVal : null;
+                var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed, asc));
                 var result = resultTask.GetAwaiter().GetResult();
                 SendJson(response, result);
             }
@@ -457,7 +458,8 @@ public static partial class McpMod
             {
                 var option = parsed.TryGetValue("option", out var optElem) ? optElem.GetString() ?? "" : "";
                 var seed = parsed.TryGetValue("seed", out var seedElem) ? seedElem.GetString() : null;
-                var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed));
+                int? asc = parsed.TryGetValue("ascension", out var ascElem) && ascElem.ValueKind == JsonValueKind.Number && ascElem.TryGetInt32(out var ascVal) ? ascVal : null;
+                var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed, asc));
                 var result = resultTask.GetAwaiter().GetResult();
                 SendJson(response, result);
             }

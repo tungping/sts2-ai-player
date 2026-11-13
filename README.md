@@ -1,6 +1,6 @@
 # Slay the Spire 2 AI Autoplayer (`sts2_auto` v2.7.0)
 
-《杀戮尖塔 2》（Slay the Spire 2）“底层快速计算 + 外部 Agent 高阶决策”混合驱动自动化爬塔系统，支持 **进阶 10（Ascension 10）** 与全 5 职业（`IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER`）。
+《杀戮尖塔 2》（Slay the Spire 2）“底层快速计算 + 外部 Agent 高阶决策”混合驱动自动化爬塔系统，支持 **进阶（Ascension）动态调节** 与全 6 角色（`IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER`、`FOOL`，按当前存档实时解锁状态过滤）。
 
 - **本地执行引擎**：毫秒级原子词条剥离、实时抽/弃牌堆超几何过牌期望、能量/星能双约束束搜索（Beam Search）与背包斩杀求解、DAG 寻路、局外情报汇总与多步弹窗执行器。
 - **断点协程 CLI（Autopilot & Yield）**：确定性战斗与单行道本地极速推演，高维构筑/残余机制自动以纯 JSON 报文挂起，供外部 AI Agent 按 `.agents/skills/sts2-climb/SKILL.md` 注入标量与战略指令后无缝续跑。
@@ -26,10 +26,15 @@
 所有子命令仅向 `stdout` 输出结构化 JSON 报文，运行日志自动写入 `stderr` 与 `./logs/`。
 
 ```bash
-# 1. 启动巡航：自动快进确定性战斗与单行道，在首个需裁决节点（含跨幕 ACT_TRANSITION 与战败复盘 LOSS_RECAP_SUMMARY）挂起输出 JSON；建议同时通过 --model 如实声明运行模型版本；加 --no-act-yield 可跳过跨幕断点
+# 0. 交互式启动（不传 --mode 时自动触发 RUN_SETUP_PROMPT，按当前存档已解锁范围让用户单选运行模式、游戏内模式、角色、进阶）
+python3 autoplay.py step --model "<your-model-version>"
+#    也可显式加 --ask-setup 强制触发启动单选配置提问
+python3 autoplay.py step --ask-setup --model "<your-model-version>"
+
+# 1. 直接指定模式启动巡航：自动快进确定性战斗与单行道，在首个需裁决节点（含跨幕 ACT_TRANSITION 与战败复盘 LOSS_RECAP_SUMMARY）挂起输出 JSON；加 --no-act-yield 可跳过跨幕断点
 python3 autoplay.py step --mode coach --max-steps 100 --model "<your-model-version>"
-# 指定战斗接管粒度：smart (默认，复杂/高压回合挂起 COMBAT_TURN_PLAN) | full_ai | heuristic
-python3 autoplay.py step --mode coach --combat-mode smart --max-steps 100 --model "<your-model-version>"
+# 指定游戏内玩法与战斗接管粒度：--game-mode (standard/daily/custom 等已解锁模式) | --combat-mode smart | full_ai | heuristic
+python3 autoplay.py step --mode coach --combat-mode smart --game-mode standard --ascension MAX --max-steps 100 --model "<your-model-version>"
 
 # 2. 若游戏停留在主菜单且无存档，默认按随机角色（RANDOM_CHARACTER）+ 最高进阶启程（可用 --character 指定职业）
 python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<your-model-version>"
@@ -49,15 +54,27 @@ python3 autoplay.py step --mode combat_only --combat-mode smart --model "<your-m
 python3 autoplay.py step --mode combat_only --wait-ooc -1 --model "<your-model-version>"
 #    6b. 终端常驻自动战斗守护（局外静默等玩家进战，进战后脚本自动打完并停在奖励页面）
 python3 autoplay.py watch --model "<your-model-version>"
+
+# 7. 仅局外模式（ooc_only：用户只负责战斗，AI 与脚本负责全部局外决策）
+#    7a. AI + 脚本协作局外（进战挂起 USER_IN_COMBAT 或加 --wait-combat -1 等玩家打完）
+python3 autoplay.py step --mode ooc_only --model "<your-model-version>"
+python3 autoplay.py step --mode ooc_only --wait-combat -1 --model "<your-model-version>"
+#    7b. 终端常驻只管局外守护（进战零操作等玩家打完，回到 rewards 自动走完战利品/选牌/买东西/路线直到下一场战斗）
+python3 autoplay.py watch-ooc --model "<your-model-version>"
 ```
 
-#### 四档自治模式（`--mode`）
+#### 五档运行模式（`--mode`）
 
 - `coach`（默认）：日常战斗标量与常规选牌直接推进；遇到先古遗物、高自残/重塑牌库事件、`Tinker Time` 或预算 $\ge 200$ 金币的商店时，在报文 `escalation_hint.should_consider_asking_user` 标为 `true` 提示向玩家请示。
 - `full_auto`：`escalation_hint.should_consider_asking_user` 恒为 `false`，全程全自动推演。
 - `co_pilot`：所有局外构筑节点均标为 `true`，全程与玩家协同拍板（仍通过 CLI 注入代点）。
 - `combat_only`：用户直接在游戏内负责全部局外决策（地图、战后选牌/遗物/药水、`proceed`、营火、商店、事件、主菜单与结算退出）；脚本与 AI **仅负责战斗与战斗内弹窗**（`rewards` 仅自动拾取纯金币，局外静默无冗余建议）。也可直接运行 `python3 autoplay.py watch` 作为纯终端常驻自动战斗伴侣。
-#### 三档战斗接管模式（`--combat-mode`，持久化于 `.session_cache.json`）
+- `ooc_only`：与 `combat_only` 相反，用户直接在游戏内负责全部战斗（脚本在战斗与战斗内弹窗零操作，挂起 `USER_IN_COMBAT` 或 `--wait-combat -1` 等待）；AI 与脚本**接管所有局外决策**（战利品、抓牌、地图、商店、营火、事件、遗物）。也可直接运行 `python3 autoplay.py watch-ooc` 作为终端常驻局外守护伴侣。
+
+#### 游戏内模式与存档解锁校验
+
+- **玩法模式（`--game-mode`）**：支持 `standard`、`daily`、`custom`、`blitz`、`dread`，但启动提示仅列出当前游戏存档（`/api/v1/profile` / 菜单状态）**已解锁**的模式；未解锁模式与未全部解锁角色时的 `RANDOM_CHARACTER` 均不会出现在提示选项中。
+- **AI 战斗接管模式（`--combat-mode`，持久化于 `.session_cache.json`）**：
 
 - `smart`（默认）：普通无损原子小怪回合本地算牌器极速快进；面对 `Elite/Boss`、预计掉血超标、残血 `<= 40%`、残余/消耗技能牌或 `Thorns`/`Slumber`/分裂怪时，自动携 `combat_advisor` 挂起 `COMBAT_TURN_PLAN`。
 - `full_ai`：所有战斗的每个可行动阶段一律挂起 `COMBAT_TURN_PLAN`。
@@ -75,6 +92,7 @@ python3 -u autoplay.py 10
 
 - 若主菜单存在 `"continue"` 存档，脚本自动接管续局；否则自动进入单人标准模式随机职业启程。
 - 每局结束自动生成客观复盘到 `./STS2 Recap/recap_batch_<N>.md`，并每 10 局对 `./strategy_params.json` 中的少量宏观风控基线执行批次级校准。
+- 每局日志（`./logs/log_batch_<N>.log`）与复盘（`./STS2 Recap/recap_batch_<N>.md`）均会自动记录本局的 **游戏版本、模型版本、运行模式（`--mode`）、游戏内模式（玩法 + 战斗模式）与进阶等级（`ascension`）**。
 
 ---
 

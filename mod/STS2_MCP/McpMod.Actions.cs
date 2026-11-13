@@ -38,6 +38,11 @@ using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.Timeline;
 using MegaCrit.Sts2.Core.Nodes.Screens.ProfileScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.DailyRun;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
+using MegaCrit.Sts2.Core.Nodes.Screens.Blitz;
+using MegaCrit.Sts2.Core.Nodes.Screens.Dread;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using Godot;
 
 namespace STS2_MCP;
@@ -1223,7 +1228,7 @@ public static partial class McpMod
         return null;
     }
 
-    internal static Dictionary<string, object?> ExecuteMenuSelect(string option, string? seed = null)
+    internal static Dictionary<string, object?> ExecuteMenuSelect(string option, string? seed = null, int? ascension = null)
     {
         option = option.Trim();
 
@@ -1432,10 +1437,37 @@ public static partial class McpMod
 
         // Character select can outlive or be mounted separately from NMainMenu,
         // so handle it before main-menu-specific routing.
+        var dailyScreen = FindFirst<NDailyRunScreen>(tree.Root);
+        if (dailyScreen != null && IsNodeVisible(dailyScreen))
+        {
+            if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
+                return ClickMenuButtonField(dailyScreen, "_backButton", "Going back from daily run", "Back button is not available");
+            if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) || string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
+                return ClickMenuButtonField(dailyScreen, "_embarkButton", "Embarking on daily run", "Embark button is not available");
+            return Error($"Unknown daily run option: {option}. Use: embark, confirm, back");
+        }
+
+        var customScreen = FindFirst<NCustomRunScreen>(tree.Root);
+        if (customScreen != null && IsNodeVisible(customScreen))
+        {
+            return ExecuteCustomRunMenuOption(customScreen, option, seed, ascension);
+        }
+
+        var blitzScreen = FindFirst<NBlitzScreen>(tree.Root);
+        if (blitzScreen != null && IsNodeVisible(blitzScreen))
+        {
+            return ExecuteBlitzScreenMenuOption(blitzScreen, option, seed, ascension);
+        }
+
+        var dreadScreen = FindFirst<NDreadScreen>(tree.Root);
+        if (dreadScreen != null && IsNodeVisible(dreadScreen))
+        {
+            return ExecuteDreadScreenMenuOption(dreadScreen, option, seed, ascension);
+        }
         var charSelect = FindFirst<NCharacterSelectScreen>(tree.Root);
         if (charSelect != null && IsNodeVisible(charSelect))
         {
-            return ExecuteCharacterSelectMenuOption(charSelect, option, seed);
+            return ExecuteCharacterSelectMenuOption(charSelect, option, seed, ascension);
         }
 
         var profileScreen = FindFirst<NProfileScreen>(tree.Root);
@@ -1462,10 +1494,12 @@ public static partial class McpMod
                     "standard" => "_standardButton",
                     "daily" => "_dailyButton",
                     "custom" => "_customButton",
+                    "blitz" => "_blitzButton",
+                    "dread" => "_dreadButton",
                     _ => null
                 };
                 if (fieldName == null)
-                    return Error($"Unknown singleplayer option: {option}. Use: standard, daily, custom, back");
+                    return Error($"Unknown singleplayer option: {option}. Use: standard, daily, custom, blitz, dread, back");
 
                 return ClickMenuButtonField(spSubmenu, fieldName, $"Selected {option}", $"Option '{option}' is not available (locked)");
             }
@@ -1562,7 +1596,14 @@ public static partial class McpMod
     {
         foreach (var candidate in options)
         {
-            if (!string.Equals(candidate.Name, option, System.StringComparison.OrdinalIgnoreCase))
+            bool matches = string.Equals(candidate.Name, option, System.StringComparison.OrdinalIgnoreCase);
+            if (!matches && candidate.Button is NPopupYesNoButton yn)
+            {
+                matches = yn.IsYes
+                    ? (string.Equals(option, "yes", System.StringComparison.OrdinalIgnoreCase) || string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase))
+                    : (string.Equals(option, "no", System.StringComparison.OrdinalIgnoreCase) || string.Equals(option, "cancel", System.StringComparison.OrdinalIgnoreCase));
+            }
+            if (!matches)
                 continue;
 
             if (!IsPopupButtonActionable(candidate.Button))
@@ -1723,11 +1764,55 @@ public static partial class McpMod
         return Error($"Unknown load lobby option: {option}. Use: confirm, embark, unready, back");
     }
 
+    private static int ApplyAscensionLevel(StartRunLobby? lobby, NAscensionPanel? panel, int requested)
+    {
+        int maxAsc = lobby?.MaxAscension ?? (panel != null && GetInstanceFieldValue(panel, "_maxAscension") is int m ? m : 10);
+        int clamped = System.Math.Clamp(requested, 0, System.Math.Max(0, maxAsc));
+        if (lobby != null)
+        {
+            lobby.SyncAscensionChange(clamped);
+        }
+        if (panel != null)
+        {
+            panel.SetAscensionLevel(clamped);
+        }
+        return clamped;
+    }
+
+    private static Dictionary<string, object?> HandleAscensionOption(StartRunLobby? lobby, NAscensionPanel? panel, string option)
+    {
+        int maxAsc = lobby?.MaxAscension ?? (panel != null && GetInstanceFieldValue(panel, "_maxAscension") is int m ? m : 10);
+        var suffix = option["ascension_".Length..].Trim();
+        int target;
+        if (string.Equals(suffix, "max", System.StringComparison.OrdinalIgnoreCase))
+            target = maxAsc;
+        else if (!int.TryParse(suffix, out target))
+            return Error($"Invalid ascension option '{option}'. Use ascension_max or ascension_<N>.");
+        int applied = ApplyAscensionLevel(lobby, panel, target);
+        return new Dictionary<string, object?>
+        {
+            ["status"] = "ok",
+            ["ascension"] = applied,
+            ["max_ascension"] = maxAsc,
+            ["message"] = $"Set ascension to {applied} (max {maxAsc})"
+        };
+    }
+
     private static Dictionary<string, object?> ExecuteCharacterSelectMenuOption(
         NCharacterSelectScreen charSelect,
         string option,
-        string? seed)
+        string? seed,
+        int? ascension = null)
     {
+        var spAscPanel = GetInstanceFieldValue(charSelect, "_ascensionPanel") as NAscensionPanel;
+        if (option.StartsWith("ascension_", System.StringComparison.OrdinalIgnoreCase))
+        {
+            return HandleAscensionOption(charSelect.Lobby, spAscPanel, option);
+        }
+        if (ascension.HasValue)
+        {
+            ApplyAscensionLevel(charSelect.Lobby, spAscPanel, ascension.Value);
+        }
         if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
         {
             // _backButton leaves the lobby (and disconnects in MP). _unreadyButton is a
@@ -1792,6 +1877,21 @@ public static partial class McpMod
             return Error("Embark button not available — select a character first");
         }
 
+        if (string.Equals(option, "RANDOM_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "random", System.StringComparison.OrdinalIgnoreCase))
+        {
+            var randomBtn = GetInstanceFieldValue(charSelect, "_randomCharacterButton") as NCharacterSelectButton;
+            if (randomBtn == null || !IsNodeVisible(randomBtn) || randomBtn.IsLocked)
+                return Error("Random character is not unlocked on the current save profile");
+            randomBtn.Select();
+            if (ascension.HasValue)
+                ApplyAscensionLevel(charSelect.Lobby, spAscPanel, ascension.Value);
+            return new Dictionary<string, object?>
+            {
+                ["status"] = "ok",
+                ["message"] = "Selected Random Character. Use 'confirm' to embark."
+            };
+        }
         var buttons = FindAll<NCharacterSelectButton>(charSelect);
         foreach (var btn in buttons)
         {
@@ -1802,10 +1902,180 @@ public static partial class McpMod
                 if (btn.IsLocked)
                     return Error($"Character '{option}' is locked");
                 btn.Select();
+                if (ascension.HasValue)
+                    ApplyAscensionLevel(charSelect.Lobby, spAscPanel, ascension.Value);
                 return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"Selected {SafeGetText(() => btn.Character.Title)}. Use 'confirm' to embark." };
             }
         }
         return Error($"Character '{option}' not found. Available: {string.Join(", ", buttons.Where(b => !b.IsLocked).Select(b => b.Character?.Id.Entry))}");
+    }
+
+    private static Dictionary<string, object?> ExecuteCustomRunMenuOption(
+        NCustomRunScreen customScreen,
+        string option,
+        string? seed,
+        int? ascension = null)
+    {
+        if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
+            return ClickMenuButtonField(customScreen, "_backButton", "Going back from custom run", "Back button is not available");
+
+        var cLobby = customScreen.Lobby;
+        var cAscPanel = GetInstanceFieldValue(customScreen, "_ascensionPanel") as NAscensionPanel;
+        if (option.StartsWith("ascension_", System.StringComparison.OrdinalIgnoreCase))
+            return HandleAscensionOption(cLobby, cAscPanel, option);
+        if (ascension.HasValue)
+            ApplyAscensionLevel(cLobby, cAscPanel, ascension.Value);
+
+        if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(seed) && cLobby != null)
+                cLobby.SetSeed(seed.Trim());
+            return ClickMenuButtonField(customScreen, "_confirmButton", "Embarking on custom run", "Confirm button is not available");
+        }
+
+        if (string.Equals(option, "RANDOM_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "random", System.StringComparison.OrdinalIgnoreCase))
+        {
+            var rndBtn = GetInstanceFieldValue(customScreen, "_randomizeButton") as NClickableControl;
+            if (rndBtn != null && rndBtn.IsEnabled && IsNodeVisible(rndBtn))
+            {
+                rndBtn.ForceClick();
+                if (ascension.HasValue)
+                    ApplyAscensionLevel(cLobby, cAscPanel, ascension.Value);
+                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Randomized custom run character. Use 'confirm' to embark." };
+            }
+            var fallbackBtns = FindAll<NCharacterSelectButton>(customScreen).Where(b => !b.IsLocked && !b.IsRandom).ToList();
+            if (fallbackBtns.Count > 0)
+            {
+                fallbackBtns[0].Select();
+                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"Selected {SafeGetText(() => fallbackBtns[0].Character.Title)}. Use 'confirm' to embark." };
+            }
+            return Error("Randomize character button is not available on custom run screen");
+        }
+
+        var buttons = FindAll<NCharacterSelectButton>(customScreen);
+        foreach (var btn in buttons)
+        {
+            if (btn.IsRandom)
+                continue;
+            if (btn.Character != null && (
+                string.Equals(btn.Character.Id.Entry, option, System.StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(SafeGetText(() => btn.Character.Title), option, System.StringComparison.OrdinalIgnoreCase)))
+            {
+                if (btn.IsLocked)
+                    return Error($"Character '{option}' is locked");
+                btn.Select();
+                if (ascension.HasValue)
+                    ApplyAscensionLevel(cLobby, cAscPanel, ascension.Value);
+                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"Selected {SafeGetText(() => btn.Character.Title)}. Use 'confirm' to embark." };
+            }
+        }
+
+        return Error($"Unknown custom run option: {option}. Use: embark, confirm, back, ascension_<N>, RANDOM_CHARACTER, or character id");
+    }
+
+    private static Dictionary<string, object?> ExecuteBlitzScreenMenuOption(
+        NBlitzScreen blitzScreen,
+        string option,
+        string? seed,
+        int? ascension = null)
+    {
+        var bLobby = blitzScreen.Lobby;
+        var bAscPanel = GetInstanceFieldValue(blitzScreen, "_ascensionPanel") as NAscensionPanel;
+        if (option.StartsWith("ascension_", System.StringComparison.OrdinalIgnoreCase))
+            return HandleAscensionOption(bLobby, bAscPanel, option);
+        if (ascension.HasValue)
+            ApplyAscensionLevel(bLobby, bAscPanel, ascension.Value);
+
+        if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
+            return ClickMenuButtonField(blitzScreen, "_backButton", "Going back from blitz", "Back button is not available");
+        if (string.Equals(option, "unready", System.StringComparison.OrdinalIgnoreCase))
+            return ClickMenuButtonField(blitzScreen, "_unreadyButton", "Retracted ready vote", "Unready button is not available");
+        if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(seed) && bLobby != null)
+                bLobby.SetSeed(seed.Trim());
+            return ClickMenuButtonField(blitzScreen, "_embarkButton", "Embarking on blitz run", "Embark button not available — select a character first");
+        }
+        if (string.Equals(option, "RANDOM_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "random", System.StringComparison.OrdinalIgnoreCase))
+        {
+            var randomBtn = GetInstanceFieldValue(blitzScreen, "_randomCharacterButton") as NCharacterSelectButton;
+            if (randomBtn == null || !IsNodeVisible(randomBtn) || randomBtn.IsLocked)
+                return Error("Random character is not unlocked on the current save profile");
+            randomBtn.Select();
+            if (ascension.HasValue)
+                ApplyAscensionLevel(bLobby, bAscPanel, ascension.Value);
+            return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Selected Random Character (Blitz). Use 'confirm' to embark." };
+        }
+        var buttons = FindAll<NCharacterSelectButton>(blitzScreen);
+        foreach (var btn in buttons)
+        {
+            if (btn.IsRandom)
+                continue;
+            if (btn.Character != null && (
+                string.Equals(btn.Character.Id.Entry, option, System.StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(SafeGetText(() => btn.Character.Title), option, System.StringComparison.OrdinalIgnoreCase)))
+            {
+                if (btn.IsLocked)
+                    return Error($"Character '{option}' is locked");
+                btn.Select();
+                if (ascension.HasValue)
+                    ApplyAscensionLevel(bLobby, bAscPanel, ascension.Value);
+                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"Selected {SafeGetText(() => btn.Character.Title)} (Blitz). Use 'confirm' to embark." };
+            }
+        }
+        return Error($"Character '{option}' not found on Blitz screen.");
+    }
+
+    private static Dictionary<string, object?> ExecuteDreadScreenMenuOption(
+        NDreadScreen dreadScreen,
+        string option,
+        string? seed,
+        int? ascension = null)
+    {
+        if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
+            return ClickMenuButtonField(dreadScreen, "_backButton", "Going back from dread", "Back button is not available");
+        if (string.Equals(option, "unready", System.StringComparison.OrdinalIgnoreCase))
+            return ClickMenuButtonField(dreadScreen, "_unreadyButton", "Retracted ready vote", "Unready button is not available");
+        if (option.StartsWith("ascension_", System.StringComparison.OrdinalIgnoreCase))
+            return new Dictionary<string, object?> { ["status"] = "ok", ["ascension"] = 0, ["max_ascension"] = 0, ["message"] = "Dread mode does not use ascension panel." };
+        if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(seed) && dreadScreen.Lobby != null)
+                dreadScreen.Lobby.SetSeed(seed.Trim());
+            return ClickMenuButtonField(dreadScreen, "_embarkButton", "Embarking on dread run", "Embark button not available — select a character first");
+        }
+        var rotatingBtn = GetInstanceFieldValue(dreadScreen, "_rotatingCharacterButton") as NCharacterSelectButton;
+        if (string.Equals(option, "RANDOM_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "ROTATING_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(option, "random", System.StringComparison.OrdinalIgnoreCase))
+        {
+            if (rotatingBtn != null && IsNodeVisible(rotatingBtn) && !rotatingBtn.IsLocked)
+            {
+                rotatingBtn.Select();
+                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Selected Rotating Character (Dread). Use 'confirm' to embark." };
+            }
+        }
+        var buttons = FindAll<NCharacterSelectButton>(dreadScreen);
+        foreach (var btn in buttons)
+        {
+            if (btn.IsRandom || (rotatingBtn != null && ReferenceEquals(btn, rotatingBtn)))
+                continue;
+            if (btn.Character != null && (
+                string.Equals(btn.Character.Id.Entry, option, System.StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(SafeGetText(() => btn.Character.Title), option, System.StringComparison.OrdinalIgnoreCase)))
+            {
+                if (btn.IsLocked)
+                    return Error($"Character '{option}' is locked");
+                btn.Select();
+                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = $"Selected {SafeGetText(() => btn.Character.Title)} (Dread). Use 'confirm' to embark." };
+            }
+        }
+        return Error($"Character '{option}' not found on Dread screen.");
     }
 
     private static Dictionary<string, object?>? TryHandleQueuedTimelineUnlock(NTimelineScreen timelineScreen)

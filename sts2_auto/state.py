@@ -54,6 +54,12 @@ run_history = {
     "ascension": None,
     "_pending_map_transition": None,
     "combat_mode": "",
+    "autonomy_mode": "",
+    "game_mode": "",
+    "setup_confirmed": False,
+    "target_ascension": None,
+    "target_game_mode": "",
+    "target_character": "",
     "game_version": "",
 }
 
@@ -185,6 +191,21 @@ def api_post(data):
         return {"status": "error", "error": str(e)}
 
 
+PROFILE_URL = BASE_URL.replace("/singleplayer", "/profile") if "/singleplayer" in BASE_URL else f"{BASE_URL.rstrip('/')}/profile"
+
+
+def api_get_profile(profile_url=None):
+    """Fetches /api/v1/profile for save-unlocked modes, characters, and max ascension. Returns dict or None."""
+    url = profile_url or PROFILE_URL
+    req = urllib.request.Request(url, headers={"User-Agent": "STS2-AutoPlayer"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
 def get_wiki_card(cid, cname=""):
     key = (cid or cname).upper()
     if key in WIKI_CARD_CACHE:
@@ -247,6 +268,12 @@ def reset_run_history():
     run_history["ascension"] = None
     run_history["_pending_map_transition"] = None
     run_history["combat_mode"] = ""
+    run_history["autonomy_mode"] = ""
+    run_history["game_mode"] = ""
+    run_history["setup_confirmed"] = False
+    run_history["target_ascension"] = None
+    run_history["target_game_mode"] = ""
+    run_history["target_character"] = ""
     run_history["game_version"] = ""
 
 def init_tracked_deck(character):
@@ -537,6 +564,8 @@ def _extract_telemetry_from_run_file(run_file_data):
     game_version = str(run_file_data.get("build_id") or "").strip()
     if game_version and not run_history.get("game_version"):
         run_history["game_version"] = game_version
+    ascension_val = run_file_data.get("ascension")
+    game_mode_val = str(run_file_data.get("game_mode") or "").strip().lower()
 
     return {
         "seed": seed,
@@ -552,18 +581,28 @@ def _extract_telemetry_from_run_file(run_file_data):
         "final_dmg": final_dmg,
         "ancient_name": ancient_name,
         "relics_obtained": relics_obtained,
+        "ascension": ascension_val,
+        "game_mode": game_mode_val,
         "game_version": game_version,
     }
 
 
-def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_dir=None, sleep_delay=None, game_version=None):
+def write_run_recap(
+    is_win=False,
+    ai_reflection=None,
+    model_version=None,
+    recap_dir=None,
+    sleep_delay=None,
+    game_version=None,
+    autonomy_mode=None,
+    game_mode=None,
+    combat_mode=None,
+    ascension=None,
+):
     """
     Writes run telemetry and recap markdown for all completed runs (both victories and defeats).
-    Both victory and defeat runs record the declared AI model version (`- **模型版本**：...`)
-    and the actual game version (`- **游戏版本**：...`).
-    For winning runs, failure analysis metrics (such as killer, mid-run damage events, and AI reflection)
-    are omitted, and only '通关' is recorded for the outcome.
-    For defeat runs, optional `ai_reflection` is whitespace-folded and hard-clamped to <= 300 chars.
+    Records game version, AI model version, run autonomy mode, in-game mode (STS2 mode + combat mode),
+    and ascension level.
     """
     target_dir = recap_dir or RECAP_DIR
     os.makedirs(target_dir, exist_ok=True)
@@ -649,12 +688,39 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
     raw_model = model_version if model_version is not None else run_history.get("model_version", "")
     clean_model = re.sub(r"\s+", " ", str(raw_model or "")).strip()
     model_str = clean_model if clean_model else "未注明"
+    clean_run_mode = re.sub(r"\s+", " ", str(autonomy_mode or run_history.get("autonomy_mode") or "coach")).strip() or "coach"
+    raw_gm = game_mode or (t.get("game_mode") if run_file_data else "") or run_history.get("game_mode") or run_history.get("target_game_mode") or "standard"
+    clean_game_mode = re.sub(r"\s+", " ", str(raw_gm or "standard")).strip().lower() or "standard"
+    if clean_run_mode == "ooc_only":
+        clean_combat_mode = re.sub(r"\s+", " ", str(combat_mode or "manual (ooc_only)")).strip()
+    else:
+        clean_combat_mode = re.sub(r"\s+", " ", str(combat_mode or run_history.get("combat_mode") or "smart")).strip() or "smart"
+    ingame_mode_str = f"{clean_game_mode} / 战斗:{clean_combat_mode}"
+
+    raw_asc = ascension
+    if raw_asc is None and run_file_data and t.get("ascension") is not None:
+        raw_asc = t.get("ascension")
+    if raw_asc is None:
+        raw_asc = run_history.get("ascension")
+    if raw_asc is None and run_history.get("target_ascension") is not None:
+        ta = run_history.get("target_ascension")
+        if isinstance(ta, int) or (isinstance(ta, str) and ta.lstrip("-").isdigit()):
+            raw_asc = int(ta)
+    if raw_asc is not None and str(raw_asc).lstrip("-").isdigit():
+        asc_str = f"进阶 {int(raw_asc)}"
+    elif raw_asc:
+        asc_str = str(raw_asc).strip()
+    else:
+        asc_str = "未知"
 
     if is_win:
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
 - **游戏版本**：{clean_game_ver}
 - **模型版本**：{model_str}
+- **运行模式**：{clean_run_mode}
+- **游戏内模式**：{ingame_mode_str}
+- **进阶**：{asc_str}
 - **职业**：{character}
 - **种子**：`{seed}`
 - **对局结果**：通关
@@ -675,6 +741,9 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
 - **开始时间**：{start_time_str}
 - **游戏版本**：{clean_game_ver}
 - **模型版本**：{model_str}
+- **运行模式**：{clean_run_mode}
+- **游戏内模式**：{ingame_mode_str}
+- **进阶**：{asc_str}
 - **职业**：{character}
 - **种子**：`{seed}`
 - **止步层数**：第 {act} 幕 第 {floor} 层
@@ -690,7 +759,7 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
             f.write(f"# Slay the Spire 2 对局记录 (批次 {batch_num})\n\n")
     with open(filepath, "a", encoding="utf-8") as f:
         f.write(entry)
-    log(f"[{clean_game_ver}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
+    log(f"[{clean_game_ver}] [RunMode: {clean_run_mode} | InGameMode: {ingame_mode_str} | Ascension: {asc_str}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
 
     if current_count + 1 >= 10:
         _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)

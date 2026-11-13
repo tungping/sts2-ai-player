@@ -680,7 +680,7 @@ def parse_recap_markdown_runs(filepath):
     blocks = content.split("### 对局")
     runs = []
     for blk in blocks[1:]:
-        blk_facts = re.sub(r"- \*\*(?:AI 复盘结论|模型版本|游戏版本)\*\*：[^\n]*", "", blk)
+        blk_facts = re.sub(r"- \*\*(?:AI 复盘结论|模型版本|游戏版本|运行模式|游戏内模式|进阶)\*\*：[^\n]*", "", blk)
         m_char = re.search(r"\*\*职业\*\*：([^\n]+)", blk_facts)
         m_seed = re.search(r"\*\*种子\*\*：`([^`]+)`", blk_facts)
         is_win = bool(re.search(r"\*\*(?:对局结果|战况|战绩|结果)\*\*：\s*通关", blk_facts) or "通关" in blk_facts)
@@ -688,6 +688,9 @@ def parse_recap_markdown_runs(filepath):
         m_ref = re.search(r"- \*\*AI 复盘结论\*\*：([^\n]+)", blk)
         m_model = re.search(r"- \*\*模型版本\*\*：([^\n]+)", blk)
         m_game = re.search(r"- \*\*游戏版本\*\*：([^\n]+)", blk)
+        m_run_mode = re.search(r"- \*\*运行模式\*\*：([^\n]+)", blk)
+        m_ingame_mode = re.search(r"- \*\*游戏内模式\*\*：([^\n]+)", blk)
+        m_asc = re.search(r"- \*\*进阶\*\*：([^\n]+)", blk)
         character = m_char.group(1).strip() if m_char else "UNKNOWN"
         seed = m_seed.group(1).strip() if m_seed else "UNKNOWN"
         if m_floor:
@@ -789,6 +792,9 @@ def parse_recap_markdown_runs(filepath):
             "ai_reflection": m_ref.group(1).strip() if m_ref else "",
             "model_version": m_model.group(1).strip() if m_model else "",
             "game_version": m_game.group(1).strip() if m_game else "",
+            "run_mode": m_run_mode.group(1).strip() if m_run_mode else "",
+            "ingame_mode": m_ingame_mode.group(1).strip() if m_ingame_mode else "",
+            "ascension": m_asc.group(1).strip() if m_asc else "",
         })
     return runs
 
