@@ -519,12 +519,41 @@ public static partial class McpMod
         }
         else if (topOverlay is NGameOverScreen gameOverScreen)
         {
-            result["state_type"] = "game_over";
-            result["game_over"] = new Dictionary<string, object?>
+            var goDict = new Dictionary<string, object?>
             {
                 ["message"] = "Run ended.",
                 ["options"] = new List<string> { "main_menu" }
             };
+            var history = RunManager.Instance?.History;
+            if (history == null)
+            {
+                var histField = typeof(NGameOverScreen).GetField(
+                    "_history",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                history = histField?.GetValue(gameOverScreen) as RunHistory;
+            }
+            if (history != null)
+            {
+                goDict["is_victory"] = history.Win;
+                goDict["was_abandoned"] = history.WasAbandoned;
+                string? killedBy = null;
+                if (history.KilledByEncounter != null
+                    && !string.IsNullOrEmpty(history.KilledByEncounter.Entry)
+                    && history.KilledByEncounter.Entry != "NONE")
+                {
+                    killedBy = history.KilledByEncounter.Entry;
+                }
+                else if (history.KilledByEvent != null
+                         && !string.IsNullOrEmpty(history.KilledByEvent.Entry)
+                         && history.KilledByEvent.Entry != "NONE")
+                {
+                    killedBy = history.KilledByEvent.Entry;
+                }
+                if (killedBy != null)
+                    goDict["killed_by"] = killedBy;
+            }
+            result["state_type"] = "game_over";
+            result["game_over"] = goDict;
         }
         else if (topOverlay is IOverlayScreen
                  && topOverlay is not NRewardsScreen
@@ -1250,6 +1279,10 @@ public static partial class McpMod
         battle["round"] = combatState.RoundNumber;
         battle["turn"] = combatState.CurrentSide.ToString().ToLower();
         battle["is_play_phase"] = IsPlayPhase(combatState);
+        var uiHand = NCombatRoom.Instance?.Ui?.Hand;
+        bool inCardPlay = (uiHand != null && uiHand.InCardPlay)
+                          || (RunManager.Instance?.ActionExecutor?.IsRunning == true);
+        battle["in_card_play"] = inCardPlay;
 
         // Enemies
         var enemies = new List<Dictionary<string, object?>>();
@@ -1289,6 +1322,14 @@ public static partial class McpMod
             if (player.Character.ShouldAlwaysShowStarCounter || combatState.Stars > 0)
             {
                 state["stars"] = combatState.Stars;
+            }
+
+            // Arrows (The Fool's resource)
+            var arrows = combatState.Arrows;
+            if (arrows != null && arrows.Count > 0)
+            {
+                state["arrows"] = combatState.AvailableArrowCount;
+                state["total_arrows"] = arrows.Count;
             }
 
             // Hand
@@ -1424,7 +1465,7 @@ public static partial class McpMod
     /// </summary>
     private static Dictionary<string, object?> BuildCardInfo(CardModel card, PileType pile = PileType.None)
     {
-        return new Dictionary<string, object?>
+        var info = new Dictionary<string, object?>
         {
             ["id"] = card.Id.Entry,
             ["name"] = SafeGetText(() => card.Title),
@@ -1436,6 +1477,11 @@ public static partial class McpMod
             ["is_upgraded"] = card.IsUpgraded,
             ["keywords"] = BuildHoverTips(card.HoverTips)
         };
+        if (card.Enchantment != null)
+            info["enchantment"] = card.Enchantment.Id.Entry;
+        if (card.Affliction != null)
+            info["affliction"] = card.Affliction.Id.Entry;
+        return info;
     }
 
     private static Dictionary<string, object?> BuildCardState(CardModel card, int index)

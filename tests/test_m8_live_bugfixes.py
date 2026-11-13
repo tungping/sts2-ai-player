@@ -13,6 +13,8 @@ from sts2_auto.core.combat_engine import (
     handle_combat,
     solve_lethal_knapsack,
 )
+from sts2_auto.core.route_shop_engine import handle_rest_site
+from sts2_auto.core.turn_planner import execute_turn_plan_step
 from sts2_auto.core.session_cache import SessionCache
 from sts2_auto.state import (
     ShopStateSerializationError,
@@ -1021,6 +1023,237 @@ class TestM8LiveBugfixes(unittest.TestCase):
             state_mod.LOG_DIR = orig_log_dir
             state_mod.RECAP_DIR = orig_recap_dir
             set_log_options(stream=io.StringIO(), write_files=False)
+
+    def test_13_game_over_victory_with_zero_hp_and_is_victory(self):
+        posted = []
+        win_state = {
+            "state_type": "game_over",
+            "run": {"act": 3, "floor": 48, "seed": "FOOL_WIN_ZERO_HP", "ascension": 0},
+            "player": {"character": "The Fool", "hp": 0, "max_hp": 94, "deck": [], "relics": []},
+            "game_over": {"message": "Run ended.", "options": ["main_menu"], "is_victory": True, "was_abandoned": False},
+        }
+        recap_dir = os.path.join(self.tmpdir.name, "recaps")
+        res = autoplay.step_autopilot(
+            mode="full_auto",
+            max_steps=5,
+            api_get_fn=lambda: win_state,
+            api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            cache_path=os.path.join(self.tmpdir.name, "m8_win_go.json"),
+            recap_dir=recap_dir,
+            model_version="Gemini 4 Hydrogen",
+        )
+        self.assertEqual(res["status"], "RUN_COMPLETE")
+        self.assertTrue(res["victory"])
+        self.assertTrue(any(p.get("action") == "menu_select" and p.get("option") == "main_menu" for p in posted))
+        recap_file = os.path.join(recap_dir, "recap_batch_1.md")
+        self.assertTrue(os.path.exists(recap_file))
+        with open(recap_file, "r", encoding="utf-8") as fp:
+            txt = fp.read()
+        self.assertIn("**对局结果**：通关", txt)
+        self.assertNotIn("战败原因", txt)
+
+        # Defeat with is_victory=False still yields LOSS_RECAP_SUMMARY
+        reset_run_history()
+        loss_state = {
+            "state_type": "game_over",
+            "run": {"act": 3, "floor": 48, "seed": "FOOL_LOSS", "ascension": 0},
+            "player": {"character": "The Fool", "hp": 0, "max_hp": 94, "deck": [], "relics": []},
+            "game_over": {"message": "Run ended.", "is_victory": False, "killed_by": "QUEEN_BOSS"},
+        }
+        y_loss = autoplay.step_autopilot(
+            mode="full_auto",
+            max_steps=5,
+            api_get_fn=lambda: loss_state,
+            api_post_fn=lambda p: {"status": "ok"},
+            cache_path=os.path.join(self.tmpdir.name, "m8_loss_go.json"),
+            recap_dir=recap_dir,
+            model_version="Gemini 4 Hydrogen",
+        )
+        self.assertEqual(y_loss["status"], "YIELD_FOR_AGENT")
+        self.assertEqual(y_loss["yield_type"], "LOSS_RECAP_SUMMARY")
+
+    def test_14_campfire_heal_not_overwritten_by_wuppy_restore(self):
+        posted = []
+        cache = SessionCache(os.path.join(self.tmpdir.name, "m8_rest.json"))
+        cache.set_combat_decision("rest_site", "active", {"decision": "rest"})
+        rest_state = {
+            "state_type": "rest_site",
+            "run": {"act": 3, "floor": 47},
+            "player": {"character": "The Fool", "hp": 65, "max_hp": 94, "deck": [], "relics": [{"id": "WUPPY", "name": "Wuppy"}]},
+            "rest_site": {
+                "can_proceed": False,
+                "options": [
+                    {"index": 0, "id": "HEAL", "name": "Rest", "description": "Heal 28 HP", "is_enabled": True},
+                    {"index": 1, "id": "SMITH", "name": "Smith", "description": "Upgrade a card", "is_enabled": True},
+                    {"index": 2, "id": "RESTORE", "name": "Restore", "description": "Restore Wuppy", "is_enabled": True},
+                ],
+            },
+        }
+        handle_rest_site(
+            rest_state,
+            api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            yield_for_agent=True,
+            session_cache=cache,
+        )
+        self.assertEqual(posted, [{"action": "choose_rest_option", "index": 0}])
+
+    def test_15_fool_arrow_ammo_and_dislodge_combo(self):
+        enemy_45 = _make_enemy("FAB_0", "Fabricator", hp=45, max_hp=45, dmg=10)
+        sky_shot = _make_card("SKY_SHOT", "Sky Shot+", cost=1, desc="Innate. Shoot an Arrow to deal 36 damage. Exhaust.", idx=0, is_upgraded=True)
+        heavy_shot = _make_card("HEAVY_SHOT", "Heavy Shot", cost=2, desc="Shoot an Arrow to deal 20 damage. Aim affects this card 2 times.", idx=1)
+        player_1_arrow = {
+            "character": "The Fool",
+            "hp": 60,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 3,
+            "arrows": 1,
+            "statuses": [],
+            "relics": [],
+        }
+        is_l, _, _, _, _ = solve_lethal_knapsack(
+            [sky_shot, heavy_shot], 3, 0, enemy_45, alive_enemy_count=1, alive_enemies=[enemy_45], player=player_1_arrow
+        )
+        self.assertFalse(is_l)
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy_45]},
+            "player": {**player_1_arrow, "hand": [sky_shot, heavy_shot]},
+        })
+        self.assertFalse(adv["has_guaranteed_lethal"])
+        shot_steps = [s for s in adv["recommended_sequence"] if s.get("card_id") in ("SKY_SHOT", "HEAVY_SHOT")]
+        self.assertEqual(len(shot_steps), 1)
+        self.assertTrue(any("Arrow ammo" in w for w in adv["warnings"]))
+
+        # With Wrest+ (Dislodge) between Sky Shot+ and Heavy Shot, 50 HP enemy IS lethal!
+        enemy_50 = _make_enemy("FAB_0", "Fabricator", hp=50, max_hp=50, dmg=10)
+        wrest = _make_card("WREST", "Wrest+", ctype="Skill", cost=0, desc="If the enemy is Impaled, Dislodge and draw 2 cards.", idx=2, is_upgraded=True)
+        adv_combo = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy_50]},
+            "player": {**player_1_arrow, "hand": [sky_shot, heavy_shot, wrest]},
+        })
+        self.assertTrue(adv_combo["has_guaranteed_lethal"])
+        combo_ids = [s.get("card_id") for s in adv_combo["lethal_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(combo_ids, ["SKY_SHOT", "WREST", "HEAVY_SHOT"])
+
+    def test_16_bound_affliction_limits_one_bound_card_per_turn(self):
+        enemy = _make_enemy("QUEEN_0", "Queen", hp=120, max_hp=120, dmg=20)
+        wah_sym = _make_card(
+            "WAH_SYMPHONY", "Wah Symphony+", cost=2,
+            desc="Deal 90 damage to ALL enemies.", idx=0, target_type="AllEnemies", is_upgraded=True
+        )
+        wah_sym["affliction"] = "BOUND"
+        ki_hop = _make_card("KI_HOP", "Ki Hop+", cost=1, desc="Deal 10 damage. If the enemy is Impaled, draw 2 cards.", idx=1, is_upgraded=True)
+        ki_hop["affliction"] = "BOUND"
+        defend = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self")
+        state = {
+            "state_type": "boss",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [enemy]},
+            "player": {
+                "character": "The Fool",
+                "hp": 65,
+                "max_hp": 94,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [wah_sym, ki_hop, defend],
+                "statuses": [],
+                "relics": [],
+            },
+        }
+        adv = build_combat_advisor(state)
+        rec_ids = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        bound_played_ids = [cid for cid in rec_ids if cid in ("WAH_SYMPHONY", "KI_HOP")]
+        self.assertEqual(bound_played_ids, ["WAH_SYMPHONY"])
+        self.assertIn("DEFEND_FOOL", rec_ids)
+        self.assertTrue(any("Bound limit" in w for w in adv["warnings"]))
+
+    def test_17_turn_planner_whistling_trick_shot_razor_tooth_and_in_card_play(self):
+        cache = SessionCache(os.path.join(self.tmpdir.name, "m8_tp.json"))
+        enemy = _make_enemy("QUEEN_0", "Queen", hp=100, max_hp=100, dmg=0)
+
+        # 1. in_card_play=True waits cleanly without corrupting plan
+        cache.set_combat_decision("combat_turn_plan", "active", {
+            "steps": [{"action": "play_card", "card_id": "SKY_SHOT", "target_id": "QUEEN_0"}],
+            "source": "agent",
+            "round": 1,
+            "expected_snapshot": None,
+        })
+        st_busy = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48},
+            "battle": {"round": 1, "is_play_phase": True, "in_card_play": True, "enemies": [enemy]},
+            "player": {"character": "The Fool", "hp": 65, "max_hp": 94, "energy": 3, "hand": [_make_card("SKY_SHOT", "Sky Shot+", idx=0, is_upgraded=True)]},
+        }
+        step_busy = execute_turn_plan_step(st_busy, api_post_fn=lambda p: {"status": "ok"}, session_cache=cache, combat_mode="smart")
+        self.assertEqual(step_busy, {"kind": "STEP"})
+        self.assertIsNotNone(cache.get_combat_decision("combat_turn_plan", "active"))
+
+        # 2. Trick Shot + Razor Tooth upgrades in-hand returning copy without NEW_CARD_INFO or mismatch
+        cache.consume_combat_decision("combat_turn_plan", "active")
+        trick_0 = _make_card("TRICK_SHOT", "Trick Shot", cost=1, desc="Shoot an Arrow to deal 12 damage and return this card to your Hand.", idx=0, is_upgraded=False)
+        trick_1 = _make_card("TRICK_SHOT", "Trick Shot+", cost=1, desc="Shoot an Arrow to deal 16 damage and return this card to your Hand.", idx=0, is_upgraded=True)
+        posted_tp = []
+        cache.set_combat_decision("combat_turn_plan", "active", {
+            "steps": [
+                {"action": "play_card", "card_id": "TRICK_SHOT", "upgraded": False, "target_id": "QUEEN_0"},
+                {"action": "play_card", "card_id": "TRICK_SHOT", "upgraded": False, "target_id": "QUEEN_0"},
+            ],
+            "source": "agent",
+            "round": 1,
+            "expected_snapshot": None,
+        })
+        st_t1 = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy]},
+            "player": {"character": "The Fool", "hp": 65, "max_hp": 94, "energy": 3, "hand": [trick_0], "relics": [{"id": "RAZOR_TOOTH", "name": "Razor Tooth"}], "draw_pile": [], "discard_pile": []},
+        }
+        r1 = execute_turn_plan_step(st_t1, api_post_fn=lambda p: (posted_tp.append(p), {"status": "ok"})[1], session_cache=cache, combat_mode="smart")
+        self.assertEqual(r1, {"kind": "STEP"})
+        st_t2 = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy]},
+            "player": {"character": "The Fool", "hp": 65, "max_hp": 94, "energy": 2, "hand": [trick_1], "relics": [{"id": "RAZOR_TOOTH", "name": "Razor Tooth"}], "draw_pile": [], "discard_pile": []},
+        }
+        r2 = execute_turn_plan_step(st_t2, api_post_fn=lambda p: (posted_tp.append(p), {"status": "ok"})[1], session_cache=cache, combat_mode="smart")
+        self.assertEqual(r2, {"kind": "STEP"})
+        self.assertEqual(len(posted_tp), 2)
+
+        # 3. Whistling Arrows returning from discard on Shot does not trigger NEW_CARD_INFO mid-plan
+        cache.consume_combat_decision("combat_turn_plan", "active")
+        sky_c = _make_card("SKY_SHOT", "Sky Shot+", cost=1, desc="Shoot an Arrow to deal 30 damage.", idx=0, is_upgraded=True)
+        wrest_c = _make_card("WREST", "Wrest+", ctype="Skill", cost=0, desc="If the enemy is Impaled, Dislodge and draw 2 cards.", idx=1, is_upgraded=True)
+        whist_c = _make_card("WHISTLING_ARROWS", "Whistling Arrows+", ctype="Skill", cost=0, desc="Gain 5 Block. Whenever you Shoot an Arrow, return this to your Hand from the Discard Pile.", idx=2, target_type="Self", is_upgraded=True)
+        posted_w = []
+        cache.set_combat_decision("combat_turn_plan", "active", {
+            "steps": [
+                {"action": "play_card", "card_id": "SKY_SHOT", "target_id": "QUEEN_0"},
+                {"action": "play_card", "card_id": "WREST", "target_id": "QUEEN_0"},
+            ],
+            "source": "agent",
+            "round": 2,
+            "expected_snapshot": None,
+        })
+        st_w1 = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48},
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [enemy]},
+            "player": {"character": "The Fool", "hp": 65, "max_hp": 94, "energy": 3, "hand": [sky_c, wrest_c], "draw_pile": [], "discard_pile": [whist_c]},
+        }
+        rw1 = execute_turn_plan_step(st_w1, api_post_fn=lambda p: (posted_w.append(p), {"status": "ok"})[1], session_cache=cache, combat_mode="smart")
+        self.assertEqual(rw1, {"kind": "STEP"})
+        st_w2 = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48},
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [enemy]},
+            "player": {"character": "The Fool", "hp": 65, "max_hp": 94, "energy": 2, "hand": [wrest_c, whist_c], "draw_pile": [], "discard_pile": []},
+        }
+        rw2 = execute_turn_plan_step(st_w2, api_post_fn=lambda p: (posted_w.append(p), {"status": "ok"})[1], session_cache=cache, combat_mode="smart")
+        self.assertEqual(rw2, {"kind": "STEP"})
+        self.assertEqual(len(posted_w), 2)
 
 
 if __name__ == "__main__":

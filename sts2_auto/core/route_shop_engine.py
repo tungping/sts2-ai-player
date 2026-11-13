@@ -472,9 +472,9 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         if not opt_enabled:
             continue
         enabled_by_idx[opt.get("index")] = opt
-        if "HEAL" in opt_id or "REST" in opt_id:
+        if opt_id in ("HEAL", "REST") or (rest_opt is None and "HEAL" in opt_id):
             rest_opt = opt
-        elif "SMITH" in opt_id or "UPGRADE" in opt_id:
+        elif opt_id in ("SMITH", "UPGRADE") or (smith_opt is None and ("SMITH" in opt_id or "UPGRADE" in opt_id)):
             smith_opt = opt
         elif not other_opt:
             other_opt = opt

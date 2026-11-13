@@ -1335,6 +1335,24 @@ def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
     return dict(digest_entry)
 
 
+def _resolve_game_over_victory(state: Dict[str, Any], run_hist: Optional[Dict[str, Any]] = None) -> Tuple[bool, int]:
+    hp = int((state.get("player") or {}).get("hp") or 0)
+    go_data = state.get("game_over") or {}
+    if "is_victory" in go_data and go_data["is_victory"] is not None:
+        return bool(go_data["is_victory"]), hp
+    if "victory" in go_data and go_data["victory"] is not None:
+        return bool(go_data["victory"]), hp
+    if bool(go_data.get("was_abandoned")):
+        return False, hp
+    killed_by = str(go_data.get("killer") or go_data.get("killed_by") or "").strip().upper()
+    if killed_by and killed_by not in ("NONE", "NONE.NONE"):
+        return False, hp
+    rh = run_hist if isinstance(run_hist, dict) else run_history
+    events_list = [str(ev).upper() for ev in (rh.get("events") or [])]
+    if any("THE_ARCHITECT" in ev for ev in events_list):
+        return True, hp
+    return (hp > 0), hp
+
 def dispatch_state(
     state: Dict[str, Any],
     api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -1717,8 +1735,8 @@ def dispatch_state(
         if _should_sleep:
             time.sleep(0.8)
     elif stype == "game_over":
-        hp = int((state.get("player") or {}).get("hp") or 0)
-        return {"kind": "GAME_OVER", "victory": hp > 0, "final_hp": hp}
+        victory, hp = _resolve_game_over_victory(state)
+        return {"kind": "GAME_OVER", "victory": victory, "final_hp": hp}
     else:
         if _should_sleep:
             time.sleep(0.5)
@@ -2052,8 +2070,9 @@ def step_autopilot(
             effective_recap_dir = recap_dir or (_state_mod.RECAP_DIR if _state_mod.RECAP_DIR != _DEFAULT_RECAP_DIR else None)
             should_write_recap = (not is_mock) or (effective_recap_dir is not None)
             go_data = state.get("game_over") or {}
-            if go_data.get("killer") or go_data.get("killed_by"):
-                run_history["last_enemy"] = str(go_data.get("killer") or go_data.get("killed_by"))
+            raw_killer = str(go_data.get("killer") or go_data.get("killed_by") or "").strip()
+            if (not outcome["victory"]) and raw_killer and raw_killer.upper() not in ("NONE", "NONE.NONE"):
+                run_history["last_enemy"] = raw_killer
 
             ai_reflection_recorded = False
             if not outcome["victory"]:
@@ -3019,10 +3038,10 @@ def watch_combat_only(
                     last_game_over_sig = go_sig
                     flush_shop_session_summary()
                     go_data = state.get("game_over") or {}
-                    if go_data.get("killer") or go_data.get("killed_by"):
-                        run_history["last_enemy"] = str(go_data.get("killer") or go_data.get("killed_by"))
-                    hp = int((state.get("player") or {}).get("hp") or 0)
-                    is_win = hp > 0
+                    is_win, _ = _resolve_game_over_victory(state)
+                    raw_killer = str(go_data.get("killer") or go_data.get("killed_by") or "").strip()
+                    if (not is_win) and raw_killer and raw_killer.upper() not in ("NONE", "NONE.NONE"):
+                        run_history["last_enemy"] = raw_killer
                     resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
                     if should_write_recap:
                         write_run_recap(
@@ -3227,10 +3246,10 @@ def watch_ooc_only(
                     last_game_over_sig = go_sig
                     flush_shop_session_summary()
                     go_data = state.get("game_over") or {}
-                    if go_data.get("killer") or go_data.get("killed_by"):
-                        run_history["last_enemy"] = str(go_data.get("killer") or go_data.get("killed_by"))
-                    hp = int((state.get("player") or {}).get("hp") or 0)
-                    is_win = hp > 0
+                    is_win, _ = _resolve_game_over_victory(state)
+                    raw_killer = str(go_data.get("killer") or go_data.get("killed_by") or "").strip()
+                    if (not is_win) and raw_killer and raw_killer.upper() not in ("NONE", "NONE.NONE"):
+                        run_history["last_enemy"] = raw_killer
                     resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
                     if should_write_recap:
                         write_run_recap(

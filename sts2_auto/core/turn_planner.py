@@ -22,6 +22,7 @@ from ..cards import (
 from ..state import api_post as _default_api_post, log, run_history
 from . import monster_engine
 from .combat_engine import (
+    _card_shoots_arrow,
     _check_harvest_lock_context,
     _extract_card_enchantment,
     _is_finisher_card,
@@ -33,6 +34,7 @@ from .combat_engine import (
     get_enemy_thorns,
     get_player_status_amount,
     get_remaining_card_play_limit,
+    player_has_relic,
 )
 from .semantic_sieve import sieve_card_text
 from .session_cache import SessionCache
@@ -362,9 +364,9 @@ class CombatSequenceExecutor:
         _should_sleep = api_post is _default_api_post
 
         battle = state.get("battle") or {}
-        if not battle.get("is_play_phase", False):
+        if not battle.get("is_play_phase", False) or battle.get("in_card_play", False):
             if _should_sleep:
-                time.sleep(0.3)
+                time.sleep(0.25 if battle.get("in_card_play") else 0.3)
             return {"kind": "STEP"}
 
         enemies = battle.get("enemies") or []
@@ -440,6 +442,7 @@ class CombatSequenceExecutor:
             cur_counts = _hand_sig_counts(hand)
             exp_counts = snap.get("expected_hand_counts") or {}
             allow_shiv = int(snap.get("allow_shiv_add") or 0)
+            allow_whistling = int(snap.get("allow_whistling_add") or 0)
             unexpected_card = False
             for sig, cnt in cur_counts.items():
                 exp_cnt = int(exp_counts.get(sig, 0))
@@ -448,9 +451,11 @@ class CombatSequenceExecutor:
                     if sig.startswith("SHIV|") and allow_shiv > 0 and not draw_changed and diff <= allow_shiv:
                         allow_shiv -= diff
                         continue
+                    if sig.startswith("WHISTLING_ARROWS|") and allow_whistling > 0 and not draw_changed and diff <= allow_whistling:
+                        allow_whistling -= diff
+                        continue
                     unexpected_card = True
                     break
-
             if bool(snap.get("step_triggers_new_info")) or draw_changed or unexpected_card:
                 return self._clear_and_yield(
                     state,
@@ -616,13 +621,18 @@ class CombatSequenceExecutor:
                 req_enc = str(step["enchantment"]).upper().replace("ENCHANTMENT.", "").strip()
                 matches = [c for c in matches if _extract_card_enchantment(c) == req_enc]
 
+            pre_upg_matches = list(matches)
             if "upgraded" in step and step["upgraded"] is not None:
                 req_upg = bool(step["upgraded"])
                 matches = [c for c in matches if bool(c.get("is_upgraded", False)) == req_upg]
             elif "is_upgraded" in step and step["is_upgraded"] is not None:
                 req_upg = bool(step["is_upgraded"])
                 matches = [c for c in matches if bool(c.get("is_upgraded", False)) == req_upg]
+            else:
+                req_upg = None
 
+            if (not matches) and (req_upg is False) and pre_upg_matches and player_has_relic(player, "RAZOR_TOOTH"):
+                matches = pre_upg_matches
             if not matches:
                 return self._clear_and_yield(
                     state,
@@ -771,11 +781,40 @@ class CombatSequenceExecutor:
                 )
 
             exp_counts = _hand_sig_counts(hand)
+            returns_self_to_hand = (norm_cid == "TRICK_SHOT") or ("return this card to your hand" in desc_low)
             rsig = _card_sig(resolved_card)
-            if exp_counts.get(rsig, 0) > 1:
-                exp_counts[rsig] -= 1
+            if returns_self_to_hand:
+                if (not is_upg) and player_has_relic(player, "RAZOR_TOOTH"):
+                    if exp_counts.get(rsig, 0) > 1:
+                        exp_counts[rsig] -= 1
+                    else:
+                        exp_counts.pop(rsig, None)
+                    upg_sig = f"{norm_cid}|1|{_extract_card_enchantment(resolved_card)}"
+                    exp_counts[upg_sig] = exp_counts.get(upg_sig, 0) + 1
             else:
-                exp_counts.pop(rsig, None)
+                if exp_counts.get(rsig, 0) > 1:
+                    exp_counts[rsig] -= 1
+                else:
+                    exp_counts.pop(rsig, None)
+
+            allow_whistling_add = 0
+            has_more_plays = any(
+                isinstance(rs, dict) and str(rs.get("action") or "").strip().lower() == "play_card"
+                for rs in remaining_steps
+            )
+            if _card_shoots_arrow(resolved_card) and has_more_plays:
+                if isinstance(player.get("discard_pile"), list):
+                    allow_whistling_add = sum(
+                        1
+                        for dc in player["discard_pile"]
+                        if isinstance(dc, dict)
+                        and (
+                            _norm_card_id(dc.get("id")) == "WHISTLING_ARROWS"
+                            or "whistling arrows" in str(dc.get("name") or "").lower()
+                        )
+                    )
+                else:
+                    allow_whistling_add = 1
 
             next_snap = {
                 "act": cur_act,
@@ -786,6 +825,7 @@ class CombatSequenceExecutor:
                 "draw_pile_len": _get_draw_pile_len(player),
                 "expected_hand_counts": exp_counts,
                 "allow_shiv_add": allow_shiv_add,
+                "allow_whistling_add": allow_whistling_add,
                 "step_triggers_new_info": bool(draws_cards or fetches_or_creates_random),
                 "attacks_played_this_turn": prev_atks + (replay_mult if ctype == "Attack" else 0),
             }
