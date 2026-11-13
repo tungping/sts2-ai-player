@@ -28,6 +28,7 @@ python3 autoplay.py step --ask-setup --model "<实际模型版本>"
 python3 autoplay.py step --mode coach --max-steps 100 --model "<实际模型版本>"
 #    --combat-mode 控制战斗接管粒度: smart (默认) | full_ai | heuristic（持久化于 .session_cache.json）
 python3 autoplay.py step --mode coach --combat-mode smart --game-mode standard --ascension MAX --max-steps 100 --model "<实际模型版本>"
+#    --game-mode 支持: standard | daily | custom | blitz | dread（需当前存档已解锁）
 # 2. 若在主菜单无存档开局：除非用户指定职业与低进阶，一律默认 RANDOM_CHARACTER + 最高进阶
 #    可选职业: RANDOM_CHARACTER (默认) | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER | FOOL
 python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<实际模型版本>"
@@ -225,7 +226,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |
 | `card_select` | `prompt`, `screen_mode`, `target_count`, `is_up_to`, 候选牌池 | `{"target_card_ids": ["CARD_ID"]}` / `{"indices": [0]}` / `{"indices": []}`（早停跳过）/ `{"decision": "confirm"}` |
 | `relic_select` | 遗物候选列表、`deck_profile` | `{"relic_index": 0}` 或 `{"decision": "skip"}` |
-| `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
+| `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "game_mode": "standard", "ascension": "MAX", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 
@@ -289,6 +290,11 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
      - 能力系：`Expertise`（加 `Strength` 与 `Dexterity`）、`Curious`（`Powers` 费用 `-1`）、`Improvement`（回合末随机升级 1 张手牌）。
 8. **选卡早停护栏（`up to K` / `any number`）**：
    - 在变形/融合/附魔/删牌等多选界面，选完 `target_card_ids` 满足 `can_confirm == true` 时立即停止并发送 `{"decision": "confirm"}`（若无可选项需跳过则传 `{"indices": []}`）。
+9. **The Fool（愚者，`v0.113.0` 原生职业）核心机制**：
+   - **`Arrow`（箭矢）与 `Aim`（瞄准）**：箭矢牌消耗可用的 `arrows` 弹药（`Quiver` / `Nock` / `Lullaby` 等补充弹药）；`Aim` 层数会强化下一张打出的箭矢牌伤害；
+   - **`Impaled`（穿刺）**：敌人身上的 `Impaled` 在受到来自 `Shot` / `Arrow` 的命中时触发增伤或翻倍联动，且受到敌人被命中 3 次后脱落（`Dislodged`）；
+   - **`Melody`（旋律：`Wah` / `Cho` / `Ki`）**：通过 `Wah`、`Cho`、`Ki` 牌激活与切换音律状态，触发对应音律共鸣（如 `Harmonic Shield`、`Melodic Shot`、`Steady Cadence`、`Wah Cho` / `Cho Ki` 等）；
+   - **`Bound` 约束与战中抽牌堆选卡**：携带 `Bound` 关键词的牌存在同回合出牌顺序/条件约束；`Ki Chant` 等检视抽牌堆顶选卡效果会触发战斗内 `card_select` 子交互重挂起。
 
 ---
 
@@ -341,7 +347,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 ## 7. 游玩铁律与复盘写作规范（Playing Rules & Recap Standard）
 
 1. **开新局默认规则（优先尊重用户单选配置；无指定且已全解锁时默认随机角色 + 最高进阶）**：
-   - 启动配置优先采纳用户在 `RUN_SETUP_PROMPT` 中选定的运行模式、游戏内模式、角色与进阶；若未指定且当前存档已解锁 `RANDOM_CHARACTER`，则默认 `RANDOM_CHARACTER` + 当前最高已解锁进阶（现已支持通过 `STS2_MCP` 直接在选人界面同步设置单人进阶）。
+   - 启动配置优先采纳用户在 `RUN_SETUP_PROMPT` 中选定的运行模式、游戏内模式、角色与进阶；若未指定且当前存档已解锁 `RANDOM_CHARACTER`，则默认 `RANDOM_CHARACTER` + 当前最高已解锁进阶（现已支持通过 `STS2_MCP` 直接在选人界面同步设置单人进阶；注意 `/api/v1/profile` 中 `RANDOM_CHARACTER` 的 `max_ascension` 可能显示为 `0`，开局后应按实际抽中职业的 `max_ascension_by_character` 核对）。
 2. **复盘与日志必须记录运行模式、游戏内模式、进阶、游戏版本与模型版本**：
    - 脚手架自动将 `- **运行模式**：...`、`- **游戏内模式**：...`、`- **进阶**：...`、`- **游戏版本**：...` 与 `- **模型版本**：...` 写入 `logs/log_batch_<N>.log` 与 `recap_batch_<N>.md`（通关局与战败局均记录）；必须由当前实际运行模型如实声明模型版本。
 3. **战败 300 字因果复盘三段式硬结构**：

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Entities.Save;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -551,6 +553,68 @@ public static partial class McpMod
                 }
                 if (killedBy != null)
                     goDict["killed_by"] = killedBy;
+            }
+            if (!goDict.ContainsKey("is_victory"))
+            {
+                var resultField = typeof(NGameOverScreen).GetField(
+                    "_result",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (resultField?.GetValue(gameOverScreen) is PostRunProgressUpdateResult updateResult)
+                {
+                    var serializableRun = updateResult.run;
+                    if (serializableRun != null)
+                    {
+                        if (serializableRun.WinTime > 0)
+                            goDict["is_victory"] = true;
+                        else if (serializableRun.EventsSeen != null
+                                 && serializableRun.EventsSeen.Any(ev => string.Equals(ev.Entry, "THE_ARCHITECT", StringComparison.OrdinalIgnoreCase)))
+                            goDict["is_victory"] = true;
+                    }
+                }
+            }
+            if (!goDict.ContainsKey("is_victory"))
+            {
+                var rm = RunManager.Instance;
+                if (rm != null)
+                {
+                    if (rm.IsAbandoned)
+                    {
+                        goDict["was_abandoned"] = true;
+                        goDict["is_victory"] = false;
+                    }
+                    else if (rm.WinTime > 0)
+                    {
+                        goDict["is_victory"] = true;
+                    }
+                }
+            }
+            if (!goDict.ContainsKey("is_victory"))
+            {
+                var runStateField = typeof(NGameOverScreen).GetField(
+                    "_runState",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var goRunState = runStateField?.GetValue(gameOverScreen) as RunState ?? runState;
+                if (goRunState != null)
+                {
+                    bool sawArchitect = goRunState.VisitedEventIds != null
+                        && goRunState.VisitedEventIds.Any(ev => string.Equals(ev.Entry, "THE_ARCHITECT", StringComparison.OrdinalIgnoreCase));
+                    bool wasAbandoned = goDict.TryGetValue("was_abandoned", out var abObj) && abObj is true;
+                    if (sawArchitect && !wasAbandoned)
+                    {
+                        goDict["is_victory"] = true;
+                    }
+                    else
+                    {
+                        var localPlayerField = typeof(NGameOverScreen).GetField(
+                            "_localPlayer",
+                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                        var localPlayer = localPlayerField?.GetValue(gameOverScreen) as Player
+                            ?? LocalContext.GetMe(goRunState)
+                            ?? goRunState.Players.FirstOrDefault();
+                        if (localPlayer?.Creature != null && localPlayer.Creature.IsAlive && !wasAbandoned)
+                            goDict["is_victory"] = true;
+                    }
+                }
             }
             result["state_type"] = "game_over";
             result["game_over"] = goDict;
@@ -1286,17 +1350,44 @@ public static partial class McpMod
 
         // Enemies
         var enemies = new List<Dictionary<string, object?>>();
+        var revivingEnemies = new List<Dictionary<string, object?>>();
         var entityCounts = new Dictionary<string, int>();
         foreach (var creature in combatState.Enemies)
         {
             if (creature.IsAlive)
             {
                 enemies.Add(BuildEnemyState(creature, entityCounts));
+                continue;
+            }
+            bool isReviving = creature.Powers.Any(IsPowerReviving);
+            if (isReviving)
+            {
+                var monster = creature.Monster;
+                string baseId = monster?.Id.Entry ?? "unknown";
+                revivingEnemies.Add(new Dictionary<string, object?>
+                {
+                    ["id"] = baseId,
+                    ["name"] = SafeGetText(() => monster?.Title) ?? creature.Name,
+                    ["is_reviving"] = true,
+                    ["powers"] = creature.Powers.Select(p => p.Id.Entry).ToList()
+                });
             }
         }
         battle["enemies"] = enemies;
-
+        if (revivingEnemies.Count > 0)
+        {
+            battle["has_pending_revive"] = true;
+            battle["reviving_enemies"] = revivingEnemies;
+        }
         return battle;
+    }
+
+    private static bool IsPowerReviving(PowerModel power)
+    {
+        var prop = power.GetType().GetProperty(
+            "IsReviving",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        return prop?.GetValue(power) is true;
     }
 
     private static Dictionary<string, object?> BuildPlayerState(Player player)

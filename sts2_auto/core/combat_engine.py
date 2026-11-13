@@ -3911,7 +3911,7 @@ def beam_search_best_turn_action(
     return None, None, None, [], 0
 
 
-def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=False):
+def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=False, allow_proactive_potions=True):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
 
@@ -3925,12 +3925,23 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         return
 
     enemies = battle.get("enemies", [])
-    alive_enemies = [e for e in enemies if e.get("hp", 0) > 0]
+    alive_enemies = [e for e in enemies if e.get("hp", 0) > 0 and not e.get("is_dead")]
     if not alive_enemies:
+        has_pending_revive = bool(battle.get("has_pending_revive") or battle.get("reviving_enemies"))
+        if not battle.get("in_card_play", False):
+            empty_polls = int(run_history.get("_empty_enemies_play_polls", 0) or 0) + 1
+            run_history["_empty_enemies_play_polls"] = empty_polls
+            if has_pending_revive or empty_polls >= 4:
+                run_history["_empty_enemies_play_polls"] = 0
+                res = api_post({"action": "end_turn"})
+                log(f"Pending enemy revive / empty play phase -> end_turn ({res.get('status') if isinstance(res, dict) else 'ok'})")
+                if _should_sleep:
+                    time.sleep(0.8)
+                return
         if _should_sleep:
             time.sleep(0.3)
         return
-
+    run_history["_empty_enemies_play_polls"] = 0
     if yield_for_agent:
         jit_yield = check_combat_jit_requirements(state, session_cache=session_cache)
         if jit_yield is not None:
@@ -4493,6 +4504,9 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         is_elite_boss_opener = stype in ["elite", "boss"] and round_num <= 2
         has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
         playable_hand_block = sum(estimate_card_block(c, current_energy=energy, player=player) for c in hand if c.get("can_play") and is_block_card(c) and get_card_energy_cost(c, energy) <= energy)
+        effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
+        playable_attacks = [c for c in hand if c.get("can_play") and c.get("type") == "Attack" and get_card_energy_cost(c, energy) <= energy]
+        playable_attack_count = len(playable_attacks)
         discard_count = len(player.get("discard_pile", [])) or player.get("discard_pile_count", 0)
 
         def potion_order(p):
@@ -4502,6 +4516,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             return (1, evaluate_potion_quality(p, character))
         for pot in sorted(potions, key=potion_order):
             if not pot.get("can_use_in_combat"):
+                continue
+            if (not allow_proactive_potions) and (not is_emergency):
                 continue
             pname = (pot.get("name") or pot.get("id") or "").lower()
             pdesc = (pot.get("description") or "").lower()
@@ -4527,18 +4543,49 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                     continue
 
             is_dex_potion = "dexterity" in pdesc or "speed" in pname
-            # 敏捷药水：unblocked <= 3 或手牌无格挡牌时绝不空交，杜绝 unblocked == 0 白喝 Speed Potion！
-            if is_dex_potion and (unblocked <= 3 or not has_block_in_hand):
+            # 敏捷/速度药水：必须手牌有格挡牌且扣除手牌已有格挡后仍面临实质伤害才喝，避免 3 伤刮痧白喝 Speed Potion！
+            if is_dex_potion and (
+                unblocked <= 3
+                or not has_block_in_hand
+                or (effective_unblocked_after_hand <= 3 and not is_emergency and stype not in ("elite", "boss"))
+            ):
                 continue
-            # Low-tier potions (q <= 55) or full belt: use freely to block >= 5 chip or accelerate Round 1-2 combat!
+
+            is_temp_str_potion = (
+                "flex" in pname
+                or "steroid" in pname
+                or ("strength" in pdesc and ("lose" in pdesc or "end of your turn" in pdesc or "this turn" in pdesc))
+            )
+            if is_temp_str_potion:
+                if playable_attack_count == 0 or (energy <= 1 and playable_attack_count <= 1 and not is_emergency):
+                    continue
+                if unblocked == 0 and energy <= 1 and not is_emergency:
+                    continue
+
+            is_card_gen_potion = (
+                any(k in pname for k in ("power potion", "attack potion", "skill potion", "colorless potion"))
+                or (("choose 1 of" in pdesc or "add a random" in pdesc) and "card" in pdesc)
+            )
+            if is_card_gen_potion and not is_emergency:
+                if unblocked == 0 and energy <= 1 and not potions_full:
+                    continue
+
+            # Low-tier potions (q <= 55) or full belt: only use to cover real unblocked chip (>= 5 after hand block)
+            # or accelerate Round 1-2 combat when player still has enough energy (>= 2) and hasn't already full-blocked.
             proactive_low_tier = (pot_q <= 55 or potions_full) and (
-                unblocked >= 5 or (round_num <= 2 and total_enemy_hp >= 36)
+                effective_unblocked_after_hand >= 5
+                or (
+                    round_num <= 2
+                    and total_enemy_hp >= 36
+                    and energy >= 2
+                    and (stype in ("elite", "boss") or potions_full or effective_unblocked_after_hand >= 4)
+                )
             )
             # Mid-tier potions (q <= 75): use when taking >= 9 unblocked damage or against multi-enemy waves
             # 高价值持续药水 (q >= 70, 如 Strength/Dexterity)：不要在单怪/低威胁普通战第一回合随意交掉！
             proactive_mid_tier = (
-                (pot_q <= 68 and (unblocked >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2)))
-                or (pot_q <= 75 and (potions_full or stype in ["elite", "boss"] or unblocked >= 14))
+                (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
+                or (pot_q <= 75 and (potions_full or stype in ["elite", "boss"] or effective_unblocked_after_hand >= 14))
             )
             # Boss preparation potion lock:
             # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
@@ -4554,7 +4601,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 or is_elite_boss_opener
                 or proactive_low_tier
                 or proactive_mid_tier
-                or (is_dex_potion and unblocked >= 6 and has_block_in_hand)
+                or (is_dex_potion and effective_unblocked_after_hand >= 4 and has_block_in_hand)
             )
             if not should_use:
                 continue
@@ -5363,7 +5410,12 @@ def build_combat_advisor(
 
     passive_all_dead = bool(alive_enemies) and all(_dies_before_atk(e) for e in alive_enemies) and unblocked == 0
     has_split_enemy = any(monster_engine.does_enemy_split_on_death(e) for e in alive_enemies)
-    if passive_all_dead and not has_split_enemy and not (harvest_ctx.get("active") and (harvest_ctx.get("has_harvest_card") or harvest_ctx.get("goopy_in_hand"))):
+    if not alive_enemies:
+        has_guaranteed_lethal = False
+        lethal_sequence = []
+        recommended_sequence = [dict(end_turn_step)]
+        est_unblocked = int(unblocked)
+    elif passive_all_dead and not has_split_enemy and not (harvest_ctx.get("active") and (harvest_ctx.get("has_harvest_card") or harvest_ctx.get("goopy_in_hand"))):
         has_guaranteed_lethal = True
         lethal_sequence: List[Dict[str, Any]] = [dict(end_turn_step)]
         recommended_sequence: List[Dict[str, Any]] = [dict(end_turn_step)]
@@ -5409,6 +5461,15 @@ def build_combat_advisor(
                 est_unblocked = int(unblocked)
 
     warnings: List[str] = []
+    if not alive_enemies and (battle.get("has_pending_revive") or battle.get("reviving_enemies")):
+        rev_names = ", ".join(
+            str(r.get("name") or r.get("id") or "Enemy")
+            for r in (battle.get("reviving_enemies") or [])
+            if isinstance(r, dict)
+        ) or "Enemy"
+        warnings.append(
+            f"Pending enemy revive ({rev_names}): no targetable enemies on board; play remaining self-buffs/block or end_turn to advance phase"
+        )
     for e in alive_enemies:
         ename = str(e.get("name") or e.get("entity_id") or "Enemy")
         th = get_enemy_thorns(e)

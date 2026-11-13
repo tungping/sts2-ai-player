@@ -62,6 +62,7 @@ run_history = {
     "target_game_mode": "",
     "target_character": "",
     "game_version": "",
+    "seen_architect": False,
 }
 
 import sys
@@ -278,6 +279,9 @@ def reset_run_history():
     run_history["_pending_map_transition"] = None
     run_history["_embark_in_flight"] = None
     run_history["combat_mode"] = ""
+    run_history["seen_architect"] = False
+    run_history["_empty_enemies_play_polls"] = 0
+    run_history["_turn_plan_acted_round"] = 0
     run_history["autonomy_mode"] = ""
     run_history["game_mode"] = ""
     run_history["setup_confirmed"] = False

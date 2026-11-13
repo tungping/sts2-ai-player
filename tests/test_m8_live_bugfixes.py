@@ -1255,6 +1255,173 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(rw2, {"kind": "STEP"})
         self.assertEqual(len(posted_w), 2)
 
+    def test_18_pending_revive_empty_enemies_does_not_spin(self):
+        cache = SessionCache(os.path.join(self.tmpdir.name, "m8_revive.json"))
+        nock = _make_card("NOCK", "Nock", ctype="Skill", cost=0, desc="Gain 1 Arrow.", idx=0, target_type="Self")
+        st_revive = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48},
+            "battle": {
+                "round": 1,
+                "is_play_phase": True,
+                "in_card_play": False,
+                "enemies": [],
+                "has_pending_revive": True,
+                "reviving_enemies": [{"id": "TEST_SUBJECT", "name": "Test Subject #C8", "is_reviving": True}],
+            },
+            "player": {"character": "The Fool", "hp": 77, "max_hp": 77, "energy": 0, "hand": [nock], "relics": []},
+        }
+        out = autoplay.dispatch_state(st_revive, api_post_fn=lambda p: {"status": "ok"}, session_cache=cache, yield_for_agent=True, combat_mode="smart")
+        self.assertEqual(out["kind"], "YIELD")
+        self.assertEqual(out["payload"]["yield_type"], "COMBAT_TURN_PLAN")
+        self.assertEqual(out["payload"]["interrupt_reason"], "awaiting_enemy_revive")
+
+        # Inject Nock + end_turn and ensure TurnPlan executes both without spinning on empty enemies
+        posted = []
+        cache.set_combat_decision("combat_turn_plan", "active", {
+            "steps": [{"action": "play_card", "card_id": "NOCK"}, {"action": "end_turn", "force": False}],
+            "source": "agent",
+            "round": 1,
+            "expected_snapshot": None,
+        })
+        r_nock = autoplay.dispatch_state(st_revive, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1], session_cache=cache, yield_for_agent=True, combat_mode="smart")
+        self.assertEqual(r_nock["kind"], "STEP")
+        st_revive_after = dict(st_revive)
+        st_revive_after["player"] = {"character": "The Fool", "hp": 77, "max_hp": 77, "energy": 0, "hand": [], "relics": []}
+        r_end = autoplay.dispatch_state(st_revive_after, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1], session_cache=cache, yield_for_agent=True, combat_mode="smart")
+        self.assertEqual(r_end["kind"], "STEP")
+        self.assertEqual([p.get("action") for p in posted], ["play_card", "end_turn"])
+
+        # Fallback heuristic mode without has_pending_revive flag also escapes after 4 empty play-phase polls
+        reset_run_history()
+        heur_posted = []
+        st_empty = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "in_card_play": False, "enemies": []},
+            "player": {"character": "The Fool", "hp": 77, "max_hp": 77, "energy": 0, "hand": []},
+        }
+        for _ in range(4):
+            handle_combat(st_empty, api_post_fn=lambda p: (heur_posted.append(p), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertEqual([p.get("action") for p in heur_posted], ["end_turn"])
+
+    def test_19_architect_victory_with_zero_hp_and_journal(self):
+        reset_run_history()
+        st_go_missing = {
+            "state_type": "game_over",
+            "player": {"character": "The Fool", "hp": 0, "max_hp": 77},
+            "game_over": {"message": "Run ended.", "options": ["main_menu"]},
+        }
+        # Decision journal entry alone resolves victory
+        v1, hp1 = autoplay._resolve_game_over_victory(
+            st_go_missing,
+            run_hist={"events": ["Answer", "Continue", "Proceed"], "decision_journal": ["F48 Event THE_ARCHITECT: picked Proceed"]},
+        )
+        self.assertTrue(v1)
+        self.assertEqual(hp1, 0)
+
+        # sync_run_history_from_state sets seen_architect on THE_ARCHITECT event
+        autoplay.sync_run_history_from_state({
+            "state_type": "event",
+            "run": {"act": 3, "floor": 48, "seed": "ARCH_SEED"},
+            "event": {"id": "THE_ARCHITECT", "title": "The Architect"},
+            "player": {"character": "The Fool", "hp": 77, "max_hp": 77},
+        })
+        self.assertTrue(autoplay.run_history.get("seen_architect"))
+        res = autoplay.dispatch_state(st_go_missing, api_post_fn=lambda p: {"status": "ok"})
+        self.assertEqual(res, {"kind": "GAME_OVER", "victory": True, "final_hp": 0})
+
+    def test_20_potion_gating_prevents_full_block_flex_power_and_chip_speed(self):
+        reset_run_history()
+        posted_1 = []
+        # Scenario 1: Act 3 F35 Devoted Sculptor R2 (HP 77/77, Block 40 vs 12 dmg -> Unblocked 0, Energy 1)
+        st_sculptor = {
+            "state_type": "monster",
+            "act": 3,
+            "floor": 35,
+            "battle": {
+                "round": 2,
+                "is_play_phase": True,
+                "enemies": [{"entity_id": "DEVOTED_SCULPTOR_0", "id": "DEVOTED_SCULPTOR", "name": "Devoted Sculptor", "hp": 110, "max_hp": 150, "block": 0, "intents": [{"type": "Attack", "label": "12"}]}],
+            },
+            "player": {
+                "character": "The Fool",
+                "hp": 77,
+                "max_hp": 77,
+                "block": 40,
+                "energy": 1,
+                "max_potion_slots": 5,
+                "potions": [
+                    {"slot": 0, "id": "FLEX_POTION", "name": "Flex Potion", "description": "Gain 5 Strength. At the end of your turn, lose 5 Strength.", "can_use_in_combat": True, "target_type": "Self"},
+                    {"slot": 1, "id": "POWER_POTION", "name": "Power Potion", "description": "Choose 1 of 3 random Power cards to add into your Hand.", "can_use_in_combat": True, "target_type": "Self"},
+                ],
+                "hand": [_make_card("HOBBLING_SHOT", "Hobbling Shot", cost=1, desc="Shoot an Arrow to deal 9 damage.", idx=0)],
+            },
+        }
+        handle_combat(st_sculptor, api_post_fn=lambda p: (posted_1.append(p), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_1))
+
+        # Scenario 2: Act 1 F2 Slimes R2 (HP 77/77, Block 0 vs 8 dmg, Defend=5 in hand -> 3 chip)
+        reset_run_history()
+        posted_2 = []
+        st_slimes = {
+            "state_type": "monster",
+            "act": 1,
+            "floor": 2,
+            "battle": {
+                "round": 2,
+                "is_play_phase": True,
+                "enemies": [{"entity_id": "LEAF_SLIME_0", "id": "LEAF_SLIME", "name": "Leaf Slime", "hp": 25, "max_hp": 30, "block": 0, "intents": [{"type": "Attack", "label": "8"}]}],
+            },
+            "player": {
+                "character": "The Fool",
+                "hp": 77,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "max_potion_slots": 3,
+                "potions": [
+                    {"slot": 0, "id": "SPEED_POTION", "name": "Speed Potion", "description": "Gain 5 Dexterity. At the end of your turn, lose 5 Dexterity.", "can_use_in_combat": True, "target_type": "Self"},
+                ],
+                "hand": [
+                    _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self"),
+                    _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=1),
+                ],
+            },
+        }
+        handle_combat(st_slimes, api_post_fn=lambda p: (posted_2.append(p), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_2))
+
+        # Scenario 3: smart-mode mid-turn fallback after TurnPlan acted in same round skips proactive potions
+        reset_run_history()
+        cache3 = SessionCache(os.path.join(self.tmpdir.name, "m8_smart_pot.json"))
+        autoplay.run_history["_turn_plan_acted_round"] = 1
+        posted_3 = []
+        st_mid = {
+            "state_type": "monster",
+            "act": 1,
+            "floor": 4,
+            "battle": {
+                "round": 1,
+                "is_play_phase": True,
+                "enemies": [{"entity_id": "CULTIST_0", "id": "CULTIST", "name": "Cultist", "hp": 45, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "10"}]}],
+            },
+            "player": {
+                "character": "The Fool",
+                "hp": 77,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 2,
+                "max_potion_slots": 3,
+                "potions": [
+                    {"slot": 0, "id": "FIRE_POTION", "name": "Fire Potion", "description": "Deal 20 damage.", "can_use_in_combat": True, "target_type": "AnyEnemy"},
+                    {"slot": 1, "id": "FLEX_POTION", "name": "Flex Potion", "description": "Gain 5 Strength. At the end of your turn, lose 5 Strength.", "can_use_in_combat": True, "target_type": "Self"},
+                ],
+                "hand": [_make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=0)],
+            },
+        }
+        autoplay.dispatch_state(st_mid, api_post_fn=lambda p: (posted_3.append(p), {"status": "ok"})[1], session_cache=cache3, yield_for_agent=True, combat_mode="smart")
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_3))
+
 
 if __name__ == "__main__":
     unittest.main()

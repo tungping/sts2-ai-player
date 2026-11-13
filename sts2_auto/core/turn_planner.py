@@ -373,7 +373,9 @@ class CombatSequenceExecutor:
         alive_enemies = [
             e for e in enemies if int(e.get("hp") or 0) > 0 and not e.get("is_dead")
         ]
-        if not alive_enemies:
+        has_pending_revive = bool(battle.get("has_pending_revive") or battle.get("reviving_enemies"))
+        empty_polls = int(run_history.get("_empty_enemies_play_polls", 0) or 0)
+        if not alive_enemies and not has_pending_revive and empty_polls < 4:
             if _should_sleep:
                 time.sleep(0.3)
             return {"kind": "STEP"}
@@ -591,6 +593,7 @@ class CombatSequenceExecutor:
             )
             if _should_sleep:
                 time.sleep(0.5)
+            run_history["_turn_plan_acted_round"] = round_num
             return {"kind": "STEP"}
 
         # 3B. Dynamic Card Resolution & Play
@@ -861,6 +864,7 @@ class CombatSequenceExecutor:
                     time.sleep(0.65)
                 else:
                     time.sleep(0.4)
+            run_history["_turn_plan_acted_round"] = round_num
             return {"kind": "STEP"}
 
         # 3C. End Turn & Missed Guaranteed Lethal Guardrail

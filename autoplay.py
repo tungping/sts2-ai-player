@@ -147,6 +147,7 @@ PERSISTENT_RUN_STATE_KEYS = (
     "target_game_mode",
     "target_character",
     "autonomy_mode",
+    "seen_architect",
 )
 
 ANCIENT_STARTING_RELIC_IDS = {
@@ -571,6 +572,12 @@ def sync_run_history_from_state(
         if run_data.get("game_mode"):
             run_history["game_mode"] = str(run_data["game_mode"]).strip().lower()
 
+    if str(state.get("state_type") or "").lower() == "event":
+        ev_obj = state.get("event") if isinstance(state.get("event"), dict) else {}
+        ev_id = str(ev_obj.get("id") or state.get("event_id") or "").upper()
+        ev_title = str(ev_obj.get("title") or state.get("title") or "").upper()
+        if "THE_ARCHITECT" in ev_id or "THE ARCHITECT" in ev_title:
+            run_history["seen_architect"] = True
     cur_act = int(run_history.get("act") or 1)
     if int(run_history.get("last_acknowledged_act") or 0) <= 0:
         run_history["last_acknowledged_act"] = cur_act
@@ -1348,8 +1355,13 @@ def _resolve_game_over_victory(state: Dict[str, Any], run_hist: Optional[Dict[st
     if killed_by and killed_by not in ("NONE", "NONE.NONE"):
         return False, hp
     rh = run_hist if isinstance(run_hist, dict) else run_history
+    if bool(rh.get("seen_architect")):
+        return True, hp
     events_list = [str(ev).upper() for ev in (rh.get("events") or [])]
     if any("THE_ARCHITECT" in ev for ev in events_list):
+        return True, hp
+    journal_list = [str(j).upper() for j in (rh.get("decision_journal") or [])]
+    if any("THE_ARCHITECT" in j for j in journal_list):
         return True, hp
     return (hp > 0), hp
 
@@ -1383,6 +1395,9 @@ def dispatch_state(
         run_history["_pending_map_transition"] = None
     if stype != "menu":
         run_history["_embark_in_flight"] = None
+    if stype not in ("monster", "elite", "boss"):
+        run_history["_empty_enemies_play_polls"] = 0
+        run_history["_turn_plan_acted_round"] = 0
 
     if stype == "menu":
         menu_screen = str(state.get("menu_screen", "") or "").lower()
@@ -1613,13 +1628,26 @@ def dispatch_state(
             battle = state.get("battle") or {}
             enemies = battle.get("enemies") or []
             alive_enemies = [e for e in enemies if int(e.get("hp") or 0) > 0 and not e.get("is_dead")]
-            if not battle.get("is_play_phase", False) or not alive_enemies:
+            has_pending_revive = bool(battle.get("has_pending_revive") or battle.get("reviving_enemies"))
+            in_card_play = bool(battle.get("in_card_play", False))
+            is_play_phase = bool(battle.get("is_play_phase", False))
+            empty_polls = 0
+            if is_play_phase and not alive_enemies:
+                if not in_card_play:
+                    empty_polls = int(run_history.get("_empty_enemies_play_polls", 0) or 0) + 1
+                    run_history["_empty_enemies_play_polls"] = empty_polls
+                else:
+                    empty_polls = int(run_history.get("_empty_enemies_play_polls", 0) or 0)
+            elif alive_enemies:
+                run_history["_empty_enemies_play_polls"] = 0
+
+            if (not is_play_phase) or (not alive_enemies and not has_pending_revive and empty_polls < 4):
                 if _should_sleep:
                     time.sleep(0.3)
                 res = None
             else:
                 round_num = battle.get("round", 1)
-                run_history["last_enemy"] = " & ".join([e.get("name", "Monster") for e in alive_enemies])
+                run_history["last_enemy"] = " & ".join([e.get("name", "Monster") for e in alive_enemies]) if alive_enemies else (run_history.get("last_enemy") or "Enemy")
                 _enc_sig = "|".join(
                     f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
                     for e in enemies
@@ -1649,6 +1677,7 @@ def dispatch_state(
                             session_cache.consume_combat_decision("combat_turn_plan_meta", "popup_interrupt")
                 elif _prev_round and round_num != _prev_round:
                     run_history.pop("_potion_held_rounds", None)
+                    run_history["_turn_plan_acted_round"] = 0
                     if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
                         session_cache.consume_combat_decision("potion", str(_prev_round))
                 run_history["_harvest_prev_round"] = round_num
@@ -1673,7 +1702,16 @@ def dispatch_state(
                     )
                 if res is None:
                     advisor = build_combat_advisor(state, session_cache=session_cache)
-                    if eff_combat_mode == "full_ai":
+                    if not alive_enemies:
+                        run_history["_empty_enemies_play_polls"] = 0
+                        res = build_combat_turn_plan_yield(
+                            state,
+                            advisor,
+                            combat_mode=eff_combat_mode,
+                            trigger_reasons=["pending_enemy_revive" if has_pending_revive else "no_alive_enemies_in_play_phase"],
+                            interrupt_reason="awaiting_enemy_revive",
+                        )
+                    elif eff_combat_mode == "full_ai":
                         res = build_combat_turn_plan_yield(
                             state,
                             advisor,
@@ -1697,6 +1735,7 @@ def dispatch_state(
                                 api_post_fn=api_post_fn,
                                 session_cache=session_cache,
                                 yield_for_agent=False,
+                                allow_proactive_potions=(run_history.get("_turn_plan_acted_round") != round_num),
                             )
     elif stype == "hand_select":
         res = handle_hand_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
