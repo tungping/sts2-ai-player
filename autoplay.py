@@ -82,7 +82,7 @@ _default_api_post = api_post
 _DEFAULT_RECAP_DIR = RECAP_DIR
 
 
-VALID_AUTONOMY_MODES = ("full_auto", "coach", "co_pilot")
+VALID_AUTONOMY_MODES = ("full_auto", "coach", "co_pilot", "combat_only")
 VALID_COMBAT_MODES = ("heuristic", "smart", "full_ai")
 INTERNAL_COMBAT_MODES = ("heuristic", "smart", "full_ai", "jit")
 
@@ -384,6 +384,8 @@ def sync_run_history_from_state(
     elif master_deck:
         # Refresh authoritative master_deck only when live state explicitly includes it
         run_history["tracked_deck"] = list(master_deck)
+    if player.get("relics"):
+        run_history["tracked_relics"] = list(player.get("relics") or [])
 
     return seed
 
@@ -413,6 +415,37 @@ def _clear_stale_combat_transients(session_cache: Optional[SessionCache], state:
     if stype in ("map", "game_over") and session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
         session_cache.consume_combat_decision("ooc_state", "rerolled_pack_sigs")
         session_cache.consume_combat_decision("ooc_state", "sacrificed_pack_sigs")
+
+
+def is_in_combat_context(state: Dict[str, Any]) -> bool:
+    """Returns True when state represents an active battle or an in-combat popup."""
+    if not isinstance(state, dict):
+        return False
+    stype = str(state.get("state_type") or "").lower()
+    if stype in ("monster", "elite", "boss", "hand_select"):
+        return True
+    battle = state.get("battle") or {}
+    enemies = battle.get("enemies") or []
+    player = state.get("player") or {}
+    if stype == "card_reward":
+        cr = state.get("card_reward") or {}
+        return bool(
+            cr.get("in_combat")
+            or any(int(e.get("hp") or 0) > 0 for e in enemies)
+            or (battle.get("is_play_phase") is True)
+        )
+    if stype == "card_select":
+        cs = state.get("card_select") or {}
+        prompt_l = str(cs.get("prompt") or "").lower()
+        return bool(
+            cs.get("in_combat")
+            or state.get("battle")
+            or player.get("hand")
+            or player.get("draw_pile")
+            or player.get("discard_pile")
+            or any(w in prompt_l for w in ("hand", "draw pile", "discard pile", "exhaust pile", "this turn"))
+        )
+    return False
 
 
 def _update_combat_journal_snapshot(state: Dict[str, Any]) -> None:
@@ -539,7 +572,7 @@ def compute_escalation_hint(
     autonomy_mode: str = "coach",
 ) -> Dict[str, Any]:
     """
-    Implements the 3-tier human escalation protocol (`full_auto` / `coach` / `co_pilot`).
+    Implements the 4-tier human escalation protocol (`full_auto` / `coach` / `co_pilot` / `combat_only`).
     """
     mode = str(autonomy_mode or "coach").strip().lower()
     if mode not in VALID_AUTONOMY_MODES:
@@ -562,6 +595,17 @@ def compute_escalation_hint(
                 f"co_pilot mode: confirm out-of-combat strategic node ({screen or 'unknown'})"
                 if is_ooc
                 else "co_pilot mode: in-combat micro handled by Agent"
+            ),
+        }
+
+    if mode == "combat_only":
+        is_user_ooc = yield_type in ("USER_OUT_OF_COMBAT", "OUT_OF_COMBAT_DECISION", "ACT_TRANSITION")
+        return {
+            "should_consider_asking_user": is_user_ooc,
+            "reason": (
+                f"combat_only mode: user handles all out-of-combat decisions ({screen or 'unknown'})"
+                if is_user_ooc
+                else f"combat_only mode: in-combat decision handled by Agent ({yield_type})"
             ),
         }
 
@@ -642,6 +686,13 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
     yt = str(yield_type or "")
     st = str(screen_type or "")
 
+    if yt == "USER_OUT_OF_COMBAT":
+        return {
+            "type": "USER_OUT_OF_COMBAT",
+            "screen_type": st,
+            "note": "User performs out-of-combat actions directly in the game client, then resume with `autoplay.py step --mode combat_only` (or wait with `--wait-ooc`).",
+            "options": [{"decision": "resume"}],
+        }
     if yt == "COMBAT_TURN_PLAN":
         return {
             "type": "COMBAT_TURN_PLAN",
@@ -762,14 +813,28 @@ def build_yield_envelope(
     yield_type = str(raw_yield.get("yield_type") or "OUT_OF_COMBAT_DECISION")
     screen_type = str(raw_yield.get("screen_type") or state.get("state_type") or "")
 
-    state_context = {
-        k: v for k, v in raw_yield.items() if k not in ("status", "yield_type")
-    }
-    state_context.setdefault("state_type", state.get("state_type", ""))
-    state_context.setdefault("act", run_history.get("act", 1))
-    state_context.setdefault("floor", run_history.get("floor", 1))
-    if run_history.get("seed"):
-        state_context.setdefault("seed", run_history["seed"])
+    if yield_type == "USER_OUT_OF_COMBAT":
+        state_context: Dict[str, Any] = {
+            "screen_type": screen_type,
+            "state_type": state.get("state_type", ""),
+            "act": run_history.get("act", 1),
+            "floor": run_history.get("floor", 1),
+        }
+        if run_history.get("seed"):
+            state_context["seed"] = run_history["seed"]
+        if raw_yield.get("menu_screen") is not None:
+            state_context["menu_screen"] = raw_yield.get("menu_screen")
+        if raw_yield.get("message"):
+            state_context["message"] = raw_yield["message"]
+    else:
+        state_context = {
+            k: v for k, v in raw_yield.items() if k not in ("status", "yield_type")
+        }
+        state_context.setdefault("state_type", state.get("state_type", ""))
+        state_context.setdefault("act", run_history.get("act", 1))
+        state_context.setdefault("floor", run_history.get("floor", 1))
+        if run_history.get("seed"):
+            state_context.setdefault("seed", run_history["seed"])
 
     eff_combat_mode = str(combat_mode or raw_yield.get("combat_mode") or _resolve_combat_mode(None, None)).strip().lower()
     if eff_combat_mode not in INTERNAL_COMBAT_MODES:
@@ -905,6 +970,7 @@ def dispatch_state(
     no_act_yield: bool = False,
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
+    autonomy_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes one frame against the appropriate engine.
@@ -914,11 +980,25 @@ def dispatch_state(
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     stype = state.get("state_type", "unknown")
+    eff_autonomy = str(autonomy_mode or run_history.get("autonomy_mode") or "coach").strip().lower()
+    if eff_autonomy not in VALID_AUTONOMY_MODES:
+        eff_autonomy = "coach"
     if stype != "map":
         run_history["_pending_map_transition"] = None
 
     if stype == "menu":
         menu_screen = str(state.get("menu_screen", "") or "").lower()
+        if eff_autonomy == "combat_only":
+            return {
+                "kind": "YIELD",
+                "payload": {
+                    "status": "YIELD_FOR_AGENT",
+                    "yield_type": "USER_OUT_OF_COMBAT",
+                    "screen_type": "menu",
+                    "menu_screen": menu_screen,
+                    "message": "combat_only mode: user manages menu and run start directly in game.",
+                },
+            }
         options = _extract_menu_option_names(state.get("options") or [])
 
         if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
@@ -1019,7 +1099,7 @@ def dispatch_state(
                 cand = session_cache.consume_combat_decision("act_transition", _act_key)
                 if inj_act is None and cand is not None:
                     inj_act = cand
-        if no_act_yield or (not yield_for_agent):
+        if no_act_yield or (not yield_for_agent) or eff_autonomy == "combat_only":
             run_history["last_acknowledged_act"] = cur_act
         elif inj_act is not None:
             dec = str(inj_act.get("decision") or inj_act.get("action") or "ack").strip().lower() if isinstance(inj_act, dict) else str(inj_act).strip().lower()
@@ -1055,6 +1135,27 @@ def dispatch_state(
             session_cache.consume_combat_decision("act_transition", _stale_act_key)
 
     res = None
+    if eff_autonomy == "combat_only" and stype != "game_over" and not is_in_combat_context(state):
+        if stype == "rewards":
+            items = (state.get("rewards") or {}).get("items") or []
+            gold_item = next((it for it in items if isinstance(it, dict) and it.get("type") == "gold"), None)
+            if gold_item is not None:
+                g_idx = gold_item.get("index", 0)
+                g_res = api_post({"action": "claim_reward", "index": g_idx})
+                log(f"[combat_only] Auto-looted gold reward (idx {g_idx}) -> {g_res.get('status') if isinstance(g_res, dict) else g_res}")
+                if _should_sleep:
+                    time.sleep(0.5)
+                return {"kind": "STEP"}
+        return {
+            "kind": "YIELD",
+            "payload": {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "USER_OUT_OF_COMBAT",
+                "screen_type": stype,
+                "message": f"combat_only mode: waiting for user out-of-combat action ({stype}).",
+            },
+        }
+
     if stype in ("monster", "elite", "boss"):
         eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=session_cache) if yield_for_agent else "heuristic"
         if eff_combat_mode == "heuristic":
@@ -1241,6 +1342,8 @@ def step_autopilot(
     recap_dir: Optional[str] = None,
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
+    wait_ooc: float = 0.0,
+    poll_interval: float = 0.5,
 ) -> Dict[str, Any]:
     """
     Fast-forwards deterministic game states until hitting a YIELD_FOR_AGENT node,
@@ -1257,7 +1360,14 @@ def step_autopilot(
     if cli_or_env_model:
         _set_run_model_version(cli_or_env_model)
 
+    is_mock = (api_post_fn is not None or api_get_fn is not None)
+    wait_val = float(wait_ooc or 0.0)
+    wait_enabled = (wait_val != 0.0) and (autonomy_mode == "combat_only")
+    wait_deadline = (time.monotonic() + wait_val) if (wait_enabled and wait_val > 0.0 and not is_mock) else None
+    poll_delay = max(0.05, float(poll_interval or 0.5))
+
     steps = 0
+    ooc_polls = 0
     stuck_counter = 0
     last_state_type = None
     post_for_dispatch = api_post_fn
@@ -1278,6 +1388,34 @@ def step_autopilot(
                 }
             state = None
 
+
+        if is_shop_err and autonomy_mode == "combat_only":
+            synthetic_shop_state = {
+                "state_type": "shop",
+                "act": run_history.get("act", 1),
+                "floor": run_history.get("floor", 1),
+            }
+            if wait_enabled and ((not is_mock and (wait_deadline is None or time.monotonic() < wait_deadline)) or (is_mock and ooc_polls < max_steps)):
+                ooc_polls += 1
+                if not is_mock:
+                    time.sleep(poll_delay)
+                continue
+            save_run_history_to_cache(cache)
+            raw_ooc_shop = {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "USER_OUT_OF_COMBAT",
+                "screen_type": "shop",
+                "message": "combat_only mode: waiting for user out-of-combat action (shop).",
+            }
+            envelope = build_yield_envelope(
+                raw_ooc_shop,
+                synthetic_shop_state,
+                autonomy_mode=autonomy_mode,
+                steps_executed=steps,
+                combat_mode=eff_combat_mode,
+            )
+            cache.set_last_yield(envelope)
+            return envelope
         if is_shop_err:
             inj_deg = None
             if hasattr(cache, "consume_combat_decision"):
@@ -1361,7 +1499,11 @@ def step_autopilot(
         if hasattr(cache, "consume_combat_decision"):
             cache.consume_combat_decision("shop_degraded", "active")
         stype = state.get("state_type", "unknown")
-        if stype == last_state_type and stype not in ("monster", "elite", "boss"):
+        if is_in_combat_context(state):
+            ly_prev = cache.get_last_yield()
+            if isinstance(ly_prev, dict) and ly_prev.get("yield_type") == "USER_OUT_OF_COMBAT":
+                cache.clear_last_yield()
+        if stype == last_state_type and stype not in ("monster", "elite", "boss") and autonomy_mode != "combat_only":
             stuck_counter += 1
             if stuck_counter > 25:
                 post_fn = post_for_dispatch or _default_api_post
@@ -1381,12 +1523,27 @@ def step_autopilot(
             no_act_yield=no_act_yield,
             model_version=(cli_or_env_model or run_history.get("model_version") or None),
             combat_mode=(combat_mode if (combat_mode and str(combat_mode).strip().lower() in INTERNAL_COMBAT_MODES) else None),
+            autonomy_mode=autonomy_mode,
         )
         if cli_or_env_model and not run_history.get("model_version"):
             _set_run_model_version(cli_or_env_model)
         kind = outcome["kind"]
 
         if kind == "YIELD":
+            is_user_ooc_yield = (outcome["payload"].get("yield_type") == "USER_OUT_OF_COMBAT")
+            if is_user_ooc_yield and wait_enabled:
+                can_continue_wait = (
+                    (ooc_polls < max_steps)
+                    if is_mock
+                    else (wait_deadline is None or time.monotonic() < wait_deadline)
+                )
+                if can_continue_wait:
+                    ooc_polls += 1
+                    if stype != "menu":
+                        save_run_history_to_cache(cache)
+                    if not is_mock:
+                        time.sleep(poll_delay)
+                    continue
             if stype != "menu":
                 save_run_history_to_cache(cache)
             envelope = build_yield_envelope(
@@ -1394,7 +1551,7 @@ def step_autopilot(
                 state,
                 autonomy_mode=autonomy_mode,
                 steps_executed=steps,
-                combat_mode=_resolve_combat_mode(combat_mode, None),
+                combat_mode=eff_combat_mode,
             )
             cache.set_last_yield(envelope)
             return envelope
@@ -1497,10 +1654,11 @@ def step_autopilot(
             }
             if not outcome["victory"]:
                 res_summary["ai_reflection_recorded"] = ai_reflection_recorded
-            try:
-                (post_for_dispatch or _default_api_post)({"action": "menu_select", "option": "main_menu"})
-            except Exception as exc:
-                log(f"GAME_OVER main_menu return skipped: {exc}")
+            if autonomy_mode != "combat_only":
+                try:
+                    (post_for_dispatch or _default_api_post)({"action": "menu_select", "option": "main_menu"})
+                except Exception as exc:
+                    log(f"GAME_OVER main_menu return skipped: {exc}")
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
             cache.clear_run_state()
             cache.clear_last_yield()
@@ -1823,6 +1981,17 @@ def normalize_and_apply_injection(
                 "steps_queued": len(seq),
             }
 
+    # 0D. Combat-Only Mode Out-of-Combat Resume (USER_OUT_OF_COMBAT)
+    ooc_res_dec = str(data.get("decision") or data.get("action") or "").strip().lower() if isinstance(data, dict) else str(data or "").strip().lower()
+    if target_yield_type == "USER_OUT_OF_COMBAT" or (
+        ooc_res_dec == "resume" and target_screen != "menu" and target_yield_type != "OUT_OF_COMBAT_DECISION"
+    ):
+        session_cache.clear_last_yield()
+        return {
+            "applied_type": "USER_OUT_OF_COMBAT",
+            "decision": ooc_res_dec or "resume",
+        }
+
     # 1. Potion Stop-Loss Decision
     is_potion_payload = False
     if isinstance(data, dict):
@@ -1984,6 +2153,8 @@ def inject_and_continue(
     recap_dir: Optional[str] = None,
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
+    wait_ooc: float = 0.0,
+    poll_interval: float = 0.5,
 ) -> Dict[str, Any]:
     """
     Injects Agent decision/scalars into SessionCache and (unless `continue_run=False`)
@@ -2039,6 +2210,8 @@ def inject_and_continue(
         recap_dir=recap_dir,
         model_version=model_version or run_history.get("model_version") or None,
         combat_mode=combat_mode,
+        wait_ooc=wait_ooc,
+        poll_interval=poll_interval,
     )
     return result
 
@@ -2169,6 +2342,176 @@ def run_continuous(target_runs: int = 1) -> None:
             time.sleep(2.5)
 
 
+
+def watch_combat_only(
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    cache_path: Optional[str] = None,
+    poll_interval: float = 0.5,
+    combat_poll_interval: float = 0.15,
+    auto_loot_gold: bool = True,
+    recap_dir: Optional[str] = None,
+    model_version: Optional[str] = None,
+    max_cycles: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Dedicated companion loop for `combat_only` mode:
+    - Out of combat: purely passive read-only sync (optionally auto-claims gold on `rewards`,
+      never picks cards/relics/potions, never clicks `proceed`, never navigates `map`/`shop`/`event`/`menu`).
+    - In combat: handles all combat actions locally via Python (`handle_combat` + tactical solvers).
+    - On `game_over`: writes objective run recap once without forcing return to `main_menu`.
+    """
+    api_get = api_get_fn or _default_api_get
+    post_fn = api_post_fn or _default_api_post
+    cache = _resolve_session_cache(session_cache, cache_path=cache_path)
+    is_mock = (api_get_fn is not None or api_post_fn is not None)
+    ooc_delay = max(0.05, float(poll_interval or 0.5))
+    cmb_delay = max(0.02, float(combat_poll_interval or 0.15))
+
+    _restore_if_cold_process(cache)
+    _resolve_autonomy_mode("combat_only", session_cache=cache)
+    _resolve_combat_mode("heuristic", session_cache=cache)
+    cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
+    if cli_or_env_model:
+        _set_run_model_version(cli_or_env_model, session_cache=cache)
+
+    effective_recap_dir = recap_dir or (_state_mod.RECAP_DIR if _state_mod.RECAP_DIR != _DEFAULT_RECAP_DIR else None)
+    should_write_recap = (not is_mock) or (effective_recap_dir is not None)
+
+    cycles = 0
+    combats_acted = 0
+    gold_looted = 0
+    runs_completed = 0
+    last_ooc_label: Optional[str] = None
+    last_game_over_sig: Optional[str] = None
+    disconnected_logged = False
+
+    log("=== Slay the Spire 2 Combat-Only Watch Started (user handles out-of-combat, script handles combat) ===")
+    try:
+        while max_cycles is None or cycles < max_cycles:
+            cycles += 1
+            is_shop_err = False
+            try:
+                state = api_get()
+                is_shop_err, _ = _detect_shop_serialization_error(state)
+                disconnected_logged = False
+            except Exception as exc:
+                is_shop_err, _ = _detect_shop_serialization_error(exc)
+                if is_shop_err:
+                    state = {"state_type": "shop"}
+                    disconnected_logged = False
+                else:
+                    if not disconnected_logged:
+                        log(f"[watch] Waiting for game API connection: {exc}")
+                        disconnected_logged = True
+                    if not is_mock:
+                        time.sleep(ooc_delay)
+                    continue
+
+            if is_shop_err or not isinstance(state, dict):
+                state = {"state_type": "shop"}
+
+            stype = str(state.get("state_type") or "unknown").lower()
+            if stype == "menu":
+                last_game_over_sig = None
+                label = "menu"
+                if last_ooc_label != label:
+                    log("[watch] At menu — waiting for user to start or continue a run...")
+                    last_ooc_label = label
+                if not is_mock:
+                    time.sleep(ooc_delay)
+                continue
+
+            sync_run_history_from_state(state, session_cache=cache)
+            if cli_or_env_model and not run_history.get("model_version"):
+                run_history["model_version"] = cli_or_env_model
+            _update_combat_journal_snapshot(state)
+            _clear_stale_combat_transients(cache, state)
+
+            if stype == "game_over":
+                go_sig = f"{run_history.get('seed', '')}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
+                if go_sig != last_game_over_sig:
+                    last_game_over_sig = go_sig
+                    flush_shop_session_summary()
+                    go_data = state.get("game_over") or {}
+                    if go_data.get("killer") or go_data.get("killed_by"):
+                        run_history["last_enemy"] = str(go_data.get("killer") or go_data.get("killed_by"))
+                    hp = int((state.get("player") or {}).get("hp") or 0)
+                    is_win = hp > 0
+                    resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
+                    if should_write_recap:
+                        write_run_recap(
+                            is_win=is_win,
+                            model_version=resolved_model or None,
+                            recap_dir=effective_recap_dir,
+                            sleep_delay=(0.0 if is_mock else None),
+                        )
+                    runs_completed += 1
+                    log(f"[watch] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
+                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+                    cache.clear_run_state()
+                    cache.clear_last_yield()
+                    reset_run_history()
+                    _resolve_autonomy_mode("combat_only", session_cache=cache)
+                    _resolve_combat_mode("heuristic", session_cache=cache)
+                last_ooc_label = "game_over"
+                if not is_mock:
+                    time.sleep(ooc_delay)
+                continue
+
+            last_game_over_sig = None
+
+            if is_in_combat_context(state):
+                last_ooc_label = None
+                combats_acted += 1
+                dispatch_state(
+                    state,
+                    api_post_fn=post_fn,
+                    session_cache=cache,
+                    yield_for_agent=False,
+                    model_version=(cli_or_env_model or run_history.get("model_version") or None),
+                    combat_mode="heuristic",
+                    autonomy_mode="combat_only",
+                )
+                save_run_history_to_cache(cache)
+                if not is_mock:
+                    time.sleep(cmb_delay)
+                continue
+
+            if stype == "rewards" and auto_loot_gold:
+                items = (state.get("rewards") or {}).get("items") or []
+                gold_item = next((it for it in items if isinstance(it, dict) and it.get("type") == "gold"), None)
+                if gold_item is not None:
+                    g_idx = gold_item.get("index", 0)
+                    g_res = post_fn({"action": "claim_reward", "index": g_idx})
+                    gold_looted += 1
+                    log(f"[watch] Auto-looted gold reward (idx {g_idx}) -> {g_res.get('status') if isinstance(g_res, dict) else g_res}")
+                    save_run_history_to_cache(cache)
+                    if not is_mock:
+                        time.sleep(0.4)
+                    continue
+
+            label = f"{stype}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
+            if last_ooc_label != label:
+                log(f"[watch] Out of combat ({stype}, Act {run_history.get('act', 1)} F{run_history.get('floor', 1)}) — waiting for user...")
+                last_ooc_label = label
+            save_run_history_to_cache(cache)
+            if not is_mock:
+                time.sleep(ooc_delay)
+    except KeyboardInterrupt:
+        log("[watch] Stopped by user (KeyboardInterrupt).")
+
+    return {
+        "status": "WATCH_STOPPED",
+        "autonomy_mode": "combat_only",
+        "combat_mode": "heuristic",
+        "cycles": cycles,
+        "combats_acted": combats_acted,
+        "gold_looted": gold_looted,
+        "runs_completed": runs_completed,
+    }
+
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="autoplay.py",
@@ -2185,6 +2528,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--no-act-yield", action="store_true", default=False)
     p_step.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
     p_step.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
+    p_step.add_argument("--wait-ooc", type=float, default=0.0, help="In combat_only mode, poll out-of-combat up to N seconds (-1 = wait indefinitely) until combat starts")
+    p_step.add_argument("--poll-interval", type=float, default=0.5, help="Polling interval in seconds when waiting out-of-combat")
 
     p_inj = sub.add_parser("inject", help="Inject Agent scalar/decision payload and resume")
     p_inj.add_argument("--payload", required=True, help="JSON string payload")
@@ -2199,9 +2544,19 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--no-act-yield", action="store_true", default=False)
     p_inj.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
     p_inj.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
+    p_inj.add_argument("--wait-ooc", type=float, default=0.0, help="In combat_only mode, poll out-of-combat up to N seconds (-1 = wait indefinitely) until combat starts")
+    p_inj.add_argument("--poll-interval", type=float, default=0.5, help="Polling interval in seconds when waiting out-of-combat")
 
     p_stat = sub.add_parser("status", help="Read-only telemetry & SessionCache summary")
     p_stat.add_argument("--cache-path", default=None)
+
+    p_watch = sub.add_parser("watch", help="Persistent combat-only companion: user handles out-of-combat, script auto-fights every battle")
+    p_watch.add_argument("--cache-path", default=None)
+    p_watch.add_argument("--poll-interval", type=float, default=0.5, help="Out-of-combat polling interval in seconds")
+    p_watch.add_argument("--combat-poll-interval", type=float, default=0.15, help="In-combat polling interval in seconds")
+    p_watch.add_argument("--no-gold-loot", action="store_true", default=False, help="Disable auto-looting gold on rewards screen")
+    p_watch.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
+    p_watch.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
 
     return parser
 
@@ -2240,6 +2595,8 @@ def main(
                 no_act_yield=args.no_act_yield,
                 model_version=args.model,
                 combat_mode=args.combat_mode,
+                wait_ooc=args.wait_ooc,
+                poll_interval=args.poll_interval,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
@@ -2265,6 +2622,8 @@ def main(
                 no_act_yield=args.no_act_yield,
                 model_version=args.model,
                 combat_mode=args.combat_mode,
+                wait_ooc=args.wait_ooc,
+                poll_interval=args.poll_interval,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
@@ -2274,6 +2633,20 @@ def main(
                 api_get_fn=api_get_fn,
                 session_cache=session_cache,
                 cache_path=args.cache_path,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            return 0
+        if args.command == "watch":
+            res = watch_combat_only(
+                api_get_fn=api_get_fn,
+                api_post_fn=api_post_fn,
+                session_cache=session_cache,
+                cache_path=args.cache_path,
+                poll_interval=args.poll_interval,
+                combat_poll_interval=args.combat_poll_interval,
+                auto_loot_gold=(not args.no_gold_loot),
+                model_version=args.model,
+                max_cycles=args.max_cycles,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 0

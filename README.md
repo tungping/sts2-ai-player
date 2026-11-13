@@ -42,14 +42,21 @@ python3 autoplay.py inject --payload '{"card_scalars": {"SPIRIT_OF_ASH": {"utili
 
 # 5. 只读查询当前游戏状态、对局 Seed、层数与 SessionCache 统计
 python3 autoplay.py status
+
+# 6. 只战斗模式（用户负责所有局外决策，AI 与脚本仅负责战斗）
+#    6a. AI + 脚本协作战斗（局外仅战后自动拾金币，其余全部留给玩家手动操作）
+python3 autoplay.py step --mode combat_only --combat-mode smart --model "<your-model-version>"
+python3 autoplay.py step --mode combat_only --wait-ooc -1 --model "<your-model-version>"
+#    6b. 终端常驻自动战斗守护（局外静默等玩家进战，进战后脚本自动打完并停在奖励页面）
+python3 autoplay.py watch --model "<your-model-version>"
 ```
 
-#### 三档自治模式（`--mode`）
+#### 四档自治模式（`--mode`）
 
 - `coach`（默认）：日常战斗标量与常规选牌直接推进；遇到先古遗物、高自残/重塑牌库事件、`Tinker Time` 或预算 $\ge 200$ 金币的商店时，在报文 `escalation_hint.should_consider_asking_user` 标为 `true` 提示向玩家请示。
 - `full_auto`：`escalation_hint.should_consider_asking_user` 恒为 `false`，全程全自动推演。
-- `co_pilot`：所有局外构筑节点均标为 `true`，全程与玩家协同拍板。
-
+- `co_pilot`：所有局外构筑节点均标为 `true`，全程与玩家协同拍板（仍通过 CLI 注入代点）。
+- `combat_only`：用户直接在游戏内负责全部局外决策（地图、战后选牌/遗物/药水、`proceed`、营火、商店、事件、主菜单与结算退出）；脚本与 AI **仅负责战斗与战斗内弹窗**（`rewards` 仅自动拾取纯金币，局外静默无冗余建议）。也可直接运行 `python3 autoplay.py watch` 作为纯终端常驻自动战斗伴侣。
 #### 三档战斗接管模式（`--combat-mode`，持久化于 `.session_cache.json`）
 
 - `smart`（默认）：普通无损原子小怪回合本地算牌器极速快进；面对 `Elite/Boss`、预计掉血超标、残血 `<= 40%`、残余/消耗技能牌或 `Thorns`/`Slumber`/分裂怪时，自动携 `combat_advisor` 挂起 `COMBAT_TURN_PLAN`。

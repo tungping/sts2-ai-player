@@ -37,6 +37,13 @@ python3 autoplay.py inject --payload '{"decision": "hold"}' --no-continue
 
 # 5. 只读查看当前对局摘要、Seed、层数、待处理挂起类型与缓存统计
 python3 autoplay.py status
+
+# 6. 只战斗模式（用户手动操作局外，AI/脚本仅负责战斗）
+#    方式 A（AI 协程配合战斗）：局外仅在 rewards 自动拾取金币，其余全部挂起 USER_OUT_OF_COMBAT 等用户手动进战（可加 --wait-ooc -1 轮询等进战）
+python3 autoplay.py step --mode combat_only --combat-mode smart --model "<实际模型版本>"
+python3 autoplay.py step --mode combat_only --wait-ooc -1 --model "<实际模型版本>"
+#    方式 B（终端常驻自动战斗守护）：局外静默只读+战后仅拾金币，一旦用户点进战斗自动打完并停在奖励页
+python3 autoplay.py watch --model "<实际模型版本>"
 ```
 
 ### 1.2 返回状态（`status` 字段）
@@ -182,6 +189,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `COMBAT_HAND_SELECT_DECISION` | 战斗内手牌多选竞权（如 $\ge 2$ 张非基础功能牌竞争保留/放牌堆顶） | `{"indices": [0]}` / `{"target_card_ids": ["CARD_ID"]}` / `{"decision": "confirm"}` |
 | `ACT_TRANSITION` | 同局跨越幕数进入新幕（`cur_act > last_acknowledged_act`，未加 `--no-act-yield`） | `{"decision": "ack", "act_note": "<可选一句话幕间策略备忘>"}` 或 `{"decision": "continue"}` |
 | `LOSS_RECAP_SUMMARY` | 战败进入 `game_over (hp == 0)` 等待 AI 总结因果复盘（通关局绝不触发） | `{"model": "<实际模型版本>", "reflection": "<不超过 300 字的单行因果结论>"}` 或 `{"decision": "skip", "model": "<实际模型版本>"}` |
+| `USER_OUT_OF_COMBAT` | `--mode combat_only` 下处于局外界面（仅 `rewards` 自动拾金币，不点选牌/proceed/地图/商店/事件/菜单） | 用户直接在游戏客户端完成局外操作后重新运行 `step --mode combat_only`，或注入 `{"decision": "resume"}` |
 
 ### 2.4 `ACT_TRANSITION` 与 `LOSS_RECAP_SUMMARY` 专项 Schema 说明
 
@@ -276,7 +284,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 
 ## 5. 人类主教练请示规范（Coach Escalation Protocol）
 
-本引擎支持三档自治模式（`--mode`）：
+本引擎支持四档自治模式（`--mode`）：
 
 - **`full_auto`**：`escalation_hint.should_consider_asking_user` 恒为 `false`，Agent 全权裁决不打断用户。
 - **`coach`**（默认推荐）：日常战斗标量与普通选牌/小商店由 Agent 直接注入推进；仅当命中以下高方差局面时，`escalation_hint.should_consider_asking_user == true`：
@@ -286,6 +294,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
   4. **高预算商店**（`gold >= 200`）；
   5. **多牌卡组重塑选牌弹窗**（`transform/combine/fuse` 且目标数 $\ge 2$ 或 `is_up_to`）。
 - **`co_pilot`**：所有局外构筑节点一律置 `should_consider_asking_user: true`，由用户亲自把关流派。
+- **`combat_only`**（仅战斗模式）：用户直接在游戏客户端负责所有局外操作（主菜单、地图路径、战后选牌/遗物/药水/离开按钮、营火、商店、事件、宝箱与结算回主菜单）；脚本**仅在战后 `rewards` 自动拾取纯金币**，其余局外界面零操作、静默不插嘴建议（`USER_OUT_OF_COMBAT`），仅接管战斗回合与战斗内弹窗（`hand_select` / 战斗内 `card_reward` / 战斗内 `card_select`）。另有独立常驻命令 `python3 autoplay.py watch` 可在后台持续自动打完每场战斗。
 
 ### 5.1 触发提问门槛与“3 秒决策简报”模板
 
