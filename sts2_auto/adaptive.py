@@ -314,6 +314,12 @@ def load_strategy_params(force_reload=False):
     global _CACHED_PARAMS, _CACHED_MTIME
     if not os.path.exists(STRATEGY_PARAMS_PATH):
         _CACHED_PARAMS = copy.deepcopy(DEFAULT_STRATEGY_PARAMS)
+        shared = load_shared_knowledge()
+        if isinstance(shared, dict) and int(shared.get("total_runs_calibrated") or 0) > 0:
+            _CACHED_PARAMS["total_runs_calibrated"] = int(shared["total_runs_calibrated"])
+            _CACHED_PARAMS["processed_run_seeds"] = list(shared.get("processed_run_seeds") or [])
+            if isinstance(shared.get("character_baselines"), dict):
+                _CACHED_PARAMS["character_baselines"].update(copy.deepcopy(shared["character_baselines"]))
         save_strategy_params(_CACHED_PARAMS)
         return _CACHED_PARAMS
 
