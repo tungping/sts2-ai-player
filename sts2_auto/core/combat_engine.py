@@ -84,6 +84,102 @@ def get_player_status_amount(player, keyword):
             total += max(0, int(s.get("amount") or 0))
     return total
 
+def _compute_player_debuff_eot_damage(player, init_enemies=None, sim_enemies=None, is_dead_pre_fn=None):
+    """
+    Computes end-of-turn / start-of-turn damage from debuffs on the player.
+    Returns `(blockable_eot_dmg, unblockable_hp_loss)`.
+    - DISINTEGRATION / BURN / CONSTRICT / MAGIC_BOMB deal blockable EOT damage.
+    - POISON causes unblockable HP loss (ignores Block).
+    - CONSTRICT / MAGIC_BOMB clear if their source monster was present initially and all instances are now dead.
+    """
+    if not isinstance(player, dict):
+        return 0, 0
+
+    def _enemy_matches(en, needles):
+        raw = en.get("raw_ref") if isinstance(en, dict) and isinstance(en.get("raw_ref"), dict) else en
+        if not isinstance(raw, dict):
+            raw = en if isinstance(en, dict) else {}
+        txt = " ".join(
+            str(v or "").lower()
+            for v in (
+                raw.get("id"),
+                raw.get("entity_id"),
+                raw.get("name"),
+                (en or {}).get("id") if isinstance(en, dict) else "",
+                (en or {}).get("name") if isinstance(en, dict) else "",
+            )
+        )
+        return any(n in txt for n in needles)
+
+    def _is_alive(en):
+        if not isinstance(en, dict):
+            return False
+        if en.get("is_dead") or int(en.get("hp") or 0) <= 0:
+            return False
+        if is_dead_pre_fn is not None and is_dead_pre_fn(en):
+            return False
+        return True
+
+    strangler_cleared = False
+    magi_cleared = False
+    if init_enemies and sim_enemies is not None:
+        if any(_enemy_matches(e, ("strangler",)) for e in init_enemies):
+            strangler_cleared = not any(_enemy_matches(e, ("strangler",)) and _is_alive(e) for e in sim_enemies)
+        if any(_enemy_matches(e, ("magi_knight", "magi knight")) for e in init_enemies):
+            magi_cleared = not any(_enemy_matches(e, ("magi_knight", "magi knight")) and _is_alive(e) for e in sim_enemies)
+
+    blockable = 0
+    hp_loss = 0
+    for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
+        if not isinstance(st, dict):
+            continue
+        sid = str(st.get("id") or "").upper()
+        amt = max(0, int(st.get("amount") or 0))
+        if amt <= 0:
+            continue
+        if "POISON" in sid:
+            hp_loss += amt
+        elif "CONSTRICT" in sid:
+            if not strangler_cleared:
+                blockable += amt
+        elif "MAGIC_BOMB" in sid:
+            if not magi_cleared:
+                blockable += amt
+        elif "DISINTEGRATION" in sid or "BURN" in sid:
+            blockable += amt
+    return blockable, hp_loss
+
+
+def _compute_hand_and_player_eot_damage(hand, player, alive_enemies=None):
+    """
+    Returns `(blockable_eot_dmg, unblockable_hp_loss)` from unpurged Status/Curse cards in hand
+    plus player EOT debuffs/powers (Disintegration, Constrict, Magic Bomb, Poison).
+    """
+    hand_blockable = 0
+    hand_hp_loss = 0
+    for c in (hand or []):
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+        if c.get("type") in ["Status", "Curse"] and (
+            not c.get("can_play")
+            or cid in ["BURN", "DECAY", "INFECTION", "WITHER", "DISINTEGRATION"]
+        ):
+            cdesc = (c.get("description") or "").lower()
+            m_take = re.search(r"take (\d+) damage", cdesc)
+            if m_take:
+                hand_blockable += int(m_take.group(1))
+            elif cid == "BAD_LUCK":
+                m_lose = re.search(r"lose (\d+) hp", cdesc)
+                hand_hp_loss += int(m_lose.group(1)) if m_lose else 13
+    debuff_blk, debuff_hp = _compute_player_debuff_eot_damage(
+        player,
+        init_enemies=alive_enemies,
+        sim_enemies=alive_enemies,
+    )
+    return hand_blockable + debuff_blk, hand_hp_loss + debuff_hp
+
+
 
 def get_remaining_card_play_limit(player, hand=None, battle=None):
     """
@@ -972,15 +1068,16 @@ def solve_lethal_knapsack(
         if "next turn" in desc_l:
             return 0
         replay_m = 1 + get_card_replay_count(c)
-        m_eg = re.search(r"gain\s+(\d+)\s+energy", desc_l)
-        e_ic = desc_l.count("energy_icon.png]")
+        m_eg = re.search(r"\bgain\s+(\d+)(?:\s+energy\b|\s*\[[^\]]*energy)", desc_l)
+        m_eg_icons = re.search(r"\bgain\s+((?:\[(?:[a-z_]*_)?energy[^\]]*\]\s*(?:(?:,|and)\s*)?)+)", desc_l)
+        e_ic = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_eg_icons.group(1))) if m_eg_icons else 0
         if cid == "BORROWED_TIME":
             return (int(m_eg.group(1)) if m_eg else (6 if c.get("is_upgraded") else 4)) * replay_m
-        if m_eg:
+        if m_eg and "if " not in desc_l:
             return int(m_eg.group(1)) * replay_m
         if "DOUBLE_ENERGY" in cid:
             return cur_e * ((2 ** replay_m) - 1)
-        if e_ic > 0 and "gain" in desc_l and "when this card is exhausted" not in desc_l and "every " not in desc_l:
+        if e_ic > 0 and "when this card is exhausted" not in desc_l and "every " not in desc_l and "if " not in desc_l:
             return e_ic * replay_m
         if cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
             return 3 * replay_m
@@ -989,15 +1086,14 @@ def solve_lethal_knapsack(
         if cid in ["ADRENALINE", "BIG_BANG", "WISP"]:
             return 1 * replay_m
         return 0
-
     def _card_star_gain_now(c):
         cid = c.get("id", "").upper()
         desc_l = (c.get("description") or "").lower()
         if "next turn" in desc_l:
             return 0
         replay_m = 1 + get_card_replay_count(c)
-        m_sg = re.search(r"gain\s+(\d+)\s+star", desc_l)
-        if m_sg:
+        m_sg = re.search(r"\bgain\s+(\d+)(?:\s+star|\s*\[[^\]]*star)", desc_l)
+        if m_sg and "if " not in desc_l:
             return int(m_sg.group(1)) * replay_m
         if cid == "ROYAL_GAMBLE":
             return 9 * replay_m
@@ -1256,8 +1352,13 @@ def solve_lethal_knapsack(
             elif sic_em_played and is_osty_attack(c) and b_dmg > 0:
                 bonus_add += (5 if c.get("is_upgraded") else 3) * (1 + get_card_replay_count(c))
             next_bonus = osty_hp_bonus + bonus_add
-            m_cost_add = re.search(r"cards cost an additional (\d+).*this turn", desc_l)
-            next_cost_delta = turn_cost_delta + ((int(m_cost_add.group(1)) if m_cost_add else 1) if (m_cost_add or cid == "BORROWED_TIME") else 0)
+            m_cost_add = re.search(r"cards cost an additional (?:(\d+)|(\[(?:[a-z_]*_)?energy[^\]]*\](?:\s*\[(?:[a-z_]*_)?energy[^\]]*\])*)).*this turn", desc_l)
+            cost_add_delta = 0
+            if m_cost_add:
+                cost_add_delta = int(m_cost_add.group(1)) if m_cost_add.group(1) else len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_cost_add.group(2)))
+            elif cid == "BORROWED_TIME":
+                cost_add_delta = 1
+            next_cost_delta = turn_cost_delta + cost_add_delta
             next_atk_hits = atk_hits + (1 if c.get("type") == "Attack" and b_dmg > 0 else 0)
             next_attacks_played = attacks_played + ((1 + get_card_replay_count(c)) if c.get("type") == "Attack" else 0)
             next_idx = n if cid == "FIEND_FIRE" else (idx + 1)
@@ -1321,10 +1422,14 @@ def is_draw_or_energy_card(card):
         "BORROWED_TIME", "WISP", "APOTHEOSIS"
     ]):
         return True
-    if any(w in desc for w in ["draw ", "gain 1 energy", "gain 2 energy", "gain 3 energy", "gain [energy"]):
+    if "draw " in desc:
+        return True
+    if "next turn" not in desc and (
+        any(w in desc for w in ["gain 1 energy", "gain 2 energy", "gain 3 energy", "gain [energy"])
+        or re.search(r"\bgain\s+(?:\d+\s*)?\[(?:[a-z_]*_)?energy[^\]]*\]", desc)
+    ):
         return True
     return False
-
 
 def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, energy=0):
     cid = card.get("id", "").upper()
@@ -2265,7 +2370,8 @@ def beam_search_best_turn_action(
         for c in playable_cards
         if is_block_card(c) and get_card_energy_cost(c, energy) <= energy
     )
-    init_raw_threat_sum = sum(en["threat"] for en in init_enemies) + hand_status_dmg
+    _init_hand_blk_eot, _ = _compute_hand_and_player_eot_damage(hand, player, alive_enemies=alive_enemies)
+    init_raw_threat_sum = sum(en["threat"] for en in init_enemies) + max(int(hand_status_dmg or 0), _init_hand_blk_eot)
     can_zero_dmg_stall = (effective_block + playable_blk_cap >= init_raw_threat_sum)
 
     # Candidate target indices: top 2 priority enemies + highest attacker + lowest EHP killable enemy
@@ -2414,14 +2520,26 @@ def beam_search_best_turn_action(
             for st in sim.get("bad_statuses", ()):
                 if st == "BECKON":
                     eot_hp_loss += 6
+                elif st == "BAD_LUCK":
+                    eot_hp_loss += 13
                 elif st == "REGRET":
                     eot_hp_loss += len(sim["remaining"]) + len(sim.get("bad_statuses", ()))
                 elif st == "TOXIC":
                     eot_status_dmg += 5
+                elif st == "DISINTEGRATION":
+                    eot_status_dmg += 6
                 elif st in ["BURN", "DECAY"]:
                     eot_status_dmg += 2
                 elif st in ["INFECTION", "WITHER"]:
                     eot_status_dmg += 3
+            debuff_eot_dmg, debuff_hp_loss = _compute_player_debuff_eot_damage(
+                player,
+                init_enemies=init_enemies,
+                sim_enemies=sim["enemies"],
+                is_dead_pre_fn=lambda en: is_enemy_dead_pre_attack(en, cur_accel),
+            )
+            eot_status_dmg += debuff_eot_dmg
+            eot_hp_loss += debuff_hp_loss
 
         total_inc += eot_status_dmg
 
@@ -2559,7 +2677,11 @@ def beam_search_best_turn_action(
             en_sig,
         )
 
-    init_bad_statuses = tuple(c.get("id", "").upper() for c in hand if c.get("id", "").upper() in ["BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"])
+    init_bad_statuses = tuple(
+        _norm_card_id(c.get("id"))
+        for c in hand
+        if _norm_card_id(c.get("id")) in ["BECKON", "BAD_LUCK", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER", "DISINTEGRATION"]
+    )
 
     osty_hp = 0
     for p in player.get("pets", []):
@@ -2879,7 +3001,7 @@ def beam_search_best_turn_action(
                             purge_cnt = int(m_exh.group(1)) if m_exh else (3 if cid == "PURITY" else 1)
 
                     if purge_cnt > 0 and new_bad_statuses:
-                        priority_purge = ["BECKON", "REGRET", "TOXIC", "BURN", "DECAY", "INFECTION", "WITHER"]
+                        priority_purge = ["BAD_LUCK", "BECKON", "REGRET", "DISINTEGRATION", "TOXIC", "BURN", "DECAY", "INFECTION", "WITHER"]
                         for p_id in priority_purge:
                             while p_id in new_bad_statuses and purge_cnt > 0:
                                 new_bad_statuses.remove(p_id)
@@ -2909,9 +3031,12 @@ def beam_search_best_turn_action(
 
                     # Turn rule mutations (Borrowed Time / Bullet Time)
                     new_turn_cost_delta = sim["turn_cost_delta"]
-                    m_cost_add = re.search(r"cards cost an additional (\d+).*this turn", desc_low)
+                    m_cost_add = re.search(r"cards cost an additional (?:(\d+)|(\[(?:[a-z_]*_)?energy[^\]]*\](?:\s*\[(?:[a-z_]*_)?energy[^\]]*\])*)).*this turn", desc_low)
                     if m_cost_add or cid == "BORROWED_TIME":
-                        cost_add_val = int(m_cost_add.group(1)) if m_cost_add else 1
+                        if m_cost_add:
+                            cost_add_val = int(m_cost_add.group(1)) if m_cost_add.group(1) else len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_cost_add.group(2)))
+                        else:
+                            cost_add_val = 1
                         new_turn_cost_delta += cost_add_val
 
                     new_no_draw = sim["no_draw"]
@@ -2952,16 +3077,17 @@ def beam_search_best_turn_action(
                         new_accuracy += (6 if is_upg else 4) * replay_mult
 
                     # Energy & Star gain (current turn only — exclude "next turn" cards!)
-                    m_egen = re.search(r"gain\s+(\d+)\s+energy", desc_low)
-                    e_icons = desc_low.count("energy_icon.png]")
+                    m_egen = re.search(r"\bgain\s+(\d+)(?:\s+energy\b|\s*\[[^\]]*energy)", desc_low)
+                    m_egen_icons = re.search(r"\bgain\s+((?:\[(?:[a-z_]*_)?energy[^\]]*\]\s*(?:(?:,|and)\s*)?)+)", desc_low)
+                    e_icons = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_egen_icons.group(1))) if m_egen_icons else 0
                     if "next turn" not in desc_low:
                         if cid == "BORROWED_TIME":
                             rem_e += (int(m_egen.group(1)) if m_egen else (6 if is_upg else 4)) * replay_mult
-                        elif m_egen:
+                        elif m_egen and "if " not in desc_low:
                             rem_e += int(m_egen.group(1)) * replay_mult
                         elif "DOUBLE_ENERGY" in cid:
                             rem_e *= (2 ** replay_mult)
-                        elif e_icons > 0 and "gain" in desc_low and "when this card is exhausted" not in desc_low and "every " not in desc_low:
+                        elif e_icons > 0 and "when this card is exhausted" not in desc_low and "every " not in desc_low and "if " not in desc_low:
                             rem_e += e_icons * replay_mult
                         elif cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
                             rem_e += 3 * replay_mult
@@ -2971,8 +3097,8 @@ def beam_search_best_turn_action(
                             rem_e += 1 * replay_mult
 
                     new_stars_gained = sim["stars_gained_this_turn"]
-                    m_sgen = re.search(r"gain\s+(\d+)\s+star", desc_low)
-                    if m_sgen and "next turn" not in desc_low:
+                    m_sgen = re.search(r"\bgain\s+(\d+)(?:\s+star|\s*\[[^\]]*star)", desc_low)
+                    if m_sgen and "next turn" not in desc_low and "if " not in desc_low:
                         new_stars_gained += int(m_sgen.group(1)) * replay_mult
                         rem_s += int(m_sgen.group(1)) * replay_mult
                     elif cid == "ROYAL_GAMBLE":
@@ -3754,29 +3880,14 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
 
     # Include end-of-turn blockable damage from unplayable status/curse cards in hand (Infection=3, Burn=2, Wither=3, Decay=2)
     # Toxic ("take 5 damage at end of turn") is also counted so its self-harm is reflected in unblocked damage!
-    hand_status_dmg = 0
-    for c in hand:
-        if c.get("type") in ["Status", "Curse"] and (
-            not c.get("can_play")
-            or c.get("id", "").upper() in ["BURN", "DECAY", "INFECTION", "WITHER"]
-        ):
-            cdesc = (c.get("description") or "").lower()
-            m_take = re.search(r"take (\d+) damage", cdesc)
-            if m_take:
-                hand_status_dmg += int(m_take.group(1))
-    # Include end-of-turn damage from player debuffs (Constrict, Disintegration, Magic Bomb, Poison)
-    for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
-        sid = str(st.get("id", "")).upper()
-        if any(k in sid for k in ["CONSTRICT", "DISINTEGRATION", "MAGIC_BOMB", "BURN", "POISON"]):
-            hand_status_dmg += max(0, int(st.get("amount") or 0))
+    hand_status_dmg, eot_unblockable_hp_loss = _compute_hand_and_player_eot_damage(hand, player, alive_enemies=alive_enemies)
 
     incoming_damage = sum(enemy_threats.values()) + hand_status_dmg
     block = player.get("block", 0)
     pet_hp = sum(p.get("hp", 0) + p.get("block", 0) for p in player.get("pets", []) if p.get("alive"))
     eot_auto_block = compute_eot_auto_block(player, orbs=orbs, hand=hand)
     effective_block = block + pet_hp + eot_auto_block
-    unblocked = max(0, incoming_damage - effective_block)
-
+    unblocked = max(0, incoming_damage - effective_block) + eot_unblockable_hp_loss
     run_history["last_combat_state"] = {
         "player": player,
         "battle": battle,
@@ -4947,20 +5058,7 @@ def build_combat_advisor(
         if _dies_before_atk(e):
             enemy_threats[eid] = 0
 
-    hand_status_dmg = 0
-    for c in hand:
-        if c.get("type") in ["Status", "Curse"] and (
-            not c.get("can_play")
-            or _norm_card_id(c.get("id")) in ["BURN", "DECAY", "INFECTION", "WITHER"]
-        ):
-            cdesc = (c.get("description") or "").lower()
-            m_take = re.search(r"take (\d+) damage", cdesc)
-            if m_take:
-                hand_status_dmg += int(m_take.group(1))
-    for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
-        sid = str(st.get("id", "")).upper()
-        if any(k in sid for k in ["CONSTRICT", "DISINTEGRATION", "MAGIC_BOMB", "BURN", "POISON"]):
-            hand_status_dmg += max(0, int(st.get("amount") or 0))
+    hand_status_dmg, eot_unblockable_hp_loss = _compute_hand_and_player_eot_damage(hand, player, alive_enemies=alive_enemies)
 
     incoming_damage = sum(enemy_threats.values()) + hand_status_dmg
     block = int(player.get("block") or 0)
@@ -4969,8 +5067,7 @@ def build_combat_advisor(
         pet_hp = int(player.get("osty_hp") or 0)
     eot_auto_block = compute_eot_auto_block(player, orbs=orbs, hand=hand)
     effective_block = block + pet_hp + eot_auto_block
-    unblocked = max(0, incoming_damage - effective_block)
-
+    unblocked = max(0, incoming_damage - effective_block) + eot_unblockable_hp_loss
     if hp_pct <= 0.28 or hp <= 14 or unblocked >= hp:
         acceptable_chip = 0
     elif is_dps_race and hp_pct >= 0.50:
@@ -5155,11 +5252,24 @@ def build_combat_advisor(
     hazard_cards = []
     for c in hand:
         cid = _norm_card_id(c.get("id"))
-        if cid in {"BURN", "DECAY", "INFECTION", "WITHER", "TOXIC", "BECKON", "REGRET"} or _is_malignant_status_or_curse(c):
+        if cid in {"BURN", "DECAY", "INFECTION", "WITHER", "TOXIC", "BECKON", "REGRET", "DISINTEGRATION", "BAD_LUCK"} or _is_malignant_status_or_curse(c):
             hazard_cards.append(str(c.get("name") or cid))
     if hazard_cards:
         warnings.append(f"End-of-turn hand hazards: {', '.join(hazard_cards)}")
-
+    debuff_eot_notes = []
+    for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
+        if not isinstance(st, dict):
+            continue
+        sid = str(st.get("id") or "").upper()
+        amt = max(0, int(st.get("amount") or 0))
+        if amt <= 0:
+            continue
+        if any(k in sid for k in ("DISINTEGRATION", "CONSTRICT", "MAGIC_BOMB", "BURN")):
+            debuff_eot_notes.append(f"{st.get('name') or sid}={amt} (blockable EOT dmg)")
+        elif "POISON" in sid:
+            debuff_eot_notes.append(f"{st.get('name') or sid}={amt} (unblockable HP loss)")
+    if debuff_eot_notes:
+        warnings.append(f"Player EOT debuffs: {', '.join(debuff_eot_notes)}")
     if harvest_ctx.get("active"):
         h_sources = []
         if harvest_ctx.get("has_harvest_card"):

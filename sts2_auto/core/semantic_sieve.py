@@ -48,6 +48,9 @@ CARD_KEYWORDS_SET = (
     "unplayable",
 )
 
+ENERGY_ICON_RE = r"\[(?:[a-z_]*_)?energy[^\]]*\]"
+STAR_ICON_RE = r"\[(?:[a-z_]*_)?star[^\]]*\]"
+
 
 def _erase_span(text: str, start: int, end: int) -> str:
     """Replaces text[start:end] with spaces of equal length to preserve indices."""
@@ -292,7 +295,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
         # Built-in single-turn rule operators (Span Erasure when in_combat=True)
         rule_patterns = [
-            ("turn_cost_delta", re.compile(r"cards\s+cost\s+an\s+additional\s+(\d+)\s+energy\s+this\s+turn", re.I)),
+            ("turn_cost_delta", re.compile(rf"cards\s+cost\s+an\s+additional\s+(?:(\d+)(?:\s+energy\b|\s*{ENERGY_ICON_RE})|({ENERGY_ICON_RE}(?:\s*{ENERGY_ICON_RE})*))\s+this\s+turn", re.I)),
             ("no_draw", re.compile(r"cannot\s+draw\s+(?:additional\s+)?cards\s+this\s+turn", re.I)),
             ("free_hand", re.compile(r"all\s+cards\s+in\s+your\s+hand\s+are\s+free\s+to\s+play\s+this\s+turn", re.I)),
             ("osty_dies", re.compile(r"\b(?:osty\s+dies|he\s+dies)\b", re.I)),
@@ -307,12 +310,16 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
                 if in_combat:
                     if op_name in ("no_draw", "free_hand", "osty_dies"):
                         atomic[op_name] = True
+                    elif op_name == "turn_cost_delta":
+                        if m.group(1):
+                            atomic[op_name] = int(m.group(1))
+                        else:
+                            atomic[op_name] = len(re.findall(ENERGY_ICON_RE, m.group(2) or m.group(0), re.I))
                     else:
                         atomic[op_name] = int(m.group(1))
                     rem = _erase_span(rem, m.start(), m.end())
                 else:
                     matched_rule_out_of_combat = True
-
         if matched_rule_out_of_combat:
             residual_clauses.append(clause)
             continue
@@ -430,30 +437,30 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             atomic["draw"] += 1 if cnt_str in ("a", "an") else int(cnt_str)
             rem = _erase_span(rem, m.start(), m.end())
 
-        # 4. Energy & Stars (Numeric + Multi-icon)
-        for m in re.finditer(r"\bgain\s+(\d+)\s+(?:energy|\[energy[^\]]*\])", rem, re.I):
+        # 4. Energy & Stars (Numeric + Multi-icon, including character-prefixed icons)
+        for m in re.finditer(rf"\bgain\s+(\d+)(?:\s+energy\b|\s*{ENERGY_ICON_RE})", rem, re.I):
             atomic["energy_gain"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
-        for m in re.finditer(r"\bgain\s+(\[energy[^\]]*\](?:\s*(?:(?:,|and)\s*)?\[energy[^\]]*\])*)", rem, re.I):
-            atomic["energy_gain"] += len(re.findall(r"\[energy", m.group(1), re.I))
+        for m in re.finditer(rf"\bgain\s+({ENERGY_ICON_RE}(?:\s*(?:(?:,|and)\s*)?{ENERGY_ICON_RE})*)", rem, re.I):
+            atomic["energy_gain"] += len(re.findall(ENERGY_ICON_RE, m.group(1), re.I))
             rem = _erase_span(rem, m.start(), m.end())
 
-        if re.fullmatch(r"\s*(?:\[energy[^\]]*\]\s*)+", rem, re.I):
-            atomic["energy_gain"] += len(re.findall(r"\[energy", rem, re.I))
+        if re.fullmatch(rf"\s*(?:{ENERGY_ICON_RE}\s*)+", rem, re.I):
+            atomic["energy_gain"] += len(re.findall(ENERGY_ICON_RE, rem, re.I))
             rem = " " * len(rem)
 
-        for m in re.finditer(r"\bgain\s+(\d+)\s+stars?\b|\bgain\s+(\d+)\s*\[star[^\]]*\]", rem, re.I):
+        for m in re.finditer(rf"\bgain\s+(\d+)\s+stars?\b|\bgain\s+(\d+)\s*{STAR_ICON_RE}", rem, re.I):
             val_str = m.group(1) or m.group(2)
             atomic["star_gain"] += int(val_str)
             rem = _erase_span(rem, m.start(), m.end())
 
-        for m in re.finditer(r"\bgain\s+(\[star[^\]]*\](?:\s*(?:(?:,|and)\s*)?\[star[^\]]*\])*)", rem, re.I):
-            atomic["star_gain"] += len(re.findall(r"\[star", m.group(1), re.I))
+        for m in re.finditer(rf"\bgain\s+({STAR_ICON_RE}(?:\s*(?:(?:,|and)\s*)?{STAR_ICON_RE})*)", rem, re.I):
+            atomic["star_gain"] += len(re.findall(STAR_ICON_RE, m.group(1), re.I))
             rem = _erase_span(rem, m.start(), m.end())
 
-        if re.fullmatch(r"\s*(?:\[star[^\]]*\]\s*)+", rem, re.I):
-            atomic["star_gain"] += len(re.findall(r"\[star", rem, re.I))
+        if re.fullmatch(rf"\s*(?:{STAR_ICON_RE}\s*)+", rem, re.I):
+            atomic["star_gain"] += len(re.findall(STAR_ICON_RE, rem, re.I))
             rem = " " * len(rem)
 
         # 5. Necrobinder Summon & Osty Attack & Doom

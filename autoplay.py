@@ -1250,9 +1250,14 @@ def start_new_run(
             if _should_sleep:
                 time.sleep(0.25)
 
+    def _mark_embark_in_flight(embark_res):
+        if isinstance(embark_res, dict) and embark_res.get("status") == "ok":
+            run_history["_embark_in_flight"] = {"ts": time.monotonic(), "polls": 0}
+
     if menu_screen in ("daily_run", "daily"):
         res2 = api_post({"action": "menu_select", "option": "embark"})
         log(f"Embarked on daily run: {res2.get('status')}")
+        _mark_embark_in_flight(res2)
         if _should_sleep:
             time.sleep(1.5)
         return
@@ -1265,10 +1270,10 @@ def start_new_run(
         _apply_asc_if_set()
         res2 = api_post({"action": "menu_select", "option": "embark"})
         log(f"Embarked on run: {res2.get('status')}")
+        _mark_embark_in_flight(res2)
         if _should_sleep:
             time.sleep(1.5)
         return
-
     log(f"Initiating new run from menu (game_mode={preserved_game_mode}, character={char_opt}, ascension={preserved_asc})...")
     if menu_screen != "singleplayer":
         if "abandon_run" in options and "singleplayer" not in options:
@@ -1289,6 +1294,7 @@ def start_new_run(
     if preserved_game_mode == "daily":
         res2 = api_post({"action": "menu_select", "option": "embark"})
         log(f"Embarked on daily run: {res2.get('status')}")
+        _mark_embark_in_flight(res2)
         if _should_sleep:
             time.sleep(1.5)
         return
@@ -1299,6 +1305,7 @@ def start_new_run(
     _apply_asc_if_set()
     res2 = api_post({"action": "menu_select", "option": "embark"})
     log(f"Embarked on run: {res2.get('status')}")
+    _mark_embark_in_flight(res2)
     if _should_sleep:
         time.sleep(1.5)
 def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
@@ -1356,6 +1363,8 @@ def dispatch_state(
         eff_autonomy = "coach"
     if stype != "map":
         run_history["_pending_map_transition"] = None
+    if stype != "menu":
+        run_history["_embark_in_flight"] = None
 
     if stype == "menu":
         menu_screen = str(state.get("menu_screen", "") or "").lower()
@@ -1375,6 +1384,7 @@ def dispatch_state(
         if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
             inj_menu = session_cache.consume_combat_decision("menu", "active")
             if inj_menu is not None:
+                run_history["_embark_in_flight"] = None
                 if isinstance(inj_menu, dict):
                     dec = str(inj_menu.get("decision") or inj_menu.get("action") or "").strip().lower()
                     inj_char = inj_menu.get("character") or character
@@ -1408,6 +1418,21 @@ def dispatch_state(
                         ascension=inj_asc,
                     )
                     return {"kind": "STEP"}
+        embark_flight = run_history.get("_embark_in_flight")
+        if isinstance(embark_flight, dict):
+            age = time.monotonic() - float(embark_flight.get("ts") or 0.0)
+            polls = int(embark_flight.get("polls") or 0)
+            if (
+                age < 10.0
+                and polls < 6
+                and menu_screen in ("character_select", "daily_run", "daily", "custom_run", "blitz", "dread", "singleplayer", "main", "")
+            ):
+                embark_flight["polls"] = polls + 1
+                log(f"Waiting for embark transition from menu ({menu_screen or 'main'}, poll {polls + 1})...")
+                if _should_sleep:
+                    time.sleep(0.5)
+                return {"kind": "STEP"}
+            run_history["_embark_in_flight"] = None
         if "continue" in options:
             res = api_post({"action": "menu_select", "option": "continue"})
             log(f"Resuming saved run from menu (continue): {res.get('status')}")

@@ -53,6 +53,7 @@ run_history = {
     "model_version": "",
     "ascension": None,
     "_pending_map_transition": None,
+    "_embark_in_flight": None,
     "combat_mode": "",
     "autonomy_mode": "",
     "game_mode": "",
@@ -69,6 +70,7 @@ WIKI_CARD_CACHE = {}
 
 _LOG_STREAM = None
 _LOG_WRITE_FILES = True
+_DEFAULT_LOG_DIR = LOG_DIR
 
 
 def set_log_options(stream=None, write_files=True):
@@ -123,6 +125,13 @@ def log(msg):
     target_stream = _LOG_STREAM if _LOG_STREAM is not None else sys.stdout
     print(line, file=target_stream, flush=True)
     if not _LOG_WRITE_FILES:
+        return
+    if os.environ.get("STS2_LOG_WRITE_FILES", "").strip().lower() in ("0", "false", "no"):
+        return
+    if LOG_DIR == _DEFAULT_LOG_DIR and (
+        ("unittest" in sys.modules or "pytest" in sys.modules)
+        and not os.environ.get("STS2_ALLOW_TEST_LOG_FILES")
+    ):
         return
     try:
         batch_num, _ = get_active_batch_info()
@@ -267,6 +276,7 @@ def reset_run_history():
     run_history["model_version"] = ""
     run_history["ascension"] = None
     run_history["_pending_map_transition"] = None
+    run_history["_embark_in_flight"] = None
     run_history["combat_mode"] = ""
     run_history["autonomy_mode"] = ""
     run_history["game_mode"] = ""

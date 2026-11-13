@@ -752,5 +752,276 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(posted[0]["card_index"], 1)
 
 
+    def test_8_disintegration_and_player_debuff_eot_accounting(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        # Replicate Act 2 Knowledge Demon Boss: 19 Attack + Disintegration=13 on player
+        hand = [
+            _make_card("DEFEND_FOOL", "Defend+", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=0, target_type="Self", is_upgraded=True),
+            _make_card("DEFEND_FOOL", "Defend+", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=1, target_type="Self", is_upgraded=True),
+            _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self"),
+            _make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=3, target_type="AnyEnemy"),
+        ]
+        boss = {
+            "entity_id": "KNOWLEDGE_DEMON_0",
+            "id": "KNOWLEDGE_DEMON",
+            "name": "Knowledge Demon",
+            "hp": 180,
+            "max_hp": 350,
+            "block": 0,
+            "intents": [{"type": "Attack", "damage": 19, "hits": 1, "label": "19"}],
+            "status": [],
+        }
+        player = {
+            "character": "The Fool",
+            "hp": 20,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 3,
+            "stars": 0,
+            "hand": hand,
+            "draw_pile": [],
+            "discard_pile": [],
+            "exhaust_pile": [],
+            "relics": [],
+            "potions": [],
+            "status": [{"id": "DISINTEGRATION", "name": "Disintegration", "amount": 13}],
+        }
+        state = {
+            "state_type": "boss",
+            "run": {"act": 2, "floor": 33, "seed": "M8_DISINT"},
+            "player": player,
+            "battle": {"is_play_phase": True, "round": 6, "enemies": [boss]},
+        }
+
+        adv = build_combat_advisor(state)
+        self.assertEqual(adv["incoming_damage"], 32)
+        self.assertEqual(adv["est_unblocked"], 11)  # 8 + 8 + 5 = 21 block vs 32 incoming -> 11 unblocked
+        rec_ids = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(rec_ids, ["DEFEND_FOOL", "DEFEND_FOOL", "DEFEND_FOOL"])
+        self.assertTrue(any("Disintegration" in w for w in adv["warnings"]))
+
+        # Direct beam search call with hand_status_dmg=0 must still account for player DISINTEGRATION
+        best_card, _, _, _, est_unblk = beam_search_best_turn_action(
+            hand=hand,
+            energy=3,
+            stars=0,
+            player=player,
+            alive_enemies=[boss],
+            enemy_threats={"KNOWLEDGE_DEMON_0": 19},
+            enemy_priority_fn=lambda e: 100.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(best_card)
+        self.assertEqual(best_card["id"], "DEFEND_FOOL")
+        self.assertEqual(est_unblk, 11)
+
+        # Poison on player ignores Block; Magic Bomb clears when Magi Knight is killed
+        poison_player = dict(player, hp=30, block=20, status=[{"id": "POISON", "name": "Poison", "amount": 7}])
+        _, _, _, _, poison_unblk = beam_search_best_turn_action(
+            hand=[_make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+            energy=1,
+            stars=0,
+            player=poison_player,
+            alive_enemies=[boss],
+            enemy_threats={"KNOWLEDGE_DEMON_0": 0},
+            enemy_priority_fn=lambda e: 100.0,
+            is_minion_fn=lambda e: False,
+            effective_block=20,
+            hand_status_dmg=0,
+        )
+        self.assertEqual(poison_unblk, 7)
+
+        magi = {
+            "entity_id": "MAGI_KNIGHT_0",
+            "id": "MAGI_KNIGHT",
+            "name": "Magi Knight",
+            "hp": 6,
+            "max_hp": 40,
+            "block": 0,
+            "intents": [{"type": "Defend"}],
+            "status": [],
+        }
+        bomb_player = dict(player, hp=30, block=0, status=[{"id": "MAGIC_BOMB", "name": "Magic Bomb", "amount": 20}])
+        _, _, _, _, bomb_unblk = beam_search_best_turn_action(
+            hand=[_make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+            energy=1,
+            stars=0,
+            player=bomb_player,
+            alive_enemies=[magi, boss],
+            enemy_threats={"MAGI_KNIGHT_0": 0, "KNOWLEDGE_DEMON_0": 0},
+            enemy_priority_fn=lambda e: 100.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertEqual(bomb_unblk, 0)
+
+    def test_9_prefixed_energy_icon_and_borrowed_time_parsing(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+        from sts2_auto.core.semantic_sieve import sieve_card_text
+
+        prod = _make_card(
+            "PRODUCTION",
+            "Production",
+            ctype="Skill",
+            cost=0,
+            desc="Gain [colorless_energy_icon.png][colorless_energy_icon.png]. Exhaust.",
+            idx=0,
+            target_type="Self",
+        )
+        prod_sv = sieve_card_text(prod, in_combat=True)
+        self.assertTrue(prod_sv["is_pure_atomic"], prod_sv)
+        self.assertEqual(prod_sv["atomic"]["energy_gain"], 2)
+        self.assertTrue(prod_sv["atomic"]["exhaust"])
+
+        encore = _make_card(
+            "ENCORE",
+            "Encore",
+            ctype="Skill",
+            cost=0,
+            desc="Gain [fool_energy_icon.png]. Draw 2 cards.",
+            idx=1,
+            target_type="Self",
+        )
+        enc_sv = sieve_card_text(encore, in_combat=True)
+        self.assertTrue(enc_sv["is_pure_atomic"], enc_sv)
+        self.assertEqual(enc_sv["atomic"]["energy_gain"], 1)
+        self.assertEqual(enc_sv["atomic"]["draw"], 2)
+
+        bt_plus = _make_card(
+            "BORROWED_TIME",
+            "Borrowed Time+",
+            ctype="Skill",
+            cost=0,
+            desc="Gain 6[necrobinder_energy_icon.png]. Cards cost an additional [necrobinder_energy_icon.png] this turn.",
+            idx=2,
+            target_type="Self",
+            is_upgraded=True,
+        )
+        bt_sv = sieve_card_text(bt_plus, in_combat=True)
+        self.assertTrue(bt_sv["is_pure_atomic"], bt_sv)
+        self.assertEqual(bt_sv["atomic"]["energy_gain"], 6)
+        self.assertEqual(bt_sv["atomic"]["turn_cost_delta"], 1)
+
+        star_card = _make_card("VENERATE", "Venerate", ctype="Skill", cost=1, desc="Gain 5[star_icon.png]. Exhaust.", idx=3, target_type="Self")
+        star_sv = sieve_card_text(star_card, in_combat=True)
+        self.assertTrue(star_sv["is_pure_atomic"], star_sv)
+        self.assertEqual(star_sv["atomic"]["star_gain"], 5)
+
+        # In combat at 0 energy, beam search plays Production -> Dash (2 cost) to block 10 incoming
+        dash = _make_card("DASH", "Dash", ctype="Attack", cost=2, desc="Gain 10 Block. Deal 10 damage.", idx=1, target_type="AnyEnemy")
+        enemy = _make_enemy("e1", "Louse", hp=20, dmg=10)
+        player = {"hp": 40, "max_hp": 70, "block": 0, "status": []}
+        best_card, _, _, _, est_unblk = beam_search_best_turn_action(
+            hand=[prod, dash],
+            energy=0,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e1": 10},
+            enemy_priority_fn=lambda e: 100.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(best_card)
+        self.assertEqual(best_card["id"], "PRODUCTION")
+        self.assertEqual(est_unblk, 0)
+
+    def test_10_shop_plan_leave_shop_auto_closes_inventory(self):
+        from sts2_auto.core.route_shop_engine import handle_shop
+        from sts2_auto.core.session_cache import SessionCache
+
+        sc = SessionCache(cache_path=os.path.join(self.tmpdir.name, "m8_shop_leave.json"))
+        sc.set_combat_decision("shop", "active", {"shop_plan": [{"action": "leave_shop"}]})
+        calls = []
+
+        def post_shop(payload):
+            calls.append(dict(payload))
+            if len(calls) == 1:
+                return {"status": "ok", "message": "Closing shop inventory; call proceed again to leave the shop room"}
+            return {"status": "ok", "message": "Proceeding from shop"}
+
+        shop_state = {
+            "state_type": "shop",
+            "run": {"act": 1, "floor": 14, "seed": "M8_SHOP"},
+            "player": {"character": "FOOL", "hp": 60, "max_hp": 77, "gold": 50, "deck": []},
+            "shop": {"gold": 50, "items": [{"index": 0, "category": "card", "card_id": "STRIKE_FOOL", "price": 75, "can_afford": False}]},
+        }
+        res = handle_shop(shop_state, api_post_fn=post_shop, yield_for_agent=True, session_cache=sc)
+        self.assertIsNone(res)
+        self.assertEqual(calls, [{"action": "proceed"}, {"action": "proceed"}])
+
+    def test_11_start_new_run_embark_transition_no_reentry(self):
+        posted = []
+        phase = {"frame": 0}
+
+        def get_state():
+            f = phase["frame"]
+            phase["frame"] += 1
+            if f == 0:
+                return {"state_type": "menu", "menu_screen": "main", "options": [{"name": "singleplayer", "enabled": True}]}
+            if f == 1:
+                # Transition lag frame right after embark before Act 1 Neow loads
+                return {"state_type": "menu", "menu_screen": "character_select", "options": [{"name": "FOOL", "enabled": True}, {"name": "embark", "enabled": True}]}
+            return {
+                "state_type": "event",
+                "run": {"act": 1, "floor": 1, "seed": "M8_EMBARK_ONCE"},
+                "player": {"character": "The Fool", "hp": 77, "max_hp": 77, "gold": 99},
+                "event": {"id": "NEOW", "title": "Neow", "options": [{"index": 0, "title": "Neow Blessing", "description": "Gain 100 Gold."}]},
+            }
+
+        def post_state(payload):
+            posted.append(dict(payload))
+            return {"status": "ok"}
+
+        res = autoplay.step_autopilot(
+            mode="coach",
+            auto_start=True,
+            character="FOOL",
+            max_steps=8,
+            api_get_fn=get_state,
+            api_post_fn=post_state,
+            cache_path=os.path.join(self.tmpdir.name, "m8_embark.json"),
+        )
+        self.assertEqual(res["status"], "YIELD_FOR_AGENT")
+        self.assertEqual(res["screen_type"], "event")
+        embark_posts = [p for p in posted if p.get("action") == "menu_select" and p.get("option") == "embark"]
+        fool_posts = [p for p in posted if p.get("action") == "menu_select" and p.get("option") == "FOOL"]
+        self.assertEqual(len(embark_posts), 1, posted)
+        self.assertEqual(len(fool_posts), 1, posted)
+
+    def test_12_unittest_log_isolation(self):
+        log_dir_default = state_mod.LOG_DIR
+        default_log_file = os.path.join(log_dir_default, "log_batch_1.log")
+        before_size = os.path.getsize(default_log_file) if os.path.exists(default_log_file) else 0
+
+        # Even with write_files=True in unittest, default LOG_DIR must NOT be touched
+        set_log_options(stream=io.StringIO(), write_files=True)
+        state_mod.log("M8_TEST_ISOLATION_DEFAULT")
+        after_size = os.path.getsize(default_log_file) if os.path.exists(default_log_file) else 0
+        self.assertEqual(before_size, after_size)
+
+        # Redirecting LOG_DIR explicitly to a temp dir still allows writing logs there
+        custom_log_dir = os.path.join(self.tmpdir.name, "logs")
+        orig_log_dir = state_mod.LOG_DIR
+        orig_recap_dir = state_mod.RECAP_DIR
+        try:
+            state_mod.LOG_DIR = custom_log_dir
+            state_mod.RECAP_DIR = os.path.join(self.tmpdir.name, "recaps")
+            state_mod.log("M8_TEST_ISOLATION_CUSTOM")
+            custom_log_file = os.path.join(custom_log_dir, "log_batch_1.log")
+            self.assertTrue(os.path.exists(custom_log_file))
+            with open(custom_log_file, "r", encoding="utf-8") as fp:
+                self.assertIn("M8_TEST_ISOLATION_CUSTOM", fp.read())
+        finally:
+            state_mod.LOG_DIR = orig_log_dir
+            state_mod.RECAP_DIR = orig_recap_dir
+            set_log_options(stream=io.StringIO(), write_files=False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -733,6 +733,17 @@ def _resolve_shop_step_index(step, items, gold=None):
     return None, None
 
 
+def _leave_shop_via_proceed(api_post, should_sleep: bool = False):
+    """Leaves Merchant / Fake Merchant, auto-issuing a follow-up proceed when the first only closes inventory."""
+    res = api_post({"action": "proceed"})
+    msg = str((res or {}).get("message") or "").lower()
+    if any(k in msg for k in ("closing shop inventory", "closing fake merchant inventory", "call proceed again")):
+        if should_sleep:
+            time.sleep(0.35)
+        res = api_post({"action": "proceed"})
+    return res
+
+
 def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -771,7 +782,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             if act in ("leave_shop", "leave", "proceed", "skip"):
                 consume_ooc_binding(session_cache, "shop_plan_queue")
                 flush_shop_session_summary()
-                res = api_post({"action": "proceed"})
+                res = _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
                 log(f"AI Shop Plan: Leaving shop -> {res.get('status')}")
                 if _should_sleep:
                     time.sleep(0.8)
@@ -853,7 +864,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     if yield_for_agent:
         if not items:
             flush_shop_session_summary()
-            res = api_post({"action": "proceed"})
+            res = _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
             log(f"Empty shop inventory, proceeding -> {res.get('status')}")
             if _should_sleep:
                 time.sleep(1.0)
@@ -867,7 +878,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
 
     if not items:
         flush_shop_session_summary()
-        res = api_post({"action": "proceed"})
+        res = _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
         log(f"Empty shop inventory, proceeding -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)
@@ -1052,7 +1063,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             time.sleep(1.0)
         return
     flush_shop_session_summary()
-    res = api_post({"action": "proceed"})
+    res = _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
     log(f"Proceeding/Leaving shop -> {res.get('status')}")
     if _should_sleep:
         time.sleep(1.0)
@@ -1071,7 +1082,7 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
     if inj is not None:
         act = str(inj.get("action") or inj.get("decision") or "").lower() if isinstance(inj, dict) else str(inj).lower()
         if act in ("leave", "leave_shop", "proceed", "skip"):
-            api_post({"action": "proceed"})
+            _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
             return
         idx = inj.get("index") if isinstance(inj, dict) else None
         if idx is not None:
@@ -1079,7 +1090,7 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
             return
     if yield_for_agent:
         if not items:
-            api_post({"action": "proceed"})
+            _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
             return
         return {
             "status": "YIELD_FOR_AGENT",
@@ -1095,7 +1106,7 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
             if _should_sleep:
                 time.sleep(0.8)
             return
-    api_post({"action": "proceed"})
+    _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
     log("Proceeding from Fake Merchant")
     if _should_sleep:
         time.sleep(0.8)
