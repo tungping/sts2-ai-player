@@ -250,7 +250,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
             return {"status": "ok"}
 
         # 1. Shop -> Rest yield
-        y1 = autoplay.step_autopilot(mode="coach", max_steps=10, api_get_fn=get_state, api_post_fn=post_action, cache_path=self.cache_path)
+        y1 = autoplay.step_autopilot(mode="coach", max_steps=10, api_get_fn=get_state, api_post_fn=post_action, cache_path=self.cache_path, combat_mode="jit")
         self.assertEqual(y1["screen_type"], "shop")
 
         reset_run_history()
@@ -696,7 +696,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         Verifies `__version__ == '2.6.0'`, SKILL.md & schema alignment for M6 yields,
         sub-0.5s suite runtime expectation, and clean repo root without .session_cache.json.
         """
-        self.assertEqual(PKG_VERSION, "2.6.0")
+        self.assertEqual(PKG_VERSION, "2.7.0")
 
         act_schema = autoplay.build_required_response_schema("ACT_TRANSITION", "act_transition")
         self.assertEqual(act_schema["type"], "ACT_TRANSITION")
@@ -708,7 +708,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         with open(skill_path, "r", encoding="utf-8") as fp:
             skill_txt = fp.read()
         for token in (
-            "v2.6.0",
+            "v2.7.0",
             "ACT_TRANSITION",
             "LOSS_RECAP_SUMMARY",
             "--no-act-yield",

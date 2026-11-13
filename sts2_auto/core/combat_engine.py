@@ -1,6 +1,7 @@
 import re
 import math
 import time
+from typing import Any, Dict, List, Optional
 from ..state import log, api_post as _default_api_post, run_history
 from ..config import STATUS_AND_CURSE_IDS
 from ..cards import (
@@ -24,9 +25,9 @@ def get_enemy_thorns(enemy):
         return 0
     total_thorns = 0
     for s in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
-        sid = str(s.get("id", "")).upper()
-        sname = str(s.get("name", "")).lower()
-        if any(w in sid or w in sname for w in ["THORNS", "spikes", "thorns", "FLAME_BARRIER", "REFLECT"]):
+        sid = str(s.get("id") or "").upper()
+        sname = str(s.get("name") or "").upper()
+        if any(w in sid or w in sname for w in ("THORNS", "SPIKES", "SPIKE", "SPINES", "FLAME_BARRIER", "REFLECT")):
             total_thorns += max(0, int(s.get("amount") or 0))
     return total_thorns
 
@@ -1323,6 +1324,128 @@ def _card_has_goopy_enchant(card: Dict[str, Any]) -> bool:
     return "goopy" in str(card.get("name") or "").lower()
 
 
+
+def _extract_card_enchantment(card: Dict[str, Any]) -> str:
+    if not isinstance(card, dict):
+        return ""
+    enc = card.get("enchantment")
+    if isinstance(enc, dict):
+        raw = enc.get("id") or enc.get("name") or ""
+    elif enc:
+        raw = enc
+    else:
+        raw = ""
+    return str(raw or "").upper().replace("ENCHANTMENT.", "").strip()
+
+
+def _is_pure_temp_mitigation_exhaust_skill(
+    card: Dict[str, Any],
+    player: Dict[str, Any],
+    sim: Optional[Dict[str, Any]] = None,
+) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("type") or "").strip().lower() != "skill":
+        return False
+    if _card_has_goopy_enchant(card):
+        return False
+
+    desc_low = str(card.get("description") or "").lower()
+    kw_names = [
+        str(k.get("name", "") if isinstance(k, dict) else k).strip().lower()
+        for k in (card.get("keywords") or [])
+    ]
+    if "ethereal" in kw_names or "ethereal" in desc_low:
+        return False
+
+    has_kw_exhaust = any(k == "exhaust" or re.search(r"\bexhaust\b", k) for k in kw_names)
+    has_desc_self_exhaust = bool(
+        re.search(r"(?:^|[.\n]\s*)exhaust\b", desc_low)
+        and not re.search(
+            r"(?:^|[.\n]\s*)exhaust\s+(?:a|an|\d+|up\s+to|your|all|any|cards?\b)",
+            desc_low,
+        )
+    )
+    if not (has_kw_exhaust or has_desc_self_exhaust):
+        return False
+
+    if any(w in desc_low for w in ("damage", "poison", "doom", "vulnerable")):
+        return False
+    if re.search(r"\bdraw\b", desc_low):
+        return False
+    if (
+        re.search(r"\b(?:energy|stars?)\b", desc_low)
+        or "energy_icon" in desc_low
+        or "star_icon" in desc_low
+    ):
+        return False
+    if re.search(r"\b(?:summon|channel|forge)\b", desc_low):
+        return False
+    if any(
+        w in desc_low
+        for w in (
+            "add ",
+            "create",
+            "into your hand",
+            "into your draw",
+            "into your discard",
+            "fetch",
+            "upgrade",
+            "transform",
+            "exhaust a",
+            "exhaust 1",
+            "exhaust up to",
+            "exhaust your hand",
+            "next turn",
+        )
+    ):
+        return False
+
+    if "strength" in desc_low:
+        is_temp_enemy_str_loss = bool(
+            re.search(r"lose[s]?\s+(?:\d+|x)\s+strength", desc_low)
+            and "this turn" in desc_low
+        )
+        if not is_temp_enemy_str_loss:
+            return False
+    if any(
+        w in desc_low
+        for w in (
+            "dexterity",
+            "focus",
+            "metallicize",
+            "plating",
+            "thorns",
+            "artifact",
+            "ritual",
+            "barricade",
+            "heal",
+            "max hp",
+        )
+    ):
+        return False
+    if "weak" in desc_low and "this turn" not in desc_low:
+        return False
+
+    if "block" in desc_low or is_block_card(card):
+        has_retention = (
+            get_player_status_amount(player, "BARRICADE") > 0
+            or get_player_status_amount(player, "BLUR") > 0
+            or player_has_relic(player, "STURDY_CLAMP")
+        )
+        if not has_retention and isinstance(sim, dict):
+            played_ids = {
+                _norm_card_id(p[0])
+                for p in (sim.get("played_ids_tuple") or ())
+                if p and p[0]
+            }
+            if "BLUR" in played_ids or "BARRICADE" in played_ids:
+                has_retention = True
+        if has_retention:
+            return False
+
+    return True
+
 def _sanitize_jit_card_scalars(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
@@ -1855,6 +1978,7 @@ def beam_search_best_turn_action(
     has_fogmog_alive=False,
     session_cache=None,
     state_bucket=None,
+    _out_details: Optional[Dict[str, Any]] = None,
 ):
     """
     Turn-level Forward Beam Search + Transposition Table (State Deduplication).
@@ -1870,6 +1994,17 @@ def beam_search_best_turn_action(
     Returns (best_first_card, best_first_target_id, best_score, best_trace, best_unblocked) or (None, None, None, [], 0).
     """
     if not get_macro_param("beam_search_enabled", True):
+        if isinstance(_out_details, dict):
+            _out_details.clear()
+            _out_details.update({
+                "best_plan_steps": [],
+                "best_score": 0.0,
+                "best_unblocked": 0,
+                "init_unblk": 0,
+                "has_guaranteed_lethal": False,
+                "lethal_plan_steps": [],
+                "harvest_ctx": {},
+            })
         return None, None, None, [], 0
 
     beam_width = int(get_macro_param("beam_search_width", 24))
@@ -1877,6 +2012,17 @@ def beam_search_best_turn_action(
 
     playable_cards = [c for c in hand if c.get("can_play")]
     if not playable_cards or not alive_enemies:
+        if isinstance(_out_details, dict):
+            _out_details.clear()
+            _out_details.update({
+                "best_plan_steps": [],
+                "best_score": 0.0,
+                "best_unblocked": 0,
+                "init_unblk": 0,
+                "has_guaranteed_lethal": False,
+                "lethal_plan_steps": [],
+                "harvest_ctx": {},
+            })
         return None, None, None, [], 0
 
     _has_finisher = any(
@@ -2355,6 +2501,7 @@ def beam_search_best_turn_action(
         "first_card": None,
         "first_target": None,
         "trace": [],
+        "plan_steps": [],
         "utility_bonus": 0.0,
         "is_turn_ended": False,
         "has_drawn": False,
@@ -2385,12 +2532,41 @@ def beam_search_best_turn_action(
         "harvest_kills": 0,
         "unplayable_all_cnt": init_unplayable_all,
         "unplayable_non_atk_cnt": init_unplayable_non_atk,
+        "used_random_hand_loss": False,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
     best_overall = init_sim
     best_overall_score = init_score
     best_overall_unblk = init_unblk
+
+    def _is_guaranteed_lethal_sim(sim_node, unblk_val):
+        if unblk_val != 0 or int(sim_node.get("self_hp_loss", 0)) != 0:
+            return False
+        if sim_node.get("used_random_hand_loss"):
+            return False
+        cur_accel = accel_amt + int(sim_node.get("bonus_accel", 0))
+        if any(monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}) for en in sim_node["enemies"]):
+            return False
+        non_minions = [en for en in sim_node["enemies"] if not en["is_minion"]]
+        target_group = non_minions if non_minions else [en for en in sim_node["enemies"] if not en["is_eye"]]
+        if not target_group:
+            return False
+        all_dead = all(
+            is_enemy_dead_pre_attack(en, cur_accel) or is_enemy_doomed_post_attack(en, cur_accel)
+            for en in target_group
+        )
+        if not all_dead:
+            return False
+        if harvest_ctx.get("active") and can_zero_dmg_stall:
+            if harvest_ctx.get("has_harvest_card") and int(sim_node.get("harvest_kills", 0)) == 0:
+                return False
+            if harvest_ctx.get("goopy_in_hand") and not sim_node.get("played_goopy", False):
+                return False
+        return True
+
+    best_lethal_node = init_sim if _is_guaranteed_lethal_sim(init_sim, init_unblk) else None
+    best_lethal_score = init_score if best_lethal_node is not None else -1e18
 
     beam = [init_sim]
     visited_best = {state_signature(init_sim): init_score}
@@ -2459,7 +2635,19 @@ def beam_search_best_turn_action(
 
                 # Determine target indices to branch on
                 is_targeted = card.get("target_type") == "AnyEnemy"
-                t_indices = cand_target_indices if is_targeted else [cand_target_indices[0]]
+                if is_targeted:
+                    cur_accel_pre = accel_amt + sim["bonus_accel"]
+                    t_indices = [
+                        i for i in cand_target_indices
+                        if not is_enemy_dead_pre_attack(sim["enemies"][i], cur_accel_pre)
+                    ]
+                    if not t_indices:
+                        t_indices = [
+                            i for i, en in enumerate(sim["enemies"])
+                            if not en["is_eye"] and not is_enemy_dead_pre_attack(en, cur_accel_pre)
+                        ]
+                else:
+                    t_indices = [cand_target_indices[0]]
 
                 for t_idx in t_indices:
                     target_en = sim["enemies"][t_idx]
@@ -2503,7 +2691,24 @@ def beam_search_best_turn_action(
                     new_self_hp = sim["self_hp_loss"]
                     new_thorns = sim["thorns_taken"]
                     new_str_down = dict(sim["str_down"])
-                    util = sim["utility_bonus"] + float(jit.get("utility_delta", 0.0))
+                    _has_skill_enrage_enemy = is_nob or any(
+                        float(hen.get("skill_enrage_dmg", 0.0) or 0.0) > 0.0
+                        for hen in sim["enemies"]
+                    )
+                    _needs_block_for_thorns = (
+                        sim.get("thorns_taken", 0) > 0
+                        and ("block" in desc_low or is_block_card(card))
+                    )
+                    _block_temp_mit_exhaust = (
+                        init_raw_threat_sum == 0
+                        and not _needs_block_for_thorns
+                        and not _has_skill_enrage_enemy
+                        and _is_pure_temp_mitigation_exhaust_skill(card, player, sim)
+                    )
+                    if _block_temp_mit_exhaust:
+                        util = sim["utility_bonus"] + min(0.0, float(jit.get("utility_delta", 0.0))) - 50.0
+                    else:
+                        util = sim["utility_bonus"] + float(jit.get("utility_delta", 0.0))
                     new_jit_proc_ticks = sim.get("jit_proc_ticks", 0)
 
                     # Tactic 1: Information-First RNG card generation priority
@@ -2884,7 +3089,7 @@ def beam_search_best_turn_action(
                                     hp_hits = card_hits - absorbed_hits
                                 hen["hp_hits_taken"] = hen.get("hp_hits_taken", 0) + hp_hits
                             if ctype == "Attack" and hen["thorns"] > 0:
-                                new_thorns += hen["thorns"]
+                                new_thorns += hen["thorns"] * max(1, card_hits) * replay_mult
 
                     # Per-card triggers (Thousand Cuts, Gravity, Strangle, Letter Opener, etc.)
                     trig_blk, trig_hp = compute_per_card_trigger_damage(
@@ -3155,6 +3360,27 @@ def beam_search_best_turn_action(
                                     t_en["block"] = 0
                                     t_en["hp_hits_taken"] = t_en.get("hp_hits_taken", 0) + 1
 
+                    if (
+                        "discard your hand" in desc_low
+                        or "shuffle all" in desc_low
+                        or norm_cid in ("CALCULATED_GAMBLE", "REBOOT")
+                    ):
+                        new_rem = ()
+                        new_unplayable_all = 0
+                        new_unplayable_non_atk = 0
+                        new_bad_statuses_tuple = ()
+
+                    _pre_cur_accel = accel_amt + sim["bonus_accel"]
+                    _pre_non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
+                    _pre_target_group = _pre_non_minions if _pre_non_minions else [en for en in sim["enemies"] if not en["is_eye"]]
+                    _pre_all_dead = bool(_pre_target_group) and all(
+                        is_enemy_dead_pre_attack(en, _pre_cur_accel) or is_enemy_doomed_post_attack(en, _pre_cur_accel)
+                        for en in _pre_target_group
+                    )
+                    _new_used_random_hand_loss = bool(sim.get("used_random_hand_loss", False)) or (
+                        bool("random" in desc_low and ("discard" in desc_low or "exhaust" in desc_low))
+                        and not _pre_all_dead
+                    )
                     new_harvest_kills = sim.get("harvest_kills", 0)
                     if norm_cid in _HARVEST_CARD_IDS:
                         for hen in hit_targets:
@@ -3187,6 +3413,19 @@ def beam_search_best_turn_action(
                         "first_card": sim["first_card"] or card,
                         "first_target": sim["first_target"] if sim["first_card"] else (t_en["id"] if is_targeted else target_en["id"]),
                         "trace": sim["trace"] + [action_label],
+                        "plan_steps": sim.get("plan_steps", []) + [
+                            {
+                                "action": "play_card",
+                                "card_id": norm_cid,
+                                "name": card.get("name", cid),
+                                "upgraded": bool(is_upg),
+                                "enchantment": _extract_card_enchantment(card) or None,
+                                "current_cost": int(c_cost),
+                                "target_id": t_en["id"] if is_targeted else None,
+                                "label": action_label,
+                            }
+                        ],
+                        "played_goopy": bool(sim.get("played_goopy", False)) or _card_has_goopy_enchant(card),
                         "utility_bonus": util,
                         "is_turn_ended": is_turn_ended,
                         "has_drawn": new_has_drawn,
@@ -3217,6 +3456,7 @@ def beam_search_best_turn_action(
                         "harvest_kills": new_harvest_kills,
                         "unplayable_all_cnt": new_unplayable_all,
                         "unplayable_non_atk_cnt": new_unplayable_non_atk,
+                        "used_random_hand_loss": _new_used_random_hand_loss,
                     }
 
                     sc, unblk_val = evaluate_sim_node(child_sim)
@@ -3232,11 +3472,27 @@ def beam_search_best_turn_action(
                         best_overall = child_sim
                         best_overall_score = sc
                         best_overall_unblk = unblk_val
+                    if _is_guaranteed_lethal_sim(child_sim, unblk_val):
+                        if best_lethal_node is None or sc > best_lethal_score:
+                            best_lethal_node = child_sim
+                            best_lethal_score = sc
 
         if not next_candidates:
             break
         next_candidates.sort(key=lambda x: x["_score"], reverse=True)
         beam = next_candidates[:beam_width]
+
+    if isinstance(_out_details, dict):
+        _out_details.clear()
+        _out_details.update({
+            "best_plan_steps": list(best_overall.get("plan_steps") or []),
+            "best_score": round(best_overall_score, 1) if best_overall.get("first_card") is not None else round(init_score, 1),
+            "best_unblocked": int(best_overall_unblk),
+            "init_unblk": int(init_unblk),
+            "has_guaranteed_lethal": bool(best_lethal_node is not None),
+            "lethal_plan_steps": list(best_lethal_node.get("plan_steps") or []) if best_lethal_node is not None else [],
+            "harvest_ctx": dict(harvest_ctx),
+        })
 
     if best_overall["first_card"] is not None:
         return (
@@ -3832,7 +4088,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                         res = api_post(payload)
                         if res.get("status") == "ok":
                             log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
-                            time.sleep(0.5)
+                            if _should_sleep:
+                                time.sleep(0.5)
                             return
 
         total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
@@ -3911,7 +4168,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             res = api_post(payload)
             if res.get("status") == "ok":
                 log(f"Combat Potion used: {pot.get('name')} (q={pot_q}) -> ok")
-                time.sleep(0.5)
+                if _should_sleep:
+                    time.sleep(0.5)
                 return
     # Mandatory Play-First Curse (Enthralled: "must be played before other cards")
     for card in hand:
@@ -4453,6 +4711,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             continue
         if cid in ["ANTICIPATE", "RAGE", "DOUBLE_ENERGY"] and unblocked == 0:
             continue
+        if incoming_damage == 0 and _is_pure_temp_mitigation_exhaust_skill(card, player):
+            continue
         if is_block_card(card) and unblocked == 0:
             if not any(w in desc for w in ["draw", "energy", "star", "channel", "summon", "upgrade", "next turn", "retain", "forge"]) and cid not in ["BLUR", "CHARGE_BATTERY", "GLACIER", "GLASSWORK", "COOLHEADED", "BACKFLIP", "SHRUG_IT_OFF", "ARMAMENTS", "DEFY", "BULWARK", "BODYGUARD"]:
                 continue
@@ -4462,3 +4722,342 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     log(f"Ending turn -> {res.get('status')}")
     if _should_sleep:
         time.sleep(0.8)
+
+
+def build_combat_advisor(
+    state: Dict[str, Any],
+    session_cache: Optional[SessionCache] = None,
+) -> Dict[str, Any]:
+    """
+    Mathematical Advisor for COMBAT_TURN_PLAN:
+    Computes guaranteed lethal sequences, Beam Search recommended sequences,
+    incoming/block/chip budgets, and structured risk warnings without mutating `state`.
+    """
+    battle = state.get("battle") or {}
+    enemies = battle.get("enemies") or []
+    alive_enemies = [
+        dict(e) for e in enemies
+        if int(e.get("hp") or 0) > 0 and not e.get("is_dead")
+    ]
+    player = state.get("player") or {}
+    hand = list(player.get("hand") or battle.get("hand") or [])
+    energy = int(player.get("energy") or 0)
+    stars = int(player.get("stars") or 0)
+    orbs = list(player.get("orbs") or [])
+    orb_empty_slots = int(player.get("orb_empty_slots") or 0)
+    hp = int(player.get("hp") or 0)
+    max_hp = max(1, int(player.get("max_hp") or 75))
+    hp_pct = hp / max_hp
+    stype = str(state.get("state_type") or "monster").lower()
+    round_num = int(battle.get("round") or 1)
+    accel_amt = get_player_status_amount(player, "ACCELERANT")
+    has_gambit_player = get_player_status_amount(player, "GAMBIT") > 0
+
+    enemy_threats: Dict[Any, int] = {}
+    is_dps_race = stype in ["elite", "boss"]
+    is_nob = False
+    for e in alive_enemies:
+        ename_l = str(e.get("name") or "").lower()
+        eid_l = str(e.get("entity_id") or e.get("id") or "").lower()
+        if any(w in ename_l or w in eid_l for w in [
+            "cultist", "byrdonis", "seapunk", "rat", "haunted", "slime", "merc",
+            "fog", "chosen", "effigy", "gardener", "eel", "colony", "parasite",
+            "jaxfruit", "strangler", "shrinker", "raider", "slug", "inklet", "kin_",
+        ]):
+            is_dps_race = True
+        if "nob" in ename_l or "nob" in eid_l:
+            is_nob = True
+            is_dps_race = True
+        dmg = 0
+        for intent in (e.get("intents") or []):
+            itype = str(intent.get("type", ""))
+            label = str(intent.get("label", "")).strip()
+            if (
+                itype in ["Attack", "DeathBlow"]
+                or "attack" in itype.lower()
+                or "blow" in itype.lower()
+                or (label and any(ch.isdigit() for ch in label) and itype not in ["Buff", "Debuff", "Defend", "Sleep", "Stun"])
+            ):
+                if "x" in label:
+                    try:
+                        base, mult = label.split("x")
+                        dmg += int(base) * int(mult)
+                    except Exception:
+                        dmg += 6
+                else:
+                    try:
+                        dmg += int(label)
+                    except Exception:
+                        dmg += 6
+            elif itype in ["Buff", "Debuff"]:
+                if any(w in ename_l or w in eid_l for w in ["cultist", "byrdonis", "seapunk"]):
+                    is_dps_race = True
+        enemy_threats[e.get("entity_id") or e.get("id")] = dmg
+
+    fog_enemy = next((e for e in alive_enemies if monster_engine.is_living_fog(e)), None)
+    can_kill_fog = False
+    if fog_enemy:
+        can_kill_fog, _, _, _, _ = solve_lethal_knapsack(
+            hand, energy, stars, fog_enemy, orbs=orbs,
+            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player,
+        )
+    monster_engine.adjust_fog_and_gas_bombs(alive_enemies, can_kill_fog_this_turn=can_kill_fog)
+    for e in alive_enemies:
+        eid = e.get("entity_id") or e.get("id")
+        if e.get("threat") is not None:
+            enemy_threats[eid] = max(enemy_threats.get(eid, 0), int(e.get("threat", 0)))
+
+    def _rem_hp_before_atk(e):
+        e_hp = int(e.get("hp") or 0)
+        e_blk = int(e.get("block") or 0)
+        eot_dmg = compute_passive_eot_damage(e, player, orbs=orbs, alive_enemies=alive_enemies, round_num=round_num)
+        unblk_eot = max(0, eot_dmg - e_blk)
+        p_dmg = compute_poison_turn_damage(get_enemy_status_amount(e, "POISON"), accel_amt)
+        return e_hp - unblk_eot - p_dmg
+
+    def _dies_before_atk(e):
+        return _rem_hp_before_atk(e) <= 0
+
+    def _doomed_post_atk(e):
+        rem_hp = _rem_hp_before_atk(e)
+        if rem_hp <= 0:
+            return False
+        doom_amt = get_enemy_status_amount(e, "DOOM")
+        demise_amt = get_enemy_status_amount(e, "DEMISE")
+        return (rem_hp - demise_amt) <= doom_amt and (doom_amt > 0 or demise_amt > 0)
+
+    for e in alive_enemies:
+        eid = e.get("entity_id") or e.get("id")
+        if _dies_before_atk(e):
+            enemy_threats[eid] = 0
+
+    hand_status_dmg = 0
+    for c in hand:
+        if c.get("type") in ["Status", "Curse"] and (
+            not c.get("can_play")
+            or _norm_card_id(c.get("id")) in ["BURN", "DECAY", "INFECTION", "WITHER"]
+        ):
+            cdesc = (c.get("description") or "").lower()
+            m_take = re.search(r"take (\d+) damage", cdesc)
+            if m_take:
+                hand_status_dmg += int(m_take.group(1))
+    for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
+        sid = str(st.get("id", "")).upper()
+        if any(k in sid for k in ["CONSTRICT", "DISINTEGRATION", "MAGIC_BOMB", "BURN", "POISON"]):
+            hand_status_dmg += max(0, int(st.get("amount") or 0))
+
+    incoming_damage = sum(enemy_threats.values()) + hand_status_dmg
+    block = int(player.get("block") or 0)
+    pet_hp = sum(int(p.get("hp") or 0) + int(p.get("block") or 0) for p in (player.get("pets") or []) if p.get("alive"))
+    if pet_hp == 0 and "osty" in str(player.get("character", "")).lower():
+        pet_hp = int(player.get("osty_hp") or 0)
+    eot_auto_block = compute_eot_auto_block(player, orbs=orbs, hand=hand)
+    effective_block = block + pet_hp + eot_auto_block
+    unblocked = max(0, incoming_damage - effective_block)
+
+    if hp_pct <= 0.28 or hp <= 14 or unblocked >= hp:
+        acceptable_chip = 0
+    elif is_dps_race and hp_pct >= 0.50:
+        acceptable_chip = int(get_macro_param("acceptable_chip_dps_race", 4))
+    else:
+        acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
+    if has_gambit_player:
+        acceptable_chip = 0
+
+    has_fogmog_alive = any(
+        "fogmog" in str(e.get("entity_id") or "").lower() or "fogmog" in str(e.get("name") or "").lower()
+        for e in alive_enemies
+    )
+
+    def _is_enemy_asleep(e):
+        if enemy_has_status(e, "SLUMBER") or enemy_has_status(e, "ASLEEP") or enemy_has_status(e, "SLEEP"):
+            return True
+        return any("sleep" in str(it.get("type", "")).lower() for it in (e.get("intents") or []))
+
+    has_awake_enemy = any(not _is_enemy_asleep(e) for e in alive_enemies)
+
+    def _advisor_enemy_priority(e):
+        if _dies_before_atk(e):
+            return -1000
+        if _doomed_post_atk(e):
+            return -600
+        if _is_enemy_asleep(e) and has_awake_enemy and len(alive_enemies) > 1:
+            return -550
+        eid_l = str(e.get("entity_id") or "").lower()
+        name_l = str(e.get("name") or "").lower()
+        threat = enemy_threats.get(e.get("entity_id") or e.get("id"), 0)
+        p = 0
+        if ("eye_with_teeth" in eid_l or "eye with teeth" in name_l) and has_fogmog_alive:
+            return -500
+        if "fat_gremlin" in eid_l or "fat gremlin" in name_l:
+            p += 200
+        elif "gas_bomb" in eid_l or "gas bomb" in name_l:
+            p += 180
+        elif "damp" in name_l or "damp" in eid_l:
+            p += 150
+        elif "sneaky_gremlin" in eid_l or "sneaky gremlin" in name_l:
+            p += 130
+        elif "byrdonis" in name_l:
+            p += 120
+        elif "nob" in name_l:
+            p += 100
+        elif "kin_follower" in eid_l or "follower" in name_l:
+            p += 95
+        elif "calcified" in name_l or "cultist" in name_l:
+            p += 90
+        elif "jaxfruit" in eid_l or "jaxfruit" in name_l or "rat" in name_l:
+            p += 85
+        elif "shrinker" in eid_l or "shrinker" in name_l or "assassin" in eid_l or "crossbow" in eid_l:
+            p += 80
+        elif "seapunk" in name_l or "strangler" in eid_l:
+            p += 70
+        elif "fogmog" in eid_l or "fogmog" in name_l:
+            p += 125
+        elif "haunted" in name_l:
+            p += 60
+        elif "slime" in name_l or "slug" in eid_l or "inklet" in eid_l:
+            p += 45
+        p += get_adaptive_enemy_focus_bonus(eid_l or name_l)
+        p += float(e.get("focus_priority_bonus", 0.0))
+        p += monster_engine.get_monster_combat_focus_bonus(e, round_num=round_num)
+        p += threat * 2
+        ef_hp = max(1, _rem_hp_before_atk(e)) + int(e.get("block") or 0)
+        if int(e.get("hp") or 0) < int(e.get("max_hp") or 0):
+            p += 45
+        p += max(0, 120 - ef_hp) * 2
+        return p
+
+    max_enemy_mhp = max((int(e.get("max_hp") or 0) for e in alive_enemies), default=0)
+
+    def _advisor_is_minion(e):
+        if e.get("is_minion") is False:
+            return False
+        eid_l = str(e.get("entity_id") or "").lower()
+        name_l = str(e.get("name") or "").lower()
+        if any(w in eid_l or w in name_l for w in ["eye_with_teeth", "eye with teeth", "gas_bomb", "gas bomb", "minion", "illusion", "turret", "hatchling", "tough_egg", "egg", "larva"]):
+            return True
+        for st in (e.get("status") or e.get("statuses") or e.get("powers") or []):
+            sid = str(st.get("id", "")).upper()
+            if any(w in sid for w in ["MINION", "ILLUSION", "SUMMON"]):
+                return True
+        if len(alive_enemies) > 1 and max_enemy_mhp >= 40 and int(e.get("max_hp") or 0) * 2 <= max_enemy_mhp:
+            return True
+        return False
+
+    _begone_skip = False
+    for _c in hand:
+        if _c.get("can_play") and _norm_card_id(_c.get("id")) == "BEGONE":
+            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
+            _has_low = False
+            for _x in _others:
+                _xid = _norm_card_id(_x.get("id"))
+                _xname = str(_x.get("name", "")).replace("+", "").strip()
+                _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
+                if _is_basic or evaluate_card(_x) < 60:
+                    _has_low = True
+                    break
+            if not _has_low:
+                _begone_skip = True
+            break
+
+    end_turn_step = {"action": "end_turn", "force": False, "label": "End Turn"}
+    harvest_ctx = _check_harvest_lock_context(hand, player, alive_enemies, is_minion_fn=_advisor_is_minion)
+    state_bucket = compute_combat_state_bucket(player, alive_enemies)
+    bs_details: Dict[str, Any] = {}
+
+    passive_all_dead = bool(alive_enemies) and all(_dies_before_atk(e) for e in alive_enemies) and unblocked == 0
+    has_split_enemy = any(monster_engine.does_enemy_split_on_death(e) for e in alive_enemies)
+    if passive_all_dead and not has_split_enemy and not (harvest_ctx.get("active") and (harvest_ctx.get("has_harvest_card") or harvest_ctx.get("goopy_in_hand"))):
+        has_guaranteed_lethal = True
+        lethal_sequence: List[Dict[str, Any]] = [dict(end_turn_step)]
+        recommended_sequence: List[Dict[str, Any]] = [dict(end_turn_step)]
+        est_unblocked = 0
+    else:
+        beam_search_best_turn_action(
+            hand=hand,
+            energy=energy,
+            stars=stars,
+            player=player,
+            alive_enemies=alive_enemies,
+            enemy_threats=dict(enemy_threats),
+            enemy_priority_fn=_advisor_enemy_priority,
+            is_minion_fn=_advisor_is_minion,
+            effective_block=effective_block,
+            hand_status_dmg=hand_status_dmg,
+            orbs=orbs,
+            orb_empty_slots=orb_empty_slots,
+            round_num=round_num,
+            is_dps_race=is_dps_race,
+            is_nob=is_nob,
+            acceptable_chip=acceptable_chip,
+            begone_skip=_begone_skip,
+            has_fogmog_alive=has_fogmog_alive,
+            session_cache=session_cache,
+            state_bucket=state_bucket,
+            _out_details=bs_details,
+        )
+        has_guaranteed_lethal = bool(bs_details.get("has_guaranteed_lethal", False))
+        if has_guaranteed_lethal:
+            lethal_steps = list(bs_details.get("lethal_plan_steps") or [])
+            lethal_sequence = lethal_steps + [dict(end_turn_step)]
+            recommended_sequence = list(lethal_steps) + [dict(end_turn_step)]
+            est_unblocked = 0
+        else:
+            lethal_sequence = []
+            rec_steps = list(bs_details.get("best_plan_steps") or [])
+            recommended_sequence = rec_steps + [dict(end_turn_step)]
+            if "best_unblocked" in bs_details and (rec_steps or any(c.get("can_play") for c in hand)):
+                est_unblocked = int(bs_details.get("best_unblocked", unblocked))
+            else:
+                est_unblocked = int(unblocked)
+
+    warnings: List[str] = []
+    for e in alive_enemies:
+        ename = str(e.get("name") or e.get("entity_id") or "Enemy")
+        th = get_enemy_thorns(e)
+        if th > 0:
+            warnings.append(f"Thorns: {ename} has {th} Thorns/Spikes (takes {th} damage per attack hit)")
+        slumber_amt = monster_engine.get_beetle_slumber(e)
+        if monster_engine.is_slumbering_beetle(e) or _is_enemy_asleep(e) or slumber_amt > 0:
+            warnings.append(f"Slumber: {ename} is asleep (Slumber={slumber_amt}); avoid waking early")
+        eid_u = str(e.get("entity_id") or e.get("id") or "").upper()
+        ename_u = ename.upper()
+        if monster_engine.does_enemy_split_on_death(e):
+            warnings.append(f"Split on death: {ename} splits at 0 HP; reserve follow-up AOE/energy")
+        elif "DECIMILLIPEDE" in eid_u or "DECIMILLIPEDE" in ename_u or enemy_has_status(e, "REATTACH") or enemy_has_status(e, "LIFE_LINK"):
+            warnings.append(f"Multi-segment/Symbiote: {ename} reattaches/links segments; coordinate kills")
+
+    hazard_cards = []
+    for c in hand:
+        cid = _norm_card_id(c.get("id"))
+        if cid in {"BURN", "DECAY", "INFECTION", "WITHER", "TOXIC", "BECKON", "REGRET"} or _is_malignant_status_or_curse(c):
+            hazard_cards.append(str(c.get("name") or cid))
+    if hazard_cards:
+        warnings.append(f"End-of-turn hand hazards: {', '.join(hazard_cards)}")
+
+    if harvest_ctx.get("active"):
+        h_sources = []
+        if harvest_ctx.get("has_harvest_card"):
+            all_piles = list(hand) + list(player.get("draw_pile") or []) + list(player.get("discard_pile") or [])
+            if any(_norm_card_id(c.get("id")) == "FEED" for c in all_piles):
+                h_sources.append("Feed")
+            if any(_norm_card_id(c.get("id")) == "HAND_OF_GREED" for c in all_piles):
+                h_sources.append("Hand of Greed")
+            if not h_sources:
+                h_sources.append("Harvest Card")
+        if harvest_ctx.get("goopy_in_hand"):
+            h_sources.append("Goopy")
+        warnings.append(
+            f"Harvest Lock active ({'/'.join(h_sources)}, stall_turns={harvest_ctx.get('stall_turns', 0)}): hold non-harvest kill when zero-damage stall is available"
+        )
+
+    return {
+        "has_guaranteed_lethal": bool(has_guaranteed_lethal),
+        "lethal_sequence": lethal_sequence,
+        "recommended_sequence": recommended_sequence,
+        "est_unblocked": int(est_unblocked),
+        "acceptable_chip": int(acceptable_chip),
+        "incoming_damage": int(incoming_damage),
+        "effective_block": int(effective_block),
+        "warnings": warnings,
+    }

@@ -1,0 +1,867 @@
+"""
+COMBAT_TURN_PLAN Gate, Yield Builder, and CombatSequenceExecutor (v2.7.0).
+
+Implements:
+- `should_trigger_smart_turn_plan`: smart-mode gating for complex/dangerous turns
+- `build_combat_turn_plan_yield`: structured COMBAT_TURN_PLAN yield payload
+- `CombatSequenceExecutor` / `execute_turn_plan_step`: safe step-by-step turn plan
+  execution with dynamic card resolution, new-info/popup/target interrupts, and
+  fatal self-harm / thorns / missed-lethal guardrails.
+"""
+
+import re
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from ..cards import (
+    get_card_energy_cost,
+    get_card_replay_count,
+    get_card_star_cost,
+    is_block_card,
+)
+from ..state import api_post as _default_api_post, log, run_history
+from . import monster_engine
+from .combat_engine import (
+    _check_harvest_lock_context,
+    _extract_card_enchantment,
+    _is_finisher_card,
+    _norm_card_id,
+    build_combat_advisor,
+    check_combat_jit_requirements,
+    enemy_has_status,
+    estimate_card_block,
+    get_enemy_thorns,
+    get_player_status_amount,
+)
+from .semantic_sieve import sieve_card_text
+from .session_cache import SessionCache
+
+
+def _is_card_playable(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if "can_play" in card:
+        return bool(card["can_play"])
+    if "unplayable" in str(card.get("description") or "").lower():
+        return False
+    return str(card.get("cost", "")) not in ("-1", "-2")
+
+
+def _is_potion_usable(pot: Dict[str, Any]) -> bool:
+    if not isinstance(pot, dict) or not (pot.get("id") or pot.get("name")):
+        return False
+    if "can_use_in_combat" in pot:
+        return bool(pot["can_use_in_combat"])
+    if "can_use" in pot:
+        return bool(pot["can_use"])
+    return True
+
+
+def _is_enemy_asleep(enemy: Dict[str, Any]) -> bool:
+    if (
+        monster_engine.is_slumbering_beetle(enemy)
+        or monster_engine.get_beetle_slumber(enemy) > 0
+        or enemy_has_status(enemy, "SLUMBER")
+        or enemy_has_status(enemy, "SLEEP")
+        or enemy_has_status(enemy, "ASLEEP")
+    ):
+        return True
+    for it in (enemy.get("intents") or []):
+        if "sleep" in str(it.get("type") or "").lower():
+            return True
+    return False
+
+
+def _card_has_exhaust(card: Dict[str, Any]) -> bool:
+    if "exhaust" in str(card.get("description") or "").lower():
+        return True
+    for kw in (card.get("keywords") or []):
+        kw_s = str(kw.get("name") or kw.get("id") or "" if isinstance(kw, dict) else kw).lower()
+        if "exhaust" in kw_s:
+            return True
+    return False
+
+
+def _card_sig(card: Dict[str, Any]) -> str:
+    cid = _norm_card_id(card.get("id"))
+    upg = 1 if bool(card.get("is_upgraded", False)) else 0
+    enc = _extract_card_enchantment(card)
+    return f"{cid}|{upg}|{enc}"
+
+
+def _hand_sig_counts(hand: List[Dict[str, Any]]) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for c in hand or []:
+        sig = _card_sig(c)
+        counts[sig] = counts.get(sig, 0) + 1
+    return counts
+
+
+def _get_draw_pile_len(player: Dict[str, Any]) -> Optional[int]:
+    if "draw_pile" in player and player.get("draw_pile") is not None:
+        return len(player.get("draw_pile") or [])
+    if "draw_pile_count" in player and player.get("draw_pile_count") is not None:
+        try:
+            return int(player["draw_pile_count"])
+        except Exception:
+            return None
+    return None
+
+
+def should_trigger_smart_turn_plan(
+    state: Dict[str, Any],
+    advisor: Dict[str, Any],
+    session_cache: Optional[SessionCache] = None,
+) -> Tuple[bool, List[str]]:
+    """
+    Smart-mode turn gating for COMBAT_TURN_PLAN.
+    Returns `(should_yield, trigger_reasons)` without making any network calls.
+    """
+    reasons: List[str] = []
+    stype = str(state.get("state_type") or "monster").lower()
+    battle = state.get("battle") or {}
+    player = state.get("player") or {}
+    hand = list(player.get("hand") if player.get("hand") is not None else (battle.get("hand") or []))
+    alive_enemies = [
+        e for e in (battle.get("enemies") or [])
+        if int(e.get("hp") or 0) > 0 and not e.get("is_dead")
+    ]
+
+    if stype in ("elite", "boss"):
+        reasons.append("elite_or_boss_combat")
+
+    if int(advisor.get("est_unblocked") or 0) > int(advisor.get("acceptable_chip") or 0):
+        reasons.append("predicted_hp_loss")
+
+    hp = int(player.get("hp") or 0)
+    max_hp = max(1, int(player.get("max_hp") or 75))
+    if (hp / max_hp) <= 0.40:
+        reasons.append("low_hp_danger")
+
+    for c in hand:
+        if not _is_card_playable(c):
+            continue
+        sv = sieve_card_text(c, in_combat=True)
+        if not sv.get("is_pure_atomic"):
+            if "complex_residual_card" not in reasons:
+                reasons.append("complex_residual_card")
+        if str(c.get("type") or "").strip().lower() == "skill" and _card_has_exhaust(c):
+            if "tactical_exhaust_skill" not in reasons:
+                reasons.append("tactical_exhaust_skill")
+
+    has_counter = False
+    for e in alive_enemies:
+        eid_u = str(e.get("entity_id") or e.get("id") or "").upper()
+        ename_u = str(e.get("name") or "").upper()
+        if (
+            get_enemy_thorns(e) > 0
+            or _is_enemy_asleep(e)
+            or monster_engine.does_enemy_split_on_death(e)
+            or "DECIMILLIPEDE" in eid_u
+            or "DECIMILLIPEDE" in ename_u
+            or enemy_has_status(e, "REATTACH")
+            or enemy_has_status(e, "LIFE_LINK")
+        ):
+            has_counter = True
+            break
+
+    if not has_counter and alive_enemies:
+        jit_check = check_combat_jit_requirements(state, session_cache=session_cache)
+        if jit_check and jit_check.get("unknown_enemy_statuses"):
+            has_counter = True
+
+    if has_counter:
+        reasons.append("enemy_counter_mechanic")
+
+    return (bool(reasons), reasons)
+
+
+def build_combat_turn_plan_yield(
+    state: Dict[str, Any],
+    advisor: Dict[str, Any],
+    combat_mode: str = "smart",
+    trigger_reasons: Optional[List[str]] = None,
+    interrupt_reason: Optional[str] = None,
+    guardrail_warning: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Builds the standardized `YIELD_FOR_AGENT / COMBAT_TURN_PLAN` payload."""
+    stype = str(state.get("state_type") or "monster").lower()
+    battle = state.get("battle") or {}
+    player = state.get("player") or {}
+    hand = list(player.get("hand") if player.get("hand") is not None else (battle.get("hand") or []))
+    alive_enemies = [
+        e for e in (battle.get("enemies") or [])
+        if int(e.get("hp") or 0) > 0 and not e.get("is_dead")
+    ]
+    round_num = int(battle.get("round") or 1)
+
+    draw_pile = list(player.get("draw_pile") or [])
+    discard_pile = list(player.get("discard_pile") or [])
+    exhaust_pile = list(player.get("exhaust_pile") or [])
+
+    osty_info: Any = None
+    for p in (player.get("pets") or []):
+        if "osty" in str(p.get("name") or p.get("id") or "").lower() or p.get("alive"):
+            osty_info = {
+                "name": p.get("name", "Osty"),
+                "alive": bool(p.get("alive")),
+                "hp": int(p.get("hp") or 0),
+                "block": int(p.get("block") or 0),
+            }
+            break
+    if osty_info is None and player.get("osty_hp") is not None:
+        ohp = int(player.get("osty_hp") or 0)
+        osty_info = {"name": "Osty", "alive": ohp > 0, "hp": ohp, "block": 0}
+
+    payload: Dict[str, Any] = {
+        "status": "YIELD_FOR_AGENT",
+        "yield_type": "COMBAT_TURN_PLAN",
+        "screen_type": stype,
+        "round": round_num,
+        "combat_mode": str(combat_mode or "smart"),
+        "trigger_reasons": list(trigger_reasons or []),
+        "player": {
+            "hp": int(player.get("hp") or 0),
+            "max_hp": int(player.get("max_hp") or 0),
+            "block": int(player.get("block") or 0),
+            "effective_block": int(advisor.get("effective_block") or 0),
+            "energy": int(player.get("energy") or 0),
+            "stars": int(player.get("stars") or 0),
+            "orbs": list(player.get("orbs") or []),
+            "osty": osty_info,
+            "statuses": list(player.get("status") or player.get("statuses") or player.get("powers") or []),
+            "relics": [
+                (r.get("id") or r.get("name")) if isinstance(r, dict) else r
+                for r in (player.get("relics") or [])
+            ],
+            "potions": list(player.get("potions") or []),
+        },
+        "enemies": [
+            {
+                "id": e.get("entity_id") or e.get("id"),
+                "entity_id": e.get("entity_id") or e.get("id"),
+                "name": e.get("name", "Enemy"),
+                "hp": int(e.get("hp") or 0),
+                "max_hp": int(e.get("max_hp") or 0),
+                "block": int(e.get("block") or 0),
+                "intents": list(e.get("intents") or []),
+                "statuses": list(e.get("status") or e.get("statuses") or e.get("powers") or []),
+                "thorns": get_enemy_thorns(e),
+            }
+            for e in alive_enemies
+        ],
+        "hand": [
+            {
+                "index": c.get("index"),
+                "card_id": _norm_card_id(c.get("id")),
+                "name": c.get("name", ""),
+                "type": c.get("type", ""),
+                "cost": c.get("cost"),
+                "star_cost": get_card_star_cost(c),
+                "can_play": _is_card_playable(c),
+                "upgraded": bool(c.get("is_upgraded", False)),
+                "enchantment": _extract_card_enchantment(c) or None,
+                "target_type": c.get("target_type"),
+                "description": c.get("description", ""),
+            }
+            for c in hand
+        ],
+        "pile_summary": {
+            "draw_pile": [c.get("name") or _norm_card_id(c.get("id")) for c in draw_pile],
+            "draw_count": len(draw_pile) if "draw_pile" in player else int(player.get("draw_pile_count") or 0),
+            "discard_pile": [c.get("name") or _norm_card_id(c.get("id")) for c in discard_pile],
+            "discard_count": len(discard_pile) if "discard_pile" in player else int(player.get("discard_pile_count") or 0),
+            "exhaust_pile": [c.get("name") or _norm_card_id(c.get("id")) for c in exhaust_pile],
+            "exhaust_count": len(exhaust_pile) if "exhaust_pile" in player else int(player.get("exhaust_pile_count") or 0),
+        },
+        "combat_advisor": advisor,
+    }
+    if interrupt_reason:
+        payload["interrupt_reason"] = str(interrupt_reason)
+    if guardrail_warning:
+        payload["guardrail_warning"] = str(guardrail_warning)
+    return payload
+
+
+class CombatSequenceExecutor:
+    """
+    Executes a queued COMBAT_TURN_PLAN one API action per step with strict
+    dynamic resolution, new-info/popup/target interrupts, and lethal/thorns guardrails.
+    """
+
+    def _clear_and_yield(
+        self,
+        state: Dict[str, Any],
+        session_cache: Optional[SessionCache],
+        combat_mode: str,
+        interrupt_reason: Optional[str] = None,
+        guardrail_warning: Optional[str] = None,
+        trigger_reasons: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+            session_cache.consume_combat_decision("combat_turn_plan", "active")
+        advisor = build_combat_advisor(state, session_cache=session_cache)
+        reasons = list(trigger_reasons or [])
+        if not reasons:
+            if interrupt_reason:
+                reasons.append(str(interrupt_reason))
+            elif guardrail_warning:
+                reasons.append("GUARDRAIL_INTERCEPT")
+        return build_combat_turn_plan_yield(
+            state,
+            advisor,
+            combat_mode=combat_mode,
+            trigger_reasons=reasons,
+            interrupt_reason=interrupt_reason,
+            guardrail_warning=guardrail_warning,
+        )
+
+    def _compute_card_hits(
+        self,
+        card: Dict[str, Any],
+        energy: int,
+        player: Dict[str, Any],
+        attacks_played_this_turn: int = 0,
+    ) -> int:
+        cid = _norm_card_id(card.get("id"))
+        desc_low = str(card.get("description") or "").lower()
+        is_upg = bool(card.get("is_upgraded", False))
+        m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
+        if "BLADE_DANCE" in cid:
+            return 4 if is_upg else 3
+        if "CLOAK_AND_DAGGER" in cid:
+            return 2 if is_upg else 1
+        if cid in ("HIDDEN_DAGGERS", "SHIV"):
+            return 1
+        if cid == "BARRAGE":
+            return max(1, len(player.get("orbs") or []))
+        if _is_finisher_card(cid, desc_low):
+            return max(1, (int(m_dyn_hits.group(1)) if m_dyn_hits else 0) + int(attacks_played_this_turn or 0))
+        if m_dyn_hits:
+            return max(1, int(m_dyn_hits.group(1)))
+        if "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
+            return 2
+        if "thrice" in desc_low or "three times" in desc_low:
+            return 3
+        if str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
+            return max(0, energy)
+        m_times = re.search(r"(\d+)\s+times", desc_low)
+        if m_times and "evoke" not in desc_low:
+            return max(1, int(m_times.group(1)))
+        return 1
+
+    def execute_step(
+        self,
+        state: Dict[str, Any],
+        api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        session_cache: Optional[SessionCache] = None,
+        combat_mode: str = "smart",
+    ) -> Optional[Dict[str, Any]]:
+        api_post = api_post_fn or _default_api_post
+        _should_sleep = api_post is _default_api_post
+
+        battle = state.get("battle") or {}
+        if not battle.get("is_play_phase", False):
+            if _should_sleep:
+                time.sleep(0.3)
+            return {"kind": "STEP"}
+
+        enemies = battle.get("enemies") or []
+        alive_enemies = [
+            e for e in enemies if int(e.get("hp") or 0) > 0 and not e.get("is_dead")
+        ]
+        if not alive_enemies:
+            if _should_sleep:
+                time.sleep(0.3)
+            return {"kind": "STEP"}
+
+        # 1. Popup interrupt check upon returning from hand_select / card_select / in-combat card_reward
+        if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+            popup_int = session_cache.consume_combat_decision("combat_turn_plan_meta", "popup_interrupt")
+            if popup_int:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason=str(popup_int),
+                )
+
+        queue_obj = (
+            session_cache.get_combat_decision("combat_turn_plan", "active")
+            if session_cache is not None and hasattr(session_cache, "get_combat_decision")
+            else None
+        )
+        if not isinstance(queue_obj, dict):
+            return None
+
+        player = state.get("player") or {}
+        hand = list(player.get("hand") if player.get("hand") is not None else (battle.get("hand") or []))
+        round_num = int(battle.get("round") or 1)
+        enc_sig = "|".join(
+            f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
+            for e in enemies
+        )
+        cur_act = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
+        cur_floor = int((state.get("run") or {}).get("floor") or run_history.get("floor") or 1)
+
+        # 2. Pre-step snapshot validation
+        snap = queue_obj.get("expected_snapshot")
+        if snap is None:
+            q_round = queue_obj.get("round")
+            if q_round is not None and int(q_round) != round_num:
+                session_cache.consume_combat_decision("combat_turn_plan", "active")
+                return None
+        else:
+            if snap.get("round") != round_num or snap.get("act") != cur_act or snap.get("floor") != cur_floor:
+                session_cache.consume_combat_decision("combat_turn_plan", "active")
+                return None
+
+            cur_alive_ids = {str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies}
+            prev_alive_ids = {str(eid) for eid in (snap.get("alive_enemy_ids") or [])}
+            if cur_alive_ids - prev_alive_ids:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="TARGET_SPLIT_OR_SPAWNED",
+                )
+
+            if snap.get("enc_sig") != enc_sig:
+                session_cache.consume_combat_decision("combat_turn_plan", "active")
+                return None
+
+            cur_draw_len = _get_draw_pile_len(player)
+            draw_changed = (
+                snap.get("draw_pile_len") is not None
+                and cur_draw_len is not None
+                and cur_draw_len != snap.get("draw_pile_len")
+            )
+            cur_counts = _hand_sig_counts(hand)
+            exp_counts = snap.get("expected_hand_counts") or {}
+            allow_shiv = int(snap.get("allow_shiv_add") or 0)
+            unexpected_card = False
+            for sig, cnt in cur_counts.items():
+                exp_cnt = int(exp_counts.get(sig, 0))
+                if cnt > exp_cnt:
+                    diff = cnt - exp_cnt
+                    if sig.startswith("SHIV|") and allow_shiv > 0 and not draw_changed and diff <= allow_shiv:
+                        allow_shiv -= diff
+                        continue
+                    unexpected_card = True
+                    break
+
+            if bool(snap.get("step_triggers_new_info")) or draw_changed or unexpected_card:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="NEW_CARD_INFO",
+                )
+
+        steps = list(queue_obj.get("steps") or [])
+        if not steps:
+            return self._clear_and_yield(
+                state,
+                session_cache,
+                combat_mode,
+                interrupt_reason="PLAN_COMPLETED_AWAITING_NEXT_ACTION",
+            )
+
+        step = dict(steps[0]) if isinstance(steps[0], dict) else {}
+        remaining_steps = steps[1:]
+        act = str(step.get("action") or "").strip().lower()
+        prev_atks = int((snap or {}).get("attacks_played_this_turn") or 0)
+        source = str(queue_obj.get("source") or "agent")
+
+        # 3A. Potion execution
+        if act == "use_potion":
+            potions = list(player.get("potions") or [])
+            req_slot = step.get("slot")
+            chosen_pot = None
+            if req_slot is not None:
+                for p in potions:
+                    if isinstance(p, dict) and p.get("slot") == req_slot and _is_potion_usable(p):
+                        chosen_pot = p
+                        break
+                if chosen_pot is None:
+                    try:
+                        s_idx = int(req_slot)
+                        if 0 <= s_idx < len(potions) and _is_potion_usable(potions[s_idx]) and "slot" not in potions[s_idx]:
+                            chosen_pot = potions[s_idx]
+                    except Exception:
+                        chosen_pot = None
+
+            if chosen_pot is None:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="ACTION_OR_RESOURCE_MISMATCH",
+                )
+
+            req_tid = step.get("target_id") or step.get("target")
+            needs_target = (chosen_pot.get("target_type") == "AnyEnemy") or bool(chosen_pot.get("requires_target"))
+            bound_tid = None
+            if req_tid is not None:
+                t_en = next(
+                    (e for e in alive_enemies if e.get("entity_id") == req_tid or e.get("id") == req_tid),
+                    None,
+                )
+                if t_en is None:
+                    return self._clear_and_yield(
+                        state,
+                        session_cache,
+                        combat_mode,
+                        interrupt_reason="TARGET_ALREADY_DEAD",
+                    )
+                bound_tid = t_en.get("entity_id") or t_en.get("id")
+            elif needs_target:
+                if len(alive_enemies) == 1:
+                    bound_tid = alive_enemies[0].get("entity_id") or alive_enemies[0].get("id")
+                else:
+                    return self._clear_and_yield(
+                        state,
+                        session_cache,
+                        combat_mode,
+                        interrupt_reason="AMBIGUOUS_TARGET",
+                    )
+
+            pdesc_low = str(chosen_pot.get("description") or "").lower()
+            pot_new_info = any(k in pdesc_low for k in ("draw", "add", "choose", "return", "discover", "random", "cards"))
+            next_snap = {
+                "act": cur_act,
+                "floor": cur_floor,
+                "round": round_num,
+                "enc_sig": enc_sig,
+                "alive_enemy_ids": sorted(str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies),
+                "draw_pile_len": _get_draw_pile_len(player),
+                "expected_hand_counts": _hand_sig_counts(hand),
+                "allow_shiv_add": 0,
+                "step_triggers_new_info": pot_new_info,
+                "attacks_played_this_turn": prev_atks,
+            }
+
+            post_payload: Dict[str, Any] = {"action": "use_potion", "slot": chosen_pot.get("slot", req_slot)}
+            if bound_tid is not None:
+                post_payload["target"] = bound_tid
+            res = api_post(post_payload)
+            if not isinstance(res, dict) or res.get("status") != "ok":
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="ACTION_REJECTED",
+                )
+
+            csnap = run_history.get("combat_entry_snapshot")
+            if isinstance(csnap, dict):
+                csnap["used_potion"] = True
+                used_pname = str(chosen_pot.get("name") or chosen_pot.get("id") or "").strip()
+                hpots = list(csnap.get("held_potions") or [])
+                if used_pname and used_pname in hpots:
+                    hpots.remove(used_pname)
+                csnap["held_potions"] = hpots
+
+            log(f"[TurnPlan] Used potion slot {post_payload['slot']} -> ok")
+            session_cache.set_combat_decision(
+                "combat_turn_plan",
+                "active",
+                {
+                    "steps": remaining_steps,
+                    "source": source,
+                    "round": round_num,
+                    "expected_snapshot": next_snap,
+                },
+            )
+            if _should_sleep:
+                time.sleep(0.5)
+            return {"kind": "STEP"}
+
+        # 3B. Dynamic Card Resolution & Play
+        if act == "play_card":
+            playable = [c for c in hand if _is_card_playable(c)]
+            req_cid = _norm_card_id(step.get("card_id") or step.get("id"))
+            req_name = str(step.get("name") or "").replace("+", "").strip().lower()
+
+            if req_cid:
+                matches = [c for c in playable if _norm_card_id(c.get("id")) == req_cid]
+            elif req_name:
+                matches = [
+                    c for c in playable
+                    if str(c.get("name") or "").replace("+", "").strip().lower() == req_name
+                ]
+            else:
+                matches = []
+
+            if "enchantment" in step and step["enchantment"] is not None:
+                req_enc = str(step["enchantment"]).upper().replace("ENCHANTMENT.", "").strip()
+                matches = [c for c in matches if _extract_card_enchantment(c) == req_enc]
+
+            if "upgraded" in step and step["upgraded"] is not None:
+                req_upg = bool(step["upgraded"])
+                matches = [c for c in matches if bool(c.get("is_upgraded", False)) == req_upg]
+            elif "is_upgraded" in step and step["is_upgraded"] is not None:
+                req_upg = bool(step["is_upgraded"])
+                matches = [c for c in matches if bool(c.get("is_upgraded", False)) == req_upg]
+
+            if not matches:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="ACTION_OR_RESOURCE_MISMATCH",
+                )
+
+            energy = int(player.get("energy") or 0)
+            stars = int(player.get("stars") or 0)
+            req_cost = step.get("current_cost")
+
+            def _rank_match(c: Dict[str, Any]) -> Tuple[int, int, int]:
+                c_e = get_card_energy_cost(c, energy)
+                cost_miss = 0 if (req_cost is not None and c_e == int(req_cost)) else 1
+                return (cost_miss, c_e, int(c.get("index") or 0))
+
+            matches.sort(key=_rank_match)
+            resolved_card = matches[0]
+
+            c_cost = get_card_energy_cost(resolved_card, energy)
+            s_cost = get_card_star_cost(resolved_card)
+            if c_cost > energy or s_cost > stars:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="INSUFFICIENT_RESOURCES",
+                )
+
+            bound_target_id = None
+            target_enemy_obj = None
+            if resolved_card.get("target_type") == "AnyEnemy":
+                req_tid = step.get("target_id") or step.get("target")
+                if req_tid is not None:
+                    target_enemy_obj = next(
+                        (e for e in alive_enemies if e.get("entity_id") == req_tid or e.get("id") == req_tid),
+                        None,
+                    )
+                    if target_enemy_obj is None:
+                        return self._clear_and_yield(
+                            state,
+                            session_cache,
+                            combat_mode,
+                            interrupt_reason="TARGET_ALREADY_DEAD",
+                        )
+                    bound_target_id = target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
+                else:
+                    if len(alive_enemies) == 1:
+                        target_enemy_obj = alive_enemies[0]
+                        bound_target_id = target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
+                    else:
+                        return self._clear_and_yield(
+                            state,
+                            session_cache,
+                            combat_mode,
+                            interrupt_reason="AMBIGUOUS_TARGET",
+                        )
+
+            # Hard Guardrail 3A: Fatal Self-Harm / Thorns Intercept
+            norm_cid = _norm_card_id(resolved_card.get("id"))
+            ctype = str(resolved_card.get("type") or "")
+            desc_low = str(resolved_card.get("description") or "").lower()
+            is_upg = bool(resolved_card.get("is_upgraded", False))
+            replay_mult = 1 + get_card_replay_count(resolved_card)
+
+            m_self = re.search(r"lose\s+(\d+)\s+hp", desc_low)
+            self_hp_loss = 0
+            if (m_self and ctype != "Power") or norm_cid in ("BLOODLETTING", "OFFERING", "HEMOKINESIS"):
+                base_loss = (
+                    int(m_self.group(1))
+                    if m_self
+                    else (6 if norm_cid == "OFFERING" else (3 if norm_cid == "BLOODLETTING" else 2))
+                )
+                self_hp_loss = base_loss * replay_mult
+
+            unblocked_thorns = 0
+            if ctype == "Attack":
+                card_hits = self._compute_card_hits(resolved_card, energy, player, attacks_played_this_turn=prev_atks)
+                is_aoe = (resolved_card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
+                if is_aoe:
+                    hit_enemies = alive_enemies
+                elif target_enemy_obj is not None:
+                    hit_enemies = [target_enemy_obj]
+                elif alive_enemies and (resolved_card.get("target_type") == "RandomEnemy" or "random" in desc_low):
+                    hit_enemies = [max(alive_enemies, key=get_enemy_thorns)]
+                else:
+                    hit_enemies = alive_enemies[:1] if alive_enemies else []
+
+                thorns_dmg = sum(
+                    get_enemy_thorns(en) * max(1, card_hits) * replay_mult
+                    for en in hit_enemies
+                )
+                player_block = int(player.get("block") or 0)
+                instant_blk = (
+                    estimate_card_block(resolved_card, current_energy=energy, player=player, alive_enemies=alive_enemies)
+                    if is_block_card(resolved_card)
+                    else 0
+                )
+                unblocked_thorns = max(0, thorns_dmg - (player_block + instant_blk))
+
+            total_fatal_risk = self_hp_loss + unblocked_thorns
+            player_hp = int(player.get("hp") or 0)
+            if total_fatal_risk >= player_hp and total_fatal_risk > 0 and not bool(step.get("force", False)):
+                warn = (
+                    f"FATAL_SELF_OR_THORNS_INTERCEPTED: {resolved_card.get('name', norm_cid)} "
+                    f"would deal {total_fatal_risk} fatal damage (self_hp_loss={self_hp_loss}, "
+                    f"unblocked_thorns={unblocked_thorns}) >= HP {player_hp}"
+                )
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    guardrail_warning=warn,
+                )
+
+            # Build expected_snapshot before dispatching play_card
+            has_no_draw = get_player_status_amount(player, "NO_DRAW") > 0
+            sv = sieve_card_text(resolved_card, in_combat=True)
+            sieve_draw = int((sv.get("atomic") or {}).get("draw") or 0)
+            draws_cards = (not has_no_draw) and (
+                sieve_draw > 0
+                or (bool(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", desc_low)) and "cannot draw" not in desc_low)
+            )
+            allow_shiv_add = 0
+            if norm_cid == "CLOAK_AND_DAGGER":
+                allow_shiv_add = (2 if is_upg else 1) * replay_mult
+            elif norm_cid == "BLADE_DANCE":
+                allow_shiv_add = (4 if is_upg else 3) * replay_mult
+
+            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE"):
+                fetches_or_creates_random = False
+            else:
+                fetches_or_creates_random = bool(sv.get("creates_random_card")) or any(
+                    k in desc_low
+                    for k in (
+                        "add a random",
+                        "create a random",
+                        "discover",
+                        "choose ",
+                        "into your hand",
+                        "from your discard pile",
+                        "from your draw pile",
+                        "from your exhaust pile",
+                    )
+                )
+
+            exp_counts = _hand_sig_counts(hand)
+            rsig = _card_sig(resolved_card)
+            if exp_counts.get(rsig, 0) > 1:
+                exp_counts[rsig] -= 1
+            else:
+                exp_counts.pop(rsig, None)
+
+            next_snap = {
+                "act": cur_act,
+                "floor": cur_floor,
+                "round": round_num,
+                "enc_sig": enc_sig,
+                "alive_enemy_ids": sorted(str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies),
+                "draw_pile_len": _get_draw_pile_len(player),
+                "expected_hand_counts": exp_counts,
+                "allow_shiv_add": allow_shiv_add,
+                "step_triggers_new_info": bool(draws_cards or fetches_or_creates_random),
+                "attacks_played_this_turn": prev_atks + (replay_mult if ctype == "Attack" else 0),
+            }
+
+            post_payload = {"action": "play_card", "card_index": resolved_card["index"]}
+            if bound_target_id is not None:
+                post_payload["target"] = bound_target_id
+            res = api_post(post_payload)
+            if not isinstance(res, dict) or res.get("status") != "ok":
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="ACTION_REJECTED",
+                )
+
+            log(
+                f"[TurnPlan] Played {resolved_card.get('name', norm_cid)} (idx={resolved_card['index']}"
+                f"{f', target={bound_target_id}' if bound_target_id else ''}) -> ok"
+            )
+            session_cache.set_combat_decision(
+                "combat_turn_plan",
+                "active",
+                {
+                    "steps": remaining_steps,
+                    "source": source,
+                    "round": round_num,
+                    "expected_snapshot": next_snap,
+                },
+            )
+            if _should_sleep:
+                if resolved_card.get("target_type") == "AllEnemies" or "all enemies" in desc_low:
+                    time.sleep(0.65)
+                else:
+                    time.sleep(0.4)
+            return {"kind": "STEP"}
+
+        # 3C. End Turn & Missed Guaranteed Lethal Guardrail
+        if act == "end_turn":
+            if source != "advisor" and not bool(step.get("force", False)):
+                fresh_adv = build_combat_advisor(state, session_cache=session_cache)
+                if fresh_adv.get("has_guaranteed_lethal"):
+                    session_cache.consume_combat_decision("combat_turn_plan", "active")
+                    seq_str = " -> ".join(
+                        str(s.get("label") or s.get("card_id") or s.get("action") or "")
+                        for s in (fresh_adv.get("lethal_sequence") or [])
+                    )
+                    warn = f"MISSED_GUARANTEED_LETHAL_INTERCEPTED: guaranteed lethal exists ({seq_str})"
+                    return build_combat_turn_plan_yield(
+                        state,
+                        fresh_adv,
+                        combat_mode=combat_mode,
+                        trigger_reasons=["GUARDRAIL_INTERCEPT"],
+                        guardrail_warning=warn,
+                    )
+
+            session_cache.consume_combat_decision("combat_turn_plan", "active")
+            h_ctx = _check_harvest_lock_context(hand, player, alive_enemies)
+            if h_ctx.get("active") and run_history.get("_harvest_last_stall_round", 0) != round_num:
+                run_history["harvest_stall_turns"] = int(run_history.get("harvest_stall_turns", 0) or 0) + 1
+                run_history["_harvest_last_stall_round"] = round_num
+            res = api_post({"action": "end_turn"})
+            if isinstance(res, dict) and "status" in res and res.get("status") != "ok":
+                advisor = build_combat_advisor(state, session_cache=session_cache)
+                return build_combat_turn_plan_yield(
+                    state,
+                    advisor,
+                    combat_mode=combat_mode,
+                    trigger_reasons=["ACTION_REJECTED"],
+                    interrupt_reason="ACTION_REJECTED",
+                )
+            log(f"[TurnPlan] Ending turn -> {res.get('status') if isinstance(res, dict) else 'ok'}")
+            if _should_sleep:
+                time.sleep(0.8)
+            return {"kind": "STEP"}
+
+        # Unknown step action
+        return self._clear_and_yield(
+            state,
+            session_cache,
+            combat_mode,
+            interrupt_reason="ACTION_OR_RESOURCE_MISMATCH",
+        )
+
+
+def execute_turn_plan_step(
+    state: Dict[str, Any],
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    session_cache: Optional[SessionCache] = None,
+    combat_mode: str = "smart",
+) -> Optional[Dict[str, Any]]:
+    """Module-level helper delegating to `CombatSequenceExecutor().execute_step(...)`."""
+    return CombatSequenceExecutor().execute_step(
+        state,
+        api_post_fn=api_post_fn,
+        session_cache=session_cache,
+        combat_mode=combat_mode,
+    )

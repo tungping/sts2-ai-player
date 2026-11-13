@@ -1,4 +1,4 @@
-# Slay the Spire 2 AI Autoplayer (`sts2_auto` v2.6.0)
+# Slay the Spire 2 AI Autoplayer (`sts2_auto` v2.7.0)
 
 《杀戮尖塔 2》（Slay the Spire 2）“底层快速计算 + 外部 Agent 高阶决策”混合驱动自动化爬塔系统，支持 **进阶 10（Ascension 10）** 与全 5 职业（`IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER`）。
 
@@ -28,6 +28,8 @@
 ```bash
 # 1. 启动巡航：自动快进确定性战斗与单行道，在首个需裁决节点（含跨幕 ACT_TRANSITION 与战败复盘 LOSS_RECAP_SUMMARY）挂起输出 JSON；建议同时通过 --model 如实声明运行模型版本；加 --no-act-yield 可跳过跨幕断点
 python3 autoplay.py step --mode coach --max-steps 100 --model "<your-model-version>"
+# 指定战斗接管粒度：smart (默认，复杂/高压回合挂起 COMBAT_TURN_PLAN) | full_ai | heuristic
+python3 autoplay.py step --mode coach --combat-mode smart --max-steps 100 --model "<your-model-version>"
 
 # 2. 若游戏停留在主菜单且无存档，默认按随机角色（RANDOM_CHARACTER）+ 最高进阶启程（可用 --character 指定职业）
 python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<your-model-version>"
@@ -47,6 +49,12 @@ python3 autoplay.py status
 - `coach`（默认）：日常战斗标量与常规选牌直接推进；遇到先古遗物、高自残/重塑牌库事件、`Tinker Time` 或预算 $\ge 200$ 金币的商店时，在报文 `escalation_hint.should_consider_asking_user` 标为 `true` 提示向玩家请示。
 - `full_auto`：`escalation_hint.should_consider_asking_user` 恒为 `false`，全程全自动推演。
 - `co_pilot`：所有局外构筑节点均标为 `true`，全程与玩家协同拍板。
+
+#### 三档战斗接管模式（`--combat-mode`，持久化于 `.session_cache.json`）
+
+- `smart`（默认）：普通无损原子小怪回合本地算牌器极速快进；面对 `Elite/Boss`、预计掉血超标、残血 `<= 40%`、残余/消耗技能牌或 `Thorns`/`Slumber`/分裂怪时，自动携 `combat_advisor` 挂起 `COMBAT_TURN_PLAN`。
+- `full_ai`：所有战斗的每个可行动阶段一律挂起 `COMBAT_TURN_PLAN`。
+- `heuristic`：战斗全程由本地算牌器自动推进（零战斗挂起）。
 
 ### 2.2 传统全自动连续模式（兼容入口）
 
@@ -71,7 +79,7 @@ python3 -u autoplay.py 10
 ├── .agents/
 │   ├── AGENTS.md                            # 严格二代机制范围规范
 │   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
-├── sts2_auto/                               # 模块化核心引擎包 (v2.6.0)
+├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0)
 │   ├── __init__.py
 │   ├── config.py                            # 全局路径配置与 STS2 基础常量
 │   ├── state.py                             # API/Wiki 通信、run_history 状态追踪、日志与战报输出
@@ -82,6 +90,7 @@ python3 -u autoplay.py 10
 │   │   ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
 │   │   ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
 │   │   ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
+│   │   ├── turn_planner.py                  # M7：smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
 │   │   ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
 │   │   ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
 │   │   ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
@@ -93,8 +102,9 @@ python3 -u autoplay.py 10
 │   ├── test_m3_out_of_combat.py             # M3：情报汇总、shop_plan、DAG 分叉与 up-to-K 早停验收
 │   ├── test_m4_cli_harness.py               # M4：CLI 协程挂起/注入、跨进程持久与三档模式验收
 │   ├── test_m5_e2e_scaffold.py              # M5：端到端迷你爬塔模拟、SKILL 对齐与全仓门禁验收
-│   └── test_m6_recap_and_compaction.py      # M6：因果账本、跨幕上下文瘦身断点与战败 <=300 字复盘验收
-├── IMPLEMENTATION_PLAN.md                   # M1–M6 重构实施蓝图与验收台账
+│   ├── test_m6_recap_and_compaction.py      # M6：因果账本、跨幕上下文瘦身断点与战败 <=300 字复盘验收
+│   └── test_m7_combat_turn_plan.py          # M7：0 伤拒烧、地图防连点、精算参谋、模式门控与步进护栏验收
+├── IMPLEMENTATION_PLAN.md                   # M7 (v2.7.0) 实施蓝图与验收台账
 ├── handover.md                              # 架构设计演进与各里程碑审计记录
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
 ├── .session_cache.json                      # 运行时断点缓存（.gitignore 忽略）

@@ -456,6 +456,7 @@ class TestM5E2EScaffold(unittest.TestCase):
             cache_path=self.cache_path,
             auto_start=True,
             character="IRONCLAD",
+            combat_mode="jit",
         )
         self.assertEqual(r1["status"], "YIELD_FOR_AGENT")
         self.assertEqual(r1["yield_type"], "COMBAT_JIT_PRICING")
@@ -623,6 +624,7 @@ class TestM5E2EScaffold(unittest.TestCase):
 
         # All yield_type values implemented by autoplay.py
         required_yield_types = [
+            "COMBAT_TURN_PLAN",
             "COMBAT_JIT_PRICING",
             "POTION_STOP_LOSS",
             "COMBAT_GENERATED_CARD_CHOICE",

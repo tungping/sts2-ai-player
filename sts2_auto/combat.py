@@ -6,6 +6,12 @@ Re-exports combat engine functions and forwards `api_post` dynamically to preser
 from .state import api_post, log, run_history
 from .core import combat_engine as _ce
 from .core.combat_engine import *  # noqa: F401, F403
+from .core.combat_engine import build_combat_advisor  # noqa: F401
+
+__all__ = sorted(
+    {k for k in dir(_ce) if not k.startswith("_")}
+    | {"play_card_safely", "handle_combat", "build_combat_advisor"}
+)
 
 
 def play_card_safely(card, target_id=None):

@@ -48,6 +48,7 @@ def flush_shop_session_summary() -> bool:
 
 def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     map_data = state.get("map", {})
     boss_info = map_data.get("boss") or {}
     boss_id = str(boss_info.get("id", "")).upper()
@@ -57,7 +58,8 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     next_options = map_data.get("next_options", [])
     if not next_options:
         log("No next options on map!")
-        time.sleep(1)
+        if _should_sleep:
+            time.sleep(1)
         return
 
     run_history["skipped_card_on_floor"] = -1
@@ -76,6 +78,11 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     gold = player.get("gold", 0)
     current_floor = run_history["floor"]
     act_num = state.get("run", {}).get("act", run_history.get("act", 1))
+    cur_act = int((state.get("run") or {}).get("act", act_num) or 1)
+    cur_floor = int((state.get("run") or {}).get("floor", current_floor) or 1)
+    cur_options_sig = [
+        [o.get("col"), o.get("row"), o.get("type")] for o in next_options
+    ]
     deck_power = len(run_history.get("picked_cards", []))
     character = player.get("character", run_history.get("character", ""))
     potions = player.get("potions", [])
@@ -176,13 +183,41 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             except (TypeError, ValueError):
                 chosen_opt = None
         if chosen_opt is not None:
+            run_history["_pending_map_transition"] = None
             _update_route_tracking(chosen_opt)
             res = api_post({"action": "choose_map_node", "index": chosen_opt.get("index", 0)})
             log(f"AI Map Choice: {chosen_opt.get('type')} at ({chosen_opt.get('col')},{chosen_opt.get('row')}) -> {res.get('status')}")
-            if api_post_fn is None:
+            if (res or {}).get("status") != "error":
+                run_history["_pending_map_transition"] = {
+                    "act": cur_act,
+                    "floor": cur_floor,
+                    "row": chosen_opt.get("row"),
+                    "options_sig": cur_options_sig,
+                    "skips": 0,
+                }
+            if _should_sleep:
                 time.sleep(1.0)
             return
 
+    pending = run_history.get("_pending_map_transition")
+    if isinstance(pending, dict):
+        same_act = pending.get("act") == cur_act
+        same_floor = pending.get("floor") == cur_floor
+        same_single_row = (
+            len(next_options) == 1
+            and next_options[0].get("row") is not None
+            and next_options[0].get("row") == pending.get("row")
+        )
+        prev_sig = pending.get("options_sig") or []
+        same_or_subset_opts = bool(cur_options_sig) and bool(prev_sig) and all(
+            item in prev_sig for item in cur_options_sig
+        )
+        if same_act and (same_single_row or (same_floor and same_or_subset_opts)) and int(pending.get("skips", 0)) < 12:
+            pending["skips"] = int(pending.get("skips", 0)) + 1
+            if _should_sleep:
+                time.sleep(0.15)
+            return None
+        run_history["_pending_map_transition"] = None
     if yield_for_agent:
         outlook = compile_route_outlook(map_data)
         if len(next_options) == 1 and outlook and not outlook[0].get("requires_wing_boots"):
@@ -190,7 +225,15 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             _update_route_tracking(only_opt)
             res = api_post({"action": "choose_map_node", "index": only_opt.get("index", 0)})
             log(f"Auto-advanced single map path: {only_opt.get('type')} at ({only_opt.get('col')},{only_opt.get('row')}) -> {res.get('status')}")
-            if api_post_fn is None:
+            if (res or {}).get("status") != "error":
+                run_history["_pending_map_transition"] = {
+                    "act": cur_act,
+                    "floor": cur_floor,
+                    "row": only_opt.get("row"),
+                    "options_sig": cur_options_sig,
+                    "skips": 0,
+                }
+            if _should_sleep:
                 time.sleep(1.0)
             return
         return {
@@ -389,16 +432,27 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     log(f"Map decision [{act_biome}->{boss_id or 'BOSS'}]: picked {best_opt.get('type')} at ({best_opt.get('col')},{best_opt.get('row')}) [Score {score_node(best_opt)}, MinElites={min_elites_to_boss(best_opt.get('col',0), best_opt.get('row',0))}]. Available: [{opts_str}], HP: {hp}/{max_hp}, Gold: {gold}")
     res = api_post({"action": "choose_map_node", "index": idx})
     log(f"Traveled to node {best_opt.get('type')} at ({best_opt.get('col')},{best_opt.get('row')}) -> {res.get('status')}")
-    time.sleep(1.0)
+    if (res or {}).get("status") != "error":
+        run_history["_pending_map_transition"] = {
+            "act": cur_act,
+            "floor": cur_floor,
+            "row": best_opt.get("row"),
+            "options_sig": cur_options_sig,
+            "skips": 0,
+        }
+    if _should_sleep:
+        time.sleep(1.0)
 
 
 def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     rest_data = state.get("rest_site", {})
     if rest_data.get("can_proceed"):
         res = api_post({"action": "proceed"})
         log(f"Proceeding from campfire -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     options = rest_data.get("options", [])
@@ -437,7 +491,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         opt_idx = inj_rest.get("option_index") if isinstance(inj_rest, dict) else None
         if dec in ("proceed", "skip", "leave"):
             api_post({"action": "proceed"})
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.8)
             return
         if dec in ("smith", "upgrade"):
@@ -480,7 +534,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
                 )
                 res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
                 log(f"AI Campfire Smith -> {res.get('status')}")
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(1.0)
                 return
         elif dec in ("rest", "heal"):
@@ -488,13 +542,13 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             if target_opt is not None:
                 res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
                 log(f"AI Campfire Rest -> {res.get('status')}")
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(1.0)
                 return
         elif opt_idx in enabled_by_idx:
             res = api_post({"action": "choose_rest_option", "index": opt_idx})
             log(f"AI Campfire Option {opt_idx} -> {res.get('status')}")
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(1.0)
             return
 
@@ -544,27 +598,33 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     if needs_emergency_heal and rest_opt:
         res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
         log(f"Emergency Resting at campfire (HP: {hp}/{max_hp}, Thresh: {rest_hp_thresh:.2f}, BossAhead: {boss_ahead}, ForcedEliteAhead: {forced_elite_ahead}) -> {res.get('status')}")
-        time.sleep(1.2)
+        if _should_sleep:
+            time.sleep(1.2)
     elif smith_opt:
         res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
         log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
-        time.sleep(1.2)
+        if _should_sleep:
+            time.sleep(1.2)
     elif other_opt:
         res = api_post({"action": "choose_rest_option", "index": other_opt["index"]})
         log(f"Choosing rest site option {other_opt.get('name')} -> {res.get('status')}")
-        time.sleep(1.2)
+        if _should_sleep:
+            time.sleep(1.2)
     elif rest_opt and can_meaningfully_rest:
         res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
         log(f"Resting at campfire -> {res.get('status')}")
-        time.sleep(1.2)
+        if _should_sleep:
+            time.sleep(1.2)
     elif rest_opt:
         res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
         log(f"Fallback resting at campfire -> {res.get('status')}")
-        time.sleep(1.2)
+        if _should_sleep:
+            time.sleep(1.2)
     else:
         res = api_post({"action": "proceed"})
         log(f"Fallback proceeding from campfire -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
 
 
 def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
@@ -675,6 +735,7 @@ def _resolve_shop_step_index(step, items, gold=None):
 
 def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     shop_data = state.get("shop", {})
     player = state.get("player", {})
     gold = int(shop_data.get("gold") if shop_data.get("gold") is not None else player.get("gold", 0) or 0)
@@ -712,7 +773,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 flush_shop_session_summary()
                 res = api_post({"action": "proceed"})
                 log(f"AI Shop Plan: Leaving shop -> {res.get('status')}")
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.8)
                 return
 
@@ -749,13 +810,13 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 )
                 res = api_post({"action": "shop_purchase", "index": item_idx})
                 log(f"AI Shop Plan: Purchased card removal (idx {item_idx}, target={step.get('target_card_id')}) -> {res.get('status')}")
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.6)
                 return
 
             if act == "buy_potion" and step.get("replace_slot") is not None:
                 api_post({"action": "discard_potion", "slot": int(step["replace_slot"])})
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.4)
 
             res = api_post({"action": "shop_purchase", "index": item_idx})
@@ -782,7 +843,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 }
                 record_deck_additions([bought_card])
             log(f"AI Shop Plan: {act} (idx {item_idx}) -> {res.get('status')}")
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.6)
             return
 
@@ -794,7 +855,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             flush_shop_session_summary()
             res = api_post({"action": "proceed"})
             log(f"Empty shop inventory, proceeding -> {res.get('status')}")
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(1.0)
             return
         return {
@@ -808,7 +869,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         flush_shop_session_summary()
         res = api_post({"action": "proceed"})
         log(f"Empty shop inventory, proceeding -> {res.get('status')}")
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(1.0)
         return
 
@@ -880,14 +941,16 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
         pname = best_pot.get("potion_name") or best_pot.get("name", "Potion")
         log(f"Purchased emergency survival potion from shop: {pname} (q={best_pot_score}, HP={hp}) -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     # 2. CURSE REMOVAL PRIORITY: Always purge Curses (Clumsy, Injury, Regret, etc.) before buying normal cards/relics!
     if removal_item and has_removable_curse:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
         log(f"Purchased priority card removal (Curse purge) -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     floor_key = str(run_history.get("floor", 1))
@@ -902,7 +965,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
         log(f"Purchased high-tier relic: {rname} (score {best_relic_score}) -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     # 4. God-Tier Cards (score >= 90)
@@ -913,14 +977,16 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         run_history["picked_cards"].append(c["name"])
         run_history["tracked_deck"].append(c)
         shop_cards_bought[floor_key] = cards_bought_this_floor + 1
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     # 5. Strike Thinning Before Mediocre Cards: Remove Strike if >=2 unenchanted Strikes and >=11 cards
     if removal_item and len(basic_strikes) >= 2 and len(deck) >= 11:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
         log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}) -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     # 6. High-tier cards (score >= 80) subject to quota and min score
@@ -931,7 +997,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         run_history["picked_cards"].append(c["name"])
         run_history["tracked_deck"].append(c)
         shop_cards_bought[floor_key] = cards_bought_this_floor + 1
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     # 7. Good Relics (score >= 70)
@@ -940,7 +1007,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
         log(f"Purchased relic: {rname} (score {best_relic_score}) -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     # 8. Regular good cards (score >= min_shop_card_score) subject to single-card limit
@@ -951,7 +1019,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         run_history["picked_cards"].append(c["name"])
         run_history["tracked_deck"].append(c)
         shop_cards_bought[floor_key] = cards_bought_this_floor + 1
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
 
     if scored_potions and best_pot_score >= 65:
@@ -960,32 +1029,38 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         if len(potions) < max_potions:
             res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
             log(f"Purchased quality potion from shop: {pname} (q={best_pot_score}) -> {res.get('status')}")
-            time.sleep(1.0)
+            if _should_sleep:
+                time.sleep(1.0)
             return
         elif potions:
             worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character))
             worst_q = evaluate_potion_quality(worst_pot, character)
             if best_pot_score >= worst_q + 20 and worst_q < 80:
                 api_post({"action": "discard_potion", "slot": worst_pot.get("slot", 0)})
-                time.sleep(0.4)
+                if _should_sleep:
+                    time.sleep(0.4)
                 res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
                 log(f"Replaced potion '{worst_pot.get('name')}' with shop potion '{pname}' (q={best_pot_score}) -> {res.get('status')}")
-                time.sleep(1.0)
+                if _should_sleep:
+                    time.sleep(1.0)
                 return
 
     if removal_item and len(basic_strikes) >= 2 and len(deck) >= 12:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
         log(f"Purchased card removal -> {res.get('status')}")
-        time.sleep(1.0)
+        if _should_sleep:
+            time.sleep(1.0)
         return
     flush_shop_session_summary()
     res = api_post({"action": "proceed"})
     log(f"Proceeding/Leaving shop -> {res.get('status')}")
-    time.sleep(1.0)
+    if _should_sleep:
+        time.sleep(1.0)
 
 
 def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     fm = state.get("fake_merchant", {})
     shop_data = fm.get("shop", {})
     items = [it for it in shop_data.get("items", []) if it.get("is_stocked", True) and it.get("can_afford", False)]
@@ -1017,8 +1092,10 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
         if evaluate_shop_relic(best, deck=deck, held_relics=held_relics, character=character) >= 70:
             res = api_post({"action": "shop_purchase", "index": best.get("index", 0)})
             log(f"Purchased relic from Fake Merchant: {best.get('relic_name')} -> {res.get('status')}")
-            time.sleep(0.8)
+            if _should_sleep:
+                time.sleep(0.8)
             return
     api_post({"action": "proceed"})
     log("Proceeding from Fake Merchant")
-    time.sleep(0.8)
+    if _should_sleep:
+        time.sleep(0.8)

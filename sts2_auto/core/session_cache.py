@@ -275,6 +275,8 @@ class SessionCache:
                 "combat_generated_card_choice::",
                 "combat_card_select::",
                 "combat_hand_select::",
+                "combat_turn_plan::",
+                "combat_turn_plan_meta::",
             ])
             if not preserve_run_yields:
                 prefixes.extend([

@@ -51,6 +51,8 @@ run_history = {
     "_journal_digest_cursor": 0,
     "model_version": "",
     "ascension": None,
+    "_pending_map_transition": None,
+    "combat_mode": "",
 }
 
 import sys
@@ -206,6 +208,8 @@ def reset_run_history():
     run_history["_journal_digest_cursor"] = 0
     run_history["model_version"] = ""
     run_history["ascension"] = None
+    run_history["_pending_map_transition"] = None
+    run_history["combat_mode"] = ""
 
 def init_tracked_deck(character):
     c = character.lower()

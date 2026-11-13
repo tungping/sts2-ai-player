@@ -1,12 +1,12 @@
 ---
 name: sts2-climb
 description: >
-  Operate the Slay the Spire 2 (`sts2_auto` v2.6.0) breakpoint coroutine CLI (`autoplay.py step/inject/status`),
+  Operate the Slay the Spire 2 (`sts2_auto` v2.7.0) breakpoint coroutine CLI (`autoplay.py step/inject/status`),
   compute JIT combat scalars and out-of-combat decisions, manage cross-act compaction & <=300-char defeat recaps,
   respect STS2-native mechanics, and escalate high-variance decisions to the user under Coach protocol.
 ---
 
-# STS2 Climb Skill (`sts2_auto` v2.6.0)
+# STS2 Climb Skill (`sts2_auto` v2.7.0)
 
 本技能规范供 AI Agent 驱动本地《杀戮尖塔 2》（Slay the Spire 2）自动化引擎 `autoplay.py` 执行断点协程对局：确定性回合与单行道由本地 Python 快速推进，高维度构筑决策与未消解残余机制通过标准化 JSON 挂起报文交由 Agent 裁决并注回。
 
@@ -22,6 +22,8 @@ description: >
 ```bash
 # 1. 自动推进直到遇到需要 Agent 裁决的挂起节点（建议开局即传 --model 声明实际模型版本，覆盖通关与战败双场景；可加 --no-act-yield 跳过跨幕断点）
 python3 autoplay.py step --mode coach --max-steps 100 --model "<实际模型版本>"
+#    --combat-mode 控制战斗接管粒度: smart (默认) | full_ai | heuristic（持久化于 .session_cache.json）
+python3 autoplay.py step --mode coach --combat-mode smart --max-steps 100 --model "<实际模型版本>"
 
 # 2. 若在主菜单无存档开局：除非用户指定职业与低进阶，一律默认 RANDOM_CHARACTER + 最高进阶
 #    可选职业: RANDOM_CHARACTER (默认) | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER
@@ -50,6 +52,7 @@ python3 autoplay.py status
   - `static_scalars` / `context_scalars`：静态与上下文敏感的战斗残余牌/敌方状态标量；
   - `transient_combat_decisions` / `last_yield`：瞬时战斗弹窗与药水决议、最近一次挂起上下文；
   - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `tracked_deck`、`picked_cards`、`route_context`、`skipped_card_rewards_count`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`harvest_stall_turns`、`_potion_held_rounds`，以及局内因果账本 `decision_journal`、`act_digests`、`last_acknowledged_act` 与 `loss_recap_pending`。
+  - `run_state` 同步持久化 `combat_mode`（`heuristic` / `smart` / `full_ai`），跨冷进程调用不带 `--combat-mode` 的 `inject` 时自动沿用。
 - 每次新 `seed` 或 `GAME_OVER` 时自动清空旧局残留，Agent 无需跨 CLI 调用手动重传卡组或跳牌计数。
 
 ---
@@ -57,6 +60,47 @@ python3 autoplay.py status
 ## 2. `yield_type` 挂起协议与 Inject Schema 严格对齐表
 
 下列枚举与字段名称必须与 `autoplay.py:build_required_response_schema` 完全一致：
+
+### 2.0 `COMBAT_TURN_PLAN`（单回合序列规划与安全步进协议，`smart` / `full_ai` 默认主协议）
+
+在 `--combat-mode smart`（默认）或 `full_ai` 下，战斗微操不再频繁挂起 `COMBAT_JIT_PRICING` 或独立 `POTION_STOP_LOSS`，而是统一整合并以 `COMBAT_TURN_PLAN` 交由 Agent 做整回合推演：
+
+- **三档战斗模式门控（`--combat-mode`）**：
+  - `smart`（默认）：普通无损原子回合由本地算牌器极速快进；仅当命中以下任一条件时挂起 `COMBAT_TURN_PLAN`：
+    1. `state_type in ("elite", "boss")`；
+    2. 普通战预计掉血 `est_unblocked > acceptable_chip` 或玩家血量危急 `hp / max_hp <= 0.40`；
+    3. 可打出（`can_play == true`）手牌含非纯原子残余牌（`not is_pure_atomic`）或含 `Exhaust` 战术技能牌；
+    4. 存活敌人携带反制机制（`Thorns`/`Spikes`、`Slumber`/`Sleep`、分裂/共生体如 `DECIMILLIPEDE`/`REATTACH`/`LIFE_LINK` 或未知敌方状态）。
+  - `full_ai`：所有战斗的每个可行动阶段均挂起 `COMBAT_TURN_PLAN`。
+  - `heuristic`：全战斗由本地算牌器无挂起极速推进（局外构筑节点仍按 `--mode` 挂起）。
+- **`state_context` 核心字段**：
+  - `round`、`combat_mode`、`trigger_reasons`、`interrupt_reason`（若有）、`guardrail_warning`（若有）
+  - `player`（含 `hp`, `max_hp`, `block`, `effective_block`, `energy`, `stars`, `orbs`, `osty`, `statuses`, `relics`, `potions`）
+  - `enemies`（存活敌人 `id`, `entity_id`, `name`, `hp`, `max_hp`, `block`, `intents`, `statuses`, `thorns`）
+  - `hand`（实时手牌：`index`, `card_id`, `name`, `type`, `cost`, `star_cost`, `can_play`, `upgraded`, `enchantment`, `target_type`, `description`）
+  - `pile_summary`（`draw_pile` / `discard_pile` / `exhaust_pile` 摘要与计数）
+  - **`combat_advisor`**：含 `has_guaranteed_lethal`、`lethal_sequence`、`recommended_sequence`、`est_unblocked`、`acceptable_chip`、`incoming_damage`、`effective_block`、`warnings`（Thorns 反伤、手牌回合末伤害、Slumber 沉睡、分裂/共生、收割锁提示）。
+- **合法 `inject` 载荷**：
+  ```json
+  {"accept_advisor": true}
+  ```
+  或自定义多步序列（支持 `use_potion`、`play_card`、`end_turn`）：
+  ```json
+  {
+    "plan": [
+      {"action": "use_potion", "slot": 0, "target_id": "<optional enemy_id>"},
+      {"action": "play_card", "card_id": "DAGGER_SPRAY", "upgraded": false, "enchantment": "VIGOROUS", "target_id": "<optional enemy_id>"},
+      {"action": "end_turn", "force": false}
+    ]
+  }
+  ```
+- **安全步进执行器（`CombatSequenceExecutor`）四大约束**：
+  1. **动态重解析**：出牌严禁依赖静态 `card_index`，按 `card_id` + `upgraded` + `enchantment` + 实时费用动态匹配实时 `can_play` 手牌并取最新 `index`；单目标 `AnyEnemy` 自动校验 `target_id` 存活。
+  2. **新信息/弹窗/突变即时中断重挂起**：遇到抽牌（`draw_pile` 变动或手牌出现预期外新卡，确定性 `Cloak and Dagger` / `Blade Dance` 衍生 `SHIV` 除外）、随机造牌、子交互弹窗（`hand_select` / `card_select` / 战斗内 `card_reward`）、敌人分裂/召唤或目标提前死亡时，立即清空剩余队列并重挂起 `COMBAT_TURN_PLAN`。
+  3. **硬护栏防呆**：即将打出致死自损/致死 `Thorns` 牌前前置硬拦截；`end_turn`（`force: false`）若存在 100% 确定无自残全场必斩则拦截一次告警（加 `"force": true` 放行）。
+  4. **合法停手直放行**：无必斩时即便仍有剩余能量或 0 费牌（如面对 `Spiny Toad` 荆棘留 `Backstab`/`Shiv` 或控 `Slumber`），`{"action": "end_turn"}` 直接放行。
+
+---
 
 ### 2.1 `COMBAT_JIT_PRICING`（战斗残余文本 / 未知敌方状态标量定价）
 

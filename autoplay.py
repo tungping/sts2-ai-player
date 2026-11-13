@@ -45,6 +45,12 @@ from sts2_auto.combat import (
     solve_lethal_knapsack,
     play_card_safely,
     handle_combat,
+    build_combat_advisor,
+)
+from sts2_auto.core.turn_planner import (
+    should_trigger_smart_turn_plan,
+    build_combat_turn_plan_yield,
+    execute_turn_plan_step,
 )
 from sts2_auto.navigation import (
     handle_map,
@@ -73,6 +79,8 @@ _DEFAULT_RECAP_DIR = RECAP_DIR
 
 
 VALID_AUTONOMY_MODES = ("full_auto", "coach", "co_pilot")
+VALID_COMBAT_MODES = ("heuristic", "smart", "full_ai")
+INTERNAL_COMBAT_MODES = ("heuristic", "smart", "full_ai", "jit")
 
 VALID_CHARACTERS = (
     "RANDOM_CHARACTER",
@@ -125,6 +133,8 @@ PERSISTENT_RUN_STATE_KEYS = (
     "_journal_digest_cursor",
     "model_version",
     "ascension",
+    "_pending_map_transition",
+    "combat_mode",
 )
 
 ANCIENT_STARTING_RELIC_IDS = {
@@ -191,6 +201,22 @@ def _set_run_model_version(model_val: Any, session_cache: Optional[SessionCache]
         if session_cache is not None and hasattr(session_cache, "save_run_state"):
             save_run_history_to_cache(session_cache)
     return str(run_history.get("model_version") or "")
+def _resolve_combat_mode(
+    combat_mode: Optional[str] = None,
+    session_cache: Optional[SessionCache] = None,
+) -> str:
+    explicit = str(combat_mode or "").strip().lower()
+    if explicit in INTERNAL_COMBAT_MODES:
+        run_history["combat_mode"] = explicit
+        if session_cache is not None and hasattr(session_cache, "save_run_state"):
+            save_run_history_to_cache(session_cache)
+        return explicit
+    persisted = str(run_history.get("combat_mode") or "").strip().lower()
+    if persisted in INTERNAL_COMBAT_MODES:
+        return persisted
+    return "smart"
+
+
 
 
 def restore_run_history_from_cache(session_cache: Optional[SessionCache]) -> bool:
@@ -332,7 +358,7 @@ def _clear_stale_combat_transients(session_cache: Optional[SessionCache], state:
     if stype not in OUT_OF_COMBAT_SCREENS:
         return
     battle = state.get("battle") or {}
-    in_active_battle = bool(battle.get("enemies"))
+    in_active_battle = bool(battle.get("enemies")) or bool((state.get("card_reward") or {}).get("in_combat"))
     if in_active_battle:
         return
 
@@ -514,6 +540,12 @@ def compute_escalation_hint(
             "should_consider_asking_user": False,
             "reason": "coach mode: defeat causal recap written by Agent",
         }
+    if yield_type == "COMBAT_TURN_PLAN":
+        return {
+            "should_consider_asking_user": False,
+            "reason": f"{mode} mode: in-combat turn planning handled by Agent",
+        }
+
 
     # coach mode: escalate only on high-variance watershed decisions
     if screen == "relic_select":
@@ -568,6 +600,26 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
     yt = str(yield_type or "")
     st = str(screen_type or "")
 
+    if yt == "COMBAT_TURN_PLAN":
+        return {
+            "type": "COMBAT_TURN_PLAN",
+            "options": [
+                {"accept_advisor": True},
+                {
+                    "plan": [
+                        {"action": "use_potion", "slot": 0, "target_id": "<optional enemy_id>"},
+                        {
+                            "action": "play_card",
+                            "card_id": "CARD_ID",
+                            "upgraded": False,
+                            "enchantment": None,
+                            "target_id": "<optional enemy_id>",
+                        },
+                        {"action": "end_turn", "force": False},
+                    ]
+                },
+            ],
+        }
     if yt == "COMBAT_JIT_PRICING":
         return {
             "type": "COMBAT_JIT_PRICING",
@@ -659,6 +711,7 @@ def build_yield_envelope(
     state: Dict[str, Any],
     autonomy_mode: str = "coach",
     steps_executed: int = 0,
+    combat_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Formats any engine YIELD_FOR_AGENT payload into the standardized M4 CLI envelope."""
     mode = str(autonomy_mode or "coach").strip().lower()
@@ -676,10 +729,15 @@ def build_yield_envelope(
     if run_history.get("seed"):
         state_context.setdefault("seed", run_history["seed"])
 
+    eff_combat_mode = str(combat_mode or raw_yield.get("combat_mode") or _resolve_combat_mode(None, None)).strip().lower()
+    if eff_combat_mode not in INTERNAL_COMBAT_MODES:
+        eff_combat_mode = "smart"
+
     return {
         "status": "YIELD_FOR_AGENT",
         "yield_type": yield_type,
         "autonomy_mode": mode,
+        "combat_mode": eff_combat_mode,
         "screen_type": screen_type,
         "escalation_hint": compute_escalation_hint(raw_yield, state, autonomy_mode=mode),
         "state_context": state_context,
@@ -694,6 +752,7 @@ def start_new_run(
     character: str = "RANDOM_CHARACTER",
     clear_cache: Optional[SessionCache] = None,
     model_version: Optional[str] = None,
+    combat_mode: Optional[str] = None,
 ):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -704,9 +763,13 @@ def start_new_run(
         or _clean_model_version(run_history.get("model_version"))
         or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     )
+    raw_cm = str(combat_mode or run_history.get("combat_mode") or "").strip().lower()
+    preserved_combat_mode = raw_cm if raw_cm in INTERNAL_COMBAT_MODES else ""
     if "continue" in options:
         if preserved_model:
             run_history["model_version"] = preserved_model
+        if preserved_combat_mode:
+            run_history["combat_mode"] = preserved_combat_mode
         res = api_post({"action": "menu_select", "option": "continue"})
         log(f"Resuming saved run from menu (continue): {res.get('status')}")
         if _should_sleep:
@@ -719,8 +782,11 @@ def start_new_run(
             clear_cache.clear_run_state()
         if hasattr(clear_cache, "clear_combat_potion_decisions"):
             clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
-    if preserved_model:
-        run_history["model_version"] = preserved_model
+    if preserved_model or preserved_combat_mode:
+        if preserved_model:
+            run_history["model_version"] = preserved_model
+        if preserved_combat_mode:
+            run_history["combat_mode"] = preserved_combat_mode
         if clear_cache is not None and hasattr(clear_cache, "save_run_state"):
             save_run_history_to_cache(clear_cache)
 
@@ -789,6 +855,7 @@ def dispatch_state(
     character: str = "RANDOM_CHARACTER",
     no_act_yield: bool = False,
     model_version: Optional[str] = None,
+    combat_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes one frame against the appropriate engine.
@@ -798,6 +865,8 @@ def dispatch_state(
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     stype = state.get("state_type", "unknown")
+    if stype != "map":
+        run_history["_pending_map_transition"] = None
 
     if stype == "menu":
         menu_screen = str(state.get("menu_screen", "") or "").lower()
@@ -829,6 +898,7 @@ def dispatch_state(
                         character=inj_char,
                         clear_cache=session_cache,
                         model_version=inj_model,
+                        combat_mode=combat_mode,
                     )
                     return {"kind": "STEP"}
 
@@ -855,6 +925,7 @@ def dispatch_state(
                     character=character,
                     clear_cache=session_cache,
                     model_version=model_version,
+                    combat_mode=combat_mode,
                 )
                 return {"kind": "STEP"}
             return {"kind": "MENU", "menu_screen": menu_screen}
@@ -873,6 +944,18 @@ def dispatch_state(
         }
 
     sync_run_history_from_state(state, session_cache=session_cache)
+    if stype != "map":
+        run_history["_pending_map_transition"] = None
+    if stype not in ("monster", "elite", "boss") and session_cache is not None and hasattr(session_cache, "get_combat_decision"):
+        if session_cache.get_combat_decision("combat_turn_plan", "active") is not None:
+            session_cache.consume_combat_decision("combat_turn_plan", "active")
+            in_combat_card_reward = (stype == "card_reward" and bool((state.get("card_reward") or {}).get("in_combat")))
+            if stype in ("hand_select", "card_select") or in_combat_card_reward:
+                session_cache.set_combat_decision(
+                    "combat_turn_plan_meta",
+                    "popup_interrupt",
+                    f"SUB_INTERACTION_POPUP:{stype}",
+                )
     _update_combat_journal_snapshot(state)
     _clear_stale_combat_transients(session_cache, state)
 
@@ -924,7 +1007,100 @@ def dispatch_state(
 
     res = None
     if stype in ("monster", "elite", "boss"):
-        res = handle_combat(state, api_post_fn=api_post_fn, session_cache=session_cache, yield_for_agent=yield_for_agent)
+        eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=session_cache) if yield_for_agent else "heuristic"
+        if eff_combat_mode == "heuristic":
+            res = handle_combat(state, api_post_fn=api_post_fn, session_cache=session_cache, yield_for_agent=False)
+        elif eff_combat_mode == "jit":
+            res = handle_combat(state, api_post_fn=api_post_fn, session_cache=session_cache, yield_for_agent=yield_for_agent)
+        else:
+            battle = state.get("battle") or {}
+            enemies = battle.get("enemies") or []
+            alive_enemies = [e for e in enemies if int(e.get("hp") or 0) > 0 and not e.get("is_dead")]
+            if not battle.get("is_play_phase", False) or not alive_enemies:
+                if _should_sleep:
+                    time.sleep(0.3)
+                res = None
+            else:
+                round_num = battle.get("round", 1)
+                run_history["last_enemy"] = " & ".join([e.get("name", "Monster") for e in alive_enemies])
+                _enc_sig = "|".join(
+                    f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
+                    for e in enemies
+                )
+                _prev_round = int(run_history.get("_harvest_prev_round", 0) or 0)
+                _prev_sig = run_history.get("_harvest_encounter_sig")
+                if (round_num <= 1 and (_prev_round > 1 or _prev_sig != _enc_sig)) or (_prev_sig and _prev_sig != _enc_sig) or (round_num < _prev_round):
+                    run_history["harvest_stall_turns"] = 0
+                    run_history["_harvest_last_stall_round"] = 0
+                    run_history.pop("_potion_held_buckets", None)
+                    run_history.pop("_potion_held_rounds", None)
+                    if session_cache is not None and hasattr(session_cache, "clear_combat_potion_decisions"):
+                        session_cache.clear_combat_potion_decisions(keep_active=True)
+                    if _prev_sig and _prev_sig != _enc_sig and session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+                        _active_tp = session_cache.get_combat_decision("combat_turn_plan", "active")
+                        _tp_snap = _active_tp.get("expected_snapshot") if isinstance(_active_tp, dict) else None
+                        _cur_act = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
+                        _cur_floor = int((state.get("run") or {}).get("floor") or run_history.get("floor") or 1)
+                        _is_mid_turn_split = (
+                            isinstance(_tp_snap, dict)
+                            and _tp_snap.get("round") == round_num
+                            and _tp_snap.get("act") == _cur_act
+                            and _tp_snap.get("floor") == _cur_floor
+                        )
+                        if not _is_mid_turn_split:
+                            session_cache.consume_combat_decision("combat_turn_plan", "active")
+                            session_cache.consume_combat_decision("combat_turn_plan_meta", "popup_interrupt")
+                elif _prev_round and round_num != _prev_round:
+                    run_history.pop("_potion_held_rounds", None)
+                    if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
+                        session_cache.consume_combat_decision("potion", str(_prev_round))
+                run_history["_harvest_prev_round"] = round_num
+                run_history["_harvest_encounter_sig"] = _enc_sig
+
+                has_popup_int = bool(
+                    session_cache is not None
+                    and hasattr(session_cache, "get_combat_decision")
+                    and session_cache.get_combat_decision("combat_turn_plan_meta", "popup_interrupt") is not None
+                )
+                has_active_plan = bool(
+                    session_cache is not None
+                    and hasattr(session_cache, "get_combat_decision")
+                    and session_cache.get_combat_decision("combat_turn_plan", "active") is not None
+                )
+                if has_popup_int or has_active_plan:
+                    res = execute_turn_plan_step(
+                        state,
+                        api_post_fn=api_post_fn,
+                        session_cache=session_cache,
+                        combat_mode=eff_combat_mode,
+                    )
+                if res is None:
+                    advisor = build_combat_advisor(state, session_cache=session_cache)
+                    if eff_combat_mode == "full_ai":
+                        res = build_combat_turn_plan_yield(
+                            state,
+                            advisor,
+                            combat_mode=eff_combat_mode,
+                            trigger_reasons=["full_ai_mode"],
+                        )
+                    else:
+                        should_yield, trigger_reasons = should_trigger_smart_turn_plan(
+                            state, advisor, session_cache=session_cache
+                        )
+                        if should_yield:
+                            res = build_combat_turn_plan_yield(
+                                state,
+                                advisor,
+                                combat_mode=eff_combat_mode,
+                                trigger_reasons=trigger_reasons,
+                            )
+                        else:
+                            res = handle_combat(
+                                state,
+                                api_post_fn=api_post_fn,
+                                session_cache=session_cache,
+                                yield_for_agent=False,
+                            )
     elif stype == "hand_select":
         res = handle_hand_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
     elif stype == "rewards":
@@ -985,6 +1161,7 @@ def step_autopilot(
     no_act_yield: bool = False,
     recap_dir: Optional[str] = None,
     model_version: Optional[str] = None,
+    combat_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Fast-forwards deterministic game states until hitting a YIELD_FOR_AGENT node,
@@ -996,6 +1173,7 @@ def step_autopilot(
     max_steps = max(1, int(max_steps or 100))
 
     _restore_if_cold_process(cache)
+    eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=cache)
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     if cli_or_env_model:
         _set_run_model_version(cli_or_env_model)
@@ -1036,6 +1214,7 @@ def step_autopilot(
             character=character,
             no_act_yield=no_act_yield,
             model_version=(cli_or_env_model or run_history.get("model_version") or None),
+            combat_mode=(combat_mode if (combat_mode and str(combat_mode).strip().lower() in INTERNAL_COMBAT_MODES) else None),
         )
         if cli_or_env_model and not run_history.get("model_version"):
             _set_run_model_version(cli_or_env_model)
@@ -1049,6 +1228,7 @@ def step_autopilot(
                 state,
                 autonomy_mode=autonomy_mode,
                 steps_executed=steps,
+                combat_mode=_resolve_combat_mode(combat_mode, None),
             )
             cache.set_last_yield(envelope)
             return envelope
@@ -1101,6 +1281,7 @@ def step_autopilot(
                         state,
                         autonomy_mode=autonomy_mode,
                         steps_executed=steps,
+                        combat_mode=_resolve_combat_mode(combat_mode, None),
                     )
                     cache.set_last_yield(envelope)
                     return envelope
@@ -1432,6 +1613,50 @@ def normalize_and_apply_injection(
             "model_version": inj_model or run_history.get("model_version", ""),
         }
 
+    # 0C. Combat Turn Plan (COMBAT_TURN_PLAN)
+    is_turn_plan_payload = (
+        target_yield_type == "COMBAT_TURN_PLAN"
+        or (isinstance(data, dict) and ("accept_advisor" in data or "plan" in data))
+    )
+    if is_turn_plan_payload and isinstance(data, dict):
+        if data.get("accept_advisor"):
+            advisor = ly_ctx.get("combat_advisor")
+            if not isinstance(advisor, dict) and current_state is not None:
+                advisor = build_combat_advisor(current_state, session_cache=session_cache)
+            advisor = advisor or {}
+            if advisor.get("has_guaranteed_lethal") and advisor.get("lethal_sequence"):
+                seq = list(advisor["lethal_sequence"])
+            else:
+                seq = list(advisor.get("recommended_sequence") or [{"action": "end_turn", "force": False, "label": "End Turn"}])
+            plan_obj = {
+                "steps": seq,
+                "source": "advisor",
+                "round": ly_ctx.get("round"),
+                "expected_snapshot": None,
+            }
+            session_cache.set_combat_decision("combat_turn_plan", "active", plan_obj)
+            session_cache.clear_last_yield()
+            return {
+                "applied_type": "COMBAT_TURN_PLAN",
+                "source": "advisor",
+                "steps_queued": len(seq),
+            }
+        if isinstance(data.get("plan"), list):
+            seq = [dict(s) for s in data["plan"] if isinstance(s, dict)]
+            plan_obj = {
+                "steps": seq,
+                "source": "agent",
+                "round": ly_ctx.get("round"),
+                "expected_snapshot": None,
+            }
+            session_cache.set_combat_decision("combat_turn_plan", "active", plan_obj)
+            session_cache.clear_last_yield()
+            return {
+                "applied_type": "COMBAT_TURN_PLAN",
+                "source": "agent",
+                "steps_queued": len(seq),
+            }
+
     # 1. Potion Stop-Loss Decision
     is_potion_payload = False
     if isinstance(data, dict):
@@ -1590,6 +1815,7 @@ def inject_and_continue(
     no_act_yield: bool = False,
     recap_dir: Optional[str] = None,
     model_version: Optional[str] = None,
+    combat_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Injects Agent decision/scalars into SessionCache and (unless `continue_run=False`)
@@ -1597,6 +1823,8 @@ def inject_and_continue(
     """
     cache = _resolve_session_cache(session_cache, cache_path=cache_path)
     _restore_if_cold_process(cache)
+    if combat_mode:
+        _resolve_combat_mode(combat_mode, session_cache=cache)
     if _clean_model_version(model_version):
         _set_run_model_version(model_version, session_cache=cache)
     cur_state = None
@@ -1640,6 +1868,7 @@ def inject_and_continue(
         no_act_yield=no_act_yield,
         recap_dir=recap_dir,
         model_version=model_version or run_history.get("model_version") or None,
+        combat_mode=combat_mode,
     )
     return result
 
@@ -1687,6 +1916,7 @@ def get_status_report(
         "act": game_state_summary.get("act", run_history.get("act", 1)),
         "ascension": game_state_summary.get("ascension", run_history.get("ascension")),
         "model_version": run_history.get("model_version", ""),
+        "combat_mode": _resolve_combat_mode(None, cache),
         "last_acknowledged_act": int(run_history.get("last_acknowledged_act") or 0),
         "act_digests": list(run_history.get("act_digests") or []),
         "decision_journal": list(run_history.get("decision_journal") or []),
@@ -1769,6 +1999,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
     p_step.add_argument("--no-act-yield", action="store_true", default=False)
     p_step.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
+    p_step.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
 
     p_inj = sub.add_parser("inject", help="Inject Agent scalar/decision payload and resume")
     p_inj.add_argument("--payload", required=True, help="JSON string payload")
@@ -1782,6 +2013,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
     p_inj.add_argument("--no-act-yield", action="store_true", default=False)
     p_inj.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
+    p_inj.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
 
     p_stat = sub.add_parser("status", help="Read-only telemetry & SessionCache summary")
     p_stat.add_argument("--cache-path", default=None)
@@ -1822,6 +2054,7 @@ def main(
                 character=args.character,
                 no_act_yield=args.no_act_yield,
                 model_version=args.model,
+                combat_mode=args.combat_mode,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
@@ -1846,6 +2079,7 @@ def main(
                 character=args.character,
                 no_act_yield=args.no_act_yield,
                 model_version=args.model,
+                combat_mode=args.combat_mode,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 1 if res.get("status") == "ERROR" else 0

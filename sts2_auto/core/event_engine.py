@@ -167,7 +167,7 @@ def _trigger_card_reward_alternative(card_reward, option_id, api_post_fn=None):
     alternative hotkey ('x', macOS key code 7) if running against an older in-memory STS2_MCP.dll.
     """
     if (
-        api_post_fn is None
+        api_post is _default_api_post
         and option_id.upper() in ["REROLL", "SACRIFICE"]
         and "alternatives" not in card_reward
         and "can_reroll" not in card_reward
@@ -224,6 +224,7 @@ def _record_skipped_card_reward():
 
 def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     card_reward = state.get("card_reward", {})
     cards = card_reward.get("cards", [])
     battle = state.get("battle") or {}
@@ -257,7 +258,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             if not in_combat_reward:
                 _record_skipped_card_reward()
             api_post({"action": "skip_card_reward"})
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.6)
             return
         if _act in ("reroll", "reroll_card_reward"):
@@ -267,7 +268,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
                 session_cache.set_combat_decision("ooc_state", "rerolled_pack_sigs", list(rerolled_sigs))
             _trigger_card_reward_alternative(card_reward, "REROLL", api_post_fn=api_post)
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.6)
             return
         if _act in ("sacrifice", "sacrifice_card_reward", "paels_wing"):
@@ -276,7 +277,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
                 session_cache.set_combat_decision("ooc_state", "sacrificed_pack_sigs", list(sacrificed_sigs))
             _trigger_card_reward_alternative(card_reward, "SACRIFICE", api_post_fn=api_post)
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.6)
             return
         if isinstance(_injected, dict):
@@ -294,7 +295,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
                 chosen_card = next((c for c in cards if c.get("index") == _chosen), None)
                 if chosen_card is not None:
                     record_deck_additions([chosen_card])
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.8)
             return
     if yield_for_agent and cards:
@@ -349,7 +350,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         if not in_combat_reward:
             _record_skipped_card_reward()
         api_post({"action": "skip_card_reward"})
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.6)
         return
 
@@ -429,7 +430,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             f"[Driftwood] Rerolled card reward (best was {best_card.get('name') if best_card else 'None'} "
             f"score {best_score:.1f} < reroll target {reroll_satisfied_score}) -> {res.get('status')}"
         )
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.6)
         return
 
@@ -450,7 +451,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             _record_skipped_card_reward()
         res = api_post({"action": "skip_card_reward", "option": "Skip"})
         log(f"Skipped card reward (best was {best_card.get('name') if best_card else 'None'} score {best_score}, threshold {effective_min_score}) -> {res.get('status')}")
-    if api_post_fn is None:
+    if _should_sleep:
         time.sleep(0.6)
 
 
@@ -749,17 +750,18 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
 
 def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     event_data = state.get("event", {})
     if event_data.get("in_dialogue"):
         api_post({"action": "advance_dialogue"})
         log("Advanced event dialogue")
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.6)
         return
 
     options = event_data.get("options", [])
     if not options:
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.5)
         return
 
@@ -767,7 +769,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
     if proceed_opt:
         api_post({"action": "choose_event_option", "index": proceed_opt["index"]})
         log("Event: Proceeding")
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.8)
         return
 
@@ -817,7 +819,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 append_decision_journal(prefix)
                 if is_ancient_ev:
                     run_history["ancient_choice"] = chosen_label
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.8)
                 return
 
@@ -1249,23 +1251,25 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
     run_history["last_claimed_card_items_count"] = None
     api_post({"action": "choose_event_option", "index": best_opt["index"]})
     run_history["events"].append(best_opt.get("title", "EventOption"))
-    time.sleep(0.8)
+    if _should_sleep:
+        time.sleep(0.8)
 
 
 def handle_bundle_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     bundle_data = state.get("bundle_select", {})
     if bundle_data.get("preview_showing") or bundle_data.get("can_confirm"):
         res = api_post({"action": "confirm_bundle_selection"})
         log(f"Confirmed bundle selection -> {res.get('status')}")
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(1.0)
         return
 
     bundles = bundle_data.get("bundles", [])
     if not bundles:
         api_post({"action": "proceed"})
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.8)
         return
 
@@ -1318,13 +1322,15 @@ def handle_bundle_select(state, api_post_fn=None, yield_for_agent=False, session
     card_names = [c.get("name", "Card") for c in best_bundle.get("cards", [])]
     log(f"Selected card bundle {b_idx}: {', '.join(card_names)}")
     api_post({"action": "select_bundle", "index": b_idx})
-    time.sleep(0.6)
+    if _should_sleep:
+        time.sleep(0.6)
     res2 = api_post({"action": "confirm_bundle_selection"})
     log(f"Confirmed bundle {b_idx} -> {res2.get('status')}")
     for c in best_bundle.get("cards", []):
         run_history["picked_cards"].append(c.get("name", "Card"))
         run_history["tracked_deck"].append(c)
-    time.sleep(1.0)
+    if _should_sleep:
+        time.sleep(1.0)
 
 
 def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=False):
@@ -1559,12 +1565,13 @@ def _execute_card_select_request(
 
 def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     card_select = state.get("card_select", {})
     cards = card_select.get("cards", [])
     if not cards:
         api_post({"action": "confirm_selection"})
         consume_ooc_binding(session_cache, "card_select_pending")
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.5)
         return
 
@@ -1612,7 +1619,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 is_remove_like=bool(pending_cs.get("is_remove_like", is_remove_like)),
                 session_cache=session_cache,
             ):
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.5)
                 return
 
@@ -1656,7 +1663,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 is_remove_like=is_remove_like,
                 session_cache=session_cache,
             ):
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.5)
                 return
 
@@ -1670,7 +1677,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 [], unselected, selected_indices, cards, target_count, screen_type,
                 can_confirm=True, is_up_to=is_up_to, api_post=api_post, is_confirm_only=True, session_cache=session_cache,
             )
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.5)
             return
         if isinstance(_injected_cs, dict) and isinstance(_injected_cs.get("target_card_ids"), list):
@@ -1696,7 +1703,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 is_remove_like=is_remove_like,
                 session_cache=session_cache,
             ):
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.5)
                 return
         if isinstance(_injected_cs, int):
@@ -1730,7 +1737,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             is_remove_like=is_remove_like,
             session_cache=session_cache,
         ):
-            if api_post_fn is None:
+            if _should_sleep:
                 time.sleep(0.5)
             return
 
@@ -1738,7 +1745,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
         run_history["pending_enchant_type"] = None
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.8)
         return
 
@@ -1783,7 +1790,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 api_post({"action": "confirm_selection"})
                 log("Confirmed card selection early (no more junk to remove/exhaust)")
                 run_history["pending_enchant_type"] = None
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.8)
                 return
         elif any(w in prompt for w in ["transform", "turn ", "maul"]) or screen_type == "transform":
@@ -1795,7 +1802,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 api_post({"action": "confirm_selection"})
                 log("Confirmed card selection early (no more low-retention junk to transform)")
                 run_history["pending_enchant_type"] = None
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.8)
                 return
 
@@ -1808,7 +1815,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 api_post({"action": "confirm_selection"})
                 log(f"Confirmed card selection early (best candidate {best_c.get('name')} score {best_sc} < 62.0)")
                 run_history["pending_enchant_type"] = None
-                if api_post_fn is None:
+                if _should_sleep:
                     time.sleep(0.8)
                 return
 
@@ -1819,7 +1826,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         upg_score = evaluate_card_upgrade(best_card, deck=deck, character=character)
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card to upgrade: {best_card.get('name')} (upgrade score {upg_score:.1f})")
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
     elif any(w in prompt for w in ["exhaust", "recycle"]) or screen_type == "exhaust":
         # Combat draw/discard pile Exhaust (e.g. Cleanse): exhaust Statuses/Curses/Spoils Map/unenchanted Strikes FIRST, NEVER Reaper Form!
         def combat_exhaust_priority(c):
@@ -1842,7 +1850,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         ex_score = combat_exhaust_priority(target_card)
         api_post({"action": "select_card", "index": target_card["index"]})
         log(f"Selected card to exhaust: {target_card.get('name')} (exhaust priority {ex_score:.1f})")
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
     elif any(w in prompt for w in ["remove", "purge", "transform", "turn ", "replace", "sacrifice", "combine"]) or screen_type in ["transform", "remove", "purge", "combine"]:
         is_transform = ("transform" in prompt or "turn " in prompt or "maul" in prompt or screen_type == "transform")
         if "maul" in prompt:
@@ -1871,7 +1880,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             if str(dc.get("id", "")).upper() == tgt_cid or dc.get("name") == tgt_name:
                 t_deck.pop(idx_d)
                 break
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
     elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or "instinct" in prompt or "goopy" in prompt or "vigorous" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):
         enchant_type = run_history.get("pending_enchant_type")
         if not enchant_type:
@@ -1886,12 +1896,14 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         )
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card to enchant with {enchant_type}: {best_card.get('name')}")
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
     elif "retain" in prompt:
         best_card = max(unselected, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
         api_post({"action": "select_card", "index": best_card["index"]})
         log(f"Selected card for Retain: {best_card.get('name')}")
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
     else:
         if is_in_combat:
             if yield_for_agent:
@@ -1919,16 +1931,19 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 run_history["tracked_deck"].append(best_card)
             log(f"Selected card: {best_card.get('name')}")
         api_post({"action": "select_card", "index": best_card["index"]})
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
     if screen_type != "choose" and len(selected_indices) + 1 >= target_count:
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
         run_history["pending_enchant_type"] = None
-        time.sleep(0.8)
+        if _should_sleep:
+            time.sleep(0.8)
 
 
 def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     hand_select = state.get("hand_select", {})
     cards = hand_select.get("cards", [])
     prompt = (hand_select.get("prompt") or "").lower()
@@ -1939,7 +1954,8 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
     if can_confirm and (selected_cards or mode == "upgrade_select"):
         api_post({"action": "combat_confirm_selection"})
         log("Confirmed hand selection")
-        time.sleep(0.5)
+        if _should_sleep:
+            time.sleep(0.5)
         return
 
     _injected_hs = _consume_injected_popup_decision(
@@ -1965,7 +1981,8 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
         if _hs_picked > 0:
             api_post({"action": "combat_confirm_selection"})
             log(f"Injected hand select confirmed ({_hs_picked} card(s))")
-            time.sleep(0.5)
+            if _should_sleep:
+                time.sleep(0.5)
             return
 
     if yield_for_agent and cards:
@@ -2096,20 +2113,23 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
         idx = target.get("index", 0)
         api_post({"action": "combat_select_card", "card_index": idx})
         log(f"Hand select ({prompt or mode}): picked {target.get('name')} (idx {idx})")
-        time.sleep(0.4)
+        if _should_sleep:
+            time.sleep(0.4)
 
     api_post({"action": "combat_confirm_selection"})
     log("Confirmed hand selection")
-    time.sleep(0.5)
+    if _should_sleep:
+        time.sleep(0.5)
 
 
 def handle_relic_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
     relic_select = state.get("relic_select", {})
     relics = relic_select.get("relics", [])
     if not relics:
         api_post({"action": "skip_relic_selection"})
-        if api_post_fn is None:
+        if _should_sleep:
             time.sleep(0.8)
         return
     player = state.get("player", {})
@@ -2157,7 +2177,8 @@ def handle_relic_select(state, api_post_fn=None, yield_for_agent=False, session_
     idx = best_relic.get("index", 0)
     res = api_post({"action": "select_relic", "index": idx})
     log(f"Selected Boss relic: {best_relic.get('name')} (idx {idx}) -> {res.get('status')}")
-    time.sleep(1.0)
+    if _should_sleep:
+        time.sleep(1.0)
 
 
 def handle_crystal_sphere(state, api_post_fn=None):

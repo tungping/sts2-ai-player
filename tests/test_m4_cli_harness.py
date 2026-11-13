@@ -164,7 +164,7 @@ class TestM4CliHarness(unittest.TestCase):
         stdout_buf = io.StringIO()
         with redirect_stdout(stdout_buf):
             rc = autoplay.main(
-                ["step", "--mode", "coach", "--max-steps", "20", "--cache-path", self.cache_path],
+                ["step", "--mode", "coach", "--combat-mode", "heuristic", "--max-steps", "20", "--cache-path", self.cache_path],
                 api_get_fn=mock_get,
                 api_post_fn=mock_post,
             )
@@ -260,6 +260,7 @@ class TestM4CliHarness(unittest.TestCase):
             api_get_fn=lambda: turn1_state,
             api_post_fn=mock_post,
             cache_path=self.cache_path,
+            combat_mode="jit",
         )
         self.assertEqual(y1["status"], "YIELD_FOR_AGENT")
         self.assertEqual(y1["yield_type"], "COMBAT_JIT_PRICING")
@@ -792,6 +793,7 @@ class TestM4CliHarness(unittest.TestCase):
             api_get_fn=lambda: potion_combat_state,
             api_post_fn=post_action,
             cache_path=self.cache_path,
+            combat_mode="jit",
         )
         self.assertEqual(y1["status"], "YIELD_FOR_AGENT")
         self.assertEqual(y1["yield_type"], "POTION_STOP_LOSS")
