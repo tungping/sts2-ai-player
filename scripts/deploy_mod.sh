@@ -3,7 +3,18 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CSPROJ="${ROOT_DIR}/mod/STS2_MCP/STS2_MCP.csproj"
-GAME_DIR="${STS2_GAME_DIR:-/Volumes/Extd/SteamLibrary/steamapps/common/Slay the Spire 2}"
+DEFAULT_MAC_LOCAL_DIR="${HOME}/Library/Application Support/Steam/steamapps/common/Slay the Spire 2"
+DEFAULT_MAC_EXTD_DIR="/Volumes/Extd/SteamLibrary/steamapps/common/Slay the Spire 2"
+
+if [[ -n "${STS2_GAME_DIR:-}" ]]; then
+  GAME_DIR="${STS2_GAME_DIR}"
+elif [[ -d "${DEFAULT_MAC_LOCAL_DIR}" ]]; then
+  GAME_DIR="${DEFAULT_MAC_LOCAL_DIR}"
+elif [[ -d "${DEFAULT_MAC_EXTD_DIR}" ]]; then
+  GAME_DIR="${DEFAULT_MAC_EXTD_DIR}"
+else
+  GAME_DIR="${DEFAULT_MAC_LOCAL_DIR}"
+fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   MODS_DIR="${STS2_MODS_DIR:-${GAME_DIR}/SlayTheSpire2.app/Contents/MacOS/mods}"
