@@ -53,6 +53,7 @@ run_history = {
     "ascension": None,
     "_pending_map_transition": None,
     "combat_mode": "",
+    "game_version": "",
 }
 
 import sys
@@ -210,6 +211,7 @@ def reset_run_history():
     run_history["ascension"] = None
     run_history["_pending_map_transition"] = None
     run_history["combat_mode"] = ""
+    run_history["game_version"] = ""
 
 def init_tracked_deck(character):
     c = character.lower()
@@ -348,6 +350,35 @@ def get_latest_run_data(expected_seed=None):
         return None
 
 
+def get_game_version(run_file_data=None, default="v0.113.0"):
+    """
+    Resolves the exact STS2 build_id/game_version.
+    Priority:
+    1. build_id from run_file_data (e.g. from Steam .run file)
+    2. run_history.get('game_version')
+    3. build_id from the latest Steam run file on disk
+    4. Environment variable STS2_GAME_VERSION
+    5. Fallback default ('v0.113.0')
+    """
+    if isinstance(run_file_data, dict) and run_file_data.get("build_id"):
+        return str(run_file_data["build_id"]).strip()
+    if run_history.get("game_version"):
+        return str(run_history["game_version"]).strip()
+    try:
+        latest_run = get_latest_run_data()
+        if isinstance(latest_run, dict) and latest_run.get("build_id"):
+            ver = str(latest_run["build_id"]).strip()
+            if ver:
+                run_history["game_version"] = ver
+                return ver
+    except Exception:
+        pass
+    env_ver = os.environ.get("STS2_GAME_VERSION")
+    if env_ver:
+        return str(env_ver).strip()
+    return default
+
+
 def _extract_telemetry_from_run_file(run_file_data):
     char_map = {
         "CHARACTER.DEFECT": "故障机器人 (The Defect)",
@@ -454,6 +485,10 @@ def _extract_telemetry_from_run_file(run_file_data):
         for r in run_file_data.get("players", [{}])[0].get("relics", [])
         if isinstance(r, dict) and r.get("id")
     ]
+    game_version = str(run_file_data.get("build_id") or "").strip()
+    if game_version and not run_history.get("game_version"):
+        run_history["game_version"] = game_version
+
     return {
         "seed": seed,
         "start_time_str": start_time_str,
@@ -468,13 +503,15 @@ def _extract_telemetry_from_run_file(run_file_data):
         "final_dmg": final_dmg,
         "ancient_name": ancient_name,
         "relics_obtained": relics_obtained,
+        "game_version": game_version,
     }
 
 
-def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_dir=None, sleep_delay=None):
+def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_dir=None, sleep_delay=None, game_version=None):
     """
     Writes run telemetry and recap markdown for all completed runs (both victories and defeats).
-    Both victory and defeat runs record the declared AI model version (`- **模型版本**：...`).
+    Both victory and defeat runs record the declared AI model version (`- **模型版本**：...`)
+    and the actual game version (`- **游戏版本**：...`).
     For winning runs, failure analysis metrics (such as killer, mid-run damage events, and AI reflection)
     are omitted, and only '通关' is recorded for the outcome.
     For defeat runs, optional `ai_reflection` is whitespace-folded and hard-clamped to <= 300 chars.
@@ -485,6 +522,13 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
     if delay > 0.0:
         time.sleep(delay)
     run_file_data = get_latest_run_data(expected_seed=run_history.get("seed"))
+
+    raw_game_ver = (
+        game_version
+        or (run_file_data.get("build_id") if isinstance(run_file_data, dict) else None)
+        or get_game_version(run_file_data=run_file_data)
+    )
+    clean_game_ver = re.sub(r"\s+", " ", str(raw_game_ver or "")).strip() or "v0.113.0"
 
     if run_file_data:
         t = _extract_telemetry_from_run_file(run_file_data)
@@ -560,6 +604,7 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
     if is_win:
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
+- **游戏版本**：{clean_game_ver}
 - **模型版本**：{model_str}
 - **职业**：{character}
 - **种子**：`{seed}`
@@ -579,6 +624,7 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
         reflection_line = f"- **AI 复盘结论**：{clean_reflection}\n" if clean_reflection else ""
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}
+- **游戏版本**：{clean_game_ver}
 - **模型版本**：{model_str}
 - **职业**：{character}
 - **种子**：`{seed}`
@@ -595,7 +641,7 @@ def write_run_recap(is_win=False, ai_reflection=None, model_version=None, recap_
             f.write(f"# Slay the Spire 2 对局记录 (批次 {batch_num})\n\n")
     with open(filepath, "a", encoding="utf-8") as f:
         f.write(entry)
-    log(f"{'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
+    log(f"[{clean_game_ver}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
 
     if current_count + 1 >= 10:
         _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)

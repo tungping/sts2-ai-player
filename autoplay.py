@@ -26,6 +26,7 @@ from sts2_auto.state import (
     write_run_recap,
     write_loss_recap,
     record_victory_telemetry,
+    get_game_version,
 )
 from sts2_auto.cards import (
     get_card_energy_cost,
@@ -341,8 +342,11 @@ def sync_run_history_from_state(
             ):
                 run_history["picked_cards"].append(cname)
 
+        gv = run_history.get("game_version") or get_game_version()
+        if gv:
+            run_history["game_version"] = gv
         log(
-            f"Run Identified: Character = {char_name}, Floor = {run_history['floor']}, "
+            f"[Game Version: {gv or 'unknown'}] Run Identified: Character = {char_name}, Floor = {run_history['floor']}, "
             f"Ancient = {run_history.get('ancient_choice', 'None')}, Cards = {len(run_history['picked_cards'])}"
         )
     elif master_deck:

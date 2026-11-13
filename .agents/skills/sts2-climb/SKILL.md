@@ -190,7 +190,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
   - `inject` 响应后脚本将 `last_acknowledged_act` 更新为 `to_act`（并将 `act_note` 记入上一幕 `act_digest.agent_note`），跨进程同幕不再重复触发；**从第 2/3 幕中途接管存档时会自动初始化为当前幕数，绝不误触发**。
 - **`LOSS_RECAP_SUMMARY`**（`screen_type: "game_over"`，仅战败触发）：
   - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`model_version`、`max_reflection_chars: 300`；
-  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；**通关局也会写入 `- **模型版本**：...`，随后直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**。
+  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **游戏版本**：...`、`- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；**通关局也会写入 `- **游戏版本**：...` 与 `- **模型版本**：...`，随后直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**。
 
 ---
 
@@ -318,9 +318,9 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 1. **开新局默认规则（随机角色 + 最高进阶）**：
    - 除非用户明确指定具体职业或要求特定低进阶，开新局**必须选择 `RANDOM_CHARACTER`** 并在当前档案最高可用进阶（Max Ascension）下进行。
    - 因 `STS2_MCP` 单人选人接口暂不提供调节进阶按钮，游戏会沿用客户端上次进阶设置；若首帧检测到 `run.ascension` 低于 `/api/v1/profile` 中对应 `max_ascension`，须立即提醒用户在游戏界面调至最高进阶。
-2. **复盘必须由运行模型如实注明模型版本（通关局与战败局均适用）**：
-   - 必须由当前实际运行本局的模型**自己如实声明模型版本**（如 `Claude Sonnet 4.6` / `Gemini 3.1 Pro` 等），严禁留空、伪造或沿用旧模型名称；
-   - 建议开局调用 `step --model "<实际模型版本>"` 或在 `start_run` / 任意 `inject` 载荷带上 `"model"`，确保**通关局**无需二次挂起也能准确写入 `- **模型版本**：...`；战败收到 `LOSS_RECAP_SUMMARY` 时同步在 `{"model": "<实际模型版本>", "reflection": "..."}` 提交。
+2. **复盘必须包含游戏版本并由运行模型如实注明模型版本（通关局与战败局均适用）**：
+   - 脚手架自动从运行数据提取游戏版本写入 `- **游戏版本**：...`（如 `v0.113.0`），且必须由当前实际运行本局的模型**自己如实声明模型版本**（如 `Claude Sonnet 4.6` / `Gemini 3.1 Pro` 等），写入 `- **模型版本**：...` 字段，严禁留空、伪造或沿用旧模型名称；
+   - 建议开局调用 `step --model "<实际模型版本>"` 或在 `start_run` / 任意 `inject` 载荷带上 `"model"`，确保**通关局**无需二次挂起也能准确写入 `- **模型版本**：...`；战败收到 `LOSS_RECAP_SUMMARY` 时同步在 `{"model": "<实际模型版本>", "reflection": "..."}` 提交。运行日志（`logs/log_batch_<N>.log`）亦同步标明当前游戏版本。
 3. **战败 300 字因果复盘三段式硬结构**：
    收到 `yield_type == "LOSS_RECAP_SUMMARY"` 时，Agent 必须基于《败局因果案卷》中的 `killer`、`act_digests`、`decision_journal` 与 `deck_profile` 撰写一针见血的**单行纯文本因果总结**（`<= 300` 字符，严禁换行与空洞套话，严禁混入任何一代非原生词条）：
    - **直接死因**：点明第几幕第几层被何名敌人（或负面机制）击杀及当时残血局面；

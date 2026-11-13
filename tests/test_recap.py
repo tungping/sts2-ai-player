@@ -65,6 +65,7 @@ class TestRecapSystem(unittest.TestCase):
 
         # Loss run must include failure analysis metrics
         self.assertIn("### 对局 1", content)
+        self.assertIn("- **游戏版本**：", content)
         self.assertIn("- **止步层数**：第 2 幕 第 24 层", content)
         self.assertIn("- **战败原因**：【Kaiser Crab Boss】", content)
         self.assertIn("- **道中大战损**：", content)
@@ -105,6 +106,7 @@ class TestRecapSystem(unittest.TestCase):
         self.assertNotIn("- **止步层数**", content)
 
         # General run stats should still be recorded
+        self.assertIn("- **游戏版本**：", content)
         self.assertIn("- **职业**：Ironclad", content)
         self.assertIn("- **种子**：`TEST_WIN_SEED`", content)
         self.assertIn("- **开局遗物**：Burning Blood", content)
@@ -121,6 +123,7 @@ class TestRecapSystem(unittest.TestCase):
 
 ### 对局 1
 - **开始时间**：2026-11-10 17:07
+- **游戏版本**：v0.113.0
 - **职业**：静默猎手 (The Silent)
 - **种子**：`LOSS_SEED_1`
 - **止步层数**：第 1 幕 第 8 层
@@ -149,6 +152,7 @@ class TestRecapSystem(unittest.TestCase):
         # Check loss run
         r1 = runs[0]
         self.assertFalse(r1["is_win"])
+        self.assertEqual(r1["game_version"], "v0.113.0")
         self.assertEqual(r1["killer_name"], "Gremlin Merc")
         self.assertEqual(r1["killer_dmg"], 18)
         self.assertEqual(len(r1["damage_events"]), 1)

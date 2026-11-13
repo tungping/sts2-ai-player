@@ -619,6 +619,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         self.assertTrue(os.path.exists(recap_path))
         with open(recap_path, "r", encoding="utf-8") as fp:
             recap_txt = fp.read()
+        self.assertIn("- **游戏版本**：", recap_txt)
         self.assertIn("- **模型版本**：Gemini 3.1 Pro", recap_txt)
         self.assertIn("- **AI 复盘结论**：", recap_txt)
         ref_line = [ln for ln in recap_txt.splitlines() if ln.startswith("- **AI 复盘结论**：")][0]
@@ -880,6 +881,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         recap_path = os.path.join(self.recap_dir, "recap_batch_1.md")
         with open(recap_path, "r", encoding="utf-8") as fp:
             recap_txt = fp.read()
+        self.assertIn("- **游戏版本**：", recap_txt)
         self.assertIn("- **模型版本**：Claude Sonnet 4.6", recap_txt)
         self.assertIn("- **对局结果**：通关", recap_txt)
 
