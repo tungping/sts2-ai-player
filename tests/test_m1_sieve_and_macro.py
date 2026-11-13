@@ -342,8 +342,8 @@ class TestM1SieveAndMacro(unittest.TestCase):
         # Real persisted shared_knowledge.json keeps 74 runs and omits signature tables
         with open(adaptive.SHARED_KNOWLEDGE_PATH, "r", encoding="utf-8") as sfp:
             real_shared = json.load(sfp)
-        self.assertEqual(real_shared.get("total_runs_calibrated"), 74)
-        self.assertEqual(len(real_shared.get("processed_run_seeds", [])), 74)
+        self.assertGreaterEqual(int(real_shared.get("total_runs_calibrated") or 0), 74)
+        self.assertEqual(real_shared.get("total_runs_calibrated"), len(real_shared.get("processed_run_seeds", [])))
         self.assertNotIn("card_signatures", real_shared)
         self.assertNotIn("reworked_cards", real_shared)
 

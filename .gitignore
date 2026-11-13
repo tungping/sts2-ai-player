@@ -23,3 +23,8 @@ strategy_params.json
 
 # Frequently changed files
 handover.md
+
+# Mod C# build artifacts
+mod/**/bin/
+mod/**/obj/
+mod/**/*.dll

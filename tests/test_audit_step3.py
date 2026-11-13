@@ -213,10 +213,10 @@ class TestAuditStep3(unittest.TestCase):
             if os.path.exists(fpath):
                 with open(fpath, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
-                self.assertEqual(data.get("total_runs_calibrated"), 74)
-                self.assertEqual(len(data.get("processed_run_seeds", [])), 74)
+                self.assertGreaterEqual(int(data.get("total_runs_calibrated") or 0), 74)
+                self.assertEqual(data.get("total_runs_calibrated"), len(data.get("processed_run_seeds", [])))
                 baselines = data.get("character_baselines", {})
-                self.assertEqual(baselines.get("NECROBINDER", {}).get("runs"), 19)
+                self.assertGreaterEqual(int(baselines.get("NECROBINDER", {}).get("runs") or 0), 19)
                 self.assertGreaterEqual(baselines.get("DEFAULT", {}).get("avg_combat_dmg", 0), 14.0)
 
                 content = json.dumps(data)

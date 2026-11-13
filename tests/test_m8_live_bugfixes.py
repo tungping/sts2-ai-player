@@ -682,6 +682,75 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(y2["screen_type"], "map")
         self.assertEqual(autoplay.get_status_report(api_get_fn=get_fn, cache_path=cache_m)["autonomy_mode"], "full_auto")
 
+    def test_7_deathblow_999999999_hp_prioritizes_survival_and_warns(self):
+        wf_state = {
+            "state_type": "boss",
+            "run": {"act": 1, "floor": 17, "seed": "M8_DEATHBLOW"},
+            "player": {
+                "character": "The Necrobinder",
+                "hp": 40,
+                "max_hp": 66,
+                "block": 0,
+                "energy": 2,
+                "stars": 0,
+                "hand": [
+                    {"index": 0, "id": "STRIKE_NECROBINDER", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "description": "Deal 6 damage."},
+                    {"index": 1, "id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "cost": 1, "can_play": True, "target_type": "Self", "description": "Gain 5 Block."},
+                    {"index": 2, "id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "cost": 1, "can_play": True, "target_type": "Self", "description": "Gain 5 Block."},
+                ],
+                "draw_pile": [],
+                "discard_pile": [],
+                "exhaust_pile": [],
+                "relics": [],
+                "potions": [],
+            },
+            "battle": {
+                "is_play_phase": True,
+                "round": 12,
+                "enemies": [
+                    {
+                        "entity_id": "waterfall_giant_0",
+                        "name": "Waterfall Giant",
+                        "hp": 999999960,
+                        "max_hp": 999999999,
+                        "block": 0,
+                        "is_dying": True,
+                        "intents": [{"type": "DeathBlow", "label": "47", "title": "Death Blow"}],
+                        "status": [],
+                    }
+                ],
+            },
+        }
+
+        # 1. solve_lethal_knapsack must never treat sentinel 999999999 HP / DeathBlow enemy as killable
+        is_l, _, _, _, _ = solve_lethal_knapsack(
+            wf_state["player"]["hand"],
+            2,
+            0,
+            wf_state["battle"]["enemies"][0],
+            alive_enemies=wf_state["battle"]["enemies"],
+            player=wf_state["player"],
+        )
+        self.assertFalse(is_l)
+
+        # 2. Advisor counts 47 incoming damage, sets acceptable_chip=0, skips Strike, recommends Defends, and warns
+        adv = build_combat_advisor(wf_state)
+        self.assertFalse(adv["has_guaranteed_lethal"])
+        self.assertEqual(adv["incoming_damage"], 47)
+        self.assertEqual(adv["acceptable_chip"], 0)
+        rec_cards = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(rec_cards, ["DEFEND_NECROBINDER", "DEFEND_NECROBINDER"])
+        self.assertTrue(any("DeathBlow" in w for w in adv["warnings"]))
+
+        # 3. handle_combat plays Defend instead of Strike
+        from sts2_auto.core.session_cache import SessionCache
+        posted = []
+        sc_db = SessionCache(cache_path=os.path.join(self.tmpdir.name, "m8_db.json"))
+        handle_combat(wf_state, api_post_fn=lambda p: (posted.append(dict(p)), {"status": "ok"})[1], session_cache=sc_db, yield_for_agent=False)
+        self.assertTrue(posted)
+        self.assertEqual(posted[0]["action"], "play_card")
+        self.assertEqual(posted[0]["card_index"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -177,6 +177,21 @@ def enemy_is_attacking(enemy):
             return True
     return False
 
+def is_enemy_dying_or_untargetable(enemy) -> bool:
+    """True for bosses/enemies locked at sentinel ~1B HP during DeathBlow/演出 phases."""
+    if not isinstance(enemy, dict):
+        return False
+    if enemy.get("is_dying"):
+        return True
+    ehp = int(enemy.get("hp") or 0)
+    emhp = int(enemy.get("max_hp") or 0)
+    if ehp >= 99_999_999 or emhp >= 99_999_999:
+        return True
+    for it in (enemy.get("intents") or []):
+        if str(it.get("type") or "").strip().lower() == "deathblow":
+            return True
+    return False
+
 
 def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None):
     if player and get_player_status_amount(player, "NO_BLOCK") > 0:
@@ -908,7 +923,7 @@ def solve_lethal_knapsack(
 
     enemy_hp = int(enemy.get("hp") or 0)
     enemy_blk = int(enemy.get("block") or 0)
-    if enemy_hp <= 0:
+    if enemy_hp <= 0 or is_enemy_dying_or_untargetable(enemy):
         return False, None, 0, 0, 0
 
     # Enemy Hardened Shell / Hard To Kill caps total HP loss per turn!
@@ -2236,6 +2251,7 @@ def beam_search_best_turn_action(
             "prio": init_en_prio,
             "is_minion": bool(is_minion_fn(e)),
             "is_eye": ("eye_with_teeth" in str(eid or "").lower()) and has_fogmog_alive,
+            "is_dying": is_enemy_dying_or_untargetable(e),
             "slumber": get_enemy_status_amount(e, "SLUMBER"),
             "hp_hits_taken": 0,
             "strangle": 0,
@@ -2334,6 +2350,8 @@ def beam_search_best_turn_action(
                         _ksc_d = 115.0 + max(0.0, en["prio"]) * 0.45
                         dmg_score += _ksc_d
                         non_minion_kill_score += _ksc_d
+                elif en.get("is_dying"):
+                    pass
                 else:
                     unblk_eot = max(0, en["eot_dmg"] - en["block"])
                     p_dmg = compute_poison_turn_damage(en["poison"], cur_accel)
@@ -2346,7 +2364,6 @@ def beam_search_best_turn_action(
                             vuln_setup_bonus += 10.0
                     elif not en["is_eye"]:
                         dmg_score += eff_hp_lost * 0.9
-
         # End-of-turn status cards damage / HP loss
         all_enemies_dead = all(
             is_enemy_dead_pre_attack(en, cur_accel) or (is_enemy_doomed_post_attack(en, cur_accel) and total_inc <= sim["block"])
@@ -3802,6 +3819,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     def enemy_priority(e):
         if enemy_will_die_before_attack(e):
             return -1000
+        if is_enemy_dying_or_untargetable(e):
+            return -1000
         # If enemy is already guaranteed to die to Doom at the END of its turn (`hp <= doom`), do NOT waste attacks on it unless we can kill it pre-attack!
         if enemy_already_doomed_post_attack(e):
             return -600
@@ -3879,6 +3898,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         e for e in alive_non_thorns
         if not is_minion_enemy(e)
         and not enemy_will_die_before_attack(e)
+        and not is_enemy_dying_or_untargetable(e)
         and not (is_enemy_asleep(e) and has_awake_enemy and len(alive_enemies) > 1)
     ]
     lethal_main_lock = None
@@ -4695,7 +4715,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 return
     # 4B. High-Value Attacks & Remaining Engine Skills (Offensive Tempo)
     # Skip attacking if `attack_target` is already guaranteed to die to Doom/Poison/Orbs!
-    if can_attack and not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target):
+    if can_attack and not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target) and not is_enemy_dying_or_untargetable(attack_target):
         offensive_pool = []
         for card in hand:
             if not card.get("can_play"):
@@ -4959,6 +4979,8 @@ def build_combat_advisor(
         acceptable_chip = int(get_macro_param("acceptable_chip_normal", 2))
     if has_gambit_player:
         acceptable_chip = 0
+    if any(is_enemy_dying_or_untargetable(e) for e in alive_enemies) and unblocked > 0:
+        acceptable_chip = 0
 
     has_fogmog_alive = any(
         "fogmog" in str(e.get("entity_id") or "").lower() or "fogmog" in str(e.get("name") or "").lower()
@@ -4974,6 +4996,8 @@ def build_combat_advisor(
 
     def _advisor_enemy_priority(e):
         if _dies_before_atk(e):
+            return -1000
+        if is_enemy_dying_or_untargetable(e):
             return -1000
         if _doomed_post_atk(e):
             return -600
@@ -5023,7 +5047,7 @@ def build_combat_advisor(
         p += max(0, 120 - ef_hp) * 2
         return p
 
-    max_enemy_mhp = max((int(e.get("max_hp") or 0) for e in alive_enemies), default=0)
+    max_enemy_mhp = max((int(e.get("max_hp") or 0) for e in alive_enemies if not is_enemy_dying_or_untargetable(e)), default=0)
 
     def _advisor_is_minion(e):
         if e.get("is_minion") is False:
@@ -5123,6 +5147,10 @@ def build_combat_advisor(
             warnings.append(f"Split on death: {ename} splits at 0 HP; reserve follow-up AOE/energy")
         elif "DECIMILLIPEDE" in eid_u or "DECIMILLIPEDE" in ename_u or enemy_has_status(e, "REATTACH") or enemy_has_status(e, "LIFE_LINK"):
             warnings.append(f"Multi-segment/Symbiote: {ename} reattaches/links segments; coordinate kills")
+        if is_enemy_dying_or_untargetable(e):
+            warnings.append(
+                f"DeathBlow/Dying: {ename} is in locked death-blow phase (HP={e.get('hp')}); prioritize Block/Weak survival instead of attacking"
+            )
 
     hazard_cards = []
     for c in hand:
