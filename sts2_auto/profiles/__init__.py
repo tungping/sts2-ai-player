@@ -9,6 +9,7 @@ from .silent import SilentProfile
 from .defect import DefectProfile
 from .necrobinder import NecrobinderProfile
 from .regent import RegentProfile
+from .fool import FoolProfile
 
 _PROFILES: Dict[str, CharacterProfile] = {
     "IRONCLAD": IroncladProfile(),
@@ -16,6 +17,7 @@ _PROFILES: Dict[str, CharacterProfile] = {
     "DEFECT": DefectProfile(),
     "NECROBINDER": NecrobinderProfile(),
     "REGENT": RegentProfile(),
+    "FOOL": FoolProfile(),
 }
 
 _DEFAULT_PROFILE = CharacterProfile()
@@ -35,5 +37,6 @@ __all__ = [
     "DefectProfile",
     "NecrobinderProfile",
     "RegentProfile",
+    "FoolProfile",
     "get_profile",
 ]

@@ -12,6 +12,7 @@ STARTER_CARD_IDS = {
     "STRIKE", "DEFEND", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD",
     "STRIKE_SILENT", "DEFEND_SILENT", "STRIKE_DEFECT", "DEFEND_DEFECT",
     "STRIKE_REGENT", "DEFEND_REGENT", "STRIKE_NECROBINDER", "DEFEND_NECROBINDER",
+    "STRIKE_FOOL", "DEFEND_FOOL", "FOOLISH_SHOT",
     "BASH", "NEUTRALIZE", "SURVIVOR", "ZAP", "DUALCAST", "FALLING_STAR",
     "VENERATE", "BODYGUARD", "UNLEASH", "ASCENDERS_BANE", "GREED", "INJURY", "CURSE"
 }
@@ -20,6 +21,7 @@ STARTER_CARD_NAMES = {
     "Strike", "Defend", "Bash", "Neutralize", "Survivor", "Zap",
     "Dualcast", "Falling Star", "Venerate", "Bodyguard", "Unleash",
     "Ascender's Bane", "Greed", "Injury"
+    , "Foolish Shot"
 }
 
 STATUS_AND_CURSE_IDS = {

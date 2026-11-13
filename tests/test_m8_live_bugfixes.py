@@ -564,6 +564,124 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(y_ring_block["yield_type"], "COMBAT_TURN_PLAN")
         self.assertEqual(y_ring_block["state_context"]["interrupt_reason"], "ACTION_OR_RESOURCE_MISMATCH")
 
+    def test_5_fool_character_selection_and_profile_support(self):
+        from sts2_auto.adaptive import normalize_char_key
+        from sts2_auto.profiles import get_profile
+        from sts2_auto.state import init_tracked_deck, reset_run_history, run_history
+
+        # 1. Profile, deck init, and normalization recognize FOOL
+        self.assertEqual(normalize_char_key("The Fool"), "FOOL")
+        self.assertEqual(normalize_char_key("愚者"), "FOOL")
+        prof = get_profile("FOOL")
+        self.assertEqual(prof.name, "FOOL")
+        reset_run_history()
+        init_tracked_deck("The Fool")
+        self.assertEqual(len(run_history["tracked_deck"]), 9)
+        self.assertIn("FOOLISH_SHOT", [c["id"] for c in run_history["tracked_deck"]])
+
+        # 2. CLI parser accepts --character FOOL
+        parser = autoplay.build_cli_parser()
+        args = parser.parse_args(["step", "--character", "FOOL", "--mode", "full_auto"])
+        self.assertEqual(args.character, "FOOL")
+        self.assertEqual(args.mode, "full_auto")
+
+        # 3. start_new_run handles character_select dict options and singleplayer skip
+        posted_cs = []
+        autoplay.start_new_run(
+            state={
+                "state_type": "menu",
+                "menu_screen": "character_select",
+                "options": [
+                    {"name": "IRONCLAD", "enabled": True},
+                    {"name": "FOOL", "enabled": True},
+                    {"name": "embark", "enabled": False},
+                ],
+            },
+            api_post_fn=lambda p: (posted_cs.append(dict(p)), {"status": "ok"})[1],
+            character="FOOL",
+        )
+        self.assertEqual(
+            posted_cs,
+            [{"action": "menu_select", "option": "FOOL"}, {"action": "menu_select", "option": "embark"}],
+        )
+
+        posted_sp = []
+        autoplay.start_new_run(
+            state={"state_type": "menu", "menu_screen": "singleplayer", "options": ["standard"]},
+            api_post_fn=lambda p: (posted_sp.append(dict(p)), {"status": "ok"})[1],
+            character="FOOL",
+        )
+        self.assertEqual(
+            posted_sp,
+            [
+                {"action": "menu_select", "option": "standard"},
+                {"action": "menu_select", "option": "FOOL"},
+                {"action": "menu_select", "option": "embark"},
+            ],
+        )
+
+    def test_6_autonomy_mode_persistence_across_inject(self):
+        from sts2_auto.core.session_cache import SessionCache
+
+        cache_m = os.path.join(self.tmpdir.name, "m8_mode_persist.json")
+        event_state = {
+            "state_type": "event",
+            "run": {"act": 1, "floor": 1, "seed": "M8_MODE_PERSIST"},
+            "player": {"character": "FOOL", "hp": 75, "max_hp": 75, "gold": 99},
+            "event": {
+                "id": "NEOW",
+                "title": "Neow",
+                "options": [{"index": 0, "title": "Arcane Scroll", "description": "Obtain a random Rare Card."}],
+            },
+        }
+        map_state = {
+            "state_type": "map",
+            "run": {"act": 1, "floor": 1, "seed": "M8_MODE_PERSIST"},
+            "player": {"character": "FOOL", "hp": 75, "max_hp": 75, "gold": 99},
+            "map": {
+                "current_floor": 1,
+                "nodes": [],
+                "next_options": [
+                    {"index": 0, "type": "Monster", "col": 0, "row": 2, "leads_to": []},
+                    {"index": 1, "type": "Event", "col": 1, "row": 2, "leads_to": []},
+                ],
+            },
+        }
+        phase = {"step": "event"}
+
+        def get_fn():
+            return event_state if phase["step"] == "event" else map_state
+
+        def post_fn(p):
+            if "event" in str(p.get("action", "")).lower():
+                phase["step"] = "map"
+            return {"status": "ok"}
+
+        # Start in full_auto via cold cache
+        y1 = autoplay.step_autopilot(
+            mode="full_auto",
+            max_steps=5,
+            api_get_fn=get_fn,
+            api_post_fn=post_fn,
+            cache_path=cache_m,
+        )
+        self.assertEqual(y1["autonomy_mode"], "full_auto")
+
+        # Simulate cold CLI inject WITHOUT --mode (mode=None): must preserve full_auto
+        autoplay.reset_run_history()
+        y2 = autoplay.inject_and_continue(
+            {"option_index": 0},
+            continue_run=True,
+            mode=None,
+            max_steps=5,
+            api_get_fn=get_fn,
+            api_post_fn=post_fn,
+            cache_path=cache_m,
+        )
+        self.assertEqual(y2["autonomy_mode"], "full_auto")
+        self.assertEqual(y2["screen_type"], "map")
+        self.assertEqual(autoplay.get_status_report(api_get_fn=get_fn, cache_path=cache_m)["autonomy_mode"], "full_auto")
+
 
 if __name__ == "__main__":
     unittest.main()

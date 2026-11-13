@@ -93,6 +93,7 @@ VALID_CHARACTERS = (
     "DEFECT",
     "REGENT",
     "NECROBINDER",
+    "FOOL",
 )
 
 PERSISTENT_RUN_STATE_KEYS = (
@@ -139,6 +140,7 @@ PERSISTENT_RUN_STATE_KEYS = (
     "ascension",
     "_pending_map_transition",
     "combat_mode",
+    "autonomy_mode",
 )
 
 ANCIENT_STARTING_RELIC_IDS = {
@@ -220,6 +222,33 @@ def _resolve_combat_mode(
         return persisted
     return "smart"
 
+
+def _resolve_autonomy_mode(
+    mode: Optional[str] = None,
+    session_cache: Optional[SessionCache] = None,
+) -> str:
+    explicit = str(mode or "").strip().lower()
+    if explicit in VALID_AUTONOMY_MODES:
+        run_history["autonomy_mode"] = explicit
+        if session_cache is not None and hasattr(session_cache, "save_run_state"):
+            save_run_history_to_cache(session_cache)
+        return explicit
+    persisted = str(run_history.get("autonomy_mode") or "").strip().lower()
+    if persisted in VALID_AUTONOMY_MODES:
+        return persisted
+    return "coach"
+
+
+def _extract_menu_option_names(raw_options: Any) -> List[str]:
+    names: List[str] = []
+    for o in (raw_options or []):
+        if isinstance(o, dict):
+            nm = str(o.get("name") or o.get("id") or "").strip().lower()
+        else:
+            nm = str(o or "").strip().lower()
+        if nm:
+            names.append(nm)
+    return names
 
 
 
@@ -708,7 +737,7 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
         "card_select": [{"target_card_ids": ["CARD_ID"]}, {"indices": [0]}, {"indices": []}, {"decision": "confirm"}],
         "relic_select": [{"relic_index": 0}, {"decision": "skip"}],
         "menu": [
-            {"decision": "start_run", "character": "RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER", "model": "<your exact model version>"},
+            {"decision": "start_run", "character": "RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER | FOOL", "model": "<your exact model version>"},
             {"decision": "continue", "model": "<your exact model version>"},
         ],
     }
@@ -766,11 +795,12 @@ def start_new_run(
     clear_cache: Optional[SessionCache] = None,
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
+    autonomy_mode: Optional[str] = None,
 ):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     menu_screen = str((state or {}).get("menu_screen") or "").lower()
-    options = [str(o).lower() for o in (state or {}).get("options", [])]
+    options = _extract_menu_option_names((state or {}).get("options", []))
     preserved_model = (
         _clean_model_version(model_version)
         or _clean_model_version(run_history.get("model_version"))
@@ -778,11 +808,15 @@ def start_new_run(
     )
     raw_cm = str(combat_mode or run_history.get("combat_mode") or "").strip().lower()
     preserved_combat_mode = raw_cm if raw_cm in INTERNAL_COMBAT_MODES else ""
+    raw_am = str(autonomy_mode or run_history.get("autonomy_mode") or "").strip().lower()
+    preserved_autonomy_mode = raw_am if raw_am in VALID_AUTONOMY_MODES else ""
     if "continue" in options:
         if preserved_model:
             run_history["model_version"] = preserved_model
         if preserved_combat_mode:
             run_history["combat_mode"] = preserved_combat_mode
+        if preserved_autonomy_mode:
+            run_history["autonomy_mode"] = preserved_autonomy_mode
         res = api_post({"action": "menu_select", "option": "continue"})
         log(f"Resuming saved run from menu (continue): {res.get('status')}")
         if _should_sleep:
@@ -795,11 +829,13 @@ def start_new_run(
             clear_cache.clear_run_state()
         if hasattr(clear_cache, "clear_combat_potion_decisions"):
             clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
-    if preserved_model or preserved_combat_mode:
+    if preserved_model or preserved_combat_mode or preserved_autonomy_mode:
         if preserved_model:
             run_history["model_version"] = preserved_model
         if preserved_combat_mode:
             run_history["combat_mode"] = preserved_combat_mode
+        if preserved_autonomy_mode:
+            run_history["autonomy_mode"] = preserved_autonomy_mode
         if clear_cache is not None and hasattr(clear_cache, "save_run_state"):
             save_run_history_to_cache(clear_cache)
 
@@ -816,9 +852,10 @@ def start_new_run(
         return
 
     log(f"Initiating new run from menu (character={char_opt})...")
-    api_post({"action": "menu_select", "option": "singleplayer"})
-    if _should_sleep:
-        time.sleep(0.6)
+    if menu_screen != "singleplayer":
+        api_post({"action": "menu_select", "option": "singleplayer"})
+        if _should_sleep:
+            time.sleep(0.6)
     api_post({"action": "menu_select", "option": "standard"})
     if _should_sleep:
         time.sleep(0.6)
@@ -830,7 +867,6 @@ def start_new_run(
     log(f"Embarked on run: {res2.get('status')}")
     if _should_sleep:
         time.sleep(1.5)
-
 
 def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
     """Archives an end-of-act summary snapshot into `run_history['act_digests']` idempotently."""
@@ -883,7 +919,7 @@ def dispatch_state(
 
     if stype == "menu":
         menu_screen = str(state.get("menu_screen", "") or "").lower()
-        options = [str(o).lower() for o in (state.get("options") or [])]
+        options = _extract_menu_option_names(state.get("options") or [])
 
         if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
             inj_menu = session_cache.consume_combat_decision("menu", "active")
@@ -1193,7 +1229,7 @@ def _detect_shop_serialization_error(obj: Any) -> Tuple[bool, str]:
     return False, ""
 
 def step_autopilot(
-    mode: str = "coach",
+    mode: Optional[str] = None,
     max_steps: int = 100,
     api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
     api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -1210,12 +1246,12 @@ def step_autopilot(
     Fast-forwards deterministic game states until hitting a YIELD_FOR_AGENT node,
     game_over (`RUN_COMPLETE`), or `max_steps`.
     """
-    autonomy_mode = mode if mode in VALID_AUTONOMY_MODES else "coach"
     api_get = api_get_fn or _default_api_get
     cache = _resolve_session_cache(session_cache, cache_path=cache_path)
     max_steps = max(1, int(max_steps or 100))
 
     _restore_if_cold_process(cache)
+    autonomy_mode = _resolve_autonomy_mode(mode, session_cache=cache)
     eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=cache)
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     if cli_or_env_model:
@@ -1936,7 +1972,7 @@ def normalize_and_apply_injection(
 def inject_and_continue(
     payload: Any,
     continue_run: bool = True,
-    mode: str = "coach",
+    mode: Optional[str] = None,
     max_steps: int = 100,
     api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
     api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -1955,6 +1991,8 @@ def inject_and_continue(
     """
     cache = _resolve_session_cache(session_cache, cache_path=cache_path)
     _restore_if_cold_process(cache)
+    if mode:
+        _resolve_autonomy_mode(mode, session_cache=cache)
     if combat_mode:
         _resolve_combat_mode(combat_mode, session_cache=cache)
     if _clean_model_version(model_version):
@@ -2063,6 +2101,7 @@ def get_status_report(
         "ascension": game_state_summary.get("ascension", run_history.get("ascension")),
         "model_version": run_history.get("model_version", ""),
         "combat_mode": _resolve_combat_mode(None, cache),
+        "autonomy_mode": _resolve_autonomy_mode(None, cache),
         "last_acknowledged_act": int(run_history.get("last_acknowledged_act") or 0),
         "act_digests": list(run_history.get("act_digests") or []),
         "decision_journal": list(run_history.get("decision_journal") or []),
@@ -2138,7 +2177,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     p_step = sub.add_parser("step", help="Fast-forward deterministic steps until yield or run end")
-    p_step.add_argument("--mode", choices=VALID_AUTONOMY_MODES, default="coach")
+    p_step.add_argument("--mode", choices=VALID_AUTONOMY_MODES, default=None)
     p_step.add_argument("--max-steps", type=int, default=100)
     p_step.add_argument("--cache-path", default=None)
     p_step.add_argument("--auto-start", action="store_true", default=False)
@@ -2152,7 +2191,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     cont_group = p_inj.add_mutually_exclusive_group()
     cont_group.add_argument("--continue", dest="do_continue", action="store_true", default=True)
     cont_group.add_argument("--no-continue", dest="do_continue", action="store_false")
-    p_inj.add_argument("--mode", choices=VALID_AUTONOMY_MODES, default="coach")
+    p_inj.add_argument("--mode", choices=VALID_AUTONOMY_MODES, default=None)
     p_inj.add_argument("--max-steps", type=int, default=100)
     p_inj.add_argument("--cache-path", default=None)
     p_inj.add_argument("--auto-start", action="store_true", default=False)

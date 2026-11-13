@@ -74,6 +74,7 @@ DEFAULT_STRATEGY_PARAMS = {
         "DEFECT": {"runs": 0, "avg_floor": 12.0, "avg_combat_dmg": 6.5},
         "REGENT": {"runs": 0, "avg_floor": 13.5, "avg_combat_dmg": 6.0},
         "NECROBINDER": {"runs": 0, "avg_floor": 11.0, "avg_combat_dmg": 6.5},
+        "FOOL": {"runs": 0, "avg_floor": 12.0, "avg_combat_dmg": 6.5},
     },
     "batch_history": [],
     "best_batch_snapshot": {
@@ -261,7 +262,7 @@ def save_shared_knowledge(data=None):
 
 def normalize_char_key(character):
     c = str(character or "").upper()
-    for k in ["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"]:
+    for k in ["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL"]:
         if k in c:
             return k
     cn_map = {
@@ -271,6 +272,7 @@ def normalize_char_key(character):
         "摄政王": "REGENT",
         "死灵术士": "NECROBINDER",
         "亡灵契约师": "NECROBINDER",
+        "愚者": "FOOL",
     }
     for cn, en in cn_map.items():
         if cn in str(character or ""):

@@ -318,6 +318,18 @@ def init_tracked_deck(character):
             {"id": "BODYGUARD", "name": "Bodyguard", "type": "Skill", "description": "Summon Osty and gain block."},
             {"id": "UNLEASH", "name": "Unleash", "type": "Attack", "description": "Deal damage."},
         ]
+    elif "fool" in c:
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
+            {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
+            {"id": "DEFEND_FOOL", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_FOOL", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_FOOL", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "DEFEND_FOOL", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
+            {"id": "FOOLISH_SHOT", "name": "Foolish Shot", "type": "Attack", "description": "Shoot an Arrow to deal 15 damage."},
+        ]
 
 
 def get_current_deck(state=None):
@@ -422,6 +434,7 @@ def _extract_telemetry_from_run_file(run_file_data):
         "CHARACTER.SILENT": "静默猎手 (The Silent)",
         "CHARACTER.REGENT": "The Regent",
         "CHARACTER.NECROBINDER": "The Necrobinder",
+        "CHARACTER.FOOL": "The Fool",
     }
     seed = run_file_data.get("seed", run_history["seed"] or "UNKNOWN")
     start_ts = run_file_data.get("start_time", 0)

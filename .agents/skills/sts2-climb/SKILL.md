@@ -26,7 +26,7 @@ python3 autoplay.py step --mode coach --max-steps 100 --model "<实际模型版�
 python3 autoplay.py step --mode coach --combat-mode smart --max-steps 100 --model "<实际模型版本>"
 
 # 2. 若在主菜单无存档开局：除非用户指定职业与低进阶，一律默认 RANDOM_CHARACTER + 最高进阶
-#    可选职业: RANDOM_CHARACTER (默认) | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER
+#    可选职业: RANDOM_CHARACTER (默认) | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER | FOOL
 python3 autoplay.py step --mode coach --auto-start --character RANDOM_CHARACTER --model "<实际模型版本>"
 
 # 3. 注入决策或战斗标量，并默认继续自动快进到下一个挂起节点
@@ -207,7 +207,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |
 | `card_select` | `prompt`, `screen_mode`, `target_count`, `is_up_to`, 候选牌池 | `{"target_card_ids": ["CARD_ID"]}` / `{"indices": [0]}` / `{"indices": []}`（早停跳过）/ `{"decision": "confirm"}` |
 | `relic_select` | 遗物候选列表、`deck_profile` | `{"relic_index": 0}` 或 `{"decision": "skip"}` |
-| `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
+| `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 

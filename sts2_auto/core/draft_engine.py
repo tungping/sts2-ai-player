@@ -1084,7 +1084,7 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
     base_tier = evaluate_card_dynamic_semantics(c, character=character)
     is_defensive = is_block_card(c) or applies_weak_or_str_down(c) or cid in ["BODYGUARD", "DELAY", "GLACIER", "CLOAK_OF_STARS", "LEG_SWEEP", "PIERCING_WAIL"]
     bonus = 20 if is_defensive else (12 if applies_vulnerable(c) else 0)
-    if cid in ["DEFEND", "DEFEND_IRONCLAD", "DEFEND_SILENT", "DEFEND_DEFECT", "DEFEND_REGENT", "DEFEND_NECROBINDER"] or cname == "Defend":
+    if cid in ["DEFEND", "DEFEND_IRONCLAD", "DEFEND_SILENT", "DEFEND_DEFECT", "DEFEND_REGENT", "DEFEND_NECROBINDER", "DEFEND_FOOL"] or cname == "Defend":
         bonus = 32
     elif cid == "BODYGUARD":
         bonus = 40
@@ -1093,7 +1093,7 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
     elif cid == "END_OF_DAYS":
         # End of Days (3-cost Doom execute) is a brick to hold in hand early unless an enemy has meaningful Doom!
         bonus = -45
-    if (cid in ["STRIKE", "STRIKE_IRONCLAD", "STRIKE_SILENT", "STRIKE_DEFECT", "STRIKE_REGENT", "STRIKE_NECROBINDER"] or cname == "Strike") and not c.get("is_upgraded"):
+    if (cid in ["STRIKE", "STRIKE_IRONCLAD", "STRIKE_SILENT", "STRIKE_DEFECT", "STRIKE_REGENT", "STRIKE_NECROBINDER", "STRIKE_FOOL"] or cname == "Strike") and not c.get("is_upgraded"):
         bonus = -25
     if c.get("is_upgraded"):
         bonus += 10
