@@ -85,6 +85,75 @@ def get_player_status_amount(player, keyword):
     return total
 
 
+def get_remaining_card_play_limit(player, hand=None, battle=None):
+    """
+    Detects active per-turn card-play limits (e.g., `RINGING_POWER`, `NORMALITY`, `VELVET_CHOKER`).
+    Returns `(remaining_plays, reasons)` where `remaining_plays` is `None` if unlimited,
+    or `int >= 0` indicating how many more cards can be played from hand this turn.
+    """
+    played_this_turn = None
+    for obj, key in (
+        (player, "cards_played_this_turn"),
+        (battle, "cards_played_this_turn"),
+        (player, "cards_played"),
+        (battle, "cards_played"),
+    ):
+        if isinstance(obj, dict) and obj.get(key) is not None:
+            try:
+                played_this_turn = max(0, int(obj.get(key) or 0))
+                break
+            except Exception:
+                pass
+
+    caps = []
+    if isinstance(player, dict):
+        for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
+            if not isinstance(st, dict):
+                continue
+            sid = str(st.get("id") or "").upper()
+            sname = str(st.get("name") or "").upper()
+            sdesc = str(st.get("description") or "").lower()
+            if "RINGING" in sid or "RINGING" in sname:
+                m = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+cards?", sdesc)
+                cap = int(m.group(1)) if m else 1
+                caps.append((cap, str(st.get("name") or "Ringing"), played_this_turn or 0))
+            elif ("cannot play more than" in sdesc or "can only play" in sdesc) and "card" in sdesc:
+                m = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+cards?", sdesc)
+                if m:
+                    caps.append((int(m.group(1)), str(st.get("name") or sid or "CardLimit"), played_this_turn or 0))
+
+    hand_cards = hand if hand is not None else ((player or {}).get("hand") or [])
+    for c in (hand_cards or []):
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+        cdesc = str(c.get("description") or "").lower()
+        if cid == "NORMALITY" or ("cannot play more than" in cdesc and "card" in cdesc):
+            m = re.search(r"cannot play more than\s+(\d+)\s+cards?", cdesc)
+            cap = int(m.group(1)) if m else 3
+            caps.append((cap, str(c.get("name") or "Normality"), played_this_turn or 0))
+
+    choker = get_player_relic(player, "VELVET_CHOKER")
+    if choker is not None:
+        cdesc = str(choker.get("description") or "").lower()
+        m = re.search(r"cannot play more than\s+(\d+)\s+cards?", cdesc)
+        cap = int(m.group(1)) if m else 6
+        ch_played = played_this_turn
+        if ch_played is None and choker.get("counter") is not None:
+            try:
+                cv = int(choker.get("counter"))
+                if 0 <= cv <= cap:
+                    ch_played = cv
+            except Exception:
+                pass
+        caps.append((cap, str(choker.get("name") or "Velvet Choker"), ch_played or 0))
+
+    if not caps:
+        return None, []
+    rem = min(max(0, cap - p_cnt) for cap, _, p_cnt in caps)
+    reasons = [f"{label} (max {cap}, remaining {max(0, cap - p_cnt)})" for cap, label, p_cnt in caps]
+    return rem, reasons
+
 def get_player_relic(player, relic_keyword):
     if not player:
         return None
@@ -818,6 +887,7 @@ def solve_lethal_knapsack(
     player=None,
     round_num=1,
     allow_post_attack_doom=False,
+    max_cards_to_play=None,
 ):
     """
     Energy & Star-constrained Knapsack Lethal Solver.
@@ -843,6 +913,11 @@ def solve_lethal_knapsack(
     # Enemy Hardened Shell / Hard To Kill caps total HP loss per turn!
     hp_loss_cap = get_enemy_status_amount(enemy, "HARDENED_SHELL") or get_enemy_status_amount(enemy, "HARD_TO_KILL")
     if hp_loss_cap > 0 and enemy_hp > hp_loss_cap:
+        return False, None, 0, 0, 0
+
+    if max_cards_to_play is None:
+        max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand)
+    if max_cards_to_play is not None and max_cards_to_play <= 0:
         return False, None, 0, 0, 0
 
     alive = alive_enemies or [enemy]
@@ -1134,7 +1209,7 @@ def solve_lethal_knapsack(
         if self_loss_val > 0 and (player_hp - (self_hp_lost + self_loss_val)) <= 0:
             can_play_state = False
 
-        if can_play_state and c_cost <= rem_e and s_cost <= rem_s:
+        if can_play_state and (max_cards_to_play is None or cnt < max_cards_to_play) and c_cost <= rem_e and s_cost <= rem_s:
             b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d = simulate_single_card(
                 c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus,
                 cur_orbs=cur_orbs, stars_gained_this_turn=stars_gained_this_turn,
@@ -1979,6 +2054,7 @@ def beam_search_best_turn_action(
     session_cache=None,
     state_bucket=None,
     _out_details: Optional[Dict[str, Any]] = None,
+    max_cards_to_play: Optional[int] = None,
 ):
     """
     Turn-level Forward Beam Search + Transposition Table (State Deduplication).
@@ -2010,6 +2086,10 @@ def beam_search_best_turn_action(
     beam_width = int(get_macro_param("beam_search_width", 24))
     max_depth = int(get_macro_param("beam_search_max_depth", 6))
 
+    if max_cards_to_play is None:
+        max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand)
+    if max_cards_to_play is not None:
+        max_depth = min(max_depth, max(0, int(max_cards_to_play)))
     playable_cards = [c for c in hand if c.get("can_play")]
     if not playable_cards or not alive_enemies:
         if isinstance(_out_details, dict):
@@ -2455,6 +2535,7 @@ def beam_search_best_turn_action(
             int(sim.get("jit_proc_ticks", 0)),
             bool(sim.get("rng_first_bonus", False)),
             bool(sim.get("no_draw", False)),
+            len(sim.get("plan_steps") or ()) if max_cards_to_play is not None else 0,
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -2575,6 +2656,8 @@ def beam_search_best_turn_action(
         next_candidates = []
         for sim in beam:
             if sim.get("is_turn_ended", False) or not sim["remaining"]:
+                continue
+            if max_cards_to_play is not None and len(sim.get("plan_steps") or ()) >= max_cards_to_play:
                 continue
 
             for r_pos, c_idx in enumerate(sim["remaining"]):
@@ -3946,11 +4029,13 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         if _pd_norm in ("use", "use_potion") and _pd_dict.get("slot") is not None:
             _use_payload = {"action": "use_potion", "slot": _pd_dict["slot"]}
             _use_target = _pd_dict.get("target") or _pd_dict.get("target_id")
-            if _use_target is None:
-                _chosen_pot = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
-                if _chosen_pot and _chosen_pot.get("target_type") == "AnyEnemy":
-                    _use_target = target_id
-            if _use_target is not None:
+            _chosen_pot = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
+            _pot_ttype = str((_chosen_pot or {}).get("target_type") or "").strip().lower()
+            if isinstance(_use_target, str) and _use_target.strip().lower() in ("anyplayer", "self", "player", "none", "") and _pot_ttype != "anyenemy":
+                _use_target = None
+            if _use_target is None and _chosen_pot and _chosen_pot.get("target_type") == "AnyEnemy":
+                _use_target = target_id
+            if _use_target is not None and _pot_ttype not in ("anyplayer", "self", "allplayers"):
                 _use_payload["target"] = _use_target
             if session_cache is not None and _pot_from_cache:
                 session_cache.consume_combat_decision("potion", _pot_from_cache)
@@ -4211,11 +4296,18 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 return
 
     # 1A-1. Pure 0-Cost Buffs, Energy & Free Accelerators (zero cost, zero self-harm, zero draw ban, zero side effects)
+    _rem_card_plays, _ = get_remaining_card_play_limit(player, hand=hand, battle=battle)
+    if _rem_card_plays is not None and _rem_card_plays <= 0:
+        res = api_post({"action": "end_turn"})
+        log(f"Card-play limit reached (0 plays remaining). Ending turn -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(0.8)
+        return
     _has_playable_rng_card = any(
         c.get("can_play") and sieve_card_text(c, in_combat=True).get("creates_random_card")
         for c in hand
     )
-    for card in hand:
+    for card in ([] if (_rem_card_plays is not None and _rem_card_plays <= 1) else hand):
         if not card.get("can_play"):
             continue
         cost = get_card_energy_cost(card, energy)
@@ -4388,6 +4480,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         has_fogmog_alive=has_fogmog_alive,
         session_cache=session_cache,
         state_bucket=state_bucket,
+        max_cards_to_play=_rem_card_plays,
     )
     if (
         (_harvest_suppressed_kill or (_harvest_guard.get("active") and _harvest_guard.get("has_harvest_card") and bs_card is None))
@@ -4752,6 +4845,7 @@ def build_combat_advisor(
     round_num = int(battle.get("round") or 1)
     accel_amt = get_player_status_amount(player, "ACCELERANT")
     has_gambit_player = get_player_status_amount(player, "GAMBIT") > 0
+    max_cards_to_play, card_limit_reasons = get_remaining_card_play_limit(player, hand=hand, battle=battle)
 
     enemy_threats: Dict[Any, int] = {}
     is_dps_race = stype in ["elite", "boss"]
@@ -4800,6 +4894,7 @@ def build_combat_advisor(
         can_kill_fog, _, _, _, _ = solve_lethal_knapsack(
             hand, energy, stars, fog_enemy, orbs=orbs,
             alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player,
+            max_cards_to_play=max_cards_to_play,
         )
     monster_engine.adjust_fog_and_gas_bombs(alive_enemies, can_kill_fog_this_turn=can_kill_fog)
     for e in alive_enemies:
@@ -4995,6 +5090,7 @@ def build_combat_advisor(
             session_cache=session_cache,
             state_bucket=state_bucket,
             _out_details=bs_details,
+            max_cards_to_play=max_cards_to_play,
         )
         has_guaranteed_lethal = bool(bs_details.get("has_guaranteed_lethal", False))
         if has_guaranteed_lethal:
@@ -5050,6 +5146,8 @@ def build_combat_advisor(
         warnings.append(
             f"Harvest Lock active ({'/'.join(h_sources)}, stall_turns={harvest_ctx.get('stall_turns', 0)}): hold non-harvest kill when zero-damage stall is available"
         )
+    if card_limit_reasons:
+        warnings.append(f"Card-play limit: {'; '.join(card_limit_reasons)}")
 
     return {
         "has_guaranteed_lethal": bool(has_guaranteed_lethal),
@@ -5059,5 +5157,6 @@ def build_combat_advisor(
         "acceptable_chip": int(acceptable_chip),
         "incoming_damage": int(incoming_damage),
         "effective_block": int(effective_block),
+        "max_cards_playable": max_cards_to_play,
         "warnings": warnings,
     }

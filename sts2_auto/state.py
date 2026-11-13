@@ -2,6 +2,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from .config import BASE_URL, WIKI_URL, RECAP_DIR, LOG_DIR, STEAM_HISTORY_BASE, STARTER_CARD_IDS
@@ -127,11 +128,46 @@ def log(msg):
         pass
 
 
+class ShopStateSerializationError(RuntimeError):
+    """Raised when STS2_MCP fails to serialize MerchantRoom shop inventory (HTTP 500)."""
+
+    def __init__(self, message: str, status_code: int = 500, error_data=None):
+        super().__init__(message)
+        self.status_code = int(status_code or 500)
+        self.error_data = error_data or {}
+
+
+def is_shop_serialization_error_payload(obj) -> bool:
+    """Detects STS2_MCP BuildShopState / MerchantRoom.GetLocalInventory error payloads."""
+    if isinstance(obj, ShopStateSerializationError):
+        return True
+    if isinstance(obj, dict):
+        if "state_type" in obj:
+            return False
+        txt = f"{obj.get('error', '')} {obj.get('exception_type', '')} {obj.get('stack_trace', '')} {obj.get('raw', '')}"
+    else:
+        txt = str(obj or "")
+    return any(k in txt for k in ("BuildShopState", "GetLocalInventory", "MerchantRoom"))
+
+
 def api_get():
     req = urllib.request.Request(BASE_URL, headers={"User-Agent": "STS2-AutoPlayer"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as he:
+        raw_body = ""
+        parsed = None
+        try:
+            raw_body = he.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw_body)
+        except Exception:
+            parsed = None
+        err_payload = parsed if isinstance(parsed, dict) else {"raw": raw_body, "error": str(he)}
+        if he.code >= 500 and is_shop_serialization_error_payload(err_payload):
+            msg = str(err_payload.get("error") or raw_body or he)
+            raise ShopStateSerializationError(msg, status_code=he.code, error_data=err_payload) from he
+        raise
 
 def api_post(data):
     body = json.dumps(data).encode("utf-8")

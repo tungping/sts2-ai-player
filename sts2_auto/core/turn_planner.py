@@ -32,6 +32,7 @@ from .combat_engine import (
     estimate_card_block,
     get_enemy_thorns,
     get_player_status_amount,
+    get_remaining_card_play_limit,
 )
 from .semantic_sieve import sieve_card_text
 from .session_cache import SessionCache
@@ -500,9 +501,19 @@ class CombatSequenceExecutor:
                 )
 
             req_tid = step.get("target_id") or step.get("target")
-            needs_target = (chosen_pot.get("target_type") == "AnyEnemy") or bool(chosen_pot.get("requires_target"))
+            pot_ttype = str(chosen_pot.get("target_type") or "").strip().lower()
+            is_non_enemy_potion = pot_ttype in ("anyplayer", "self", "none", "allplayers", "allenemies")
+            req_is_self_placeholder = (
+                isinstance(req_tid, str)
+                and req_tid.strip().lower() in ("anyplayer", "self", "player", "allplayers", "allenemies", "none", "")
+            )
+            needs_target = (pot_ttype == "anyenemy") or (
+                bool(chosen_pot.get("requires_target")) and not is_non_enemy_potion
+            )
             bound_tid = None
-            if req_tid is not None:
+            if is_non_enemy_potion or (req_is_self_placeholder and not needs_target):
+                bound_tid = None
+            elif req_tid is not None:
                 t_en = next(
                     (e for e in alive_enemies if e.get("entity_id") == req_tid or e.get("id") == req_tid),
                     None,
@@ -579,6 +590,14 @@ class CombatSequenceExecutor:
 
         # 3B. Dynamic Card Resolution & Play
         if act == "play_card":
+            rem_plays, _ = get_remaining_card_play_limit(player, hand=hand, battle=battle)
+            if rem_plays is not None and rem_plays <= 0:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="ACTION_OR_RESOURCE_MISMATCH",
+                )
             playable = [c for c in hand if _is_card_playable(c)]
             req_cid = _norm_card_id(step.get("card_id") or step.get("id"))
             req_name = str(step.get("name") or "").replace("+", "").strip().lower()

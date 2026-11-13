@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import sts2_auto.state as _state_mod
@@ -27,6 +28,8 @@ from sts2_auto.state import (
     write_loss_recap,
     record_victory_telemetry,
     get_game_version,
+    ShopStateSerializationError,
+    is_shop_serialization_error_payload,
 )
 from sts2_auto.cards import (
     get_card_energy_cost,
@@ -572,6 +575,12 @@ def compute_escalation_hint(
                 "should_consider_asking_user": True,
                 "reason": risk_reason,
             }
+
+    if raw_yield.get("shop_degraded"):
+        return {
+            "should_consider_asking_user": True,
+            "reason": "STS2_MCP BuildShopState HTTP 500: shop inventory unreadable; user may shop manually before leaving",
+        }
 
     if screen in ("shop", "fake_merchant"):
         gold = _extract_shop_gold(raw_yield, state)
@@ -1153,6 +1162,36 @@ def dispatch_state(
     return {"kind": "STEP"}
 
 
+
+def _detect_shop_serialization_error(obj: Any) -> Tuple[bool, str]:
+    if isinstance(obj, ShopStateSerializationError):
+        return True, str(obj)
+    if isinstance(obj, urllib.error.HTTPError):
+        body = getattr(obj, "_cached_err_body", None)
+        if body is None:
+            try:
+                body = obj.read().decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            try:
+                setattr(obj, "_cached_err_body", body)
+            except Exception:
+                pass
+        parsed = None
+        if body:
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = None
+        if is_shop_serialization_error_payload(parsed if isinstance(parsed, dict) else body) or is_shop_serialization_error_payload(str(obj)):
+            detail = str((parsed or {}).get("error") if isinstance(parsed, dict) else (body or obj))
+            return True, detail
+        return False, ""
+    if is_shop_serialization_error_payload(obj):
+        detail = str(obj.get("error") if isinstance(obj, dict) else obj)
+        return True, detail
+    return False, ""
+
 def step_autopilot(
     mode: str = "coach",
     max_steps: int = 100,
@@ -1186,18 +1225,105 @@ def step_autopilot(
     stuck_counter = 0
     last_state_type = None
     post_for_dispatch = api_post_fn
-
     while steps < max_steps:
+        is_shop_err = False
+        shop_err_detail = ""
         try:
             state = api_get()
+            is_shop_err, shop_err_detail = _detect_shop_serialization_error(state)
         except Exception as exc:
-            return {
-                "status": "ERROR",
-                "error": f"Failed to fetch game state: {exc}",
-                "autonomy_mode": autonomy_mode,
-                "steps_executed": steps,
-            }
+            is_shop_err, shop_err_detail = _detect_shop_serialization_error(exc)
+            if not is_shop_err:
+                return {
+                    "status": "ERROR",
+                    "error": f"Failed to fetch game state: {exc}",
+                    "autonomy_mode": autonomy_mode,
+                    "steps_executed": steps,
+                }
+            state = None
 
+        if is_shop_err:
+            inj_deg = None
+            if hasattr(cache, "consume_combat_decision"):
+                inj_deg = cache.consume_combat_decision("shop_degraded", "active")
+                if inj_deg is None:
+                    inj_deg = cache.consume_combat_decision("shop", "active")
+            if inj_deg is not None:
+                dec = ""
+                if isinstance(inj_deg, dict):
+                    if isinstance(inj_deg.get("shop_plan"), list) and inj_deg["shop_plan"]:
+                        acts = [
+                            str(s.get("action") or s.get("decision") or "").strip().lower()
+                            for s in inj_deg["shop_plan"]
+                            if isinstance(s, dict)
+                        ]
+                        if any(a in ("leave_shop", "leave", "proceed", "skip") for a in acts):
+                            dec = "leave_shop"
+                    if not dec:
+                        dec = str(inj_deg.get("decision") or inj_deg.get("action") or "").strip().lower()
+                else:
+                    dec = str(inj_deg).strip().lower()
+                if dec in ("leave_shop", "leave", "proceed", "skip", "continue", ""):
+                    post_fn = post_for_dispatch or _default_api_post
+                    _should_sleep_deg = post_fn is _default_api_post
+                    res1 = post_fn({"action": "proceed"})
+                    log(f"[Shop Degraded] Exiting unreadable shop via proceed -> {res1.get('status') if isinstance(res1, dict) else res1}")
+                    if _should_sleep_deg:
+                        time.sleep(0.6)
+                    still_err = False
+                    try:
+                        probe = api_get()
+                        still_err, _ = _detect_shop_serialization_error(probe)
+                    except Exception as exc2:
+                        still_err, _ = _detect_shop_serialization_error(exc2)
+                    if still_err:
+                        res2 = post_fn({"action": "proceed"})
+                        log(f"[Shop Degraded] Second proceed to leave MerchantRoom -> {res2.get('status') if isinstance(res2, dict) else res2}")
+                        if _should_sleep_deg:
+                            time.sleep(0.6)
+                    steps += 1
+                    continue
+
+            synthetic_shop_state = {
+                "state_type": "shop",
+                "act": run_history.get("act", 1),
+                "floor": run_history.get("floor", 1),
+            }
+            save_run_history_to_cache(cache)
+            raw_deg_yield = {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "OUT_OF_COMBAT_DECISION",
+                "screen_type": "shop",
+                "shop_degraded": True,
+                "mod_error": shop_err_detail,
+                "message": (
+                    "STS2_MCP BuildShopState HTTP 500 (MerchantRoom.GetLocalInventory missing). "
+                    "Shop manually in-game and inject {\"decision\": \"continue\"} or inject {\"decision\": \"leave_shop\"} to exit via proceed."
+                ),
+                "degraded_actions": [
+                    {"decision": "leave_shop"},
+                    {"decision": "proceed"},
+                    {"decision": "continue"},
+                ],
+                "deck_profile": compile_deck_profile(
+                    get_current_deck(),
+                    relics=run_history.get("tracked_relics"),
+                    character=run_history.get("character", ""),
+                ),
+                "route_context": dict(run_history.get("route_context") or {}),
+            }
+            envelope = build_yield_envelope(
+                raw_deg_yield,
+                synthetic_shop_state,
+                autonomy_mode=autonomy_mode,
+                steps_executed=steps,
+                combat_mode=_resolve_combat_mode(combat_mode, None),
+            )
+            cache.set_last_yield(envelope)
+            return envelope
+
+        if hasattr(cache, "consume_combat_decision"):
+            cache.consume_combat_decision("shop_degraded", "active")
         stype = state.get("state_type", "unknown")
         if stype == last_state_type and stype not in ("monster", "elite", "boss"):
             stuck_counter += 1
@@ -1794,8 +1920,10 @@ def normalize_and_apply_injection(
     elif target_yield_type == "COMBAT_HAND_SELECT_DECISION":
         dec_key = "combat_hand_select"
     else:
-        dec_key = _infer_ooc_decision_key(norm_data, screen_hint=target_screen)
-
+        if ly_ctx.get("shop_degraded") or explicit_screen == "shop_degraded":
+            dec_key = "shop_degraded"
+        else:
+            dec_key = _infer_ooc_decision_key(norm_data, screen_hint=target_screen)
     session_cache.set_combat_decision(dec_key, "active", norm_data)
     session_cache.clear_last_yield()
     return {
@@ -1906,10 +2034,24 @@ def get_status_report(
             "gold": player.get("gold"),
         }
     except Exception as exc:
-        game_state_summary = {
-            "connected": False,
-            "error": str(exc),
-        }
+        is_shop_err, shop_err_detail = _detect_shop_serialization_error(exc)
+        if is_shop_err:
+            game_state_summary = {
+                "connected": True,
+                "state_type": "shop",
+                "shop_degraded": True,
+                "error": shop_err_detail,
+                "act": run_history.get("act", 1),
+                "floor": run_history.get("floor", 1),
+                "ascension": run_history.get("ascension"),
+                "seed": cache.run_seed or run_history.get("seed", ""),
+                "character": run_history.get("character", ""),
+            }
+        else:
+            game_state_summary = {
+                "connected": False,
+                "error": str(exc),
+            }
 
     stats = cache.get_stats()
     return {

@@ -1,0 +1,569 @@
+import io
+import os
+import tempfile
+import unittest
+import urllib.error
+from unittest.mock import patch
+
+import autoplay
+import sts2_auto.state as state_mod
+from sts2_auto.core.combat_engine import (
+    build_combat_advisor,
+    get_remaining_card_play_limit,
+    handle_combat,
+    solve_lethal_knapsack,
+)
+from sts2_auto.core.session_cache import SessionCache
+from sts2_auto.state import (
+    ShopStateSerializationError,
+    reset_run_history,
+    set_log_options,
+)
+
+
+def _make_card(cid, name, ctype="Attack", cost=1, desc="", idx=0, can_play=True, target_type="AnyEnemy", is_upgraded=False):
+    return {
+        "id": cid,
+        "name": name,
+        "type": ctype,
+        "cost": str(cost),
+        "description": desc,
+        "index": idx,
+        "can_play": can_play,
+        "target_type": target_type,
+        "is_upgraded": is_upgraded,
+    }
+
+
+def _make_enemy(eid="e1", name="Louse", hp=20, max_hp=20, block=0, dmg=0):
+    intents = [{"type": "Attack", "damage": dmg, "hits": 1, "label": str(dmg)}] if dmg > 0 else [{"type": "Buff", "label": "Buff"}]
+    return {
+        "entity_id": eid,
+        "id": eid,
+        "name": name,
+        "hp": hp,
+        "max_hp": max_hp,
+        "block": block,
+        "is_dead": False,
+        "intents": intents,
+        "statuses": [],
+    }
+
+
+class TestM8LiveBugfixes(unittest.TestCase):
+    def setUp(self):
+        set_log_options(stream=io.StringIO(), write_files=False)
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.cache_path = os.path.join(self.tmpdir.name, "m8_cache.json")
+        reset_run_history()
+
+    def tearDown(self):
+        reset_run_history()
+        self.tmpdir.cleanup()
+
+    def test_1_api_get_detects_build_shop_state_http_500(self):
+        err_body = (
+            '{"error": "Failed to read game state: Method not found: \'MerchantRoom.GetLocalInventory()\'",'
+            ' "exception_type": "System.MissingMethodException",'
+            ' "stack_trace": "   at STS2_MCP.McpMod.BuildShopState(MerchantRoom merchantRoom, RunState runState)"}'
+        ).encode("utf-8")
+        http_err = urllib.error.HTTPError(
+            url="http://127.0.0.1:15526/api/v1/singleplayer",
+            code=500,
+            msg="Internal Server Error",
+            hdrs=None,
+            fp=io.BytesIO(err_body),
+        )
+        try:
+            with patch.object(urllib.request, "urlopen", side_effect=http_err):
+                with self.assertRaises(ShopStateSerializationError) as ctx:
+                    state_mod.api_get()
+        finally:
+            http_err.close()
+        self.assertIn("GetLocalInventory", str(ctx.exception))
+
+        # Non-shop HTTP 500 still raises HTTPError untouched
+        other_err = urllib.error.HTTPError(
+            url="http://127.0.0.1:15526/api/v1/singleplayer",
+            code=500,
+            msg="Internal Server Error",
+            hdrs=None,
+            fp=io.BytesIO(b'{"error": "Other failure"}'),
+        )
+        try:
+            with patch.object(urllib.request, "urlopen", side_effect=other_err):
+                with self.assertRaises(urllib.error.HTTPError):
+                    state_mod.api_get()
+        finally:
+            other_err.close()
+    def test_2_shop_http_500_graceful_yield_and_two_step_proceed_recovery(self):
+        shop_err_json = (
+            '{"error": "Method not found: \'MerchantRoom.GetLocalInventory()\'",'
+            ' "stack_trace": "at STS2_MCP.McpMod.BuildShopState(MerchantRoom merchantRoom, RunState runState)"}'
+        ).encode("utf-8")
+        phase = {"step": "shop_shelf_open"}
+        posted = []
+        created_errs = []
+
+        def fake_get():
+            if phase["step"] in ("shop_shelf_open", "shop_room"):
+                err = urllib.error.HTTPError(
+                    url="http://127.0.0.1:15526/api/v1/singleplayer",
+                    code=500,
+                    msg="Internal Server Error",
+                    hdrs=None,
+                    fp=io.BytesIO(shop_err_json),
+                )
+                created_errs.append(err)
+                raise err
+            if phase["step"] == "map":
+                return {
+                    "state_type": "map",
+                    "run": {"act": 1, "floor": 13, "seed": "M8_SHOP_500"},
+                    "player": {"character": "FOOL", "hp": 60, "max_hp": 77, "gold": 120},
+                    "map": {
+                        "current_floor": 13,
+                        "nodes": [],
+                        "next_options": [{"index": 0, "type": "RestSite", "col": 0, "row": 14, "leads_to": []}],
+                    },
+                }
+            return {
+                "state_type": "rest_site",
+                "run": {"act": 1, "floor": 14, "seed": "M8_SHOP_500"},
+                "player": {"character": "FOOL", "hp": 60, "max_hp": 77, "gold": 120},
+                "rest_site": {"can_proceed": False, "options": [{"index": 0, "id": "REST", "enabled": True}]},
+            }
+
+        def fake_post(payload):
+            posted.append(dict(payload))
+            if payload.get("action") == "proceed":
+                if phase["step"] == "shop_shelf_open":
+                    phase["step"] = "shop_room"
+                elif phase["step"] == "shop_room":
+                    phase["step"] = "map"
+            elif payload.get("action") == "choose_map_node":
+                phase["step"] = "rest_site"
+            return {"status": "ok"}
+        try:
+            y1 = autoplay.step_autopilot(
+                mode="coach",
+                max_steps=5,
+                api_get_fn=fake_get,
+                api_post_fn=fake_post,
+                cache_path=self.cache_path,
+            )
+            self.assertEqual(y1["status"], "YIELD_FOR_AGENT")
+            self.assertEqual(y1["yield_type"], "OUT_OF_COMBAT_DECISION")
+            self.assertEqual(y1["screen_type"], "shop")
+            self.assertTrue(y1["state_context"]["shop_degraded"])
+            self.assertTrue(y1["escalation_hint"]["should_consider_asking_user"])
+
+            # get_status_report also recognizes degraded shop instead of reporting disconnected
+            status_rep = autoplay.get_status_report(api_get_fn=fake_get, cache_path=self.cache_path)
+            self.assertTrue(status_rep["game"]["connected"])
+            self.assertTrue(status_rep["game"]["shop_degraded"])
+
+            # Inject leave_shop -> closes shelf + leaves MerchantRoom via proceed, then yields at map/rest
+            y2 = autoplay.inject_and_continue(
+                {"decision": "leave_shop"},
+                continue_run=True,
+                mode="coach",
+                max_steps=5,
+                api_get_fn=fake_get,
+                api_post_fn=fake_post,
+                cache_path=self.cache_path,
+            )
+            self.assertEqual([p.get("action") for p in posted[:2]], ["proceed", "proceed"])
+            self.assertEqual(y2["screen_type"], "rest_site")
+        finally:
+            for _e in created_errs:
+                _e.close()
+        # Also verify manual exit ("continue" after user already exited to map) does NOT poison next readable shop
+        phase2 = {"step": "shop_broken"}
+        posted2 = []
+        cache2_path = os.path.join(self.tmpdir.name, "m8_cache2.json")
+
+        def fake_get2():
+            if phase2["step"] == "shop_broken":
+                raise ShopStateSerializationError("BuildShopState missing GetLocalInventory")
+            if phase2["step"] == "map":
+                return {
+                    "state_type": "map",
+                    "run": {"act": 1, "floor": 13, "seed": "M8_SHOP_OK"},
+                    "player": {"character": "SILENT", "hp": 60, "max_hp": 70, "gold": 120},
+                    "map": {
+                        "current_floor": 13,
+                        "nodes": [],
+                        "next_options": [{"index": 0, "type": "Shop", "col": 0, "row": 14, "leads_to": []}],
+                    },
+                }
+            return {
+                "state_type": "shop",
+                "run": {"act": 1, "floor": 14, "seed": "M8_SHOP_OK"},
+                "player": {"character": "SILENT", "hp": 60, "max_hp": 70, "gold": 120},
+                "shop": {"gold": 120, "items": [{"index": 0, "category": "card", "id": "BACKFLIP", "name": "Backflip", "price": 50}]},
+            }
+
+        def fake_post2(payload):
+            posted2.append(dict(payload))
+            if payload.get("action") == "choose_map_node":
+                phase2["step"] = "readable_shop"
+            return {"status": "ok"}
+
+        y_deg = autoplay.step_autopilot(mode="coach", max_steps=5, api_get_fn=fake_get2, api_post_fn=fake_post2, cache_path=cache2_path)
+        self.assertTrue(y_deg["state_context"]["shop_degraded"])
+        # User shopped & left to map manually before injecting continue
+        phase2["step"] = "map"
+        y_next_shop = autoplay.inject_and_continue(
+            {"decision": "continue"},
+            continue_run=True,
+            mode="coach",
+            max_steps=5,
+            api_get_fn=fake_get2,
+            api_post_fn=fake_post2,
+            cache_path=cache2_path,
+        )
+        self.assertEqual(y_next_shop["screen_type"], "shop")
+        self.assertFalse(y_next_shop["state_context"].get("shop_degraded", False))
+        self.assertEqual([p.get("action") for p in posted2], ["choose_map_node"])
+
+    def test_3_anyplayer_potion_target_id_does_not_false_interrupt(self):
+        # A. Multi-step plan with AnyPlayer potion (e.g. Block Potion with target_id="AnyPlayer")
+        pot_state = {
+            "state_type": "monster",
+            "run": {"act": 1, "floor": 17, "seed": "M8_ANYPLAYER"},
+            "player": {
+                "character": "FOOL",
+                "hp": 45,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 1,
+                "stars": 0,
+                "potions": [
+                    {
+                        "slot": 0,
+                        "id": "BLOCK_POTION",
+                        "name": "Block Potion",
+                        "description": "Gain 12 Block.",
+                        "target_type": "AnyPlayer",
+                        "requires_target": False,
+                        "can_use": True,
+                        "can_use_in_combat": True,
+                    },
+                ],
+                "hand": [_make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+                "draw_pile": [],
+                "discard_pile": [],
+                "relics": [],
+                "statuses": [],
+            },
+            "battle": {
+                "round": 5,
+                "is_play_phase": True,
+                "enemies": [_make_enemy("ceremonial_1", "Ceremonial Beast", hp=6, max_hp=120, dmg=15)],
+            },
+        }
+        posted = []
+        phase = {"done": False}
+
+        def get_fn():
+            if phase["done"]:
+                return {
+                    "state_type": "map",
+                    "run": {"act": 1, "floor": 17, "seed": "M8_ANYPLAYER"},
+                    "player": {"character": "FOOL", "hp": 45, "max_hp": 77},
+                    "map": {
+                        "current_floor": 17,
+                        "nodes": [],
+                        "next_options": [
+                            {"index": 0, "type": "Monster", "col": 0, "row": 18, "leads_to": []},
+                            {"index": 1, "type": "Elite", "col": 1, "row": 18, "leads_to": []},
+                        ],
+                    },
+                }
+            return pot_state
+
+        def post_fn(payload):
+            posted.append(dict(payload))
+            act = payload.get("action")
+            if act == "use_potion":
+                pot_state["player"]["potions"] = []
+                pot_state["player"]["block"] += 12
+            elif act == "play_card":
+                pot_state["player"]["hand"] = []
+                pot_state["player"]["energy"] = 0
+                pot_state["battle"]["enemies"][0]["hp"] = 0
+                pot_state["battle"]["enemies"][0]["is_dead"] = True
+                phase["done"] = True
+            return {"status": "ok"}
+
+        y1 = autoplay.step_autopilot(
+            mode="coach",
+            combat_mode="full_ai",
+            max_steps=5,
+            api_get_fn=get_fn,
+            api_post_fn=post_fn,
+            cache_path=self.cache_path,
+        )
+        self.assertEqual(y1["yield_type"], "COMBAT_TURN_PLAN")
+
+        y2 = autoplay.inject_and_continue(
+            {
+                "plan": [
+                    {"action": "use_potion", "slot": 0, "target_id": "AnyPlayer"},
+                    {"action": "play_card", "card_id": "STRIKE_FOOL"},
+                    {"action": "end_turn"},
+                ]
+            },
+            continue_run=True,
+            mode="coach",
+            max_steps=10,
+            api_get_fn=get_fn,
+            api_post_fn=post_fn,
+            cache_path=self.cache_path,
+        )
+        self.assertEqual(y2["screen_type"], "map")
+        self.assertEqual(posted[0], {"action": "use_potion", "slot": 0})
+        self.assertNotIn("target", posted[0])
+
+        # B. AnyEnemy potion with missing/dead enemy target_id MUST still trigger TARGET_ALREADY_DEAD
+        enemy_pot_state = {
+            "state_type": "monster",
+            "run": {"act": 1, "floor": 5, "seed": "M8_DEAD_POT"},
+            "player": {
+                "character": "SILENT",
+                "hp": 50,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 3,
+                "potions": [
+                    {
+                        "slot": 0,
+                        "id": "FIRE_POTION",
+                        "name": "Fire Potion",
+                        "description": "Deal 20 damage.",
+                        "target_type": "AnyEnemy",
+                        "requires_target": True,
+                        "can_use": True,
+                        "can_use_in_combat": True,
+                    },
+                ],
+                "hand": [_make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self")],
+                "draw_pile": [],
+                "discard_pile": [],
+                "relics": [],
+            },
+            "battle": {
+                "round": 1,
+                "is_play_phase": True,
+                "enemies": [_make_enemy("alive_1", "Jaw Worm", hp=30, max_hp=40, dmg=11)],
+            },
+        }
+        cache_b = os.path.join(self.tmpdir.name, "m8_dead_pot.json")
+        autoplay.step_autopilot(
+            mode="coach",
+            combat_mode="full_ai",
+            max_steps=5,
+            api_get_fn=lambda: enemy_pot_state,
+            api_post_fn=lambda p: {"status": "ok"},
+            cache_path=cache_b,
+        )
+        y_dead = autoplay.inject_and_continue(
+            {"plan": [{"action": "use_potion", "slot": 0, "target_id": "dead_louse"}]},
+            continue_run=True,
+            mode="coach",
+            max_steps=5,
+            api_get_fn=lambda: enemy_pot_state,
+            api_post_fn=lambda p: {"status": "ok"},
+            cache_path=cache_b,
+        )
+        self.assertEqual(y_dead["yield_type"], "COMBAT_TURN_PLAN")
+        self.assertEqual(y_dead["state_context"]["interrupt_reason"], "TARGET_ALREADY_DEAD")
+
+        # C. handle_combat POTION_STOP_LOSS injection strips "AnyPlayer" target string on AnyPlayer potion
+        stop_loss_state = {
+            "state_type": "monster",
+            "run": {"act": 1, "floor": 5, "seed": "M8_SL_POT"},
+            "player": {
+                "character": "SILENT",
+                "hp": 25,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 1,
+                "potions": [
+                    {
+                        "slot": 0,
+                        "id": "ENTROPIC_BREW",
+                        "name": "Entropic Brew",
+                        "description": "Fill all your empty potion slots with random Potions.",
+                        "target_type": "AnyPlayer",
+                        "requires_target": False,
+                        "can_use": True,
+                        "can_use_in_combat": True,
+                    }
+                ],
+                "hand": [],
+                "draw_pile": [],
+                "discard_pile": [],
+                "relics": [],
+            },
+            "battle": {"round": 6, "is_play_phase": True, "enemies": [_make_enemy("e1", "Beast", hp=50, dmg=12)]},
+            "injected_potion_decision": {"decision": "use_potion", "slot": 0, "target_id": "AnyPlayer"},
+        }
+        sl_posted = []
+        handle_combat(stop_loss_state, api_post_fn=lambda p: sl_posted.append(dict(p)) or {"status": "ok"})
+        self.assertEqual(sl_posted, [{"action": "use_potion", "slot": 0}])
+
+    def test_4_ringing_normality_and_velvet_choker_card_play_limits(self):
+        # 1. Ceremonial Beast RINGING_POWER repro: 5 playable cards in hand, but Ringing caps plays to 1!
+        ringing_state = {
+            "state_type": "boss",
+            "run": {"act": 1, "floor": 17, "seed": "M8_RINGING"},
+            "player": {
+                "character": "FOOL",
+                "hp": 40,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 4,
+                "stars": 0,
+                "cards_played_this_turn": 0,
+                "statuses": [
+                    {"id": "RINGING_POWER", "name": "Ringing", "amount": 1, "description": "You can only play 1 card this turn."},
+                ],
+                "hand": [
+                    _make_card("FOOLISH_SHOT", "Foolish Shot", ctype="Attack", cost=1, desc="Deal 8 damage.", idx=0),
+                    _make_card("WAH_HAMMER", "Wah Hammer", ctype="Attack", cost=1, desc="Deal 10 damage.", idx=1),
+                    _make_card("DEEP_STRETCH", "Deep Stretch", ctype="Skill", cost=1, desc="Gain 7 Block.", idx=2, target_type="Self"),
+                    _make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=3),
+                    _make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=4),
+                ],
+                "draw_pile": [],
+                "discard_pile": [],
+                "relics": [],
+            },
+            "battle": {
+                "round": 8,
+                "is_play_phase": True,
+                "enemies": [_make_enemy("ceremonial", "Ceremonial Beast", hp=15, max_hp=150, dmg=18)],
+            },
+        }
+        adv = build_combat_advisor(ringing_state)
+        self.assertEqual(adv["max_cards_playable"], 1)
+        self.assertFalse(adv["has_guaranteed_lethal"])
+        play_steps = [s for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertLessEqual(len(play_steps), 1)
+        self.assertEqual(adv["recommended_sequence"][-1]["action"], "end_turn")
+        self.assertTrue(any("Card-play limit" in w and "Ringing" in w for w in adv["warnings"]))
+
+        # solve_lethal_knapsack must NOT combine 2 Strikes (6+10=16 >= 15) when Ringing caps to 1 card
+        is_leth, _, _, _, _ = solve_lethal_knapsack(
+            ringing_state["player"]["hand"],
+            4,
+            0,
+            ringing_state["battle"]["enemies"][0],
+            player=ringing_state["player"],
+        )
+        self.assertFalse(is_leth)
+
+        # 2. handle_combat under Ringing (1 play left) must NOT blow its sole card play on Stage-1 0-cost Adrenaline!
+        ringing_adr_state = {
+            "state_type": "boss",
+            "run": {"act": 1, "floor": 17, "seed": "M8_RINGING_ADR"},
+            "player": {
+                "character": "SILENT",
+                "hp": 10,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 1,
+                "stars": 0,
+                "cards_played_this_turn": 0,
+                "statuses": [{"id": "RINGING_POWER", "name": "Ringing", "amount": 1}],
+                "hand": [
+                    _make_card("ADRENALINE", "Adrenaline", ctype="Skill", cost=0, desc="Gain 1 Energy. Draw 2 cards.", idx=0, target_type="Self"),
+                    _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=1, target_type="Self"),
+                ],
+                "draw_pile": [_make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+                "discard_pile": [],
+                "relics": [],
+            },
+            "battle": {
+                "round": 8,
+                "is_play_phase": True,
+                "enemies": [_make_enemy("ceremonial", "Ceremonial Beast", hp=50, max_hp=150, dmg=10)],
+            },
+        }
+        adr_posted = []
+        handle_combat(ringing_adr_state, api_post_fn=lambda p: adr_posted.append(dict(p)) or {"status": "ok"})
+        self.assertEqual(adr_posted, [{"action": "play_card", "card_index": 1}])
+
+        # When 1 card already played under Ringing (0 plays left), handle_combat ends turn immediately
+        ringing_done_state = dict(ringing_adr_state)
+        ringing_done_state["player"] = dict(ringing_adr_state["player"], cards_played_this_turn=1)
+        done_posted = []
+        handle_combat(ringing_done_state, api_post_fn=lambda p: done_posted.append(dict(p)) or {"status": "ok"})
+        self.assertEqual(done_posted, [{"action": "end_turn"}])
+
+        # 3. Normality (3-card cap) & Velvet Choker (counter=5 -> 1 play remaining)
+        norm_player = {
+            "character": "IRONCLAD",
+            "hp": 60,
+            "max_hp": 80,
+            "block": 0,
+            "energy": 5,
+            "cards_played_this_turn": 0,
+            "hand": [
+                _make_card("NORMALITY", "Normality", ctype="Curse", cost=-2, desc="Unplayable. You cannot play more than 3 cards this turn.", idx=0, can_play=False, target_type="None"),
+                _make_card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+                _make_card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+                _make_card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=3),
+                _make_card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=4),
+            ],
+            "draw_pile": [],
+            "discard_pile": [],
+            "relics": [],
+        }
+        norm_state = {
+            "state_type": "monster",
+            "player": norm_player,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("e1", "Louse", hp=24, max_hp=24, dmg=5)]},
+        }
+        adv_norm = build_combat_advisor(norm_state)
+        self.assertEqual(adv_norm["max_cards_playable"], 3)
+        self.assertFalse(adv_norm["has_guaranteed_lethal"])  # 3 Strikes = 18 < 24 HP
+        self.assertLessEqual(sum(1 for s in adv_norm["recommended_sequence"] if s.get("action") == "play_card"), 3)
+
+        choker_player = {
+            "relics": [{"id": "VELVET_CHOKER", "name": "Velvet Choker", "counter": 5, "description": "You cannot play more than 6 cards per turn."}],
+            "hand": [],
+        }
+        rem_ch, reasons_ch = get_remaining_card_play_limit(choker_player)
+        self.assertEqual(rem_ch, 1)
+        self.assertTrue(any("Velvet Choker" in r for r in reasons_ch))
+
+        # 4. CombatSequenceExecutor blocks play_card when 0 plays remain under Ringing
+        cache_r = os.path.join(self.tmpdir.name, "m8_ring_exec.json")
+        sc = SessionCache(cache_path=cache_r)
+        sc.sync_seed("M8_RINGING")
+        autoplay.step_autopilot(
+            mode="coach",
+            combat_mode="full_ai",
+            max_steps=5,
+            api_get_fn=lambda: ringing_done_state,
+            api_post_fn=lambda p: {"status": "ok"},
+            session_cache=sc,
+        )
+        y_ring_block = autoplay.inject_and_continue(
+            {"plan": [{"action": "play_card", "card_id": "DEFEND_SILENT"}, {"action": "end_turn"}]},
+            continue_run=True,
+            mode="coach",
+            max_steps=5,
+            api_get_fn=lambda: ringing_done_state,
+            api_post_fn=lambda p: {"status": "ok"},
+            session_cache=sc,
+        )
+        self.assertEqual(y_ring_block["yield_type"], "COMBAT_TURN_PLAN")
+        self.assertEqual(y_ring_block["state_context"]["interrupt_reason"], "ACTION_OR_RESOURCE_MISMATCH")
+
+
+if __name__ == "__main__":
+    unittest.main()
