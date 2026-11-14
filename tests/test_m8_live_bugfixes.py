@@ -2054,5 +2054,202 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(step_res["final_hp"], 80)
         self.assertEqual(step_res["seed"], "ARCH_WIN_HP")
         self.assertIn({"action": "menu_select", "option": "main_menu"}, go_posts)
+
+    def test_28_epic_retrieval_impaled_countdown_and_asleep_boss_penalty(self):
+        reset_run_history()
+        from sts2_auto.core import combat_engine as ce
+
+        # 1. _card_dislodges_arrow only matches unconditional Dislodgers (WREST/UPROOT/RECALL), NOT EPIC_RETRIEVAL or YAH!
+        epic_base = _make_card(
+            "EPIC_RETRIEVAL", "Epic Retrieval", cost=2,
+            desc="Deal 15 damage. If this Dislodges an Arrow, gain [fool_energy_icon.png][fool_energy_icon.png][fool_energy_icon.png].", idx=0
+        )
+        epic_upg = _make_card(
+            "EPIC_RETRIEVAL", "Epic Retrieval+", cost=2,
+            desc="Deal 20 damage. If this Dislodges an Arrow, gain [fool_energy_icon.png][fool_energy_icon.png][fool_energy_icon.png][fool_energy_icon.png].",
+            idx=0, is_upgraded=True
+        )
+        wrest_card = _make_card("WREST", "Wrest", ctype="Skill", cost=0, desc="If the enemy is Impaled, Dislodge and draw 2 cards.", idx=1)
+        yah_card = _make_card("YAH", "Yah!", ctype="Power", cost=1, desc="The first time you Dislodge an Arrow each turn, gain 1 Energy.", idx=2, target_type="Self")
+        self.assertFalse(ce._card_dislodges_arrow(epic_base))
+        self.assertFalse(ce._card_dislodges_arrow(yah_card))
+        self.assertTrue(ce._card_dislodges_arrow(wrest_card))
+        self.assertEqual(ce._epic_retrieval_energy_gain(epic_base), 3)
+        self.assertEqual(ce._epic_retrieval_energy_gain(epic_upg), 4)
+
+        # 2. Bug 1: Terror Eel (HP=28, Impaled=1) + Epic Retrieval (2E, 15) + Steady Cadence (1E, 10) + Strike (1E, 6) at 2 Energy -> Lethal!
+        eel_28 = _make_enemy("TERROR_EEL_0", "Terror Eel", hp=28, max_hp=140, dmg=15)
+        eel_28["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 1}]
+        steady = _make_card("STEADY_CADENCE", "Steady Cadence", cost=1, desc="Deal 10 damage. Draw 1 card for each Melody you have.", idx=1)
+        strike = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=2)
+        p_eel = {
+            "character": "The Fool",
+            "hp": 55,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 2,
+            "arrows": 0,
+            "hand": [steady, strike, epic_base],
+            "statuses": [],
+            "relics": [],
+        }
+        is_l_eel, first_eel, _, _, _ = solve_lethal_knapsack(
+            [steady, strike, epic_base], 2, 0, eel_28, alive_enemy_count=1, alive_enemies=[eel_28], player=p_eel
+        )
+        self.assertTrue(is_l_eel)
+        self.assertEqual(first_eel["id"], "EPIC_RETRIEVAL")
+        adv_eel = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 6, "is_play_phase": True, "enemies": [eel_28]},
+            "player": p_eel,
+        })
+        self.assertTrue(adv_eel["has_guaranteed_lethal"])
+        self.assertEqual(
+            [s["card_id"] for s in adv_eel["lethal_sequence"] if s["action"] == "play_card"],
+            ["EPIC_RETRIEVAL", "STEADY_CADENCE", "STRIKE_FOOL"],
+        )
+
+        # Upgraded Epic Retrieval+ refunds 4 Energy on Dislodge (2E - 2 + 4 = 4E remaining)
+        eel_40 = _make_enemy("TERROR_EEL_0", "Terror Eel", hp=40, max_hp=140, dmg=15)
+        eel_40["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 1}]
+        heavy_10 = _make_card("STRIKE_FOOL", "Strike+", cost=1, desc="Deal 10 damage.", idx=2, is_upgraded=True)
+        adv_eel_upg = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 6, "is_play_phase": True, "enemies": [eel_40]},
+            "player": {**p_eel, "hand": [steady, heavy_10, epic_upg]},
+        })
+        self.assertTrue(adv_eel_upg["has_guaranteed_lethal"])
+        self.assertEqual(adv_eel_upg["lethal_sequence"][0]["card_id"], "EPIC_RETRIEVAL")
+
+        # 3. Bug 2: Impaled is a 3-hit countdown! Foolish Shot -> Epic Retrieval drops 3 -> 2 (NO Dislodge, NO +3E, NO Arrow return)
+        merc_40 = _make_enemy("GREMLIN_MERC_0", "Gremlin Merc", hp=40, max_hp=55, dmg=10)
+        foolish_shot = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 15 damage.", idx=0)
+        epic_1 = _make_card(
+            "EPIC_RETRIEVAL", "Epic Retrieval", cost=2,
+            desc="Deal 15 damage. If this Dislodges an Arrow, gain [fool_energy_icon.png][fool_energy_icon.png][fool_energy_icon.png].", idx=1
+        )
+        quick_shot = _make_card("QUICK_SHOT", "Quick Shot", cost=0, desc="Shoot an Arrow to deal 10 damage.", idx=2)
+        p_merc = {
+            "character": "The Fool",
+            "hp": 50,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 3,
+            "arrows": 1,
+            "hand": [foolish_shot, epic_1, quick_shot],
+            "statuses": [],
+            "relics": [],
+        }
+        is_l_merc, _, _, _, _ = solve_lethal_knapsack(
+            [foolish_shot, epic_1, quick_shot], 3, 0, merc_40, alive_enemy_count=1, alive_enemies=[merc_40], player=p_merc
+        )
+        self.assertFalse(is_l_merc)
+        adv_merc = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [merc_40]},
+            "player": p_merc,
+        })
+        self.assertFalse(adv_merc["has_guaranteed_lethal"])
+        rec_merc = [s["card_id"] for s in adv_merc["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(rec_merc.count("QUICK_SHOT") + rec_merc.count("FOOLISH_SHOT"), 1)
+
+        # Natural 3-hit Dislodge chain: Impaled=3 -> Wah Ki (2 hits: 3->1) -> Epic Retrieval (1 hit: 1->0, +3E & +1 Arrow) -> Quick Shot (10 dmg)!
+        eel_35 = _make_enemy("TERROR_EEL_0", "Terror Eel", hp=35, max_hp=140, dmg=15)
+        eel_35["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 3}]
+        wah_ki = _make_card("WAH_KI", "Wah Ki", cost=1, desc="Deal 5 damage 2 times. Next turn, gain 1 Energy and draw 1 card.", idx=0)
+        adv_chain = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [eel_35]},
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 0,
+                "hand": [epic_1, quick_shot, wah_ki],
+                "statuses": [],
+                "relics": [],
+            },
+        })
+        self.assertTrue(adv_chain["has_guaranteed_lethal"])
+        self.assertEqual(
+            [s["card_id"] for s in adv_chain["lethal_sequence"] if s["action"] == "play_card"],
+            ["WAH_KI", "EPIC_RETRIEVAL", "QUICK_SHOT"],
+        )
+
+        # 4. Bug 3: Lagavulin Matriarch (ASLEEP_POWER amount=3, Block=12) avoids breaking Block to wake early, reports Asleep=3
+        lagavulin = {
+            "entity_id": "LAGAVULIN_MATRIARCH_0",
+            "id": "LAGAVULIN_MATRIARCH_BOSS",
+            "name": "Lagavulin Matriarch",
+            "hp": 233,
+            "max_hp": 233,
+            "block": 12,
+            "statuses": [{"id": "ASLEEP_POWER", "name": "Asleep", "amount": 3}],
+            "intents": [{"type": "Sleep"}],
+        }
+        fshot_21 = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 21 damage.", idx=0)
+        strike_6 = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=1)
+        defend_5 = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self")
+        honing = _make_card("HONING", "Honing", ctype="Power", cost=3, desc="Arrows deal 50% additional damage.", idx=3, target_type="Self")
+        adv_laga = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin]},
+            "player": {
+                "character": "The Fool",
+                "hp": 58,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [fshot_21, strike_6, defend_5],
+                "statuses": [{"id": "AIM_POWER", "name": "Aim", "amount": 6}],
+                "relics": [{"id": "SONG_BOW", "name": "Song Bow"}],
+            },
+        })
+        self.assertTrue(any("Asleep=3" in w for w in adv_laga["warnings"]), adv_laga["warnings"])
+        rec_laga = [s["card_id"] for s in adv_laga["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertNotIn("FOOLISH_SHOT", rec_laga)
+        # Chipping Block without dealing HP damage (6+6 <= 12 Block) is allowed and does NOT wake the Boss!
+        self.assertIn("STRIKE_FOOL", rec_laga)
+
+        # With Honing (Power) + Foolish Shot, advisor picks Honing setup and never wakes Boss early
+        adv_laga_pwr = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin]},
+            "player": {
+                "character": "The Fool",
+                "hp": 58,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [fshot_21, honing],
+                "statuses": [{"id": "AIM_POWER", "name": "Aim", "amount": 6}],
+                "relics": [{"id": "SONG_BOW", "name": "Song Bow"}],
+            },
+        })
+        rec_laga_pwr = [s["card_id"] for s in adv_laga_pwr["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(rec_laga_pwr, ["HONING"])
+
+        # When Asleep=1 (waking naturally at EOT anyway), attacking through Block IS allowed!
+        lagavulin_1 = dict(lagavulin, statuses=[{"id": "ASLEEP_POWER", "name": "Asleep", "amount": 1}])
+        adv_laga_1 = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [lagavulin_1]},
+            "player": {
+                "character": "The Fool",
+                "hp": 58,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [fshot_21],
+                "statuses": [{"id": "AIM_POWER", "name": "Aim", "amount": 6}],
+                "relics": [{"id": "SONG_BOW", "name": "Song Bow"}],
+            },
+        })
+        self.assertIn("FOOLISH_SHOT", [s["card_id"] for s in adv_laga_1["recommended_sequence"] if s["action"] == "play_card"])
 if __name__ == "__main__":
     unittest.main()

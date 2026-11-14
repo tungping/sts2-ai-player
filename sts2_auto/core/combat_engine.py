@@ -1399,6 +1399,12 @@ def solve_lethal_knapsack(
             return 4
         if cid in ["UNLEASH", "RATTLE"]:
             return 3
+        if cid == "EPIC_RETRIEVAL" and init_impaled == 1:
+            return 0
+        if cid == "BOW_SMACK" and init_impaled > 0:
+            return 0
+        if _card_dislodges_arrow(c) and init_impaled == 0:
+            return 2.5
         if cid == "BORROWED_TIME":
             return 2
         if c_cost_init >= 2 and not (applies_vulnerable(c) or cid == "ACCELERANT"):
@@ -1537,25 +1543,44 @@ def solve_lethal_knapsack(
             next_atk_hits = atk_hits + (1 if c.get("type") == "Attack" and b_dmg > 0 else 0)
             next_attacks_played = attacks_played + ((1 + get_card_replay_count(c)) if c.get("type") == "Attack" else 0)
             next_bound_played = bound_played or _is_bound_card(c)
+            pre_impaled = cur_impaled
             next_arrows = arrows_rem
             next_impaled = cur_impaled
             next_aim_used = aim_used
             next_aim_bonus = aim_bonus
+            c_replay_knap = 1 + get_card_replay_count(c)
+            c_hits_knap = max(0, _estimate_card_hit_count(
+                c, current_energy=rem_e,
+                orbs=cur_orbs if cur_orbs is not None else orbs,
+                stars_gained_this_turn=stars_gained_this_turn,
+                attacks_played_this_turn=attacks_played,
+                bonus_melodies=new_melodies_cnt,
+            ))
+            dislodged_now = 0
             if _card_shoots_arrow(c):
                 if next_arrows is not None:
                     next_arrows = max(0, next_arrows - 1)
-                next_impaled += 1
+                next_impaled += 3
                 next_aim_used = True
                 next_aim_bonus = 0
-            if track_arrows and _card_dislodges_arrow(c) and next_impaled > 0:
-                next_impaled = max(0, next_impaled - 1)
-                if next_arrows is not None:
-                    next_arrows += 1
+            elif _card_dislodges_arrow(c) and pre_impaled > 0:
+                next_impaled = max(0, pre_impaled - 3)
+                dislodged_now = ((pre_impaled + 2) // 3) - ((next_impaled + 2) // 3)
+                if next_arrows is not None and dislodged_now > 0:
+                    next_arrows += dislodged_now
+            elif c.get("type") == "Attack" and c_hits_knap > 0 and pre_impaled > 0:
+                total_hits_knap = c_hits_knap * c_replay_knap
+                next_impaled = max(0, pre_impaled - total_hits_knap)
+                dislodged_now = ((pre_impaled + 2) // 3) - ((next_impaled + 2) // 3)
+                if next_arrows is not None and dislodged_now > 0:
+                    next_arrows += dislodged_now
             aim_gain_c = _card_aim_gain_now(c, rem_e)
             if aim_gain_c > 0:
                 next_aim_bonus += aim_gain_c
-            if cid == "BOW_SMACK" and cur_impaled > 0:
-                next_e += 1 + get_card_replay_count(c)
+            if cid == "BOW_SMACK" and pre_impaled > 0:
+                next_e += c_replay_knap
+            if cid == "EPIC_RETRIEVAL" and dislodged_now > 0:
+                next_e += _epic_retrieval_energy_gain(c) * dislodged_now
             next_plays_cap = (rem_plays_cap - 1) if rem_plays_cap is not None else None
             _card_cap = _card_post_play_limit(c)
             if _card_cap is not None:
@@ -1778,8 +1803,27 @@ def _card_dislodges_arrow(card: Dict[str, Any]) -> bool:
     cid = str(card.get("id") or "").upper().replace("CARD.", "").strip()
     if cid in {"WREST", "UPROOT", "RECALL"}:
         return True
-    return "dislodge" in str(card.get("description") or "").lower()
+    if cid in {"EPIC_RETRIEVAL", "YAH"} or card.get("type") == "Power":
+        return False
+    desc_low = str(card.get("description") or "").lower()
+    if "if this dislodge" in desc_low or "time you dislodge" in desc_low:
+        return False
+    return "dislodge" in desc_low
 
+
+def _epic_retrieval_energy_gain(card: Dict[str, Any]) -> int:
+    if not isinstance(card, dict):
+        return 0
+    desc_low = str(card.get("description") or "").lower()
+    m_num = re.search(r"gain\s+(\d+)\s*(?:energy|\[[^\]]*energy)", desc_low)
+    if m_num:
+        return max(0, int(m_num.group(1)))
+    m_icons = re.search(r"gain\s+((?:\[(?:[a-z_]*_)?energy[^\]]*\]\s*)+)", desc_low)
+    if m_icons:
+        cnt = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_icons.group(1)))
+        if cnt > 0:
+            return cnt
+    return 4 if card.get("is_upgraded") else 3
 
 def _card_aim_gain_now(card: Dict[str, Any], cur_energy: int = 0) -> int:
     if not isinstance(card, dict):
@@ -2709,6 +2753,18 @@ def beam_search_best_turn_action(
             "is_eye": ("eye_with_teeth" in str(eid or "").lower()) and has_fogmog_alive,
             "is_dying": is_enemy_dying_or_untargetable(e),
             "slumber": get_enemy_status_amount(e, "SLUMBER"),
+            "asleep": (
+                0
+                if monster_engine.is_slumbering_beetle(e)
+                else (
+                    monster_engine.get_enemy_asleep_amount(e)
+                    or (
+                        2
+                        if any("sleep" in str(it.get("type", "")).lower() for it in (e.get("intents") or []))
+                        else 0
+                    )
+                )
+            ),
             "impaled": get_enemy_status_amount(e, "IMPALED"),
             "hp_hits_taken": 0,
             "strangle": 0,
@@ -2910,6 +2966,21 @@ def beam_search_best_turn_action(
                     beetle_max_hp=en["init_hp"],
                 )
                 dmg_score += beetle_penalty
+            elif en.get("asleep", 0) > 0:
+                init_asleep = en.get("asleep", 0)
+                asleep_damaged_hp = (en["hp"] < en["init_hp"])
+                other_enemies_alive = any(
+                    not e.get("is_dead") and e["hp"] > 0 and e["id"] != en["id"] and not monster_engine.is_enemy_asleep_state(e.get("raw_ref") or {})
+                    for e in sim["enemies"]
+                )
+                asleep_max_hp = max(en["init_hp"], int((en.get("raw_ref") or {}).get("max_hp") or en["init_hp"]))
+                dmg_score += monster_engine.evaluate_asleep_wake_penalty(
+                    damaged_hp=asleep_damaged_hp,
+                    init_asleep=init_asleep,
+                    other_enemies_alive=other_enemies_alive,
+                    enemy_hp=en["hp"],
+                    enemy_max_hp=asleep_max_hp,
+                )
         eot_status_dmg = 0
         eot_hp_loss = 0
         if not all_enemies_dead:
@@ -3036,10 +3107,10 @@ def beam_search_best_turn_action(
                 1 if en["weak"] > 0 else 0,
                 en["poison"],
                 en["doom"],
-                min(en.get("hp_hits_taken", 0), en.get("slumber", 0)) if en.get("slumber", 0) > 0 else 0,
+                min(en.get("hp_hits_taken", 0), en.get("slumber", 0)) if en.get("slumber", 0) > 0 else (1 if (en.get("asleep", 0) > 0 and en["hp"] < en["init_hp"]) else 0),
                 en.get("strangle", 0),
                 round(en.get("extra_threat", 0.0), 1),
-                en.get("impaled", 0) if track_arrows_bs else 0,
+                en.get("impaled", 0),
                 en.get("hardened_shell_rem", 0) if en.get("has_hardened_shell") else 0,
             )
             for en in sim["enemies"]
@@ -3821,6 +3892,7 @@ def beam_search_best_turn_action(
                         new_osty += (5 if card.get("is_upgraded") else 3) * replay_mult
 
                     # Fool Arrow / Impaled / Aim / Bound tracking
+                    pre_target_impaled = t_en.get("impaled", 0) if t_en else 0
                     new_arrows_bs = sim.get("arrows")
                     new_aim_used_bs = bool(sim.get("aim_used", False))
                     new_aim_bonus_bs = int(sim.get("aim_bonus", 0))
@@ -3828,19 +3900,45 @@ def beam_search_best_turn_action(
                         if new_arrows_bs is not None:
                             new_arrows_bs = max(0, new_arrows_bs - 1)
                         if t_en:
-                            t_en["impaled"] = t_en.get("impaled", 0) + 1
+                            t_en["impaled"] = t_en.get("impaled", 0) + 3
                         new_aim_used_bs = True
                         new_aim_bonus_bs = 0
-                    if cid == "QUIVER" and new_arrows_bs is not None:
-                        new_arrows_bs += 1 * replay_mult
-                    if _card_dislodges_arrow(card) and t_en and t_en.get("impaled", 0) > 0:
-                        t_en["impaled"] = max(0, t_en["impaled"] - 1)
-                        if new_arrows_bs is not None:
-                            new_arrows_bs += 1
+                    elif _card_dislodges_arrow(card) and t_en and pre_target_impaled > 0:
+                        t_en["impaled"] = max(0, pre_target_impaled - 3)
+                        dislodged_bs = ((pre_target_impaled + 2) // 3) - ((t_en["impaled"] + 2) // 3)
+                        if new_arrows_bs is not None and dislodged_bs > 0:
+                            new_arrows_bs += dislodged_bs
                         util += 8.0
-                    if cid == "BOW_SMACK" and t_en and t_en.get("impaled", 0) > 0:
+                    elif ctype == "Attack" and card_hits > 0:
+                        total_hits_bs = max(1, card_hits * replay_mult)
+                        target_dislodged_bs = 0
+                        for hen in hit_targets:
+                            if not hen:
+                                continue
+                            h_pre_imp = hen.get("impaled", 0)
+                            if h_pre_imp <= 0:
+                                continue
+                            h_new_imp = max(0, h_pre_imp - total_hits_bs)
+                            h_dislodged = ((h_pre_imp + 2) // 3) - ((h_new_imp + 2) // 3)
+                            hen["impaled"] = h_new_imp
+                            if hen is t_en:
+                                target_dislodged_bs = h_dislodged
+                            if new_arrows_bs is not None and h_dislodged > 0:
+                                new_arrows_bs += h_dislodged
+                        if cid == "EPIC_RETRIEVAL" and target_dislodged_bs > 0:
+                            rem_e += _epic_retrieval_energy_gain(card) * target_dislodged_bs
+                    if ctype == "Attack":
+                        for hen in hit_targets:
+                            if hen and hen.get("hp", 0) <= 0 and hen.get("impaled", 0) > 0:
+                                rem_arrows_bs = (hen["impaled"] + 2) // 3
+                                hen["impaled"] = 0
+                                if new_arrows_bs is not None:
+                                    new_arrows_bs += rem_arrows_bs
+                    if cid == "QUIVER" and new_arrows_bs is not None:
+                        new_arrows_bs += (2 if is_upg else 1) * replay_mult
+                    if cid == "BOW_SMACK" and t_en and pre_target_impaled > 0:
                         rem_e += 1 * replay_mult
-                    if cid == "KI_HOP" and t_en and t_en.get("impaled", 0) > 0:
+                    if cid == "KI_HOP" and t_en and pre_target_impaled > 0:
                         util += 10.0
                     aim_gain_bs = _card_aim_gain_now(card, sim["energy"])
                     if aim_gain_bs > 0:
@@ -5077,9 +5175,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         other_eid_low = (other_id or "").lower()
         if other_id == target_id or enemy_will_die_before_attack(other_e) or enemy_already_doomed_post_attack(other_e):
             continue
-        if monster_engine.is_slumbering_beetle(other_e) and monster_engine.get_beetle_slumber(other_e) > 0:
-            if any(not e.get("is_dead") and int(e.get("hp", 0)) > 0 and not monster_engine.is_slumbering_beetle(e) for e in alive_enemies):
-                continue
+        if ((monster_engine.is_slumbering_beetle(other_e) and monster_engine.get_beetle_slumber(other_e) > 0) or is_enemy_asleep(other_e)) and has_awake_enemy:
+            continue
         # Eye with Teeth (Fogmog 幻象): 绝不花 1 点能量或 1 颗星去单点它！
         # 仅当 0 费 0 星 低伤单卡 (lethal_dmg_sec <= 8) 能顺手点破时才允许打！
         is_base_eye = "eye_with_teeth" in other_eid_low and has_fogmog_alive
@@ -5803,8 +5900,11 @@ def build_combat_advisor(
         if th > 0:
             warnings.append(f"Thorns: {ename} has {th} Thorns/Spikes (takes {th} damage per attack hit)")
         slumber_amt = monster_engine.get_beetle_slumber(e)
-        if monster_engine.is_slumbering_beetle(e) or _is_enemy_asleep(e) or slumber_amt > 0:
-            warnings.append(f"Slumber: {ename} is asleep (Slumber={slumber_amt}); avoid waking early")
+        asleep_amt = monster_engine.get_enemy_asleep_amount(e)
+        sleep_amt = max(slumber_amt, asleep_amt)
+        if monster_engine.is_slumbering_beetle(e) or _is_enemy_asleep(e) or sleep_amt > 0:
+            label_kw = "Asleep" if (asleep_amt > 0 and slumber_amt == 0) else "Slumber"
+            warnings.append(f"Slumber: {ename} is asleep ({label_kw}={sleep_amt}); avoid waking early")
         eid_u = str(e.get("entity_id") or e.get("id") or "").upper()
         ename_u = ename.upper()
         if monster_engine.does_enemy_split_on_death(e):

@@ -18,10 +18,18 @@ def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
     for st in statuses:
         if isinstance(st, dict):
             sid = str(st.get("id") or st.get("name") or "").upper().strip()
-            if sid == sname_norm or sid.endswith("." + sname_norm):
-                return int(st.get("amount") or st.get("count") or 1)
+            sname = str(st.get("name") or "").upper().strip()
+            if (
+                sid == sname_norm
+                or sid.endswith("." + sname_norm)
+                or sid == f"{sname_norm}_POWER"
+                or (sname and sname == sname_norm)
+            ):
+                raw_amt = st.get("amount") if st.get("amount") is not None else (st.get("count") if st.get("count") is not None else 1)
+                return int(raw_amt)
         elif isinstance(st, str):
-            if st.upper().strip() == sname_norm:
+            st_up = st.upper().strip()
+            if st_up == sname_norm or st_up == f"{sname_norm}_POWER":
                 return 1
     return 0
 
@@ -134,6 +142,44 @@ def evaluate_slumbering_beetle_penalty(
     if not other_enemies_alive and slumber_woke_up:
         if beetle_hp > (beetle_max_hp * 0.5):
             return -65.0
+    return 0.0
+
+def get_enemy_asleep_amount(enemy: Dict[str, Any]) -> int:
+    return max(
+        get_enemy_status_amount(enemy, "ASLEEP"),
+        get_enemy_status_amount(enemy, "SLEEP"),
+    )
+
+
+def is_enemy_asleep_state(enemy: Dict[str, Any]) -> bool:
+    if get_beetle_slumber(enemy) > 0 or get_enemy_asleep_amount(enemy) > 0:
+        return True
+    for it in (enemy.get("intents") or []):
+        if "sleep" in str(it.get("type", "")).lower():
+            return True
+    return False
+
+
+def evaluate_asleep_wake_penalty(
+    damaged_hp: bool,
+    init_asleep: int,
+    other_enemies_alive: bool,
+    enemy_hp: int,
+    enemy_max_hp: int,
+) -> float:
+    """
+    Applies penalties for prematurely waking up enemies with ASLEEP_POWER (e.g. Lagavulin Matriarch):
+    - ASLEEP awakens immediately upon losing ANY HP (even 1 HP), whereas hitting Block alone does not wake it.
+    - Killing the enemy (hp <= 0) is never penalized.
+    - Multi-enemy combat: waking via HP damage while awake enemies remain is penalized with -250.0.
+    - Solo combat: if init_asleep >= 2 and enemy remains above 50% HP, penalize early wake-up scaled by remaining sleep turns.
+    """
+    if enemy_hp <= 0 or not damaged_hp:
+        return 0.0
+    if other_enemies_alive:
+        return -250.0
+    if init_asleep >= 2 and enemy_hp > (enemy_max_hp * 0.5):
+        return -120.0 * min(2, init_asleep - 1)
     return 0.0
 
 
