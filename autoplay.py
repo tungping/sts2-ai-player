@@ -63,6 +63,7 @@ from sts2_auto.navigation import (
     handle_shop,
     handle_fake_merchant,
 )
+from sts2_auto.core.event_engine import try_auto_drink_fruit_juice
 from sts2_auto.core.route_shop_engine import flush_shop_session_summary
 from sts2_auto.events import (
     handle_rewards,
@@ -1815,6 +1816,14 @@ def dispatch_state(
                 "message": f"ooc_only mode: waiting for user to finish combat ({stype}).",
             },
         }
+    if (
+        eff_autonomy != "combat_only"
+        and not is_in_combat_context(state)
+        and stype in ("rewards", "map", "rest_site", "event", "card_reward", "shop", "fake_merchant")
+    ):
+        if try_auto_drink_fruit_juice(state, api_post_fn=api_post):
+            return {"kind": "STEP"}
+
 
     if stype in ("monster", "elite", "boss"):
         eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=session_cache) if yield_for_agent else "heuristic"
@@ -2102,15 +2111,23 @@ def step_autopilot(
     stuck_counter = 0
     last_state_type = None
     post_for_dispatch = api_post_fn
+    transient_5xx_retries = 0
     while steps < max_steps:
         is_shop_err = False
         shop_err_detail = ""
         try:
             state = api_get()
             is_shop_err, shop_err_detail = _detect_shop_serialization_error(state)
+            transient_5xx_retries = 0
         except Exception as exc:
             is_shop_err, shop_err_detail = _detect_shop_serialization_error(exc)
             if not is_shop_err:
+                if isinstance(exc, urllib.error.HTTPError) and int(getattr(exc, "code", 0) or 0) >= 500 and transient_5xx_retries < 3:
+                    transient_5xx_retries += 1
+                    log(f"[API Retry] Transient HTTP {exc.code} during state fetch ({transient_5xx_retries}/3), retrying...")
+                    if not is_mock:
+                        time.sleep(0.35)
+                    continue
                 return {
                     "status": "ERROR",
                     "error": f"Failed to fetch game state: {exc}",

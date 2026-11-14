@@ -31,6 +31,7 @@ from .combat_engine import (
     check_combat_jit_requirements,
     enemy_has_status,
     estimate_card_block,
+    get_enemy_status_amount,
     get_enemy_thorns,
     get_player_status_amount,
     get_remaining_card_play_limit,
@@ -825,10 +826,18 @@ class CombatSequenceExecutor:
                 or (not is_passive_draw_card and bool(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", desc_low)))
                 or ("SWIFT" in _extract_card_enchantment(resolved_card))
             )
+            is_impaled_conditional_draw = (
+                norm_cid in ("WREST", "KI_HOP")
+                or "if the enemy is impaled" in desc_low
+            )
             draws_cards = (not has_no_draw) and (
                 (sieve_draw > 0 and not is_passive_draw_card)
                 or (has_immediate_draw_text and "cannot draw" not in desc_low)
             )
+            if is_impaled_conditional_draw and (
+                target_enemy_obj is None or get_enemy_status_amount(target_enemy_obj, "IMPALED") <= 0
+            ):
+                draws_cards = False
             allow_shiv_add = 0
             if norm_cid == "CLOAK_AND_DAGGER":
                 allow_shiv_add = (2 if is_upg else 1) * replay_mult

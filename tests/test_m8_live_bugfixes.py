@@ -2418,5 +2418,265 @@ class TestM8LiveBugfixes(unittest.TestCase):
             },
         })
         self.assertFalse(adv_str_weak["has_guaranteed_lethal"])
+
+    def test_30_transient_500_wrest_steady_aim_skittish_hive_and_fruit_juice(self):
+        reset_run_history()
+        from sts2_auto.core.event_engine import handle_rewards
+        from sts2_auto.core.turn_planner import build_combat_turn_plan_yield
+
+        # 1. Transient HTTP 500 during map -> fake_merchant transition retries and recovers
+        calls = {"n": 0}
+        opened_errs = []
+
+        def fake_get_transient_500():
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                err = urllib.error.HTTPError(
+                    url="http://127.0.0.1:15526/api/v1/singleplayer",
+                    code=500,
+                    msg="Internal Server Error",
+                    hdrs=None,
+                    fp=io.BytesIO(b'{"error": "Transient null during room load"}'),
+                )
+                opened_errs.append(err)
+                raise err
+            return {
+                "state_type": "fake_merchant",
+                "run": {"act": 2, "floor": 27, "seed": "M8_TRANSIENT_500"},
+                "player": {"character": "FOOL", "hp": 72, "max_hp": 82, "gold": 118, "potions": []},
+                "fake_merchant": {
+                    "started_fight": False,
+                    "shop": {
+                        "is_open": True,
+                        "can_proceed": True,
+                        "items": [{"index": 0, "category": "relic", "price": 56, "is_stocked": True, "can_afford": True, "relic_id": "FAKE_MANGO", "relic_name": "Mango???"}],
+                    },
+                },
+            }
+
+        def fake_get_persistent_500():
+            err = urllib.error.HTTPError(
+                url="http://127.0.0.1:15526/api/v1/singleplayer",
+                code=500,
+                msg="Internal Server Error",
+                hdrs=None,
+                fp=io.BytesIO(b'{"error": "Persistent crash"}'),
+            )
+            opened_errs.append(err)
+            raise err
+
+        try:
+            res_500 = autoplay.step_autopilot(
+                mode="full_auto",
+                combat_mode="smart",
+                api_get_fn=fake_get_transient_500,
+                api_post_fn=lambda p: {"status": "ok"},
+                cache_path=self.cache_path,
+            )
+            self.assertEqual(res_500["status"], "YIELD_FOR_AGENT")
+            self.assertEqual(res_500["screen_type"], "fake_merchant")
+            self.assertEqual(calls["n"], 3)
+
+            # Persistent HTTP 500 (>3 retries) still returns ERROR cleanly
+            res_err = autoplay.step_autopilot(
+                mode="full_auto",
+                combat_mode="smart",
+                api_get_fn=fake_get_persistent_500,
+                api_post_fn=lambda p: {"status": "ok"},
+                cache_path=self.cache_path,
+            )
+            self.assertEqual(res_err["status"], "ERROR")
+        finally:
+            for _e in opened_errs:
+                _e.close()
+        # 2. Wrest ordering: non-impaled target must play Shot BEFORE Wrest; un-impaled Wrest must NOT false-trigger NEW_CARD_INFO
+        en_41 = _make_enemy("C0", "Calcified Cultist", hp=41, max_hp=41, dmg=0)
+        fshot = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 21 damage.", idx=0)
+        wrest = _make_card("WREST", "Wrest", ctype="Skill", cost=0, desc="If the enemy is Impaled, Dislodge and draw 2 cards.", idx=1)
+        strike = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=2)
+        adv_wrest = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_41]},
+            "player": {
+                "character": "The Fool",
+                "hp": 50,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [wrest, fshot, strike],
+                "draw_pile": [strike],
+            },
+        })
+        seq_wrest = [s["card_id"] for s in adv_wrest["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertIn("FOOLISH_SHOT", seq_wrest)
+        self.assertIn("WREST", seq_wrest)
+        self.assertLess(seq_wrest.index("FOOLISH_SHOT"), seq_wrest.index("WREST"))
+
+        # TurnPlanner does not mark un-impaled Wrest as NEW_CARD_INFO
+        cache = SessionCache(self.cache_path)
+        st_tp = {
+            "state_type": "monster",
+            "run": {"act": 1, "floor": 9, "seed": "M8_WREST_TP"},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_41]},
+            "player": {
+                "character": "The Fool",
+                "hp": 50,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "draw_pile": [strike],
+                "hand": [wrest, strike],
+            },
+        }
+        cache.set_combat_decision(
+            "combat_turn_plan",
+            "active",
+            {
+                "source": "agent",
+                "steps": [
+                    {"action": "play_card", "card_id": "WREST", "target_id": "C0"},
+                    {"action": "play_card", "card_id": "STRIKE_FOOL", "target_id": "C0"},
+                    {"action": "end_turn", "force": False},
+                ],
+                "snapshot": None,
+            },
+        )
+        posted_tp = []
+        execute_turn_plan_step(st_tp, api_post_fn=lambda p: (posted_tp.append(p), {"status": "ok"})[1], session_cache=cache, combat_mode="smart")
+        # Next step with Strike still in hand and draw_pile unchanged proceeds to Strike without NEW_CARD_INFO
+        st_tp2 = {
+            **st_tp,
+            "player": {**st_tp["player"], "hand": [strike]},
+        }
+        res_tp2 = execute_turn_plan_step(st_tp2, api_post_fn=lambda p: (posted_tp.append(p), {"status": "ok"})[1], session_cache=cache, combat_mode="smart")
+        self.assertEqual(res_tp2, {"kind": "STEP"})
+        self.assertEqual(posted_tp[-1]["action"], "play_card")
+
+        # 3. Steady Cadence ordering: Wah Cho+ MUST be played before Steady Cadence so it draws 2 cards
+        wah_cho_p = _make_card("WAH_CHO", "Wah Cho+", cost=0, desc="Gain 6 Block. Deal 5 damage.", idx=0, is_upgraded=True)
+        steady = _make_card("STEADY_CADENCE", "Steady Cadence", cost=1, desc="Deal 10 damage. Draw 1 card for each Melody you have. (Draw 0 cards)", idx=1)
+        en_60 = _make_enemy("E60", "Entomancer", hp=60, max_hp=145, dmg=0)
+        adv_steady = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [en_60]},
+            "player": {
+                "character": "The Fool",
+                "hp": 67,
+                "max_hp": 82,
+                "block": 0,
+                "energy": 2,
+                "hand": [steady, wah_cho_p],
+                "draw_pile": [fshot, strike, strike],
+            },
+        })
+        seq_steady = [s["card_id"] for s in adv_steady["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(seq_steady[:2], ["WAH_CHO", "STEADY_CADENCE"])
+
+        # 4. Nock / Cho Ready+ Aim carryover and Ki Rest next-turn energy when no Shot in hand
+        nock = _make_card("NOCK", "Nock", ctype="Skill", cost=0, desc="Gain 5 Aim.", idx=0, target_type="Self")
+        cho_ready = _make_card("CHO_READY", "Cho Ready+", ctype="Skill", cost=1, desc="Gain 11 Block. Gain 5 Aim.", idx=1, target_type="Self", is_upgraded=True)
+        ki_rest = _make_card("KI_REST", "Ki Rest", ctype="Skill", cost=2, desc="Next turn, gain 5[fool_energy_icon.png]. If you have a Wah or Cho, Retain your Hand this turn.", idx=2, target_type="Self")
+        en_200 = _make_enemy("WG", "Waterfall Giant", hp=200, max_hp=240, dmg=0)
+        adv_aim = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_200]},
+            "player": {
+                "character": "The Fool",
+                "hp": 72,
+                "max_hp": 82,
+                "block": 0,
+                "energy": 3,
+                "hand": [nock, cho_ready, ki_rest],
+            },
+        })
+        seq_aim = [s["card_id"] for s in adv_aim["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertIn("NOCK", seq_aim)
+        self.assertIn("CHO_READY", seq_aim)
+        self.assertIn("KI_REST", seq_aim)
+
+        # 5. Skittish Hit-1 semantics on Phantasmal Gardener
+        def _gardener(hp_val):
+            g = _make_enemy("PG", "Phantasmal Gardener", hp=hp_val, max_hp=28, dmg=0)
+            g["statuses"] = [{"id": "SKITTISH_POWER", "name": "Skittish", "amount": 6}]
+            return g
+
+        trick = _make_card("TRICK_SHOT", "Trick Shot", cost=1, desc="Shoot an Arrow to deal 12 damage and return this card to your Hand.", idx=0)
+        wah_cho = _make_card("WAH_CHO", "Wah Cho", cost=0, desc="Gain 3 Block. Deal 3 damage.", idx=1)
+        ki_whip = _make_card("KI_WHIP", "Ki Whip", cost=1, desc="Deal 5 damage. Next turn, gain [fool_energy_icon.png][fool_energy_icon.png].", idx=0)
+        s1 = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=1)
+        s2 = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=2)
+        repeat_p = _make_card("REPEAT_SHOT", "Repeat Shot+", cost="X", desc="Shoot an Arrow to deal 20 damage X times.", idx=0, is_upgraded=True)
+
+        # 10 HP Skittish 6: Trick Shot (12) alone kills on Hit 1 BEFORE Skittish adds Block
+        adv_g10_solo = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_gardener(10)]},
+            "player": {"character": "The Fool", "hp": 50, "max_hp": 80, "block": 0, "energy": 1, "arrows": 1, "hand": [trick]},
+        })
+        self.assertTrue(adv_g10_solo["has_guaranteed_lethal"])
+
+        # 13 HP Skittish 6: Wah Cho (3) + Trick Shot (12) nominal 15 >= 13, but neither order kills (12 then 3 -> 12; 3 then 12 -> 9)!
+        is_l_wah_trick, _, _, _, _ = solve_lethal_knapsack([wah_cho, trick], 1, 0, _gardener(13), player={"character": "The Fool", "arrows": 1})
+        self.assertFalse(is_l_wah_trick)
+        adv_g10_pair = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_gardener(10)]},
+            "player": {"character": "The Fool", "hp": 50, "max_hp": 80, "block": 0, "energy": 1, "arrows": 1, "hand": [wah_cho, trick]},
+        })
+        self.assertTrue(adv_g10_pair["has_guaranteed_lethal"])
+        self.assertEqual([s["card_id"] for s in adv_g10_pair["lethal_sequence"] if s["action"] == "play_card"], ["TRICK_SHOT"])
+
+        # 13 HP Skittish 6: Ki Whip (5) + Strike (6) + Strike (6) = 5 + (12 - 6) = 11 < 13 (NOT lethal!)
+        adv_g13 = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [_gardener(13)]},
+            "player": {"character": "The Fool", "hp": 50, "max_hp": 80, "block": 0, "energy": 3, "hand": [ki_whip, s1, s2]},
+        })
+        self.assertFalse(adv_g13["has_guaranteed_lethal"])
+
+        # 26 HP Skittish 6: Repeat Shot+ at 2E (20x2=40): 20 + (20-6) = 34 >= 26 (LETHAL!)
+        adv_g26 = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_gardener(26)]},
+            "player": {"character": "The Fool", "hp": 50, "max_hp": 80, "block": 0, "energy": 2, "arrows": 1, "hand": [repeat_p]},
+        })
+        self.assertTrue(adv_g26["has_guaranteed_lethal"])
+
+        # 6. Personal Hive Dazed penalty prevents pointless Strike vs Entomancer (0 incoming dmg), while still allowing high-dmg Shots
+        ento = _make_enemy("ENT", "Entomancer", hp=51, max_hp=145, dmg=0)
+        ento["statuses"] = [{"id": "PERSONAL_HIVE_POWER", "name": "Personal Hive", "amount": 2}]
+        adv_hive = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [ento]},
+            "player": {"character": "The Fool", "hp": 67, "max_hp": 82, "block": 0, "energy": 1, "hand": [s1]},
+        })
+        self.assertEqual([s for s in adv_hive["recommended_sequence"] if s["action"] == "play_card"], [])
+        self.assertTrue(any("Personal Hive" in w for w in adv_hive["warnings"]))
+        fshot_hive = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 15 damage.", idx=0)
+        adv_hive_shot = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [ento]},
+            "player": {"character": "The Fool", "hp": 67, "max_hp": 82, "block": 0, "energy": 1, "arrows": 1, "hand": [fshot_hive]},
+        })
+        self.assertEqual([s["card_id"] for s in adv_hive_shot["recommended_sequence"] if s["action"] == "play_card"], ["FOOLISH_SHOT"])
+
+        # 7. Auto-drink Fruit Juice immediately on rewards & OOC screens
+        posted_fj = []
+        handle_rewards(
+            {
+                "state_type": "rewards",
+                "player": {
+                    "character": "The Fool",
+                    "hp": 60,
+                    "max_hp": 80,
+                    "potions": [{"id": "FRUIT_JUICE", "name": "Fruit Juice", "slot": 1}],
+                    "max_potion_slots": 2,
+                },
+                "rewards": {"items": [{"index": 0, "type": "potion", "potion_id": "ENERGY_POTION"}], "can_proceed": True},
+            },
+            api_post_fn=lambda p: (posted_fj.append(p), {"status": "ok"})[1],
+        )
+        self.assertEqual(posted_fj, [{"action": "use_potion", "slot": 1}])
 if __name__ == "__main__":
     unittest.main()

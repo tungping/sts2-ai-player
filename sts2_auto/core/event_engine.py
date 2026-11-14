@@ -59,6 +59,43 @@ def _slim_ooc_cards(cards: Any) -> List[Any]:
 
 
 
+def try_auto_drink_fruit_juice(state, api_post_fn=None):
+    """Immediately drinks Fruit Juice out of combat to gain +5 Max HP and free a potion slot."""
+    if not isinstance(state, dict):
+        return False
+    stype = str(state.get("state_type") or "").lower()
+    if stype in ("menu", "game_over", "monster", "elite", "boss", "hand_select", ""):
+        return False
+    battle = state.get("battle") or {}
+    if any(int(e.get("hp") or 0) > 0 for e in (battle.get("enemies") or [])) or (battle.get("is_play_phase") is True):
+        return False
+    player = state.get("player") or {}
+    potions = player.get("potions") or []
+    cur_floor = run_history.get("floor", -2)
+    if run_history.get("_fruit_juice_failed_floor") == cur_floor:
+        return False
+    api_post = api_post_fn or _default_api_post
+    _should_sleep = api_post is _default_api_post
+    for p in list(potions):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").upper().replace("POTION.", "").strip()
+        pname = str(p.get("name") or "").lower()
+        if pid == "FRUIT_JUICE" or "fruit juice" in pname:
+            slot = p.get("slot", 0)
+            d_res = api_post({"action": "use_potion", "slot": slot})
+            status_str = str((d_res or {}).get("status") or "").lower()
+            if status_str == "error":
+                run_history["_fruit_juice_failed_floor"] = cur_floor
+                log(f"[Auto-Use] Failed to drink Fruit Juice (slot {slot}): {(d_res or {}).get('error')}")
+                return False
+            log(f"[Auto-Use] Drank Fruit Juice (slot {slot}) -> {(d_res or {}).get('status')}")
+            if _should_sleep:
+                time.sleep(0.5)
+            return True
+    return False
+
+
 def handle_rewards(state, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -72,7 +109,8 @@ def handle_rewards(state, api_post_fn=None):
     cur_floor = run_history.get("floor", -2)
     skipped_pot_floor = run_history.get("skipped_potion_on_floor", -1)
     skipped_special_floor = run_history.get("skipped_special_card_floor", -1)
-
+    if try_auto_drink_fruit_juice(state, api_post_fn=api_post):
+        return
     if run_history.get("skipped_card_rewards_floor", -1) != cur_floor:
         run_history["skipped_card_rewards_floor"] = cur_floor
         run_history["skipped_card_rewards_count"] = 0

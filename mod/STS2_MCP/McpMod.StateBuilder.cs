@@ -1708,7 +1708,17 @@ public static partial class McpMod
     {
         var state = new Dictionary<string, object?>();
 
-        var eventModel = eventRoom.CanonicalEvent;
+        var eventModel = eventRoom.LocalMutableEvent ?? eventRoom.CanonicalEvent;
+        if (eventModel == null)
+        {
+            state["event_id"] = "";
+            state["event_name"] = "";
+            state["is_ancient"] = false;
+            state["in_dialogue"] = false;
+            state["body"] = "";
+            state["options"] = new List<Dictionary<string, object?>>();
+            return state;
+        }
         bool isAncient = eventModel is AncientEventModel;
         state["event_id"] = eventModel.Id.Entry;
         state["event_name"] = SafeGetText(() => eventModel.Title);
@@ -1740,6 +1750,8 @@ public static partial class McpMod
             foreach (var button in buttons)
             {
                 var opt = button.Option;
+                if (opt == null)
+                    continue;
                 var optData = new Dictionary<string, object?>
                 {
                     ["index"] = index,
@@ -1769,17 +1781,36 @@ public static partial class McpMod
         var state = new Dictionary<string, object?>();
         // LocalMutableEvent holds the per-player mutable copy with populated inventory;
         // CanonicalEvent is the shared template which may not have it.
-        var fakeMerchant = (FakeMerchant)(eventRoom.LocalMutableEvent ?? eventRoom.CanonicalEvent);
+        var fakeMerchant = (eventRoom.LocalMutableEvent ?? eventRoom.CanonicalEvent) as FakeMerchant;
+        if (fakeMerchant == null)
+        {
+            state["event_id"] = "FAKE_MERCHANT";
+            state["event_name"] = "";
+            state["started_fight"] = false;
+            state["shop"] = new Dictionary<string, object?>
+            {
+                ["items"] = new List<Dictionary<string, object?>>(),
+                ["is_open"] = false,
+                ["can_proceed"] = false,
+                ["available_actions"] = BuildShopAvailableActions(false),
+                ["error"] = "Fake merchant is still initializing; retry in a moment."
+            };
+            return state;
+        }
 
         state["event_id"] = fakeMerchant.Id.Entry;
         state["event_name"] = SafeGetText(() => fakeMerchant.Title);
         state["started_fight"] = fakeMerchant.StartedFight;
 
         // Find the NFakeMerchant UI node
-        var uiRoom = NEventRoom.Instance;
         NFakeMerchant? fakeMerchantNode = null;
-        if (uiRoom != null)
-            fakeMerchantNode = FindFirst<NFakeMerchant>(uiRoom);
+        try
+        {
+            var uiRoom = NEventRoom.Instance;
+            if (uiRoom != null)
+                fakeMerchantNode = FindFirst<NFakeMerchant>(uiRoom);
+        }
+        catch { /* UI tree may be mid-transition */ }
 
         if (fakeMerchant.StartedFight)
         {
@@ -1793,19 +1824,45 @@ public static partial class McpMod
             return state;
         }
 
-        // Build shop inventory from the FakeMerchant model
-        var shopState = BuildFakeMerchantShopItems(fakeMerchant.Inventory);
-        bool isOpen = fakeMerchantNode != null
-            && FindFirst<NMerchantInventory>(fakeMerchantNode)?.IsOpen == true;
+        // Build shop inventory from the FakeMerchant model with transition-safe guards
+        bool isOpen = false;
+        try
+        {
+            isOpen = fakeMerchantNode != null
+                && FindFirst<NMerchantInventory>(fakeMerchantNode)?.IsOpen == true;
+        }
+        catch { isOpen = false; }
+
+        Dictionary<string, object?> shopState;
+        try
+        {
+            shopState = BuildFakeMerchantShopItems(fakeMerchant.Inventory);
+        }
+        catch (Exception ex)
+        {
+            shopState = new Dictionary<string, object?>
+            {
+                ["items"] = new List<Dictionary<string, object?>>(),
+                ["error"] = $"Fake merchant inventory is not ready yet ({ex.GetType().Name}); retry in a moment."
+            };
+        }
+
         shopState["is_open"] = isOpen;
 
         // Proceed button
-        if (fakeMerchantNode != null)
+        try
         {
-            var proceedButton = FindFirst<NProceedButton>(fakeMerchantNode);
-            shopState["can_proceed"] = proceedButton?.IsEnabled ?? false;
+            if (fakeMerchantNode != null)
+            {
+                var proceedButton = FindFirst<NProceedButton>(fakeMerchantNode);
+                shopState["can_proceed"] = proceedButton?.IsEnabled ?? false;
+            }
+            else
+            {
+                shopState["can_proceed"] = false;
+            }
         }
-        else
+        catch
         {
             shopState["can_proceed"] = false;
         }
@@ -1819,7 +1876,7 @@ public static partial class McpMod
     {
         var state = new Dictionary<string, object?>();
 
-        if (inventory == null)
+        if (inventory == null || inventory.RelicEntries == null)
         {
             state["items"] = new List<Dictionary<string, object?>>();
             state["error"] = "Fake merchant inventory is not ready yet; retry in a moment.";
@@ -1832,6 +1889,8 @@ public static partial class McpMod
         // FakeMerchant only sells relics (no cards, potions, or card removal)
         foreach (var entry in inventory.RelicEntries)
         {
+            if (entry == null)
+                continue;
             var item = new Dictionary<string, object?>
             {
                 ["index"] = index,

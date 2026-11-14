@@ -711,6 +711,11 @@ KNOWN_ENEMY_STATUS_IDS = frozenset(
         "STRANGLE",
         "SHACKLED",
         "THIEVING",
+        "PERSONAL_HIVE",
+        "STOCK",
+        "IMPALED",
+        "BURROWED",
+        "STEAM_ERUPTION",
     }
 )
 
