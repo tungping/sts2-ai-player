@@ -642,6 +642,13 @@ def sync_run_history_from_state(
         run_history["tracked_deck"] = list(master_deck)
     if player.get("relics"):
         run_history["tracked_relics"] = list(player.get("relics") or [])
+    if player.get("hp") is not None:
+        try:
+            cur_live_hp = int(player.get("hp") or 0)
+            if cur_live_hp > 0:
+                run_history["last_alive_hp"] = cur_live_hp
+        except Exception:
+            pass
 
     return seed
 
@@ -2195,10 +2202,13 @@ def step_autopilot(
                         ascension=run_history.get("ascension"),
                     )
 
+            disp_final_hp = outcome["final_hp"]
+            if outcome["victory"] and disp_final_hp == 0 and int(run_history.get("last_alive_hp") or 0) > 0:
+                disp_final_hp = int(run_history["last_alive_hp"])
             res_summary = {
                 "status": "RUN_COMPLETE",
                 "victory": outcome["victory"],
-                "final_hp": outcome["final_hp"],
+                "final_hp": disp_final_hp,
                 "act": run_history.get("act", 1),
                 "floor": run_history.get("floor", 1),
                 "ascension": run_history.get("ascension"),

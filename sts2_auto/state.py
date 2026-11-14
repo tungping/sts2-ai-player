@@ -635,6 +635,8 @@ def write_run_recap(
     if run_file_data:
         t = _extract_telemetry_from_run_file(run_file_data)
         seed = t["seed"]
+        if seed and seed != "UNKNOWN" and not run_history.get("seed"):
+            run_history["seed"] = seed
         start_time_str = t["start_time_str"]
         character = t["character"]
         total_floor = t["total_floor"]

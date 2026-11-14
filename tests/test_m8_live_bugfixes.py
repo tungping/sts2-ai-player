@@ -14,9 +14,9 @@ from sts2_auto.core.combat_engine import (
     solve_lethal_knapsack,
 )
 from sts2_auto.core import monster_engine
-from sts2_auto.core.draft_engine import evaluate_card
+from sts2_auto.core.draft_engine import evaluate_card, evaluate_potion_quality
 from sts2_auto.core.route_shop_engine import handle_map, handle_rest_site
-from sts2_auto.core.event_engine import handle_card_reward, handle_card_select
+from sts2_auto.core.event_engine import handle_card_reward, handle_card_select, handle_event
 from sts2_auto.core.turn_planner import execute_turn_plan_step
 from sts2_auto.core.context_compiler import set_ooc_binding
 from sts2_auto.core.session_cache import SessionCache
@@ -1821,5 +1821,238 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertTrue(adv_wide["has_guaranteed_lethal"])
         self.assertIn("TURBO", [s["card_id"] for s in adv_wide["lethal_sequence"] if s["action"] == "play_card"])
 
+    def test_27_fool_encore_cho_firm_melody_and_architect_fixes(self):
+        reset_run_history()
+        # 1. ENCORE_POWER remaining play cap ("1 more card") vs cards_played_this_turn
+        rem_1, _ = get_remaining_card_play_limit(
+            {
+                "cards_played_this_turn": 2,
+                "statuses": [{"id": "ENCORE_POWER", "name": "Encore", "amount": 1, "description": "You can only play 1 more card this turn."}],
+            }
+        )
+        self.assertEqual(rem_1, 1)
+        rem_0, _ = get_remaining_card_play_limit(
+            {
+                "cards_played_this_turn": 3,
+                "statuses": [{"id": "ENCORE_POWER", "name": "Encore", "amount": 0, "description": "You can only play 0 more cards this turn."}],
+            }
+        )
+        self.assertEqual(rem_0, 0)
+
+        # 2. Encore+ in hand constrains beam search & knapsack: never plans >1 card after Encore+
+        encore = _make_card("ENCORE", "Encore+", ctype="Skill", cost=0, desc="Gain [fool_energy_icon.png]. Draw 3 cards. You can only play 1 more card this turn.", idx=0, target_type="Self", is_upgraded=True)
+        hammer = _make_card("WAH_HAMMER", "Wah Hammer+", ctype="Attack", cost=1, desc="Deal 11 damage.", idx=1, is_upgraded=True)
+        rshot = _make_card("RAPID_SHOT", "Rapid Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=2, is_upgraded=True)
+        strike_f = _make_card("STRIKE_FOOL", "Strike+", ctype="Attack", cost=1, desc="Deal 9 damage.", idx=3, is_upgraded=True)
+        en_45 = _make_enemy("E45", "Orb Walker", hp=45, max_hp=100, dmg=10)
+        adv_enc = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_45]},
+            "player": {
+                "character": "The Fool",
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "hand": [encore, hammer, rshot, strike_f],
+                "draw_pile": [],
+                "discard_pile": [],
+                "statuses": [],
+                "relics": [],
+            },
+        })
+        self.assertFalse(adv_enc["has_guaranteed_lethal"])
+        rec_ids_enc = [s["card_id"] for s in adv_enc["recommended_sequence"] if s["action"] == "play_card"]
+        if "ENCORE" in rec_ids_enc:
+            self.assertLessEqual(len(rec_ids_enc) - rec_ids_enc.index("ENCORE") - 1, 1)
+        self.assertNotEqual(rec_ids_enc[0], "ENCORE")
+
+        # 2b. At 0 energy, Encore+ (+1E = 1E) -> Card A (1E, 11 dmg, +1E) still cannot chain Card B (1E, 10 dmg) due to Encore's 1-more-card cap
+        en_20 = _make_enemy("E20", "Orb Walker", hp=20, max_hp=100, dmg=10)
+        atk_refund = _make_card("REFUND_ATK", "Flying Knee+", ctype="Attack", cost=1, desc="Deal 11 damage. Gain [fool_energy_icon.png].", idx=1)
+        atk_follow = _make_card("FOLLOW_ATK", "Strike+", ctype="Attack", cost=1, desc="Deal 10 damage.", idx=2)
+        adv_enc_0e = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_20]},
+            "player": {
+                "character": "The Fool",
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 0,
+                "hand": [encore, atk_refund, atk_follow],
+                "draw_pile": [],
+                "discard_pile": [],
+                "statuses": [],
+                "relics": [],
+            },
+        })
+        self.assertFalse(adv_enc_0e["has_guaranteed_lethal"])
+        rec_ids_0e = [s["card_id"] for s in adv_enc_0e["recommended_sequence"] if s["action"] == "play_card"]
+        if "ENCORE" in rec_ids_0e:
+            self.assertLessEqual(len(rec_ids_0e) - rec_ids_0e.index("ENCORE") - 1, 1)
+
+        # 2c. Active ENCORE_POWER (amount=1) caps advisor to 1 card even with 3 Energy
+        adv_enc_active = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_20]},
+            "player": {
+                "character": "The Fool",
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "hand": [hammer, rshot, strike_f],
+                "draw_pile": [],
+                "discard_pile": [],
+                "statuses": [{"id": "ENCORE_POWER", "name": "Encore", "amount": 1, "description": "You can only play 1 more card this turn."}],
+                "relics": [],
+            },
+        })
+        self.assertFalse(adv_enc_active["has_guaranteed_lethal"])
+        self.assertEqual(len([s for s in adv_enc_active["recommended_sequence"] if s["action"] == "play_card"]), 1)
+        # 3. Cho Firm+ ordered BEFORE Rapid Shot+ when 1 Arrow is available (16 Block vs 8 Block)
+        cho_firm = _make_card("CHO_FIRM", "Cho Firm+", ctype="Skill", cost=1, desc="Gain 8 Block. If you have an Arrow, gain Block an additional time.", idx=0, target_type="Self", is_upgraded=True)
+        rshot_2 = _make_card("RAPID_SHOT", "Rapid Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=1, is_upgraded=True)
+        en_atk16 = _make_enemy("E16", "Axebot", hp=60, max_hp=60, dmg=16)
+        adv_cho = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_atk16]},
+            "player": {
+                "character": "The Fool",
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 2,
+                "hand": [rshot_2, cho_firm],
+                "statuses": [],
+                "relics": [],
+            },
+        })
+        rec_cho = [s["card_id"] for s in adv_cho["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(rec_cho, ["CHO_FIRM", "RAPID_SHOT"])
+        self.assertEqual(adv_cho["est_unblocked"], 0)
+
+        # 4. Melody synergy: Wah Cho+ + Ki Hop+ drops Coda+ cost from 6 to 0 and boosts Rhythm Strike+ to 4 hits
+        wah_cho = _make_card("WAH_CHO", "Wah Cho+", ctype="Skill", cost=0, desc="Gain 6 Block.", idx=0, target_type="Self", is_upgraded=True)
+        ki_hop = _make_card("KI_HOP", "Ki Hop+", ctype="Attack", cost=1, desc="Deal 9 damage.", idx=1, is_upgraded=True)
+        coda = _make_card("CODA", "Coda+", ctype="Attack", cost=6, desc="Costs 2 less for each Melody you have. Deal 58 damage.", idx=2, is_upgraded=True)
+        rhythm = _make_card("RHYTHM_STRIKE", "Rhythm Strike+", ctype="Attack", cost=0, desc="Deal 5 damage. Hits an additional time for each Melody you have. (Hits 1 times)", idx=3, is_upgraded=True)
+        en_85 = _make_enemy("E85", "Aeonglass", hp=85, max_hp=500, dmg=20)
+        adv_mel = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_85]},
+            "player": {
+                "character": "The Fool",
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 1,
+                "hand": [coda, rhythm, wah_cho, ki_hop],
+                "statuses": [],
+                "relics": [],
+            },
+        })
+        self.assertTrue(adv_mel["has_guaranteed_lethal"])
+        mel_seq = [s["card_id"] for s in adv_mel["lethal_sequence"] if s["action"] == "play_card"]
+        self.assertIn("CODA", mel_seq)
+        self.assertLess(mel_seq.index("WAH_CHO"), mel_seq.index("CODA"))
+        self.assertLess(mel_seq.index("KI_HOP"), mel_seq.index("CODA"))
+
+        # 5. Crystalline Euphoria potion scoring (>70 tier)
+        ce_score = evaluate_potion_quality({
+            "id": "CRYSTALLINE_EUPHORIA",
+            "name": "Crystalline Euphoria",
+            "description": "Add 3 Joy into your Hand. Fill your Hand with Sadness.",
+        }, character="The Fool")
+        self.assertGreaterEqual(ce_score, 75)
+
+        # 6. Apotheosis+ & Motif+ execute cleanly in a single TurnPlan without NEW_CARD_INFO or mismatch
+        cache = SessionCache(cache_path=self.cache_path)
+        cache.sync_seed("M8_FOOL_PLAN")
+        apo = _make_card("APOTHEOSIS", "Apotheosis+", ctype="Skill", cost=1, desc="Innate. Upgrade ALL your cards. Exhaust.", idx=0, target_type="Self", is_upgraded=True)
+        motif = _make_card("MOTIF", "Motif+", ctype="Power", cost=1, desc="Whenever you gain a Melody, draw 1 card.", idx=1, target_type="Self", is_upgraded=True)
+        cho_base = _make_card("CHO_FIRM", "Cho Firm", ctype="Skill", cost=1, desc="Gain 6 Block. If you have an Arrow, gain Block an additional time.", idx=2, target_type="Self", is_upgraded=False)
+        st_p1 = {
+            "state_type": "monster",
+            "act": 3,
+            "floor": 48,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_85]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "block": 0, "energy": 3, "hand": [apo, motif, cho_base], "draw_pile": [strike_f], "discard_pile": []},
+        }
+        cache.set_combat_decision("combat_turn_plan", "active", {
+            "round": 1,
+            "steps": [
+                {"action": "play_card", "card_id": "APOTHEOSIS", "upgraded": True},
+                {"action": "play_card", "card_id": "MOTIF", "upgraded": True},
+                {"action": "play_card", "card_id": "CHO_FIRM", "upgraded": False},
+            ],
+        })
+        posted_p = []
+        r1 = execute_turn_plan_step(st_p1, session_cache=cache, api_post_fn=lambda p: (posted_p.append(p), {"status": "ok"})[1])
+        self.assertEqual(r1, {"kind": "STEP"})
+        cho_upg_live = _make_card("CHO_FIRM", "Cho Firm+", ctype="Skill", cost=1, desc="Gain 8 Block. If you have an Arrow, gain Block an additional time.", idx=1, target_type="Self", is_upgraded=True)
+        motif_live = dict(motif, index=0)
+        st_p2 = {
+            "state_type": "monster",
+            "act": 3,
+            "floor": 48,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_85]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "block": 0, "energy": 2, "hand": [motif_live, cho_upg_live], "draw_pile": [strike_f], "discard_pile": [apo]},
+        }
+        r2 = execute_turn_plan_step(st_p2, session_cache=cache, api_post_fn=lambda p: (posted_p.append(p), {"status": "ok"})[1])
+        self.assertEqual(r2, {"kind": "STEP"})
+        st_p3 = {
+            "state_type": "monster",
+            "act": 3,
+            "floor": 48,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_85]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "block": 0, "energy": 1, "hand": [dict(cho_upg_live, index=0)], "draw_pile": [strike_f], "discard_pile": [apo]},
+        }
+        r3 = execute_turn_plan_step(st_p3, session_cache=cache, api_post_fn=lambda p: (posted_p.append(p), {"status": "ok"})[1])
+        self.assertEqual(r3, {"kind": "STEP"})
+        self.assertEqual([p["card_index"] for p in posted_p], [0, 0, 0])
+
+        # 7. THE_ARCHITECT auto-clicks without yielding and RUN_COMPLETE preserves last_alive_hp
+        reset_run_history()
+        arch_posts = []
+        arch_state = {
+            "state_type": "event",
+            "run": {"act": 3, "floor": 48},
+            "player": {"character": "The Fool", "hp": 80, "max_hp": 84},
+            "event": {
+                "event_id": "THE_ARCHITECT",
+                "title": "The Architect",
+                "is_ancient": False,
+                "options": [{"index": 0, "title": "Proceed", "is_locked": False}],
+            },
+        }
+        ev_res = handle_event(arch_state, api_post_fn=lambda p: (arch_posts.append(p), {"status": "ok"})[1], yield_for_agent=True)
+        self.assertIsNone(ev_res)
+        self.assertEqual(arch_posts, [{"action": "choose_event_option", "index": 0}])
+
+        arch_go = {
+            "state_type": "game_over",
+            "run": {"act": 3, "floor": 48, "seed": "ARCH_WIN_HP"},
+            "player": {"character": "The Fool", "hp": 0, "max_hp": 84},
+            "game_over": {"is_victory": True},
+        }
+        states = [arch_state, arch_go]
+        go_posts = []
+        with patch.object(state_mod, "get_latest_run_data", return_value=None):
+            step_res = autoplay.step_autopilot(
+                mode="full_auto",
+                combat_mode="smart",
+                max_steps=10,
+                cache_path=self.cache_path,
+                recap_dir=os.path.join(self.tmpdir.name, "arch_recaps"),
+                api_get_fn=lambda: states.pop(0) if states else arch_go,
+                api_post_fn=lambda p: (go_posts.append(p), {"status": "ok"})[1],
+            )
+        self.assertEqual(step_res["status"], "RUN_COMPLETE")
+        self.assertTrue(step_res["victory"])
+        self.assertEqual(step_res["final_hp"], 80)
+        self.assertEqual(step_res["seed"], "ARCH_WIN_HP")
+        self.assertIn({"action": "menu_select", "option": "main_menu"}, go_posts)
 if __name__ == "__main__":
     unittest.main()

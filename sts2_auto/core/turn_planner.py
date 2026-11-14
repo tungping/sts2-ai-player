@@ -647,7 +647,9 @@ class CombatSequenceExecutor:
             else:
                 req_upg = None
 
-            if (not matches) and (req_upg is False) and pre_upg_matches and player_has_relic(player, "RAZOR_TOOTH"):
+            if (not matches) and (req_upg is False) and pre_upg_matches and (
+                player_has_relic(player, "RAZOR_TOOTH") or bool((snap or {}).get("upgraded_all_hand"))
+            ):
                 matches = pre_upg_matches
             if not matches:
                 return self._clear_and_yield(
@@ -769,9 +771,20 @@ class CombatSequenceExecutor:
             has_no_draw = get_player_status_amount(player, "NO_DRAW") > 0
             sv = sieve_card_text(resolved_card, in_combat=True)
             sieve_draw = int((sv.get("atomic") or {}).get("draw") or 0)
+            is_passive_draw_card = (
+                ctype == "Power"
+                or "whenever " in desc_low
+                or "at the start of your turn" in desc_low
+                or "at the end of your turn" in desc_low
+            )
+            has_immediate_draw_text = (
+                bool(re.search(r"(?:^|\.\s*)draw\s+(?:\d+|a|an)\s+cards?\b", desc_low))
+                or (not is_passive_draw_card and bool(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", desc_low)))
+                or ("SWIFT" in _extract_card_enchantment(resolved_card))
+            )
             draws_cards = (not has_no_draw) and (
-                sieve_draw > 0
-                or (bool(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", desc_low)) and "cannot draw" not in desc_low)
+                (sieve_draw > 0 and not is_passive_draw_card)
+                or (has_immediate_draw_text and "cannot draw" not in desc_low)
             )
             allow_shiv_add = 0
             if norm_cid == "CLOAK_AND_DAGGER":
@@ -812,6 +825,18 @@ class CombatSequenceExecutor:
                     exp_counts[rsig] -= 1
                 else:
                     exp_counts.pop(rsig, None)
+            upgraded_all_hand = bool((snap or {}).get("upgraded_all_hand"))
+            if norm_cid == "APOTHEOSIS" or "upgrade all your cards" in desc_low:
+                upgraded_all_hand = True
+                new_exp: Dict[str, int] = {}
+                for esig, ecnt in exp_counts.items():
+                    parts = esig.split("|", 2)
+                    if len(parts) == 3:
+                        new_sig = f"{parts[0]}|1|{parts[2]}"
+                    else:
+                        new_sig = esig
+                    new_exp[new_sig] = new_exp.get(new_sig, 0) + ecnt
+                exp_counts = new_exp
 
             allow_whistling_add = 0
             has_more_plays = any(
@@ -844,6 +869,7 @@ class CombatSequenceExecutor:
                 "allow_whistling_add": allow_whistling_add,
                 "step_triggers_new_info": bool(draws_cards or fetches_or_creates_random),
                 "attacks_played_this_turn": prev_atks + (replay_mult if ctype == "Attack" else 0),
+                "upgraded_all_hand": upgraded_all_hand,
             }
 
             post_payload = {"action": "play_card", "card_index": resolved_card["index"]}

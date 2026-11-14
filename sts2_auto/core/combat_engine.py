@@ -202,6 +202,7 @@ def get_remaining_card_play_limit(player, hand=None, battle=None):
                 pass
 
     caps = []
+    rel_caps = []
     if isinstance(player, dict):
         for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
             if not isinstance(st, dict):
@@ -209,7 +210,19 @@ def get_remaining_card_play_limit(player, hand=None, battle=None):
             sid = str(st.get("id") or "").upper()
             sname = str(st.get("name") or "").upper()
             sdesc = str(st.get("description") or "").lower()
-            if "RINGING" in sid or "RINGING" in sname:
+            if "ENCORE" in sid or "ENCORE" in sname or (
+                ("cannot play more than" in sdesc or "can only play" in sdesc) and "more card" in sdesc
+            ):
+                m_more = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+more\s+cards?", sdesc)
+                if st.get("amount") is not None:
+                    try:
+                        rem_more = max(0, int(st.get("amount")))
+                    except Exception:
+                        rem_more = int(m_more.group(1)) if m_more else 1
+                else:
+                    rem_more = int(m_more.group(1)) if m_more else 1
+                rel_caps.append((rem_more, str(st.get("name") or sid or "Encore")))
+            elif "RINGING" in sid or "RINGING" in sname:
                 m = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+cards?", sdesc)
                 cap = int(m.group(1)) if m else 1
                 caps.append((cap, str(st.get("name") or "Ringing"), played_this_turn or 0))
@@ -244,10 +257,12 @@ def get_remaining_card_play_limit(player, hand=None, battle=None):
                 pass
         caps.append((cap, str(choker.get("name") or "Velvet Choker"), ch_played or 0))
 
-    if not caps:
+    if not caps and not rel_caps:
         return None, []
-    rem = min(max(0, cap - p_cnt) for cap, _, p_cnt in caps)
+    rem_vals = [max(0, cap - p_cnt) for cap, _, p_cnt in caps] + [max(0, rem_v) for rem_v, _ in rel_caps]
+    rem = min(rem_vals)
     reasons = [f"{label} (max {cap}, remaining {max(0, cap - p_cnt)})" for cap, label, p_cnt in caps]
+    reasons.extend(f"{label} (remaining {max(0, rem_v)})" for rem_v, label in rel_caps)
     return rem, reasons
 
 def get_player_relic(player, relic_keyword):
@@ -289,7 +304,7 @@ def is_enemy_dying_or_untargetable(enemy) -> bool:
     return False
 
 
-def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None):
+def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None, arrows_available=None):
     if player and get_player_status_amount(player, "NO_BLOCK") > 0:
         return 0
     if card.get("type") == "Power":
@@ -311,12 +326,23 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
             return total_poison * replay_mult
         return 0
 
+    has_arrow_for_cho = True
+    if cid == "CHO_FIRM" or ("if you have an arrow" in desc_low and "additional time" in desc_low):
+        if arrows_available is not None:
+            has_arrow_for_cho = (arrows_available > 0)
+        else:
+            _track_a, _init_a = _get_initial_arrow_state(player, (player or {}).get("hand"))
+            has_arrow_for_cho = (_init_a > 0) if (_track_a and _init_a is not None) else True
+    cho_mult = 2 if (
+        (cid == "CHO_FIRM" or ("if you have an arrow" in desc_low and "additional time" in desc_low))
+        and has_arrow_for_cho
+    ) else 1
     m_calc = re.search(r"\([Gg]ain\s+(\d+)\s+[Bb]lock\)", desc)
     if m_calc:
-        return int(m_calc.group(1)) * replay_mult
+        return int(m_calc.group(1)) * cho_mult * replay_mult
     match = re.search(r"[Gg]ain\s+(\d+)\s+[Bb]lock", desc)
     if match:
-        val = int(match.group(1))
+        val = int(match.group(1)) * cho_mult
         if str(card.get("cost", "")).upper() == "X":
             return val * max(0, current_energy) * replay_mult
         return val * replay_mult
@@ -815,7 +841,7 @@ def _is_finisher_card(cid: str, desc_low: str) -> bool:
     return cid == "FINISHER" or ("for each attack" in desc_low and "played this turn" in desc_low)
 
 
-def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0):
+def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, bonus_melodies=0):
     if card.get("type") == "Power":
         return 0
     desc_low = (card.get("description") or "").lower()
@@ -830,7 +856,11 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
             return len(orbs or [])
         if _is_finisher_card(cid, desc_low):
             return base_h + max(0, int(attacks_played_this_turn or 0))
+        if cid == "RHYTHM_STRIKE" or "additional time for each melody" in desc_low:
+            return base_h + max(0, int(bonus_melodies or 0))
         return base_h
+    if cid == "RHYTHM_STRIKE" or "additional time for each melody" in desc_low:
+        return 1 + max(0, int(bonus_melodies or 0))
     if _is_finisher_card(cid, desc_low):
         return max(0, int(attacks_played_this_turn or 0))
     if "BLADE_DANCE" in cid:
@@ -855,7 +885,7 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
     return 1
 
 
-def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True):
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
         return 0
@@ -866,7 +896,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
     replay_mult = 1 + get_card_replay_count(card)
     acc_val = accuracy if accuracy is not None else (get_player_status_amount(player, "ACCURACY") if player else 0)
 
-    # Dynamic "(Hits X times)" check (e.g., Radiate / Barrage / Finisher before/after conditions met)
+    # Dynamic "(Hits X times)" check (e.g., Radiate / Barrage / Finisher / Rhythm Strike before/after conditions met)
     m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
     dyn_hits = None
     if m_dyn_hits:
@@ -877,15 +907,18 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             dyn_hits = len(orbs or [])
         elif _is_finisher_card(cid, desc_low):
             dyn_hits = base_h + max(0, int(attacks_played_this_turn or 0))
+        elif cid == "RHYTHM_STRIKE" or "additional time for each melody" in desc_low:
+            dyn_hits = base_h + max(0, int(bonus_melodies or 0))
         else:
             dyn_hits = base_h
         if dyn_hits == 0:
             return 0
+    elif cid == "RHYTHM_STRIKE" or "additional time for each melody" in desc_low:
+        dyn_hits = 1 + max(0, int(bonus_melodies or 0))
     elif _is_finisher_card(cid, desc_low):
         dyn_hits = max(0, int(attacks_played_this_turn or 0))
         if dyn_hits == 0:
             return 0
-
     hits = 1
     if "BLADE_DANCE" in cid:
         hits = 4 if is_upg else 3
@@ -1109,6 +1142,7 @@ def solve_lethal_knapsack(
     curl_up_blk = get_enemy_status_amount(enemy, "CURL_UP") + get_enemy_status_amount(enemy, "SKITTISH")
     track_arrows, init_arrows = _get_initial_arrow_state(player, hand)
     init_impaled = get_enemy_status_amount(enemy, "IMPALED")
+    init_melodies, _ = _get_initial_melody_state(player, hand)
 
     def evaluate_state_lethal(blockable_dmg, direct_hp_loss, cur_poison, cur_accel, cur_doom, immediate_doom_kill, cur_orbs=None):
         cur_eot_passive = compute_passive_eot_damage(enemy, player, orbs=cur_orbs if cur_orbs is not None else orbs, alive_enemies=alive, round_num=round_num)
@@ -1226,6 +1260,7 @@ def solve_lethal_knapsack(
             or _card_star_gain_now(c) > 0
             or _card_aim_gain_now(c, energy) > 0
             or (track_arrows and _card_dislodges_arrow(c))
+            or (bool(_card_melodies(c)) and any(_norm_card_id(h.get("id")) in ("RHYTHM_STRIKE", "CODA") for h in hand))
             or bool(re.search(r"[Ss]ummon\s+\d+", c.get("description") or ""))
         )
         if (
@@ -1252,15 +1287,16 @@ def solve_lethal_knapsack(
     kusa_r_knap = get_player_relic(player, "KUSARIGAMA")
     kusa_init_knap = int(kusa_r_knap.get("counter", 0)) if (kusa_r_knap and alive_enemy_count == 1) else -1
 
-    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1):
+    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0):
         dmg = estimate_card_damage(
             c, current_energy=rem_e, enemy=enemy, force_vulnerable=cur_vuln,
             orbs=cur_orbs if cur_orbs is not None else orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player,
             vigor_consumed=atk_played, osty_hp_bonus=osty_hp_bonus, stars_gained_this_turn=stars_gained_this_turn, include_orb_damage=False,
             attacks_played_this_turn=attacks_played_this_turn,
             aim_consumed=aim_consumed, aim_bonus=aim_bonus, force_impaled=(cur_impaled > 0), apply_enemy_caps=False,
+            bonus_melodies=bonus_melodies,
         )
-        c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn))
+        c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies))
         c_replay = 1 + get_card_replay_count(c)
         next_pen = cur_pen_nib
         next_pen_cons = pen_nib_consumed
@@ -1351,10 +1387,14 @@ def solve_lethal_knapsack(
             return 7
         if cid in ["BONE_SHARDS", "SACRIFICE"] or "osty dies" in desc_l or "he dies" in desc_l:
             return 6
+        if _card_post_play_limit(c) is not None:
+            return 5.8
         if cid == "RADIATE" and "(hits 0 times)" in desc_l:
             return 5
         if _is_finisher_card(cid, desc_l):
             return 5.5
+        if cid in ["RHYTHM_STRIKE", "CODA"]:
+            return 5.2
         if cid == "SNAP":
             return 4
         if cid in ["UNLEASH", "RATTLE"]:
@@ -1365,6 +1405,8 @@ def solve_lethal_knapsack(
             return 3
         if c_cost_init == 1 and energy <= 1 and cid != "BORROWED_TIME" and _card_energy_gain_now(c, energy) == 0 and _card_star_gain_now(c) == 0:
             return 3
+        if _card_melodies(c) and cid not in ["RHYTHM_STRIKE", "CODA"]:
+            return 0.5
         if cid in ["SIC_EM", "HIGH_FIVE"] or ("summon " in desc_l and "next turn" not in desc_l) or _card_star_gain_now(c) > 0 or (_card_energy_gain_now(c, energy) > 0 and cid != "BORROWED_TIME"):
             return 0
         return 1
@@ -1394,7 +1436,8 @@ def solve_lethal_knapsack(
         first_card, spent_e, spent_s, cnt, atk_hits, cur_orbs,
         cur_osty_alive, turn_cost_delta, stars_gained_this_turn, self_hp_lost,
         attacks_played=0, bound_played=False, arrows_rem=None, cur_impaled=0,
-        aim_used=False, aim_bonus=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1
+        aim_used=False, aim_bonus=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1,
+        rem_plays_cap=None, melodies_set=frozenset(), new_melodies_cnt=0,
     ):
         nonlocal best_dmg, best_first, best_tuple, best_spent_e, best_atk_hits
         if first_card is not None:
@@ -1418,6 +1461,8 @@ def solve_lethal_knapsack(
         cid = c.get("id", "").upper()
         desc_l = (c.get("description") or "").lower()
         c_cost = get_card_energy_cost(c, rem_e)
+        if cid == "CODA":
+            c_cost = max(0, c_cost - 2 * new_melodies_cnt)
         if str(c.get("cost", "")).upper() != "X":
             c_cost = max(0, c_cost + turn_cost_delta)
         s_cost = get_card_star_cost(c)
@@ -1445,13 +1490,14 @@ def solve_lethal_knapsack(
         if track_arrows and _card_shoots_arrow(c) and (arrows_rem is not None and arrows_rem <= 0):
             can_play_state = False
 
-        if can_play_state and (max_cards_to_play is None or cnt < max_cards_to_play) and c_cost <= rem_e and s_cost <= rem_s:
+        if can_play_state and (rem_plays_cap is None or rem_plays_cap > 0) and c_cost <= rem_e and s_cost <= rem_s:
             b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d, next_pen, next_pen_cons, next_kusa = simulate_single_card(
                 c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus,
                 cur_orbs=cur_orbs, stars_gained_this_turn=stars_gained_this_turn,
                 attacks_played_this_turn=attacks_played,
                 aim_consumed=aim_used, aim_bonus=aim_bonus, cur_impaled=cur_impaled,
                 cur_pen_nib=cur_pen_nib, pen_nib_consumed=pen_nib_consumed, cur_kusa=cur_kusa,
+                bonus_melodies=new_melodies_cnt,
             )
             next_orbs, evoke_tgt_dmg, evoke_aoe_dmg, _, orb_e = advance_orb_queue(
                 cur_orbs, max_slots, c, target_enemy=enemy, alive_enemies=alive, player=player, current_energy=rem_e
@@ -1510,6 +1556,14 @@ def solve_lethal_knapsack(
                 next_aim_bonus += aim_gain_c
             if cid == "BOW_SMACK" and cur_impaled > 0:
                 next_e += 1 + get_card_replay_count(c)
+            next_plays_cap = (rem_plays_cap - 1) if rem_plays_cap is not None else None
+            _card_cap = _card_post_play_limit(c)
+            if _card_cap is not None:
+                next_plays_cap = _card_cap if next_plays_cap is None else min(next_plays_cap, _card_cap)
+            _c_mels = _card_melodies(c)
+            _gained_mels = _c_mels - melodies_set
+            next_melodies_set = melodies_set | _c_mels
+            next_new_melodies_cnt = new_melodies_cnt + len(_gained_mels)
             next_idx = n if cid == "FIEND_FIRE" else (idx + 1)
             dfs(
                 next_idx, next_e, next_s, next_vuln, next_atk_played, next_sic, next_bonus,
@@ -1518,6 +1572,7 @@ def solve_lethal_knapsack(
                 next_osty_alive, next_cost_delta, next_stars_gained, self_hp_lost + self_loss_val,
                 next_attacks_played, next_bound_played, next_arrows, next_impaled,
                 next_aim_used, next_aim_bonus, next_pen, next_pen_cons, next_kusa,
+                next_plays_cap, next_melodies_set, next_new_melodies_cnt,
             )
 
         dfs(
@@ -1527,9 +1582,10 @@ def solve_lethal_knapsack(
             cur_osty_alive, turn_cost_delta, stars_gained_this_turn, self_hp_lost,
             attacks_played, bound_played, arrows_rem, cur_impaled, aim_used, aim_bonus,
             cur_pen_nib, pen_nib_consumed, cur_kusa,
+            rem_plays_cap, melodies_set, new_melodies_cnt,
         )
 
-    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap)
+    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0)
     return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
 def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
@@ -1756,7 +1812,7 @@ def _get_initial_arrow_state(player: Optional[Dict[str, Any]], hand: Optional[Li
     if isinstance(player, dict):
         char_low = str(player.get("character") or "").lower()
         hand_list = list(hand or [])
-        if "fool" in char_low and any(_card_shoots_arrow(c) for c in hand_list):
+        if "fool" in char_low and any(_card_shoots_arrow(c) or _norm_card_id(c.get("id")) == "CHO_FIRM" for c in hand_list):
             cur_e = int(player.get("energy") or 0)
             if any(
                 _card_shoots_arrow(c)
@@ -1767,6 +1823,59 @@ def _get_initial_arrow_state(player: Optional[Dict[str, Any]], hand: Optional[Li
                 return True, 0
             return True, 1 + get_player_status_amount(player, "QUIVER")
     return False, None
+
+
+def _card_post_play_limit(card: Dict[str, Any]) -> Optional[int]:
+    if not isinstance(card, dict):
+        return None
+    cid = _norm_card_id(card.get("id"))
+    desc_low = str(card.get("description") or "").lower()
+    m = re.search(r"(?:can\s+only\s+play|cannot\s+play\s+more\s+than)\s+(\d+)\s+more\s+cards?\s+this\s+turn", desc_low)
+    if m:
+        return max(0, int(m.group(1)))
+    if cid == "ENCORE":
+        return 1
+    return None
+
+
+def _card_melodies(card: Dict[str, Any]) -> frozenset:
+    if not isinstance(card, dict):
+        return frozenset()
+    cid = _norm_card_id(card.get("id"))
+    tokens = set(cid.split("_"))
+    return frozenset(t for t in ("WAH", "CHO", "KI") if t in tokens)
+
+
+def _get_initial_melody_state(player: Optional[Dict[str, Any]], hand: Optional[List[Dict[str, Any]]]) -> Tuple[frozenset, int]:
+    mels = set()
+    inferred = 0
+    if isinstance(player, dict):
+        for st in (player.get("status") or player.get("statuses") or player.get("powers") or []):
+            if not isinstance(st, dict):
+                continue
+            sid = str(st.get("id") or "").upper()
+            sname = str(st.get("name") or "").upper()
+            if "MELODY" in sid or "MELODY" in sname:
+                for m in ("WAH", "CHO", "KI"):
+                    if m in sid or m in sname:
+                        mels.add(m)
+    for c in (hand or []):
+        if not isinstance(c, dict):
+            continue
+        cid = _norm_card_id(c.get("id"))
+        desc_low = str(c.get("description") or "").lower()
+        if cid == "RHYTHM_STRIKE":
+            m_h = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
+            if m_h:
+                inferred = max(inferred, max(0, int(m_h.group(1)) - 1))
+        elif cid == "CODA":
+            try:
+                cost_v = int(str(c.get("cost") or 6))
+                if cost_v < 6:
+                    inferred = max(inferred, (6 - cost_v) // 2)
+            except Exception:
+                pass
+    return frozenset(mels), max(len(mels), inferred)
 
 
 def _is_pure_temp_mitigation_exhaust_skill(
@@ -2968,6 +3077,10 @@ def beam_search_best_turn_action(
             bool(sim.get("aim_used", False)) if track_arrows_bs else False,
             int(sim.get("next_turn_energy", 0)),
             int(sim.get("aim_bonus", 0)) if track_arrows_bs else 0,
+            sim.get("rem_plays_cap"),
+            sim.get("melodies", frozenset()),
+            int(sim.get("motif_amt", 0)),
+            int(sim.get("tune_amt", 0)),
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -2996,6 +3109,7 @@ def beam_search_best_turn_action(
     kusa_r = get_player_relic(player, "KUSARIGAMA")
     kusa_init = int(kusa_r.get("counter", 0)) if (kusa_r and len(alive_enemies) == 1) else -1
     track_arrows_bs, init_arrows_bs = _get_initial_arrow_state(player, hand)
+    init_melodies_bs, _ = _get_initial_melody_state(player, hand)
 
     init_sim = {
         "energy": int(energy),
@@ -3060,6 +3174,11 @@ def beam_search_best_turn_action(
         "aim_used": False,
         "next_turn_energy": 0,
         "aim_bonus": 0,
+        "rem_plays_cap": max_cards_to_play,
+        "melodies": init_melodies_bs,
+        "new_melodies_cnt": 0,
+        "motif_amt": get_player_status_amount(player, "MOTIF"),
+        "tune_amt": get_player_status_amount(player, "TUNE"),
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
@@ -3103,7 +3222,7 @@ def beam_search_best_turn_action(
         for sim in beam:
             if sim.get("is_turn_ended", False) or not sim["remaining"]:
                 continue
-            if max_cards_to_play is not None and len(sim.get("plan_steps") or ()) >= max_cards_to_play:
+            if sim.get("rem_plays_cap") is not None and sim["rem_plays_cap"] <= 0:
                 continue
 
             for r_pos, c_idx in enumerate(sim["remaining"]):
@@ -3115,6 +3234,8 @@ def beam_search_best_turn_action(
                 desc_low = desc.lower()
 
                 c_cost = get_card_energy_cost(card, sim["energy"])
+                if _norm_card_id(cid) == "CODA":
+                    c_cost = max(0, c_cost - 2 * int(sim.get("new_melodies_cnt") or 0))
                 if str(card.get("cost", "")).upper() != "X":
                     c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"])
                 s_cost = get_card_star_cost(card)
@@ -3477,7 +3598,7 @@ def beam_search_best_turn_action(
 
                     # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
                     if is_block_card(card):
-                        blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk)
+                        blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk, arrows_available=sim.get("arrows"))
                         is_summon_only = ("summon " in desc_low and "block" not in desc_low)
                         if blk_gain > 0 and not is_summon_only:
                             if new_dex > 0:
@@ -3521,6 +3642,8 @@ def beam_search_best_turn_action(
                         card_hits = max(1, len(sim["orbs"]))
                     elif _is_finisher_card(cid, desc_low):
                         card_hits = max(1, (int(m_dyn_hits.group(1)) if m_dyn_hits else 0) + sim["attacks_played_this_turn"])
+                    elif _norm_card_id(cid) == "RHYTHM_STRIKE" or "additional time for each melody" in desc_low:
+                        card_hits = (int(m_dyn_hits.group(1)) if m_dyn_hits else 1) + int(sim.get("new_melodies_cnt") or 0)
                     elif m_dyn_hits:
                         card_hits = int(m_dyn_hits.group(1))
                     elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
@@ -3554,6 +3677,7 @@ def beam_search_best_turn_action(
                         aim_bonus=int(sim.get("aim_bonus", 0)),
                         force_impaled=(t_en.get("impaled", 0) > 0),
                         apply_enemy_caps=False,
+                        bonus_melodies=int(sim.get("new_melodies_cnt") or 0),
                     )
                     if cid == "MAUL":
                         v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
@@ -3721,6 +3845,19 @@ def beam_search_best_turn_action(
                     aim_gain_bs = _card_aim_gain_now(card, sim["energy"])
                     if aim_gain_bs > 0:
                         new_aim_bonus_bs += aim_gain_bs
+                    _card_mels_bs = _card_melodies(card)
+                    _gained_mels_bs = _card_mels_bs - sim.get("melodies", frozenset())
+                    new_melodies_bs = sim.get("melodies", frozenset()) | _card_mels_bs
+                    new_melodies_cnt_bs = int(sim.get("new_melodies_cnt") or 0) + len(_gained_mels_bs)
+                    new_motif_amt = int(sim.get("motif_amt") or 0) + (replay_mult if norm_cid == "MOTIF" else 0)
+                    new_tune_amt = int(sim.get("tune_amt") or 0) + (replay_mult if norm_cid == "TUNE" else 0)
+                    if "KI" in _gained_mels_bs and new_tune_amt > 0:
+                        util += 7.0 * new_tune_amt
+                    cur_plays_cap_bs = sim.get("rem_plays_cap")
+                    next_plays_cap_bs = (cur_plays_cap_bs - 1) if cur_plays_cap_bs is not None else None
+                    _card_cap_bs = _card_post_play_limit(card)
+                    if _card_cap_bs is not None:
+                        next_plays_cap_bs = _card_cap_bs if next_plays_cap_bs is None else min(next_plays_cap_bs, _card_cap_bs)
                     # Ordering tie-breakers:
                     # 1. Play non-Retained copies before Retained copies so Retained cards stay in hand at EOT!
                     kw_names_sim = [str(k.get("name", "")).lower() for k in (card.get("keywords") or []) if isinstance(k, dict)]
@@ -3744,14 +3881,20 @@ def beam_search_best_turn_action(
                     new_has_drawn = sim.get("has_drawn", False)
                     has_pile_telemetry = ("draw_pile" in player) or ("discard_pile" in player)
                     sieve_draw_cnt = int((sieve_info.get("atomic") or {}).get("draw") or 0)
-                    if sieve_draw_cnt == 0 and "draw" in desc_low and not any(
-                        p in desc_low for p in ["whenever you draw", "when you draw", "cannot draw"]
-                    ):
+                    is_passive_draw_bs = (
+                        ctype == "Power"
+                        or any(p in desc_low for p in ["whenever you draw", "when you draw", "whenever you gain", "at the start of your turn", "at the end of your turn"])
+                    )
+                    if is_passive_draw_bs and "SWIFT" not in _extract_card_enchantment(card):
+                        sieve_draw_cnt = 0
+                    if sieve_draw_cnt == 0 and "draw" in desc_low and not is_passive_draw_bs:
                         m_dr = re.search(r"\bdraw\s+(\d+|a|an)\s+cards?\b", desc_low)
                         if m_dr:
                             _d_tok = m_dr.group(1)
                             sieve_draw_cnt = 1 if _d_tok in ("a", "an") else int(_d_tok)
-                    if sieve_draw_cnt > 0 and not is_turn_ended and not sim["no_draw"]:
+                    if _gained_mels_bs and int(sim.get("motif_amt") or 0) > 0:
+                        sieve_draw_cnt += len(_gained_mels_bs) * int(sim.get("motif_amt") or 0)
+                    if sieve_draw_cnt > 0 and not is_turn_ended and not sim["no_draw"] and (next_plays_cap_bs is None or next_plays_cap_bs > 0):
                         dr_cnt = sieve_draw_cnt * replay_mult
                         disc_pen = 4.0 if "discard" in desc_low else 0.0
                         if not new_has_drawn:
@@ -4008,6 +4151,11 @@ def beam_search_best_turn_action(
                         "aim_used": new_aim_used_bs,
                         "aim_bonus": new_aim_bonus_bs,
                         "next_turn_energy": new_next_turn_energy,
+                        "rem_plays_cap": next_plays_cap_bs,
+                        "melodies": new_melodies_bs,
+                        "new_melodies_cnt": new_melodies_cnt_bs,
+                        "motif_amt": new_motif_amt,
+                        "tune_amt": new_tune_amt,
                     }
 
                     sc, unblk_val = evaluate_sim_node(child_sim)
@@ -4019,16 +4167,27 @@ def beam_search_best_turn_action(
                     child_sim["_unblk"] = unblk_val
                     rem_needed_e = 0
                     rem_has_draw = False
-                    for idx2 in new_rem:
-                        c2 = playable_cards[idx2]
-                        c2_cost = get_card_energy_cost(c2, rem_e)
-                        if str(c2.get("cost", "")).upper() != "X":
-                            c2_cost = 0 if new_free_hand else max(0, c2_cost + new_turn_cost_delta)
+                    if next_plays_cap_bs is not None and next_plays_cap_bs <= 0:
+                        rem_needed_e = 0
+                    else:
+                        rem_card_costs = []
+                        for idx2 in new_rem:
+                            c2 = playable_cards[idx2]
+                            c2_cost = get_card_energy_cost(c2, rem_e)
+                            if _norm_card_id(c2.get("id")) == "CODA":
+                                c2_cost = max(0, c2_cost - 2 * new_melodies_cnt_bs)
+                            if str(c2.get("cost", "")).upper() != "X":
+                                c2_cost = 0 if new_free_hand else max(0, c2_cost + new_turn_cost_delta)
+                            else:
+                                c2_cost = min(3, max(1, rem_e))
+                            rem_card_costs.append(c2_cost)
+                            if "draw" in (c2.get("description") or "").lower() and not new_no_draw:
+                                rem_has_draw = True
+                        if next_plays_cap_bs is not None:
+                            rem_card_costs.sort(reverse=True)
+                            rem_needed_e = sum(rem_card_costs[:next_plays_cap_bs])
                         else:
-                            c2_cost = min(3, max(1, rem_e))
-                        rem_needed_e += c2_cost
-                        if "draw" in (c2.get("description") or "").lower() and not new_no_draw:
-                            rem_has_draw = True
+                            rem_needed_e = sum(rem_card_costs)
                     e_pot = min(rem_e, rem_needed_e) * 8.0 + (min(rem_e, 2) * 4.5 if rem_has_draw else 0.0)
                     child_sim["_beam_rank"] = sc + e_pot
                     next_candidates.append(child_sim)

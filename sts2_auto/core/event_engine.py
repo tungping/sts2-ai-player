@@ -789,6 +789,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
     is_ancient_ev = bool(
         is_ancient or any(a in event_id for a in ["NEOW", "OROBAS", "PAEL", "TEZCATARA", "TANX", "NONUPEIPE", "VAKUU", "DARV"])
     )
+    is_architect_ev = ("THE_ARCHITECT" in event_id or "THE ARCHITECT" in str(event_data.get("title") or "").upper())
     act = run_history.get("act", 1)
     floor = run_history.get("floor", 1)
     character = run_history.get("character", "")
@@ -829,6 +830,27 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 if _should_sleep:
                     time.sleep(0.8)
                 return
+    if is_architect_ev and unlocked_options:
+        run_history["seen_architect"] = True
+        chosen = next(
+            (o for o in unlocked_options if "proceed" in str(o.get("title") or "").lower()),
+            None,
+        ) or next(
+            (o for o in unlocked_options if "continue" in str(o.get("title") or "").lower()),
+            None,
+        ) or next(
+            (o for o in unlocked_options if "answer" in str(o.get("title") or "").lower()),
+            None,
+        ) or unlocked_options[0]
+        api_post({"action": "choose_event_option", "index": chosen["index"]})
+        chosen_label = _ev_opt_label(chosen)
+        run_history["events"].append(chosen_label)
+        append_decision_journal(f"F{floor} Event THE_ARCHITECT: auto-picked {chosen_label}")
+        log(f"Architect Event: auto-picked '{chosen_label}'")
+        if _should_sleep:
+            time.sleep(0.4)
+        return
+
 
     if yield_for_agent:
         return {

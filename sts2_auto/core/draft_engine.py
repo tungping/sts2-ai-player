@@ -1434,6 +1434,8 @@ def evaluate_potion_quality(pot, character=""):
         return 85
     if any(k in pname for k in ["dexterity", "strength", "focus", "liquid bronze", "thorns"]) and "lose" not in pdesc:
         return 80
+    if "CRYSTALLINE_EUPHORIA" in pid or "crystalline euphoria" in pname:
+        return 75
     if any(k in pname for k in ["fire", "explosive", "orobic", "block", "ship in a bottle", "fortifier", "gambler", "swift", "energy", "memories", "stable serum"]):
         return 70
     if any(k in pname for k in ["flex", "speed", "steroid", "weak", "fear", "vulnerable", "binding", "poison", "radiant"]):
