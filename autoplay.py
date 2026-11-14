@@ -556,6 +556,7 @@ def sync_run_history_from_state(
         if prev_cache_seed and prev_cache_seed != raw_seed:
             reset_run_history()
             session_cache.sync_seed(raw_seed)
+            _cleanup_act_handoff_file(session_cache)
         else:
             session_cache.sync_seed(raw_seed)
 
@@ -1108,6 +1109,172 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
     }
 
 
+def _is_default_cache_path(session_cache: Optional[SessionCache]) -> bool:
+    if session_cache is None or not getattr(session_cache, "cache_path", None):
+        return True
+    default_cache = os.path.abspath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), ".session_cache.json")
+    )
+    return os.path.abspath(session_cache.cache_path) == default_cache
+
+
+def _handoff_file_path_for_cache(session_cache: Optional[SessionCache]) -> str:
+    if session_cache is not None and getattr(session_cache, "cache_path", None):
+        base_dir = os.path.dirname(os.path.abspath(session_cache.cache_path))
+    else:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base_dir, ".sts2_act_handoff.md")
+
+
+def _should_write_handoff_file(session_cache: Optional[SessionCache], is_mock: bool = False) -> bool:
+    return (not is_mock) or (not _is_default_cache_path(session_cache))
+
+
+def _cleanup_act_handoff_file(session_cache: Optional[SessionCache], is_mock: bool = False) -> None:
+    if is_mock and _is_default_cache_path(session_cache):
+        return
+    path = _handoff_file_path_for_cache(session_cache)
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def _slim_deck_profile_for_context(dp: Any) -> Any:
+    if not isinstance(dp, dict):
+        return dp
+    out = {k: v for k, v in dp.items() if k not in ("non_starter_counts", "relic_names")}
+    if isinstance(out.get("relics"), list):
+        slim_relics = []
+        for r in out["relics"]:
+            if isinstance(r, dict):
+                item = {"id": r.get("id"), "name": r.get("name")}
+                if r.get("counter") is not None:
+                    item["counter"] = r["counter"]
+                slim_relics.append(item)
+            else:
+                slim_relics.append(r)
+        out["relics"] = slim_relics
+    return out
+
+
+def _slim_combat_context(cctx: Any) -> Any:
+    if not isinstance(cctx, dict):
+        return cctx
+    out = dict(cctx)
+    if isinstance(out.get("hand"), list):
+        out["hand"] = [
+            {k: v for k, v in c.items() if k != "keywords"} if isinstance(c, dict) else c
+            for c in out["hand"]
+        ]
+    if isinstance(out.get("enemies"), list):
+        slim_en = []
+        for e in out["enemies"]:
+            if isinstance(e, dict):
+                ec = dict(e)
+                for sk in ("status", "statuses", "powers"):
+                    if isinstance(ec.get(sk), list):
+                        ec[sk] = [
+                            {k: v for k, v in s.items() if k != "keywords"} if isinstance(s, dict) else s
+                            for s in ec[sk]
+                        ]
+                slim_en.append(ec)
+            else:
+                slim_en.append(e)
+        out["enemies"] = slim_en
+    return out
+
+
+def build_act_handoff_summary(
+    state: Optional[Dict[str, Any]] = None,
+    session_cache: Optional[SessionCache] = None,
+    deck_profile: Optional[Dict[str, Any]] = None,
+    act_note: Optional[str] = None,
+    to_act: Optional[int] = None,
+) -> str:
+    """
+    Builds a compact, harness-agnostic (< ~650 chars) cross-Act strategic handoff capsule
+    for Subagent-per-Act handoffs or host context compaction across omp/Claude Code/Codex/Antigravity.
+    """
+    st = state if isinstance(state, dict) else {}
+    player = st.get("player") or {}
+    run_data = st.get("run") or {}
+    seed = str(run_data.get("seed") or st.get("seed") or run_history.get("seed") or (getattr(session_cache, "run_seed", "") if session_cache else "") or "UNKNOWN")
+    char = str(player.get("character") or run_history.get("character") or "Unknown")
+    asc = run_data.get("ascension") if run_data.get("ascension") is not None else run_history.get("ascension")
+    cur_act = int(to_act or run_data.get("act") or run_history.get("act") or 1)
+    floor = int(run_data.get("floor") or run_history.get("floor") or 1)
+    hp = player.get("hp")
+    max_hp = player.get("max_hp")
+    gold = player.get("gold")
+    autonomy = str(run_history.get("autonomy_mode") or "coach")
+    combat_mode = str(run_history.get("combat_mode") or "smart")
+    game_mode = str(run_history.get("game_mode") or run_history.get("target_game_mode") or "standard")
+    model_ver = _clean_model_version(run_history.get("model_version")) or ""
+
+    dp = deck_profile
+    if dp is None:
+        dp = compile_deck_profile(
+            get_current_deck(st) if st else get_current_deck(),
+            relics=player.get("relics") or run_history.get("tracked_relics"),
+            character=char,
+        )
+    relics_str = ", ".join(dp.get("relic_names") or []) or "None"
+    potions_raw = player.get("potions") or []
+    pots_str = ", ".join(
+        str(p.get("name") or p.get("id") or "") for p in potions_raw if isinstance(p, dict)
+    ) or "None"
+    cards_str = ", ".join(dp.get("non_starter_cards") or []) or "Starter only"
+    asc_disp = f"A{asc}" if asc is not None else "A?"
+    hp_disp = f"{hp}/{max_hp}" if hp is not None and max_hp is not None else "?"
+    gold_disp = f"{gold}g" if gold is not None else "?g"
+
+    lines = [
+        f"[STS2 ACT {cur_act} HANDOFF] {char} {asc_disp} | Seed={seed} | Mode={autonomy}/{combat_mode}/{game_mode}" + (f" | Model={model_ver}" if model_ver else ""),
+        f"State: Act {cur_act} F{floor} | HP {hp_disp} | Gold {gold_disp} | Potions: {pots_str} | Relics: {relics_str}",
+        f"Deck ({dp.get('total_cards', 0)}, avgCost={dp.get('avg_cost', 0)}): Atk={dp.get('attack_count', 0)} Blk={dp.get('block_count', 0)} Pow={dp.get('power_count', 0)} Draw={dp.get('draw_cards', 0)} E={dp.get('energy_cards', 0)} | Non-Starter: {cards_str}",
+    ]
+    digests = list(run_history.get("act_digests") or [])
+    for d in digests:
+        if not isinstance(d, dict):
+            continue
+        note = str(act_note if (act_note and d.get("act") == cur_act - 1) else (d.get("agent_note") or "")).strip()
+        hl = "; ".join(str(x) for x in (d.get("highlights") or [])[-4:])
+        seg = f"Act{d.get('act')} end {d.get('end_hp')}/{d.get('max_hp')}HP {d.get('gold')}g"
+        if note:
+            seg += f" | Note: {note}"
+        if hl:
+            seg += f" | Key: {hl}"
+        lines.append(seg)
+    if act_note and not any(isinstance(d, dict) and d.get("act") == cur_act - 1 for d in digests):
+        lines.append(f"ActNote: {act_note}")
+    journal = list(run_history.get("decision_journal") or [])
+    cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
+    recent_j = journal[cursor:] if 0 <= cursor < len(journal) else []
+    if recent_j:
+        lines.append("Recent: " + " ; ".join(recent_j[-5:]))
+    lines.append(f"Resume: python3 autoplay.py step --mode {autonomy} --combat-mode {combat_mode}")
+    return "\n".join(lines)
+
+
+def _write_act_handoff_file(
+    summary: str,
+    session_cache: Optional[SessionCache],
+    is_mock: bool = False,
+) -> Optional[str]:
+    if not summary or not _should_write_handoff_file(session_cache, is_mock=is_mock):
+        return None
+    path = _handoff_file_path_for_cache(session_cache)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fp:
+            fp.write(summary.strip() + "\n")
+        return path
+    except Exception:
+        return None
+
+
 def build_yield_envelope(
     raw_yield: Dict[str, Any],
     state: Dict[str, Any],
@@ -1139,6 +1306,10 @@ def build_yield_envelope(
         state_context = {
             k: v for k, v in raw_yield.items() if k not in ("status", "yield_type")
         }
+        if "deck_profile" in state_context:
+            state_context["deck_profile"] = _slim_deck_profile_for_context(state_context["deck_profile"])
+        if "combat_context" in state_context:
+            state_context["combat_context"] = _slim_combat_context(state_context["combat_context"])
         state_context.setdefault("state_type", state.get("state_type", ""))
         state_context.setdefault("act", run_history.get("act", 1))
         state_context.setdefault("floor", run_history.get("floor", 1))
@@ -1573,20 +1744,40 @@ def dispatch_state(
                 relics=player.get("relics"),
                 character=player.get("character", run_history.get("character", "")),
             )
+            handoff_sum = build_act_handoff_summary(
+                state=state,
+                session_cache=session_cache,
+                deck_profile=deck_profile,
+                to_act=cur_act,
+            )
+            handoff_path = _write_act_handoff_file(
+                handoff_sum,
+                session_cache=session_cache,
+                is_mock=(not _should_sleep),
+            )
+            full_journal = list(run_history.get("decision_journal") or [])
+            cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
+            recent_journal = full_journal[cursor:] if 0 <= cursor < len(full_journal) else full_journal[-12:]
+            if not recent_journal and full_journal:
+                recent_journal = full_journal[-8:]
+            act_payload = {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "ACT_TRANSITION",
+                "screen_type": "act_transition",
+                "from_act": last_ack,
+                "to_act": cur_act,
+                "act_digest": digest_entry,
+                "act_digests": list(run_history.get("act_digests") or []),
+                "decision_journal": recent_journal,
+                "deck_profile": deck_profile,
+                "compaction_recommended": True,
+                "handoff_summary": handoff_sum,
+            }
+            if handoff_path:
+                act_payload["act_handoff_file"] = handoff_path
             return {
                 "kind": "YIELD",
-                "payload": {
-                    "status": "YIELD_FOR_AGENT",
-                    "yield_type": "ACT_TRANSITION",
-                    "screen_type": "act_transition",
-                    "from_act": last_ack,
-                    "to_act": cur_act,
-                    "act_digest": digest_entry,
-                    "act_digests": list(run_history.get("act_digests") or []),
-                    "decision_journal": list(run_history.get("decision_journal") or []),
-                    "deck_profile": deck_profile,
-                    "compaction_recommended": True,
-                },
+                "payload": act_payload,
             }
     elif cur_act <= last_ack and session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
         for _stale_act_key in (f"to_{cur_act}", "pending_ack", "active"):
@@ -2230,6 +2421,7 @@ def step_autopilot(
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
             cache.clear_run_state()
             cache.clear_last_yield()
+            _cleanup_act_handoff_file(cache, is_mock=is_mock)
             reset_run_history()
             return res_summary
 
@@ -2388,6 +2580,7 @@ def normalize_and_apply_injection(
     session_cache: SessionCache,
     last_yield: Optional[Dict[str, Any]] = None,
     current_state: Optional[Dict[str, Any]] = None,
+    write_handoff: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Normalizes an AI Agent JSON payload and stores scalars / decisions in SessionCache.
@@ -2465,12 +2658,27 @@ def normalize_and_apply_injection(
         else:
             norm_act = {"decision": "ack", "act_note": act_note}
             session_cache.set_combat_decision("act_transition", "pending_ack", norm_act)
+        handoff_sum = build_act_handoff_summary(
+            state=current_state,
+            session_cache=session_cache,
+            act_note=act_note,
+            to_act=to_act_int or run_history.get("last_acknowledged_act"),
+        )
+        handoff_path = _write_act_handoff_file(
+            handoff_sum,
+            session_cache=session_cache,
+            is_mock=(not bool(write_handoff)) if write_handoff is not None else _is_default_cache_path(session_cache),
+        )
         session_cache.clear_last_yield()
-        return {
+        applied_act: Dict[str, Any] = {
             "applied_type": "ACT_TRANSITION",
             "acknowledged_act": run_history.get("last_acknowledged_act"),
             "act_note": act_note,
+            "handoff_summary": handoff_sum,
         }
+        if handoff_path:
+            applied_act["act_handoff_file"] = handoff_path
+        return applied_act
 
     # 0B. Defeat Causal Recap Summary (LOSS_RECAP_SUMMARY)
     is_loss_recap_payload = (
@@ -2825,6 +3033,7 @@ def inject_and_continue(
         session_cache=cache,
         last_yield=last_y,
         current_state=cur_state,
+        write_handoff=_should_write_handoff_file(cache, is_mock=(api_get_fn is not None or api_post_fn is not None)),
     )
     if not continue_run:
         return {
@@ -2861,6 +3070,7 @@ def get_status_report(
     api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
     session_cache: Optional[SessionCache] = None,
     cache_path: Optional[str] = None,
+    handoff_only: bool = False,
 ) -> Dict[str, Any]:
     """Read-only snapshot of live game state summary, run seed, floor, and SessionCache stats."""
     cache = _resolve_session_cache(session_cache, cache_path=cache_path)
@@ -2906,12 +3116,26 @@ def get_status_report(
             }
 
     stats = cache.get_stats()
+    seed_val = game_state_summary.get("seed") or stats.get("run_seed") or run_history.get("seed", "")
+    floor_val = game_state_summary.get("floor", run_history.get("floor", 1))
+    act_val = game_state_summary.get("act", run_history.get("act", 1))
+    pending_yt = (cache.get_last_yield() or {}).get("yield_type")
+    if handoff_only:
+        live_st = state if ("state" in locals() and isinstance(state, dict)) else None
+        return {
+            "status": "OK",
+            "seed": seed_val,
+            "act": act_val,
+            "floor": floor_val,
+            "pending_yield_type": pending_yt,
+            "handoff_summary": build_act_handoff_summary(state=live_st, session_cache=cache, to_act=act_val),
+        }
     return {
         "status": "OK",
         "game": game_state_summary,
-        "seed": game_state_summary.get("seed") or stats.get("run_seed") or run_history.get("seed", ""),
-        "floor": game_state_summary.get("floor", run_history.get("floor", 1)),
-        "act": game_state_summary.get("act", run_history.get("act", 1)),
+        "seed": seed_val,
+        "floor": floor_val,
+        "act": act_val,
         "ascension": game_state_summary.get("ascension", run_history.get("ascension")),
         "model_version": run_history.get("model_version", ""),
         "combat_mode": _resolve_combat_mode(None, cache),
@@ -2921,7 +3145,7 @@ def get_status_report(
         "act_digests": list(run_history.get("act_digests") or []),
         "decision_journal": list(run_history.get("decision_journal") or []),
         "cache_stats": stats,
-        "pending_yield_type": (cache.get_last_yield() or {}).get("yield_type"),
+        "pending_yield_type": pending_yt,
     }
 
 
@@ -3390,7 +3614,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--ask-setup", action="store_true", default=False, help="Prompt AI to ask user single-choice startup configuration (run_mode, game_mode, combat_mode, character, ascension)")
     p_step.add_argument("--game-mode", choices=VALID_GAME_MODES, default=None, help="STS2 in-game mode when starting a new run")
     p_step.add_argument("--ascension", default=None, help="Target ascension level (MAX or 0..max_unlocked)")
-
+    p_step.add_argument("--pretty", action="store_true", default=False, help="Pretty-print JSON output (default is token-compact JSON)")
     p_inj = sub.add_parser("inject", help="Inject Agent scalar/decision payload and resume")
     p_inj.add_argument("--payload", required=True, help="JSON string payload")
     cont_group = p_inj.add_mutually_exclusive_group()
@@ -3410,10 +3634,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--ask-setup", action="store_true", default=False)
     p_inj.add_argument("--game-mode", choices=VALID_GAME_MODES, default=None, help="STS2 in-game mode when starting a new run")
     p_inj.add_argument("--ascension", default=None, help="Target ascension level (MAX or 0..max_unlocked)")
+    p_inj.add_argument("--pretty", action="store_true", default=False, help="Pretty-print JSON output (default is token-compact JSON)")
 
     p_stat = sub.add_parser("status", help="Read-only telemetry & SessionCache summary")
     p_stat.add_argument("--cache-path", default=None)
-
+    p_stat.add_argument("--handoff", action="store_true", default=False, help="Return compact cross-Act handoff summary only")
+    p_stat.add_argument("--pretty", action="store_true", default=False, help="Pretty-print JSON output (default is token-compact JSON)")
     p_watch = sub.add_parser("watch", help="Persistent combat-only companion: user handles out-of-combat, script auto-fights every battle")
     p_watch.add_argument("--cache-path", default=None)
     p_watch.add_argument("--poll-interval", type=float, default=0.5, help="Out-of-combat polling interval in seconds")
@@ -3421,7 +3647,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--no-gold-loot", action="store_true", default=False, help="Disable auto-looting gold on rewards screen")
     p_watch.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
     p_watch.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
-
+    p_watch.add_argument("--pretty", action="store_true", default=False)
     p_wooc = sub.add_parser("watch-ooc", help="Persistent ooc-only companion: user plays combat, script handles all out-of-combat decisions")
     p_wooc.add_argument("--cache-path", default=None)
     p_wooc.add_argument("--poll-interval", type=float, default=0.5, help="In-combat polling interval in seconds")
@@ -3432,7 +3658,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_wooc.add_argument("--ascension", default=None)
     p_wooc.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
     p_wooc.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
-
+    p_wooc.add_argument("--pretty", action="store_true", default=False)
     return parser
 
 
@@ -3477,15 +3703,17 @@ def main(
                 game_mode=args.game_mode,
                 ascension=args.ascension,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+            print(_dump_json(res), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
 
         if args.command == "inject":
+            _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
             try:
                 parsed_payload = json.loads(args.payload)
             except Exception as exc:
                 err_out = {"status": "ERROR", "error": f"Invalid --payload JSON: {exc}"}
-                print(json.dumps(err_out, ensure_ascii=False, indent=2), flush=True)
+                print(_dump_json(err_out), flush=True)
                 return 1
             res = inject_and_continue(
                 parsed_payload,
@@ -3508,16 +3736,18 @@ def main(
                 game_mode=args.game_mode,
                 ascension=args.ascension,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            print(_dump_json(res), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
 
         if args.command == "status":
+            _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
             res = get_status_report(
                 api_get_fn=api_get_fn,
                 session_cache=session_cache,
                 cache_path=args.cache_path,
+                handoff_only=bool(getattr(args, "handoff", False)),
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            print(_dump_json(res), flush=True)
             return 0
         if args.command == "watch":
             res = watch_combat_only(
@@ -3531,7 +3761,7 @@ def main(
                 model_version=args.model,
                 max_cycles=args.max_cycles,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            print(json.dumps(res, ensure_ascii=False, indent=2) if getattr(args, "pretty", False) else json.dumps(res, ensure_ascii=False, separators=(",", ":")), flush=True)
             return 0
         if args.command == "watch-ooc":
             res = watch_ooc_only(
@@ -3548,7 +3778,7 @@ def main(
                 model_version=args.model,
                 max_cycles=args.max_cycles,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            print(json.dumps(res, ensure_ascii=False, indent=2) if getattr(args, "pretty", False) else json.dumps(res, ensure_ascii=False, separators=(",", ":")), flush=True)
             return 0
     finally:
         set_log_options(stream=None, write_files=True)

@@ -179,6 +179,48 @@ def should_trigger_smart_turn_plan(
     return (bool(reasons), reasons)
 
 
+def _slim_status_list(raw_statuses: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for st in (raw_statuses or []):
+        if not isinstance(st, dict):
+            continue
+        item: Dict[str, Any] = {}
+        for k in ("id", "name", "amount", "type", "description"):
+            if st.get(k) is not None and st.get(k) != "":
+                item[k] = st[k]
+        if item:
+            out.append(item)
+    return out
+
+
+def _slim_potion_list(raw_potions: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for p in (raw_potions or []):
+        if not isinstance(p, dict):
+            continue
+        item: Dict[str, Any] = {}
+        for k in ("slot", "id", "name", "description", "can_use_in_combat", "target_type"):
+            if k in p and p[k] is not None and p[k] != "":
+                item[k] = p[k]
+        if item:
+            out.append(item)
+    return out
+
+
+def _slim_intent_list(raw_intents: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for intent in (raw_intents or []):
+        if not isinstance(intent, dict):
+            continue
+        item: Dict[str, Any] = {}
+        for k in ("type", "label", "title", "description"):
+            if intent.get(k) is not None and intent.get(k) != "":
+                item[k] = intent[k]
+        if item:
+            out.append(item)
+    return out
+
+
 def build_combat_turn_plan_yield(
     state: Dict[str, Any],
     advisor: Dict[str, Any],
@@ -232,12 +274,12 @@ def build_combat_turn_plan_yield(
             "stars": int(player.get("stars") or 0),
             "orbs": list(player.get("orbs") or []),
             "osty": osty_info,
-            "statuses": list(player.get("status") or player.get("statuses") or player.get("powers") or []),
+            "statuses": _slim_status_list(player.get("status") or player.get("statuses") or player.get("powers")),
             "relics": [
                 (r.get("id") or r.get("name")) if isinstance(r, dict) else r
                 for r in (player.get("relics") or [])
             ],
-            "potions": list(player.get("potions") or []),
+            "potions": _slim_potion_list(player.get("potions")),
         },
         "enemies": [
             {
@@ -247,8 +289,8 @@ def build_combat_turn_plan_yield(
                 "hp": int(e.get("hp") or 0),
                 "max_hp": int(e.get("max_hp") or 0),
                 "block": int(e.get("block") or 0),
-                "intents": list(e.get("intents") or []),
-                "statuses": list(e.get("status") or e.get("statuses") or e.get("powers") or []),
+                "intents": _slim_intent_list(e.get("intents")),
+                "statuses": _slim_status_list(e.get("status") or e.get("statuses") or e.get("powers")),
                 "thorns": get_enemy_thorns(e),
             }
             for e in alive_enemies

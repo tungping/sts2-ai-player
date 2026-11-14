@@ -38,6 +38,26 @@ from .context_compiler import (
     record_deck_removal,
 )
 
+def _slim_ooc_card(card: Any) -> Any:
+    if not isinstance(card, dict):
+        return card
+    out = {k: v for k, v in card.items() if k != "keywords"}
+    raw_kw = card.get("keywords")
+    if isinstance(raw_kw, list) and raw_kw:
+        kw_names = [
+            str(k.get("name") or k.get("id") or "").strip() if isinstance(k, dict) else str(k).strip()
+            for k in raw_kw
+        ]
+        kw_names = [k for k in kw_names if k]
+        if kw_names:
+            out["keywords"] = kw_names
+    return out
+
+
+def _slim_ooc_cards(cards: Any) -> List[Any]:
+    return [_slim_ooc_card(c) for c in (cards or [])]
+
+
 
 def handle_rewards(state, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
@@ -341,7 +361,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "card_reward",
-            "cards": cards,
+            "cards": _slim_ooc_cards(cards),
             "can_skip": bool(card_reward.get("can_skip", True)),
             "can_reroll": can_reroll_y,
             "can_sacrifice": can_sacrifice_y,
@@ -1324,7 +1344,10 @@ def handle_bundle_select(state, api_post_fn=None, yield_for_agent=False, session
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "bundle_select",
-            "bundles": bundles,
+            "bundles": [
+                {**b, "cards": _slim_ooc_cards(b.get("cards"))} if isinstance(b, dict) else b
+                for b in (bundles or [])
+            ],
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "actuarial_advisory": safe_advisory(state),
         }
@@ -1824,8 +1847,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             "target_count": target_count,
             "is_up_to": is_up_to,
             "can_confirm": can_confirm,
-            "cards": cards,
-            "selected_cards": selected_cards,
+            "cards": _slim_ooc_cards(cards),
+            "selected_cards": _slim_ooc_cards(selected_cards),
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "route_context": dict(
                 state.get("route_context")

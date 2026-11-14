@@ -39,8 +39,9 @@ python3 autoplay.py inject --payload '{"decision": "pick", "index": 0}' --contin
 # 4. 仅注入标量/决策，不自动继续推进
 python3 autoplay.py inject --payload '{"decision": "hold"}' --no-continue
 
-# 5. 只读查看当前对局摘要、Seed、层数、待处理挂起类型与缓存统计
+# 5. 只读查看当前对局摘要（加 --handoff 仅输出极简跨幕交接胶囊，适合新子代理/压缩后恢复）
 python3 autoplay.py status
+python3 autoplay.py status --handoff
 
 # 6. 只战斗模式（用户手动操作局外，AI/脚本仅负责战斗）
 #    方式 A（AI 协程配合战斗）：局外仅在 rewards 自动拾取金币，其余全部挂起 USER_OUT_OF_COMBAT 等用户手动进战（可加 --wait-ooc -1 轮询等进战）
@@ -337,11 +338,10 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 每幕跨层交互可能产生十余次挂起与推演细节。为防止长对话上下文膨胀导致注意力稀释，遵循以下分幕收口流转：
 
 1. **幕间瘦身触发点**：收到 `yield_type == "ACT_TRANSITION"` 时，主 Agent 读取 `act_digest`（上幕结余 HP/金币/卡组核心组件与关键战损/博弈高光 `decision_journal`），结合新幕挑战（例如第 2 幕多怪 AoE 压力 vs 第 3 幕 Boss 终局爆发需求）凝练一句 **30~60 字幕间策略备忘**作为 `act_note`。
-2. **上下文归档接力**：
-   - 将上一幕的 `act_digest` 与本幕 `act_note` 作为精简状态锚点保留；
-   - 如编排多幕子代理接力（Subagent-per-Act），只需把 `act_digests` + 策略备忘 + 下一步 `status` 摘要移交新子代理，无需携带上一幕逐回合出牌日志；
-   - 调用 `python3 autoplay.py inject --payload '{"decision": "ack", "act_note": "..."}'` 即立刻推进新幕。
-
+2. **跨平台交接胶囊与子代理接力（Subagent-per-Act）**：
+   - 注入 `python3 autoplay.py inject --payload '{"decision": "ack", "act_note": "..."}' --no-continue` 后，脚本会生成精简 `handoff_summary` 并更新 `.sts2_act_handoff.md`（也可随时执行 `python3 autoplay.py status --handoff` 获取）；
+   - 如当前宿主支持子代理（omp / Claude Code / Codex / Antigravity），推荐主对话只做跨幕总控，直接把 `handoff_summary`（或 `.sts2_act_handoff.md`）交给一个全新子代理接管下一幕，做到每幕上下文零残留；
+   - 若在单会话内继续，建议同步触发宿主压缩（如 `/compact` 或 `new_context`），压缩后执行 `python3 autoplay.py status --handoff` 即可零损失恢复全局构筑锚点。
 ---
 
 ## 7. 游玩铁律与复盘写作规范（Playing Rules & Recap Standard）

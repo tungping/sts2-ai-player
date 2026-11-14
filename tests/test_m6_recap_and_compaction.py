@@ -922,6 +922,162 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         self.assertIn("--model", skill_txt)
         self.assertIn("最高进阶", skill_txt)
 
+    def test_8_cross_act_handoff_capsule_and_payload_slimming(self):
+        """
+        Verifies:
+        1) COMBAT_TURN_PLAN & card_reward yields strip bloated nested `keywords` dicts and duplicate deck_profile keys;
+        2) ACT_TRANSITION emits `handoff_summary`, trims `decision_journal`, writes `.sts2_act_handoff.md` next to cache_path,
+           updates it with `agent_note` on `ack`, supports `status --handoff` + compact CLI JSON, and cleans up on RUN_COMPLETE.
+        """
+        from sts2_auto.core.turn_planner import build_combat_turn_plan_yield
+
+        # 1. Combat yield slimming
+        combat_state = {
+            "state_type": "monster",
+            "act": 1,
+            "floor": 4,
+            "battle": {
+                "round": 1,
+                "enemies": [{
+                    "entity_id": "SLIME_0",
+                    "id": "SLIME_0",
+                    "name": "Slime",
+                    "hp": 25,
+                    "max_hp": 25,
+                    "block": 0,
+                    "intents": [{"type": "Attack", "label": "8", "title": "Chomp", "description": "Deals 8 damage.", "keywords": [{"name": "Attack", "description": "desc"}]}],
+                    "statuses": [{"id": "STRENGTH", "name": "Strength", "amount": 2, "type": "Buff", "description": "Increases attack damage.", "keywords": [{"name": "Strength", "description": "desc"}]}],
+                }],
+            },
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 77,
+                "energy": 3,
+                "statuses": [{"id": "AIM_POWER", "name": "Aim", "amount": 6, "type": "Buff", "description": "Next Arrow +6.", "keywords": [{"name": "Arrow", "description": "desc"}]}],
+                "potions": [{"slot": 0, "id": "DEXTERITY_POTION", "name": "Dexterity Potion", "description": "Gain 2 Dexterity.", "can_use_in_combat": True, "target_type": "Self", "keywords": [{"name": "Dexterity", "description": "desc"}]}],
+                "hand": [{"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack", "cost": 1, "index": 0, "can_play": True, "target_type": "AnyEnemy", "description": "Deal 6 damage."}],
+            },
+        }
+        cy = build_combat_turn_plan_yield(combat_state, {"effective_block": 0, "warnings": []})
+        self.assertNotIn("keywords", cy["player"]["statuses"][0])
+        self.assertNotIn("keywords", cy["player"]["potions"][0])
+        self.assertNotIn("keywords", cy["enemies"][0]["statuses"][0])
+        self.assertNotIn("keywords", cy["enemies"][0]["intents"][0])
+
+        # 2. OOC card_reward keyword flattening + deck_profile deduplication
+        reset_run_history()
+        reward_state = {
+            "state_type": "card_reward",
+            "run": {"act": 1, "floor": 3, "seed": "SLIM_OOC_SEED"},
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 77,
+                "gold": 120,
+                "deck": [{"id": "CHO_READY", "name": "Cho Ready", "type": "Skill", "cost": "1"}],
+                "relics": [{"id": "SONG_BOW", "name": "Song Bow", "counter": None}],
+            },
+            "card_reward": {
+                "can_skip": True,
+                "cards": [{
+                    "id": "CHO_READY",
+                    "name": "Cho Ready",
+                    "type": "Skill",
+                    "cost": "1",
+                    "description": "Gain 8 Block. Gain 3 Aim.",
+                    "index": 0,
+                    "keywords": [{"name": "Aim", "description": "Your next Arrow deals more damage."}, {"name": "Block", "description": "Until next turn, prevents damage."}],
+                }],
+            },
+        }
+        y_rew = autoplay.step_autopilot(mode="coach", api_get_fn=lambda: reward_state, api_post_fn=lambda p: {"status": "ok"}, cache_path=self.cache_path)
+        sctx = y_rew["state_context"]
+        self.assertEqual(sctx["cards"][0]["keywords"], ["Aim", "Block"])
+        self.assertNotIn("non_starter_counts", sctx["deck_profile"])
+        self.assertNotIn("relic_names", sctx["deck_profile"])
+        self.assertNotIn("counter", sctx["deck_profile"]["relics"][0])
+
+        # 3. ACT_TRANSITION handoff capsule, isolated file, `status --handoff` compact JSON, and cleanup on RUN_COMPLETE
+        reset_run_history()
+        cache = SessionCache(cache_path=self.cache_path, seed="HANDOFF_SEED")
+        run_history["seed"] = "HANDOFF_SEED"
+        run_history["character"] = "The Fool"
+        run_history["act"] = 1
+        run_history["last_acknowledged_act"] = 1
+        run_history["decision_journal"] = [f"F{i} Sample decision" for i in range(1, 16)]
+        autoplay.save_run_history_to_cache(cache)
+
+        phase = {"cur": "act2_map"}
+        def _get_h():
+            if phase["cur"] == "act2_map":
+                return {
+                    "state_type": "map",
+                    "run": {"act": 2, "floor": 18, "seed": "HANDOFF_SEED", "ascension": 3},
+                    "player": {"character": "The Fool", "hp": 58, "max_hp": 77, "gold": 215, "deck": [{"id": "RAPID_SHOT", "name": "Rapid Shot", "type": "Attack", "cost": "1"}], "relics": [{"id": "SONG_BOW", "name": "Song Bow"}], "potions": [{"slot": 0, "id": "DEXTERITY_POTION", "name": "Dexterity Potion"}]},
+                    "map": {"nodes": [{"index": 0, "type": "Monster", "row": 0, "col": 0}, {"index": 1, "type": "Elite", "row": 0, "col": 1}]},
+                }
+            return {
+                "state_type": "game_over",
+                "run": {"act": 2, "floor": 20, "seed": "HANDOFF_SEED", "ascension": 3},
+                "player": {"character": "The Fool", "hp": 40, "max_hp": 77, "deck": []},
+                "game_over": {"is_victory": True},
+            }
+
+        y_act = autoplay.step_autopilot(mode="full_auto", api_get_fn=_get_h, api_post_fn=lambda p: {"status": "ok"}, cache_path=self.cache_path)
+        self.assertEqual(y_act["yield_type"], "ACT_TRANSITION")
+        act_ctx = y_act["state_context"]
+        self.assertIn("handoff_summary", act_ctx)
+        self.assertIn("HANDOFF_SEED", act_ctx["handoff_summary"])
+        self.assertIn("Rapid Shot", act_ctx["handoff_summary"])
+        self.assertLessEqual(len(act_ctx["decision_journal"]), 12)
+        handoff_file = act_ctx.get("act_handoff_file")
+        self.assertTrue(handoff_file and os.path.exists(handoff_file))
+        self.assertEqual(os.path.dirname(handoff_file), self.tmpdir.name)
+        self.assertFalse(os.path.exists(os.path.join(PROJECT_ROOT, ".sts2_act_handoff.md")))
+
+        # Ack with --no-continue updates handoff_file with act_note
+        reset_run_history()
+        ack_res = autoplay.inject_and_continue(
+            {"decision": "ack", "act_note": "Prioritize AoE and Block for Act 2"},
+            continue_run=False,
+            api_get_fn=_get_h,
+            cache_path=self.cache_path,
+        )
+        self.assertEqual(ack_res["applied_type"], "ACT_TRANSITION")
+        self.assertIn("Prioritize AoE and Block for Act 2", ack_res["handoff_summary"])
+        with open(handoff_file, "r", encoding="utf-8") as fp:
+            self.assertIn("Prioritize AoE and Block for Act 2", fp.read())
+
+        # CLI `status --handoff` prints compact single-line JSON without indent bloat
+        reset_run_history()
+        buf = io.StringIO()
+        with patch("sys.stdout", new=buf):
+            rc = autoplay.main(["status", "--handoff", "--cache-path", self.cache_path], api_get_fn=_get_h)
+        self.assertEqual(rc, 0)
+        raw_cli = buf.getvalue().strip()
+        self.assertNotIn("\n", raw_cli)
+        st_handoff = json.loads(raw_cli)
+        self.assertEqual(st_handoff["seed"], "HANDOFF_SEED")
+        self.assertIn("Prioritize AoE and Block for Act 2", st_handoff["handoff_summary"])
+
+        # RUN_COMPLETE cleans up the handoff file
+        phase["cur"] = "game_over"
+        reset_run_history()
+        with patch("sts2_auto.state.get_latest_run_data", return_value=None):
+            done = autoplay.step_autopilot(
+                mode="full_auto",
+                api_get_fn=_get_h,
+                api_post_fn=lambda p: {"status": "ok"},
+                cache_path=self.cache_path,
+                recap_dir=self.recap_dir,
+            )
+        self.assertEqual(done["status"], "RUN_COMPLETE")
+        self.assertFalse(os.path.exists(handoff_file))
+
+        # SKILL.md documents status --handoff
+        with open(os.path.join(PROJECT_ROOT, ".agents", "skills", "sts2-climb", "SKILL.md"), "r", encoding="utf-8") as fp:
+            self.assertIn("status --handoff", fp.read())
 
 if __name__ == "__main__":
     unittest.main()
