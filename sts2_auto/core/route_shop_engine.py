@@ -1064,6 +1064,15 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     deck = get_current_deck(state)
     character = player.get("character", run_history.get("character", ""))
 
+    foul_slot, _ = _find_foul_potion_slot(state)
+    if foul_slot is not None:
+        res = api_post({"action": "use_potion", "slot": foul_slot})
+        log(f"Auto-used Foul Potion (slot {foul_slot}) at Merchant for +100 Gold -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(0.8)
+        if not isinstance(res, dict) or res.get("status") != "error":
+            return
+
     inj_shop = consume_ooc_decision(
         state, session_cache, ("shop", "shop_plan", "out_of_combat"), ("shop_decision", "shop_plan")
     )
@@ -1431,6 +1440,14 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
         if _should_sleep:
             time.sleep(0.8)
         return
+    foul_slot, _ = _find_foul_potion_slot(state)
+    if foul_slot is not None:
+        res = api_post({"action": "use_potion", "slot": foul_slot})
+        log(f"Auto-used Foul Potion (slot {foul_slot}) at Fake Merchant to start combat -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(1.0)
+        if not isinstance(res, dict) or res.get("status") != "error":
+            return
     shop_data = fm.get("shop", {})
     all_items = shop_data.get("items", []) or []
     items = [
@@ -1439,7 +1456,6 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
         and it.get("can_afford", False)
         and not _is_fake_snecko_eye(it)
     ]
-    foul_slot, _ = _find_foul_potion_slot(state)
     deck = get_current_deck(state)
     held_relics = state.get("player", {}).get("relics", [])
     character = state.get("player", {}).get("character", run_history.get("character", ""))

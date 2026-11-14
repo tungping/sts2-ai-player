@@ -2968,10 +2968,15 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(manifest_shop.get("foul_potion_opportunity", {}).get("target"), "merchant")
         self.assertEqual(manifest_shop["foul_potion_opportunity"]["slots"], [1])
 
-        # 2. Shop plan executes use_potion first, preserves queue, then buys Lantern after +100g
-        sc.set_combat_decision("shop", "active", {"shop_plan": [{"action": "use_potion", "slot": 1}, {"action": "buy_relic", "index": 0}]})
+        # 2. handle_shop auto-uses Foul Potion immediately without looking at items or yielding, then yields next tick with +100g
         shop_posted = []
-        handle_shop(shop_state, api_post_fn=lambda p: (shop_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        res_shop_foul = handle_shop(
+            shop_state,
+            api_post_fn=lambda p: (shop_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=True,
+            session_cache=sc,
+        )
+        self.assertIsNone(res_shop_foul)
         self.assertEqual(shop_posted, [{"action": "use_potion", "slot": 1}])
 
         shop_state_after = {
@@ -2984,10 +2989,36 @@ class TestM8LiveBugfixes(unittest.TestCase):
                 ],
             },
         }
-        handle_shop(shop_state_after, api_post_fn=lambda p: (shop_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
-        self.assertEqual(shop_posted, [{"action": "use_potion", "slot": 1}, {"action": "shop_purchase", "index": 0}])
+        res_shop_after = handle_shop(
+            shop_state_after,
+            api_post_fn=lambda p: (shop_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=True,
+            session_cache=sc,
+        )
+        self.assertEqual(res_shop_after["status"], "YIELD_FOR_AGENT")
+        self.assertEqual(res_shop_after["screen_type"], "shop")
+        self.assertEqual(res_shop_after["shop_manifest"]["gold"], 190)
 
-        # 3. Fake Merchant yields when holding Foul Potion even with 0 gold / no affordable items
+        # Heuristic mode at regular shop also auto-uses Foul Potion before evaluating/buying items
+        shop_heur_posted = []
+        handle_shop(
+            {
+                **shop_state,
+                "player": {**shop_state["player"], "gold": 300},
+                "shop": {
+                    "gold": 300,
+                    "items": [
+                        {"index": 0, "category": "relic", "relic_id": "MINIATURE_TENT", "relic_name": "Miniature Tent", "price": 195, "is_stocked": True, "can_afford": True},
+                    ],
+                },
+            },
+            api_post_fn=lambda p: (shop_heur_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=False,
+            session_cache=sc,
+        )
+        self.assertEqual(shop_heur_posted, [{"action": "use_potion", "slot": 1}])
+
+        # 3. Fake Merchant also auto-uses Foul Potion immediately without looking at items or yielding (both yield_for_agent=True and False)
         fm_poor_foul = {
             "state_type": "fake_merchant",
             "player": {
@@ -3012,18 +3043,29 @@ class TestM8LiveBugfixes(unittest.TestCase):
             },
         }
         fm_posted = []
-        res_fm_yield = handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
-        self.assertEqual(res_fm_yield["status"], "YIELD_FOR_AGENT")
-        self.assertEqual(res_fm_yield["screen_type"], "fake_merchant")
-        self.assertEqual(res_fm_yield["shop_manifest"]["foul_potion_opportunity"]["target"], "fake_merchant")
-        self.assertTrue(res_fm_yield["shop_manifest"]["inventory"]["relics"][1].get("avoid_buy"))
-        self.assertEqual(fm_posted, [])
-
-        # Injecting use_potion at fake_merchant executes use_potion
-        sc.set_combat_decision("fake_merchant", "active", {"action": "use_potion", "slot": 0})
-        handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        res_fm_auto = handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertIsNone(res_fm_auto)
         self.assertEqual(fm_posted, [{"action": "use_potion", "slot": 0}])
 
+        fm_posted_heur = []
+        handle_fake_merchant(
+            {
+                **fm_poor_foul,
+                "player": {**fm_poor_foul["player"], "gold": 500},
+                "fake_merchant": {
+                    "started_fight": False,
+                    "shop": {
+                        "is_open": True,
+                        "can_proceed": True,
+                        "items": [{"index": 0, "category": "relic", "relic_id": "FAKE_ANCHOR", "relic_name": "Anchor???", "price": 50, "is_stocked": True, "can_afford": True}],
+                    },
+                },
+            },
+            api_post_fn=lambda p: (fm_posted_heur.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=False,
+            session_cache=sc,
+        )
+        self.assertEqual(fm_posted_heur, [{"action": "use_potion", "slot": 0}])
         # After fight already started, even if another Foul Potion exists, leave immediately
         fm_after_fight = {
             **fm_poor_foul,
