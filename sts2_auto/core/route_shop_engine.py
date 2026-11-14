@@ -16,6 +16,7 @@ from .context_compiler import (
     consume_ooc_binding,
     record_deck_additions,
 )
+from . import monster_engine
 
 
 def flush_shop_session_summary() -> bool:
@@ -54,7 +55,19 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     boss_id = str(boss_info.get("id", "")).upper()
     if boss_id:
         run_history["act_boss"] = boss_id
-
+    eff_boss_id = boss_id or str(run_history.get("act_boss") or "").upper()
+    boss_prof = monster_engine.get_boss_prep_profile(eff_boss_id)
+    boss_prep_brief = (
+        {
+            "id": boss_prof["id"],
+            "name": boss_prof["name"],
+            "hp": boss_prof["hp"],
+            "tags": list(boss_prof["tags"]),
+            "summary": boss_prof["summary"],
+        }
+        if boss_prof
+        else None
+    )
     next_options = map_data.get("next_options", [])
     if not next_options:
         log("No next options on map!")
@@ -158,8 +171,9 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "has_rest_ahead": r_dist <= 2,
             "shop_distance": s_dist,
             "rest_distance": r_dist,
+            "act_boss": eff_boss_id,
+            "boss_prep": boss_prep_brief,
         }
-
     inj_map = consume_ooc_decision(
         state, session_cache, ("map", "out_of_combat_map", "out_of_combat"), ("map_decision",)
     )
@@ -240,7 +254,8 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "map",
-            "boss": boss_id,
+            "boss": eff_boss_id,
+            "boss_prep": boss_prep_brief,
             "route_outlook": outlook,
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "player": {
@@ -427,6 +442,8 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         "has_rest_ahead": rest_dist <= 2,
         "shop_distance": shop_dist,
         "rest_distance": rest_dist,
+        "act_boss": eff_boss_id,
+        "boss_prep": boss_prep_brief,
     }
     opts_str = ", ".join([f"{o.get('type')}({o.get('col')},{o.get('row')}): {score_node(o)}" for o in next_options])
     log(f"Map decision [{act_biome}->{boss_id or 'BOSS'}]: picked {best_opt.get('type')} at ({best_opt.get('col')},{best_opt.get('row')}) [Score {score_node(best_opt)}, MinElites={min_elites_to_boss(best_opt.get('col',0), best_opt.get('row',0))}]. Available: [{opts_str}], HP: {hp}/{max_hp}, Gold: {gold}")
@@ -583,19 +600,28 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             "upgrade_candidates": compile_upgrade_candidates(deck),
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "player": {"hp": hp, "max_hp": max_hp, "gold": player.get("gold", 0)},
-            "route_context": state.get("route_context") or run_history.get("route_context") or {},
+            "route_context": dict(
+                state.get("route_context")
+                or run_history.get("route_context")
+                or (
+                    {"act_boss": run_history.get("act_boss", ""), "boss_prep": monster_engine.get_boss_prep_profile(run_history.get("act_boss", ""))}
+                    if run_history.get("act_boss")
+                    else {}
+                )
+            ),
             "actuarial_advisory": safe_advisory(state),
         }
 
     forced_elite_ahead = run_history.get("next_node_forced_elite", False)
     boss_ahead = run_history.get("next_node_is_boss", False) or (current_floor in [14, 15])
     act_num = state.get("run", {}).get("act", run_history.get("act", 1))
+    act_boss = str(run_history.get("act_boss") or (state.get("route_context") or {}).get("act_boss") or "").upper()
+    boss_hp_delta = monster_engine.get_boss_rest_hp_delta(act_boss, cur_floor=current_floor, boss_ahead=boss_ahead)
 
     rest_hp_thresh = float(get_macro_param("rest_hp_threshold", 0.48))
-    act2_rest_thresh = float(get_macro_param("act2_rest_hp_threshold", 0.58))
-    boss_rest_thresh = float(get_macro_param("boss_rest_hp_threshold", 0.72))
+    act2_rest_thresh = float(get_macro_param("act2_rest_hp_threshold", 0.58)) + (boss_hp_delta if act_num >= 2 else 0.0)
+    boss_rest_thresh = float(get_macro_param("boss_rest_hp_threshold", 0.72)) + boss_hp_delta
     elite_rest_thresh = float(get_macro_param("forced_elite_rest_hp_threshold", 0.72))
-
     can_meaningfully_rest = bool(rest_opt) and (hp < max_hp - 2)
     critical_floor_hp = min(18, int(max_hp * 0.28))
     needs_emergency_heal = can_meaningfully_rest and (
@@ -925,12 +951,13 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     potions = player.get("potions", [])
     max_potions = player.get("max_potion_slots", 3)
     scored_potions = []
+    act_boss_shop = str(run_history.get("act_boss") or "").upper()
+    shop_floor = int(run_history.get("floor", 1) or 1)
     for it in items:
         if (it.get("category") == "potion" or it.get("type") == "potion") and it.get("is_stocked", True) and it.get("can_afford", False):
-            pq = evaluate_potion_quality(it, character)
+            pq = evaluate_potion_quality(it, character) + monster_engine.get_boss_potion_bonus(it, act_boss_shop, cur_floor=shop_floor)
             scored_potions.append((pq, it))
     scored_potions.sort(key=lambda x: x[0], reverse=True)
-
     best_card_score = scored_cards[0][0] if scored_cards else -1
     best_relic_score = scored_relics[0][0] if scored_relics else -1
     best_pot_score = scored_potions[0][0] if scored_potions else -1

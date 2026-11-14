@@ -13,8 +13,10 @@ from sts2_auto.core.combat_engine import (
     handle_combat,
     solve_lethal_knapsack,
 )
-from sts2_auto.core.route_shop_engine import handle_rest_site
-from sts2_auto.core.event_engine import handle_card_select
+from sts2_auto.core import monster_engine
+from sts2_auto.core.draft_engine import evaluate_card
+from sts2_auto.core.route_shop_engine import handle_map, handle_rest_site
+from sts2_auto.core.event_engine import handle_card_reward, handle_card_select
 from sts2_auto.core.turn_planner import execute_turn_plan_step
 from sts2_auto.core.context_compiler import set_ooc_binding
 from sts2_auto.core.session_cache import SessionCache
@@ -1593,6 +1595,164 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(y_miss["status"], "YIELD_FOR_AGENT")
         self.assertIn("warning", y_miss)
 
+
+    def test_24_act_boss_prep_profiles_and_knowledge_demon_advisory(self):
+        reset_run_history()
+        all_12_bosses = [
+            "VANTOM_BOSS", "CEREMONIAL_BEAST_BOSS", "THE_KIN_BOSS",
+            "LAGAVULIN_MATRIARCH_BOSS", "SOUL_FYSH_BOSS", "WATERFALL_GIANT_BOSS",
+            "KNOWLEDGE_DEMON_BOSS", "THE_INSATIABLE_BOSS", "KAISER_CRAB_BOSS",
+            "AEONGLASS_BOSS", "QUEEN_BOSS", "TEST_SUBJECT_BOSS",
+        ]
+        for bid in all_12_bosses:
+            prof = monster_engine.get_boss_prep_profile(bid)
+            self.assertIsNotNone(prof, f"Missing prep profile for {bid}")
+            self.assertTrue(prof.get("summary"))
+
+        # 1. handle_map populates route_context['boss_prep'] and yields boss_prep on multi-path map
+        map_state = {
+            "state_type": "map",
+            "run": {"act": 2, "floor": 18},
+            "map": {
+                "boss": {"id": "KNOWLEDGE_DEMON_BOSS", "name": "Knowledge Demon"},
+                "nodes": [],
+                "next_options": [
+                    {"index": 0, "col": 1, "row": 18, "type": "Monster"},
+                    {"index": 1, "col": 3, "row": 18, "type": "Shop"},
+                ],
+            },
+            "player": {"character": "The Fool", "hp": 60, "max_hp": 77, "gold": 120, "deck": []},
+        }
+        y_map = handle_map(map_state, api_post_fn=lambda p: {"status": "ok"}, yield_for_agent=True)
+        self.assertEqual(y_map["boss"], "KNOWLEDGE_DEMON_BOSS")
+        self.assertEqual(y_map["boss_prep"]["id"], "KNOWLEDGE_DEMON_BOSS")
+
+        # Auto-selecting a map node updates run_history['route_context']['boss_prep'], exposed on card_reward
+        handle_map(map_state, api_post_fn=lambda p: {"status": "ok"}, yield_for_agent=False)
+        self.assertEqual(autoplay.run_history["route_context"]["act_boss"], "KNOWLEDGE_DEMON_BOSS")
+        cr_state = {
+            "state_type": "card_reward",
+            "player": {"character": "The Fool", "hp": 60, "max_hp": 77, "deck": []},
+            "card_reward": {"cards": [_make_card("DEFEND_TEST", "Iron Shield", ctype="Skill", cost=1, desc="Gain 12 Block.", idx=0)]},
+        }
+        y_cr = handle_card_reward(cr_state, api_post_fn=lambda p: {"status": "ok"}, yield_for_agent=True)
+        self.assertEqual(y_cr["route_context"]["boss_prep"]["id"], "KNOWLEDGE_DEMON_BOSS")
+
+        # 2. RestSite raises emergency heal threshold before Knowledge Demon (74% HP < 0.72 + 0.06 = 0.78 -> rests!)
+        autoplay.run_history["next_node_is_boss"] = True
+        autoplay.run_history["act"] = 2
+        autoplay.run_history["floor"] = 32
+        posted_rest = []
+        rest_state = {
+            "state_type": "rest_site",
+            "run": {"act": 2, "floor": 32},
+            "player": {"character": "The Fool", "hp": 57, "max_hp": 77},
+            "rest_site": {
+                "options": [
+                    {"index": 0, "id": "HEAL", "name": "Rest", "is_enabled": True},
+                    {"index": 1, "id": "SMITH", "name": "Smith", "is_enabled": True},
+                ]
+            },
+        }
+        handle_rest_site(rest_state, api_post_fn=lambda p: (posted_rest.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertEqual(posted_rest, [{"action": "choose_rest_option", "index": 0}])
+
+        # 3. Knowledge Demon Curse of Knowledge in combat: Disintegration vs Sloth
+        disint_card = _make_card("DISINTEGRATION", "Disintegration", ctype="Status", cost=0, desc="At the end of your turn, take 7 damage.", idx=0)
+        sloth_card = _make_card("SLOTH", "Sloth", ctype="Status", cost=0, desc="You cannot play more than 3 cards each turn.", idx=1)
+        kd_enemy = _make_enemy("KD_0", "Knowledge Demon", hp=320, max_hp=379)
+        heavy_deck = [
+            _make_card("HEAVY_SHOT", "Heavy Shot", ctype="Attack", cost=2, desc="Deal 18 damage."),
+            _make_card("STEADY_GUARD", "Steady Guard", ctype="Skill", cost=2, desc="Gain 16 Block."),
+            _make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage."),
+            _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block."),
+        ]
+        cs_kd = {
+            "state_type": "card_select",
+            "battle": {"round": 5, "is_play_phase": False, "enemies": [kd_enemy]},
+            "player": {"character": "The Fool", "hp": 46, "max_hp": 77, "energy": 3, "deck": heavy_deck},
+            "card_select": {"prompt": "Make your choice.", "screen_type": "choose", "target_count": 1, "cards": [disint_card, sloth_card]},
+        }
+        y_kd = handle_card_select(cs_kd, api_post_fn=lambda p: {"status": "ok"}, yield_for_agent=True)
+        self.assertEqual(y_kd["yield_type"], "COMBAT_GENERATED_CARD_CHOICE")
+        self.assertTrue(y_kd["curse_of_knowledge_advisory"]["is_curse_of_knowledge"])
+        self.assertEqual(y_kd["curse_of_knowledge_advisory"]["recommended_id"], "SLOTH")
+
+        # Auto-resolve (heuristic mode) picks Sloth (index 1) over Disintegration at low HP
+        posted_kd = []
+        handle_card_select(cs_kd, api_post_fn=lambda p: (posted_kd.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertEqual(posted_kd[0], {"action": "select_card", "index": 1})
+
+        # Combat advisor surfaces Knowledge Demon cycle warning
+        adv_kd = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [kd_enemy]},
+            "player": {"character": "The Fool", "hp": 60, "max_hp": 77, "energy": 3, "hand": [_make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.")]},
+        })
+        self.assertTrue(any("Knowledge Demon cycle" in w for w in adv_kd["warnings"]))
+
+    def test_25_ooc_cost_efficiency_energy_curve_and_zero_cost_opportunity(self):
+        reset_run_history()
+        autoplay.run_history["character"] = "Ironclad"
+        autoplay.run_history["floor"] = 10
+        autoplay.run_history["act"] = 1
+
+        # 1. Non-damage/block scaling normalization: 1-cost +2 Str beats 3-cost +2 Str
+        p_1cost = _make_card("LEAN_POWER", "Lean Power", ctype="Power", cost=1, desc="Gain 2 Strength.")
+        p_3cost = _make_card("CLUNKY_POWER", "Clunky Power", ctype="Power", cost=3, desc="Gain 2 Strength.")
+        self.assertGreater(evaluate_card(p_1cost, deck=[], character="Ironclad"), evaluate_card(p_3cost, deck=[], character="Ironclad") + 10.0)
+
+        # 2. Energy curve congestion: heavy 2-cost deck penalizes extra 2-cost non-energy card vs lean deck,
+        #    and energy relic (Blessed Antler) relieves congestion penalty
+        heavy_deck = [
+            _make_card(f"HEAVY_{i}", f"Heavy {i}", ctype="Attack", cost=2, desc="Deal 14 damage.")
+            for i in range(6)
+        ] + [
+            _make_card(f"STRIKE_IRONCLAD_{i}", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.")
+            for i in range(4)
+        ]
+        lean_deck = [
+            _make_card(f"STRIKE_IRONCLAD_{i}", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.")
+            for i in range(5)
+        ] + [
+            _make_card(f"DEFEND_IRONCLAD_{i}", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.")
+            for i in range(5)
+        ]
+        cand_2cost = _make_card("HEAVY_BLOW", "Heavy Blow", ctype="Attack", cost=2, desc="Deal 15 damage.")
+        sc_heavy = evaluate_card(cand_2cost, deck=heavy_deck, character="Ironclad", relics=[])
+        sc_lean = evaluate_card(cand_2cost, deck=lean_deck, character="Ironclad", relics=[])
+        sc_heavy_relic = evaluate_card(
+            cand_2cost,
+            deck=heavy_deck,
+            character="Ironclad",
+            relics=[{"id": "BLESSED_ANTLER", "name": "Blessed Antler", "description": "At the start of each turn, gain 1 Energy."}],
+        )
+        self.assertLess(sc_heavy, sc_lean)
+        self.assertGreater(sc_heavy_relic, sc_heavy)
+
+        # Energy-gen card gets boosted when deck is heavy
+        cand_egen = _make_card("SEEING_RED", "Seeing Red", ctype="Skill", cost=1, desc="Gain 2 Energy.")
+        self.assertGreater(
+            evaluate_card(cand_egen, deck=heavy_deck, character="Ironclad"),
+            evaluate_card(cand_egen, deck=lean_deck, character="Ironclad"),
+        )
+
+        # 3. 0-cost draw-slot opportunity cost: low-draw deck with 0-cost cards (and vs Knowledge Demon)
+        #    penalizes pure 0-cost filler, while draw-heavy deck values 0-cost velocity
+        low_draw_0c_deck = [
+            _make_card(f"ZERO_{i}", f"Zero {i}", ctype="Attack", cost=0, desc="Deal 4 damage.")
+            for i in range(3)
+        ] + lean_deck[:7]
+        high_draw_deck = [
+            _make_card(f"DRAW_{i}", f"Draw {i}", ctype="Skill", cost=1, desc="Draw 2 cards. Gain 5 Block.")
+            for i in range(4)
+        ] + lean_deck[:6]
+        zero_filler = _make_card("SCRATCH_ZERO", "Scratch Zero", ctype="Attack", cost=0, desc="Deal 4 damage.")
+        autoplay.run_history["act_boss"] = "KNOWLEDGE_DEMON_BOSS"
+        sc_0_kd = evaluate_card(zero_filler, deck=low_draw_0c_deck, character="Ironclad")
+        autoplay.run_history["act_boss"] = ""
+        sc_0_draw = evaluate_card(zero_filler, deck=high_draw_deck, character="Ironclad")
+        self.assertLess(sc_0_kd, sc_0_draw - 8.0)
 
 if __name__ == "__main__":
     unittest.main()

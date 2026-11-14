@@ -331,6 +331,12 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         can_reroll_y = raw_can_reroll and (not already_rerolled)
         raw_can_sac = bool(card_reward.get("can_sacrifice")) if "can_sacrifice" in card_reward else (has_pw and bool(card_reward.get("can_skip", True)))
         can_sacrifice_y = raw_can_sac and (pack_sig not in sacrificed_sigs)
+        rc = dict(state.get("route_context") or run_history.get("route_context") or {})
+        if not rc and run_history.get("act_boss"):
+            rc = {
+                "act_boss": str(run_history.get("act_boss") or "").upper(),
+                "boss_prep": monster_engine.get_boss_prep_profile(run_history.get("act_boss") or ""),
+            }
         return {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
@@ -344,6 +350,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
                 relics=relics_ctx,
                 character=player_ctx.get("character", run_history.get("character", "")),
             ),
+            "route_context": rc,
             "actuarial_advisory": safe_advisory(state),
         }
     if not cards:
@@ -1360,9 +1367,14 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
     s_cost = get_card_star_cost(c_eval)
     desc = (c_eval.get("description") or "").lower()
     replay_mult = 1 + get_card_replay_count(c_eval)
+    if cid in {"DISINTEGRATION", "MIND_ROT", "SLOTH", "WASTE_AWAY"}:
+        kd_eval = monster_engine.evaluate_knowledge_demon_curse_choice(
+            [c_eval], player=player, deck=deck, enemies=alive_enemies
+        )
+        if kd_eval.get("is_curse_of_knowledge"):
+            return float((kd_eval.get("scores") or {}).get(cid, -50.0))
     if ctype in ["Status", "Curse", "Quest"] or any(w in cid for w in STATUS_AND_CURSE_IDS) or "SPOILS_MAP" in cid:
         return -2000
-
     if is_to_draw_pile:
         if (cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike") and replay_mult == 1:
             return -300
@@ -1793,6 +1805,18 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             "cards": cards,
             "selected_cards": selected_cards,
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
+            "route_context": dict(
+                state.get("route_context")
+                or run_history.get("route_context")
+                or (
+                    {
+                        "act_boss": str(run_history.get("act_boss") or "").upper(),
+                        "boss_prep": monster_engine.get_boss_prep_profile(run_history.get("act_boss") or ""),
+                    }
+                    if run_history.get("act_boss")
+                    else {}
+                )
+            ),
             "actuarial_advisory": safe_advisory(state),
         }
         if bound_miss_warning:
@@ -1931,12 +1955,24 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         if is_in_combat:
             if yield_for_agent:
                 if screen_type == "choose" or "discover" in prompt or "create" in prompt or ("add " in prompt and "hand" in prompt and not "discard pile" in prompt):
-                    return {
+                    battle_ctx = state.get("battle") or (run_history.get("last_combat_state") or {}).get("battle") or {}
+                    alive_en_ctx = [e for e in (battle_ctx.get("enemies") or []) if int(e.get("hp") or 0) > 0]
+                    kd_adv = monster_engine.evaluate_knowledge_demon_curse_choice(
+                        unselected, player=player, deck=deck, enemies=alive_en_ctx
+                    )
+                    payload_choice = {
                         "status": "YIELD_FOR_AGENT",
                         "yield_type": "COMBAT_GENERATED_CARD_CHOICE",
                         "cards": unselected,
                         "prompt": card_select.get("prompt", ""),
                     }
+                    if kd_adv.get("is_curse_of_knowledge"):
+                        payload_choice["curse_of_knowledge_advisory"] = kd_adv
+                    if run_history.get("act_boss"):
+                        bp = monster_engine.get_boss_prep_profile(run_history.get("act_boss") or "")
+                        if bp:
+                            payload_choice["act_boss_prep"] = bp
+                    return payload_choice
                 if target_count >= 2 or is_to_draw_pile:
                     return {
                         "status": "YIELD_FOR_AGENT",

@@ -5620,6 +5620,10 @@ def build_combat_advisor(
             warnings.append(
                 f"DeathBlow/Dying: {ename} is in locked death-blow phase (HP={e.get('hp')}); prioritize Block/Weak survival instead of attacking"
             )
+        if "KNOWLEDGE" in eid_u or "KNOWLEDGE" in ename_u:
+            warnings.append(
+                "Knowledge Demon cycle: Curse of Knowledge (3x) -> Slap (17/18) -> 8x3(9x3) -> Ponder (11/13 + Heal 30 + Str +2/+3); prioritize Weak/Str-down and burst before Ponder heals"
+            )
 
     hazard_cards = []
     for c in hand:

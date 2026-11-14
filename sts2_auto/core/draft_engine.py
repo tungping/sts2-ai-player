@@ -228,6 +228,8 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     cost = get_card_energy_cost(c, 3)
     star_cost = get_card_star_cost(c)
     eff_cost = max(0.6, cost + 0.55 * star_cost)
+    util_denom = max(0.75, 0.55 + 0.45 * cost + 0.28 * star_cost)
+    scaling_denom = max(0.80, 0.55 + 0.45 * cost + 0.30 * star_cost)
 
     score = 42.0
     rarity = c.get("rarity", "")
@@ -236,40 +238,44 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     elif rarity == "Uncommon":
         score += 7.0
 
+    draw_cnt = int(atomic.get("draw") or 0)
+    e_gain = int(atomic.get("energy_gain") or 0)
+    s_gain = int(atomic.get("star_gain") or 0)
+    # Pure 0-cost filler without draw/energy/scaling pays draw-slot friction vs 0.6 raw divisor
+    is_pure_zero_filler = (cost == 0 and star_cost == 0 and draw_cnt == 0 and e_gain == 0 and s_gain == 0 and ctype != "Power")
+    atk_blk_eff_cost = 0.72 if is_pure_zero_filler else eff_cost
+
     dmg = int(atomic.get("damage") or 0)
     if dmg > 0:
         hits = max(1, int(atomic.get("hits") or 1))
         total_dmg = dmg * (max(2, hits) if not atomic.get("x_times") else 3)
         if atomic.get("aoe_damage"):
             total_dmg *= 1.45
-        score += (total_dmg / eff_cost) * 2.2
+        score += (total_dmg / atk_blk_eff_cost) * 2.2
 
     blk = int(atomic.get("block") or 0)
     if blk > 0:
-        score += (blk / eff_cost) * 2.1
+        score += (blk / atk_blk_eff_cost) * 2.1
 
-    draw_cnt = int(atomic.get("draw") or 0)
     if draw_cnt > 0:
-        score += draw_cnt * (11.0 if cost <= 1 else 7.0)
+        score += (draw_cnt * 11.5) / max(0.85, 0.65 + 0.40 * cost + 0.25 * star_cost)
 
-    e_gain = int(atomic.get("energy_gain") or 0)
     if e_gain > 0:
-        score += 18.0 + max(0, e_gain - 1) * 8.0
-    s_gain = int(atomic.get("star_gain") or 0)
+        score += (18.0 + max(0, e_gain - 1) * 8.0) / max(0.85, 0.75 + 0.25 * cost)
     if s_gain > 0:
-        score += 14.0 + max(0, s_gain - 1) * 6.0
+        score += (14.0 + max(0, s_gain - 1) * 6.0) / max(0.85, 0.75 + 0.25 * cost)
 
-    # Debuffs & scaling mechanics parsed by semantic sieve + remaining keywords
-    score += int(atomic.get("vulnerable") or 0) * 5.0
-    score += int(atomic.get("weak") or 0) * 5.0
-    score += int(atomic.get("poison") or 0) * 2.5
-    score += int(atomic.get("doom") or 0) * 1.2
-    score += int(atomic.get("strength") or 0) * 8.0
-    score += int(atomic.get("dexterity") or 0) * 8.0
-    score += int(atomic.get("focus") or 0) * 10.0
-    score += len(atomic.get("channel") or []) * 10.0
-    score += int(atomic.get("forge") or 0) * 2.5
-    score += int(atomic.get("summon") or 0) * 2.5
+    # Debuffs & scaling mechanics normalized by cost-efficiency denominators
+    score += int(atomic.get("vulnerable") or 0) * (5.0 / util_denom)
+    score += int(atomic.get("weak") or 0) * (5.0 / util_denom)
+    score += int(atomic.get("poison") or 0) * (2.5 / util_denom)
+    score += int(atomic.get("doom") or 0) * (1.2 / util_denom)
+    score += int(atomic.get("strength") or 0) * (8.5 / scaling_denom)
+    score += int(atomic.get("dexterity") or 0) * (8.5 / scaling_denom)
+    score += int(atomic.get("focus") or 0) * (10.5 / scaling_denom)
+    score += len(atomic.get("channel") or []) * (10.0 / scaling_denom)
+    score += int(atomic.get("forge") or 0) * (2.5 / util_denom)
+    score += int(atomic.get("summon") or 0) * (2.5 / util_denom)
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw in desc:
             score += val
@@ -305,6 +311,11 @@ def analyze_deck_archetype(deck, character=""):
         "ethereal_cards": 0,
         "high_cost_cards": 0,
         "zero_cost_cards": 0,
+        "energy_gen_cards": 0,
+        "draw_cards": 0,
+        "numeric_cost_sum": 0,
+        "numeric_cost_cnt": 0,
+        "avg_cost": 1.0,
         "frost_cards": 0,
         "lightning_cards": 0,
         "star_generators": 0,
@@ -327,12 +338,16 @@ def analyze_deck_archetype(deck, character=""):
         if card_id and card_id != card_name:
             analysis["card_counts"][card_id] = analysis["card_counts"].get(card_id, 0) + 1
 
+        raw_c_str = str(card.get("cost", "1")).strip().upper()
         c_cost = get_card_energy_cost(card, 3)
+        if raw_c_str.isdigit():
+            c_num = int(raw_c_str)
+            analysis["numeric_cost_sum"] += c_num
+            analysis["numeric_cost_cnt"] += 1
         if c_cost >= 2:
             analysis["high_cost_cards"] += 1
-        elif str(card.get("cost", "1")).strip() == "0":
+        elif raw_c_str == "0":
             analysis["zero_cost_cards"] += 1
-
         if "ethereal" in desc or card_id in {"DEFILE", "CALL_OF_THE_VOID", "DEMESNE", "LETHALITY", "VOID_FORM", "ECHO_FORM"}:
             analysis["ethereal_cards"] += 1
 
@@ -351,9 +366,12 @@ def analyze_deck_archetype(deck, character=""):
         if "block" in desc or "summon " in desc or (not desc and any(k in card_id for k in ["DEFEND", "DEFY", "GLACIER", "BLUR", "PARRY", "BULWARK", "BODYGUARD"])):
             analysis["blocks"] += 1
 
+        if "draw" in desc:
+            analysis["draw_cards"] += 1
+        if ("gain" in desc and ("energy" in desc or "energy_icon" in desc)) or card_id in {"TURBO", "ADRENALINE", "OFFERING", "BLOODLETTING", "SEEING_RED", "CHARGE_BATTERY", "DOUBLE_ENERGY", "BORROWED_TIME"}:
+            analysis["energy_gen_cards"] += 1
         if any(w in desc for w in ["draw", "energy", "gain [star", "retain"]):
             analysis["draw_energy"] += 1
-
         if card_id not in {"BASH"} and (applies_vulnerable(card) or "vulnerable" in desc):
             analysis["vuln_enablers"] += 1
 
@@ -443,6 +461,8 @@ def analyze_deck_archetype(deck, character=""):
         if any(w in card_id for w in ["INFLAME", "DEMON_FORM", "RUPTURE", "MONOLOGUE", "DOMINATE", "BRAND", "SETUP_STRIKE"]) or ("gain" in desc and "strength" in desc):
             analysis["synergies"].add("IRONCLAD_STRENGTH")
 
+    if analysis["numeric_cost_cnt"] > 0:
+        analysis["avg_cost"] = round(analysis["numeric_cost_sum"] / analysis["numeric_cost_cnt"], 2)
     return analysis
 
 
@@ -893,10 +913,67 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     if arch["total_cards"] >= 19:
         score -= (arch["total_cards"] - 18) * 3.5
 
-    # === ACT BOSS TARGETED DRAFTING ===
+    # === DIMENSION 1C: DYNAMIC ENERGY CURVE SUPPLY/DEMAND & 0-COST DRAW-SLOT OPPORTUNITY COST ===
     boss_id = str(run_history.get("act_boss") or run_history.get("boss_id") or "").upper()
-    score += monster_engine.get_boss_draft_bonus(c, boss_id, cur_floor)
+    if deck and len(deck) >= 5:
+        cand_sieved = sieve_card_text(c, in_combat=False)
+        cand_atomic = cand_sieved.get("atomic", {})
+        cand_e_gain = int(cand_atomic.get("energy_gain") or 0)
+        cand_draw = int(cand_atomic.get("draw") or 0)
+        cand_s_gain = int(cand_atomic.get("star_gain") or 0)
+        cand_dmg = int(cand_atomic.get("damage") or 0)
+        cand_blk = int(cand_atomic.get("block") or 0)
+        has_energy_relic = any(
+            isinstance(r, dict) and (
+                ("start of each turn" in str(r.get("description") or "").lower() and ("energy" in str(r.get("description") or "").lower() or "energy_icon" in str(r.get("description") or "").lower()))
+                or any(
+                    rk in str(r.get("id") or r.get("name") or "").upper()
+                    for rk in (
+                        "BLESSED_ANTLER", "BLOOD_SOAKED_ROSE", "BREAD", "ECTOPLASM",
+                        "PAELS_FLESH", "PHILOSOPHERS_STONE", "PRISMATIC_GEM", "PUMPKIN_CANDLE",
+                        "SOZU", "SPIKED_GAUNTLETS", "VELVET_CHOKER", "WHISPERING_EARRING",
+                    )
+                )
+            )
+            for r in (relics or [])
+        )
+        has_snecko = any(
+            "SNECKO_EYE" in str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
+            or (isinstance(r, dict) and "confused" in str(r.get("description") or "").lower())
+            for r in (relics or [])
+        )
+        energy_supply = int(arch.get("energy_gen_cards", 0)) + (2 if has_energy_relic else 0)
+        high_cost_cnt = int(arch.get("high_cost_cards", 0))
+        avg_cost = float(arch.get("avg_cost", 1.0))
+        play_cap_boss = any(bk in boss_id for bk in ("KNOWLEDGE_DEMON", "CEREMONIAL_BEAST", "TEST_SUBJECT"))
 
+        if c_cost >= 2 and cand_e_gain == 0 and not has_snecko:
+            congestion_thresh = 4 + energy_supply
+            if high_cost_cnt >= congestion_thresh or avg_cost >= (1.38 + 0.14 * energy_supply):
+                cong_pen = min(14.0, 5.0 + max(0, high_cost_cnt - congestion_thresh + 1) * 3.0)
+                if play_cap_boss:
+                    cong_pen *= 0.5
+                score -= cong_pen
+
+        if cand_e_gain > 0 and (high_cost_cnt >= 3 or avg_cost >= 1.25):
+            score += min(14.0, 6.0 + max(0, high_cost_cnt - 2) * 2.5)
+
+        if c_cost == 0 and cand_star_cost == 0:
+            draw_cnt_deck = int(arch.get("draw_cards", 0))
+            zero_cnt_deck = int(arch.get("zero_cost_cards", 0))
+            if cand_draw == 0 and cand_e_gain == 0 and cand_s_gain == 0 and ctype != "Power":
+                if draw_cnt_deck <= 1 and (zero_cnt_deck >= 2 or len(deck) >= 16) and score < 72.0:
+                    score -= min(10.0, 4.0 + max(0, zero_cnt_deck - 1) * 2.0)
+                if play_cap_boss and cur_floor >= 5 and score < 74.0:
+                    score -= 7.0
+            elif draw_cnt_deck >= 3 and ctype != "Power":
+                score += 4.0
+
+        if play_cap_boss and cur_floor >= 5 and c_cost >= 2 and (cand_dmg >= 14 or cand_blk >= 12):
+            score += 5.0
+
+    # === ACT BOSS TARGETED DRAFTING ===
+    score += monster_engine.get_boss_draft_bonus(c, boss_id, cur_floor)
     # === STRICT DUPLICATE PENALTY (Scaled by macro duplicate_penalty_scale) ===
     if include_duplicate_penalty:
         dup_scale = float(get_macro_param("duplicate_penalty_scale", 1.0))
