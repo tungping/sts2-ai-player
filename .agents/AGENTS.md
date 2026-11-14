@@ -21,3 +21,6 @@
 - **开新局默认随机选角 + 最高进阶（除非用户另有指定）**：
   除非用户在当次对话中明确指定了具体职业或指定使用较低进阶，否则 AI 开新局时**一律默认选择随机角色（`RANDOM_CHARACTER`）并在当前角色/档案已解锁的最高进阶（Max Ascension）游玩**；若冷启动未指定运行参数或触发 `RUN_SETUP_PROMPT`，需严格按 `/api/v1/profile` 与 `unlocked_capabilities` 只向用户展示当前存档已解锁的玩法模式、角色（包含 `v0.113.0` 原生角色 `FOOL`）与进阶。
   - 注意：`STS2_MCP` 与 `autoplay.py`（`--ascension MAX|<N>`）现已支持在单人选人界面直接同步设置进阶等级；由于 `/api/v1/profile` 中 `RANDOM_CHARACTER` 的 `max_ascension` 字段可能返回 `0`，请以开局确定具体职业后该职业对应的 `max_ascension_by_character[character]` 为准。仅当开局实测 `run.ascension` 低于该角色 `max_ascension` 时，才需第一时间告知并提醒用户在游戏内切回最高进阶。
+- **实机运行异常立即熔断、记入交接并闭环清理（Runtime Anomaly Circuit Breaker & Handover Lifecycle）**：
+  1. **跑游戏期间发现异常立即暂停**：在运行游戏或巡航脚本过程中，只要遇到**无限循环（重复同一状态或无效动作连续 $\ge 30$ 次）**、**数据读取出错**、或**游戏/脚本卡死**，必须**立即暂停运行**，将 Bug 现象、触发上下文（幕/层/界面/接口返回或报错堆栈）及可复现信息**写入交接文档 `handover.md`**，并**第一时间通知用户处理**（严禁强行重试吞掉异常或带病继续推进）。
+  2. **修复后测试审查通过即清理并提交**：后续接手修复 `handover.md` 中记录的 Bug 时，在**修复完成并通过单元测试/实机验证及代码审查**后，必须**同步清理 `handover.md` 中对应的已解决 Bug 记录**，并连同修复代码与测试一起执行 **`git commit` 提交**。
