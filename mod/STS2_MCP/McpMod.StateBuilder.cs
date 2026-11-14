@@ -2332,19 +2332,14 @@ public static partial class McpMod
             state["prompt"] = prompt;
         }
 
-        // Cards in the grid (sorted by visual position - MoveToFront can reorder children)
-        var cardHolders = FindAllSortedByPosition<NGridCardHolder>(screen);
-        var cards = new List<Dictionary<string, object?>>();
-        int index = 0;
-        foreach (var holder in cardHolders)
+        // Full underlying card list (virtual-scrolled grids only instantiate ~25 NGridCardHolder nodes)
+        var gridCards = GetCardGridSelectionCards(screen, out _);
+        var cards = new List<Dictionary<string, object?>>(gridCards.Count);
+        for (int i = 0; i < gridCards.Count; i++)
         {
-            var card = holder.CardModel;
-            if (card == null) continue;
-
-            var cardInfo = BuildCardInfo(card);
-            cardInfo["index"] = index;
+            var cardInfo = BuildCardInfo(gridCards[i]);
+            cardInfo["index"] = i;
             cards.Add(cardInfo);
-            index++;
         }
         state["cards"] = cards;
 
@@ -2370,16 +2365,15 @@ public static partial class McpMod
                     selectedModel = cardModelProperty?.GetValue(selectedItem) ?? selectedItem;
                 }
 
-                int selectedIndex = cardHolders.FindIndex(holder =>
-                    holder.CardModel != null && ReferenceEquals(holder.CardModel, selectedModel));
+                int selectedIndex = gridCards.FindIndex(card => ReferenceEquals(card, selectedModel));
                 if (selectedIndex < 0)
                     continue;
 
-                var selectedCard = cardHolders[selectedIndex].CardModel;
+                var selectedCard = gridCards[selectedIndex];
                 selectedCards.Add(new Dictionary<string, object?>
                 {
                     ["index"] = selectedIndex,
-                    ["name"] = selectedCard == null ? "unknown" : SafeGetText(() => selectedCard.Title)
+                    ["name"] = SafeGetText(() => selectedCard.Title) ?? "unknown"
                 });
             }
         }

@@ -750,17 +750,14 @@ public static partial class McpMod
                 }
             }
 
-            var grid = FindFirst<NCardGrid>(gridScreen);
-            if (grid == null)
-                return Error("Card grid not found in selection screen");
+            var gridCards = GetCardGridSelectionCards(gridScreen, out var grid);
+            if (index < 0 || index >= gridCards.Count)
+                return Error($"Card index {index} out of range ({gridCards.Count} cards available)");
 
-            var holders = FindAllSortedByPosition<NGridCardHolder>(gridScreen);
-            if (index < 0 || index >= holders.Count)
-                return Error($"Card index {index} out of range ({holders.Count} cards available)");
-
-            var holder = holders[index];
-            string cardName = SafeGetText(() => holder.CardModel?.Title) ?? "unknown";
-            grid.EmitSignal(NCardGrid.SignalName.HolderPressed, holder);
+            var targetCard = gridCards[index];
+            string cardName = SafeGetText(() => targetCard.Title) ?? "unknown";
+            if (!InvokeCardGridSelectionClick(gridScreen, grid, targetCard))
+                return Error("Card grid click handler not found in selection screen");
 
             return new Dictionary<string, object?>
             {

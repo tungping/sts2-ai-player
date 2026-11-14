@@ -10,6 +10,9 @@ using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 
 namespace STS2_MCP;
@@ -818,5 +821,64 @@ public static partial class McpMod
         }
 
         return null;
+    }
+
+    private static List<CardModel> GetCardGridSelectionCards(NCardGridSelectionScreen screen, out NCardGrid? grid)
+    {
+        grid = FindFirst<NCardGrid>(screen) ?? GetInstanceFieldValue(screen, "_grid") as NCardGrid;
+        var cards = new List<CardModel>();
+        if (grid?.SortedCards != null && grid.SortedCards.Count > 0)
+        {
+            foreach (var card in grid.SortedCards)
+            {
+                if (card != null)
+                    cards.Add(card);
+            }
+            if (cards.Count > 0)
+                return cards;
+        }
+
+        if (GetInstanceFieldValue(screen, "_cards") is IEnumerable<CardModel> rawCards)
+        {
+            foreach (var card in rawCards)
+            {
+                if (card != null)
+                    cards.Add(card);
+            }
+            if (cards.Count > 0)
+                return cards;
+        }
+
+        foreach (var holder in FindAllSortedByPosition<NGridCardHolder>(screen))
+        {
+            if (holder.CardModel != null)
+                cards.Add(holder.CardModel);
+        }
+        return cards;
+    }
+
+    private static bool InvokeCardGridSelectionClick(NCardGridSelectionScreen screen, NCardGrid? grid, CardModel targetCard)
+    {
+        if (grid != null)
+        {
+            var visibleHolder = grid.GetCardHolder(targetCard);
+            if (visibleHolder != null)
+            {
+                grid.EmitSignal(NCardGrid.SignalName.HolderPressed, visibleHolder);
+                return true;
+            }
+        }
+
+        var onCardClicked = typeof(NCardGridSelectionScreen).GetMethod(
+            "OnCardClicked",
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic);
+        if (onCardClicked != null)
+        {
+            onCardClicked.Invoke(screen, new object[] { targetCard });
+            return true;
+        }
+        return false;
     }
 }

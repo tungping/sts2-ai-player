@@ -449,6 +449,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     _should_sleep = api_post is _default_api_post
     rest_data = state.get("rest_site", {})
     if rest_data.get("can_proceed"):
+        run_history["_rest_empty_polls"] = 0
         res = api_post({"action": "proceed"})
         log(f"Proceeding from campfire -> {res.get('status')}")
         if _should_sleep:
@@ -456,6 +457,16 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         return
 
     options = rest_data.get("options", [])
+    if not options:
+        empty_polls = int(run_history.get("_rest_empty_polls") or 0) + 1
+        run_history["_rest_empty_polls"] = empty_polls
+        if empty_polls < 15:
+            if _should_sleep:
+                time.sleep(0.3)
+            return
+        log("RestSite remained empty (no options, can_proceed=false) after 15 polls; exposing state")
+    else:
+        run_history["_rest_empty_polls"] = 0
     player = state.get("player", {})
     hp = player.get("hp", 50)
     max_hp = max(1, player.get("max_hp", 75))

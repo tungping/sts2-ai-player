@@ -570,6 +570,19 @@ class CombatSequenceExecutor:
                     combat_mode,
                     interrupt_reason="ACTION_REJECTED",
                 )
+            pot_id_up = str(chosen_pot.get("id") or "").upper()
+            if "LIQUID_MEMORIES" in pot_id_up or "free to play" in pdesc_low or "costs 0" in pdesc_low or "cost 0" in pdesc_low:
+                run_history["pending_combat_free_select"] = True
+            if step.get("target_card_id") or step.get("target_card_ids") or (step.get("target_card_index") is not None):
+                if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
+                    cs_bind = {}
+                    if step.get("target_card_id"):
+                        cs_bind["target_card_id"] = step["target_card_id"]
+                    if step.get("target_card_ids"):
+                        cs_bind["target_card_ids"] = step["target_card_ids"]
+                    if step.get("target_card_index") is not None:
+                        cs_bind["index"] = step["target_card_index"]
+                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind)
 
             csnap = run_history.get("combat_entry_snapshot")
             if isinstance(csnap, dict):
@@ -845,6 +858,16 @@ class CombatSequenceExecutor:
                     interrupt_reason="ACTION_REJECTED",
                 )
 
+            if step.get("target_card_id") or step.get("target_card_ids") or (step.get("target_card_index") is not None):
+                if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
+                    cs_bind = {}
+                    if step.get("target_card_id"):
+                        cs_bind["target_card_id"] = step["target_card_id"]
+                    if step.get("target_card_ids"):
+                        cs_bind["target_card_ids"] = step["target_card_ids"]
+                    if step.get("target_card_index") is not None:
+                        cs_bind["index"] = step["target_card_index"]
+                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind)
             log(
                 f"[TurnPlan] Played {resolved_card.get('name', norm_cid)} (idx={resolved_card['index']}"
                 f"{f', target={bound_target_id}' if bound_target_id else ''}) -> ok"
@@ -886,6 +909,7 @@ class CombatSequenceExecutor:
                         guardrail_warning=warn,
                     )
 
+            run_history.pop("pending_combat_free_select", None)
             session_cache.consume_combat_decision("combat_turn_plan", "active")
             h_ctx = _check_harvest_lock_context(hand, player, alive_enemies)
             if h_ctx.get("active") and run_history.get("_harvest_last_stall_round", 0) != round_num:

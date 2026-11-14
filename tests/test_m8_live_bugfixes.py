@@ -14,7 +14,9 @@ from sts2_auto.core.combat_engine import (
     solve_lethal_knapsack,
 )
 from sts2_auto.core.route_shop_engine import handle_rest_site
+from sts2_auto.core.event_engine import handle_card_select
 from sts2_auto.core.turn_planner import execute_turn_plan_step
+from sts2_auto.core.context_compiler import set_ooc_binding
 from sts2_auto.core.session_cache import SessionCache
 from sts2_auto.state import (
     ShopStateSerializationError,
@@ -1421,6 +1423,175 @@ class TestM8LiveBugfixes(unittest.TestCase):
         }
         autoplay.dispatch_state(st_mid, api_post_fn=lambda p: (posted_3.append(p), {"status": "ok"})[1], session_cache=cache3, yield_for_agent=True, combat_mode="smart")
         self.assertFalse(any(p.get("action") == "use_potion" for p in posted_3))
+
+    def test_21_rest_site_empty_options_transition_does_not_yield(self):
+        reset_run_history()
+        posted = []
+        api = lambda p: (posted.append(dict(p)), {"status": "ok"})[1]
+        anim_state = {
+            "state_type": "rest_site",
+            "rest_site": {"can_proceed": False, "options": []},
+            "player": {"hp": 77, "max_hp": 77, "gold": 100},
+        }
+        res1 = handle_rest_site(anim_state, api_post_fn=api, yield_for_agent=True)
+        self.assertIsNone(res1)
+        self.assertEqual(posted, [])
+
+        done_state = {
+            "state_type": "rest_site",
+            "rest_site": {"can_proceed": True, "options": []},
+            "player": {"hp": 77, "max_hp": 77, "gold": 100},
+        }
+        res2 = handle_rest_site(done_state, api_post_fn=api, yield_for_agent=True)
+        self.assertIsNone(res2)
+        self.assertEqual(posted, [{"action": "proceed"}])
+
+        # Circuit breaker after 15 consecutive empty polls exposes state
+        for _ in range(15):
+            r_cb = handle_rest_site(anim_state, api_post_fn=api, yield_for_agent=True)
+        self.assertIsInstance(r_cb, dict)
+        self.assertEqual(r_cb["status"], "YIELD_FOR_AGENT")
+        self.assertEqual(r_cb["options"], [])
+
+    def test_22_hard_to_kill_vs_hardened_shell_and_pen_nib_kusarigama(self):
+        reset_run_history()
+        # 1. Exoskeleton with HARD_TO_KILL 9 at 18 HP: 1-hit 23 dmg is NOT lethal, 2-hit 12x2 IS lethal
+        exo = _make_enemy("EXO_0", "Exoskeleton", hp=18, max_hp=40)
+        exo["statuses"] = [{"id": "HARD_TO_KILL_POWER", "name": "Hard to Kill", "amount": 9}]
+        big_hit = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 23 damage.", idx=0)
+        st_1hit = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [exo]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3, "arrows": 3, "hand": [big_hit]},
+        }
+        adv_1 = build_combat_advisor(st_1hit)
+        self.assertFalse(adv_1["has_guaranteed_lethal"])
+        is_l_1, _, _, _, _ = solve_lethal_knapsack([big_hit], 3, 0, exo, player=st_1hit["player"])
+        self.assertFalse(is_l_1)
+
+        multi_hit = _make_card("WHISTLING_ARROWS", "Whistling Arrows", cost=1, desc="Deal 12 damage 2 times.", idx=0)
+        st_2hit = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [exo]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3, "arrows": 3, "hand": [multi_hit]},
+        }
+        adv_2 = build_combat_advisor(st_2hit)
+        self.assertTrue(adv_2["has_guaranteed_lethal"])
+        is_l_2, _, _, _, _ = solve_lethal_knapsack([multi_hit], 3, 0, exo, player=st_2hit["player"])
+        self.assertTrue(is_l_2)
+
+        # 2. Skulking Colony with HARDENED_SHELL 15 at 25 HP: 20 + 20 = 40 raw dmg cannot kill through 15/turn cap
+        colony = _make_enemy("COLONY_0", "Skulking Colony", hp=25, max_hp=60)
+        colony["statuses"] = [{"id": "HARDENED_SHELL_POWER", "name": "Hardened Shell", "amount": 15}]
+        atk_a = _make_card("HEAVY_SHOT", "Heavy Shot", cost=1, desc="Deal 20 damage.", idx=0)
+        atk_b = _make_card("WAH_KI", "Wah Ki", cost=1, desc="Deal 20 damage.", idx=1)
+        st_col = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [colony]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3, "hand": [atk_a, atk_b]},
+        }
+        adv_col = build_combat_advisor(st_col)
+        self.assertFalse(adv_col["has_guaranteed_lethal"])
+
+        # 3. Pen Nib counter==9 at turn start: hand descriptions already have 2x baked in!
+        # Snapshot Strike (12) + Heavy Strike (28): best order Heavy Strike (28) + Strike (12//2=6) = 34 dmg (NOT 62 or 38)
+        e_35 = _make_enemy("E35", "Cultist", hp=35, max_hp=50)
+        p_nib_player = {
+            "character": "The Fool",
+            "hp": 70,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 2,
+            "relics": [{"id": "PEN_NIB", "name": "Pen Nib", "counter": 9}],
+            "hand": [
+                _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 12 damage.", idx=0),
+                _make_card("HEAVY_STRIKE", "Heavy Strike", cost=1, desc="Deal 28 damage.", idx=1),
+            ],
+        }
+        adv_nib = build_combat_advisor({"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [e_35]}, "player": p_nib_player})
+        self.assertFalse(adv_nib["has_guaranteed_lethal"])
+        e_34 = _make_enemy("E34", "Cultist", hp=34, max_hp=50)
+        adv_nib_34 = build_combat_advisor({"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [e_34]}, "player": p_nib_player})
+        self.assertTrue(adv_nib_34["has_guaranteed_lethal"])
+        self.assertEqual(adv_nib_34["lethal_sequence"][0]["card_id"], "HEAVY_STRIKE")
+
+        # 4. Kusarigama counter==2 fires ONCE (+6), never twice (+12): 10 + 6 + 6 = 22 < 25 HP
+        e_25 = _make_enemy("E25", "Soul Fysh", hp=25, max_hp=120)
+        p_kusa_player = {
+            "character": "The Fool",
+            "hp": 70,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 2,
+            "relics": [{"id": "KUSARIGAMA", "name": "Kusarigama", "counter": 2}],
+            "hand": [
+                _make_card("STEADY_CADENCE", "Steady Cadence", cost=1, desc="Deal 10 damage. Draw 1 card for each Melody you have.", idx=0),
+                _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=1),
+            ],
+        }
+        adv_kusa = build_combat_advisor({"state_type": "monster", "battle": {"round": 6, "is_play_phase": True, "enemies": [e_25]}, "player": p_kusa_player})
+        self.assertFalse(adv_kusa["has_guaranteed_lethal"])
+
+    def test_23_liquid_memories_free_play_card_select_and_bound_miss_warning(self):
+        reset_run_history()
+        cache = SessionCache(os.path.join(self.tmpdir.name, "m8_lm.json"))
+        enemy_50 = _make_enemy("BYRDONIS_0", "Byrdonis", hp=50, max_hp=90)
+        enemy_50["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 1}]
+        lm_potion = {
+            "slot": 1,
+            "id": "LIQUID_MEMORIES",
+            "name": "Liquid Memories",
+            "description": "Put a card from your Discard Pile into your Hand. It's free to play this turn.",
+            "can_use_in_combat": True,
+            "target_type": "AnyPlayer",
+        }
+        combat_state = {
+            "state_type": "elite",
+            "act": 3,
+            "floor": 45,
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [enemy_50]},
+            "player": {"character": "The Fool", "hp": 63, "max_hp": 77, "block": 0, "energy": 1, "potions": [lm_potion], "hand": []},
+        }
+        cache.set_combat_decision("combat_turn_plan", "active", {"steps": [{"action": "use_potion", "slot": 1}], "source": "agent", "round": 4})
+        posted_pot = []
+        step_res = execute_turn_plan_step(combat_state, api_post_fn=lambda p: (posted_pot.append(dict(p)), {"status": "ok"})[1], session_cache=cache)
+        self.assertEqual(step_res, {"kind": "STEP"})
+        self.assertTrue(autoplay.run_history.get("pending_combat_free_select"))
+
+        wah_cho_ki = _make_card("WAH_CHO_KI", "Wah Cho Ki", cost=1, desc="Deal 12 damage.", idx=0)
+        wah_symphony = _make_card("WAH_SYMPHONY", "Wah Symphony+", cost=2, desc="Deal 78 damage.", idx=1, is_upgraded=True)
+        cs_state = {
+            "state_type": "card_select",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [enemy_50]},
+            "player": {"character": "The Fool", "hp": 63, "max_hp": 77, "block": 0, "energy": 1, "hand": []},
+            "card_select": {
+                "prompt": "Choose a card from your Discard Pile.",
+                "screen_type": "simple_select",
+                "target_count": 1,
+                "cards": [wah_cho_ki, wah_symphony],
+            },
+        }
+        posted_cs = []
+        cs_res = handle_card_select(cs_state, api_post_fn=lambda p: (posted_cs.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=cache)
+        self.assertIsNone(cs_res)
+        self.assertEqual(posted_cs[0], {"action": "select_card", "index": 1})
+
+        # OOC unmatched bound target logs warning and yields warning field
+        set_ooc_binding(cache, "rest_smith", {"action": "smith", "target_card_id": "NONEXISTENT_CARD"})
+        ooc_cs = {
+            "state_type": "card_select",
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "deck": [wah_cho_ki]},
+            "card_select": {
+                "prompt": "Choose a card to Upgrade.",
+                "screen_type": "upgrade",
+                "target_count": 1,
+                "cards": [wah_cho_ki],
+            },
+        }
+        y_miss = handle_card_select(ooc_cs, api_post_fn=lambda p: {"status": "ok"}, yield_for_agent=True, session_cache=cache)
+        self.assertIsInstance(y_miss, dict)
+        self.assertEqual(y_miss["status"], "YIELD_FOR_AGENT")
+        self.assertIn("warning", y_miss)
 
 
 if __name__ == "__main__":

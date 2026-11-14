@@ -1333,7 +1333,7 @@ def handle_bundle_select(state, api_post_fn=None, yield_for_agent=False, session
         time.sleep(1.0)
 
 
-def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=False):
+def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=False, free_play=False):
     """战斗内从弃牌堆/抽牌堆/药水奖励中选牌：按本回合剩余能量能否打出、斩杀价值与实际伤害/格挡打分，且绝不触发同名卡重复惩罚！"""
     last_combat = run_history.get("last_combat_state", {}) or {}
     player = state.get("player") or last_combat.get("player") or {}
@@ -1346,14 +1346,20 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
     stars = int(player.get("stars") if player.get("stars") is not None else last_combat.get("stars", 0))
     unblocked = int(state.get("unblocked") if state.get("unblocked") is not None else last_combat.get("unblocked", 0))
 
-    cid = c.get("id", "").upper().replace("CARD.", "").strip()
-    cname = c.get("name", "")
-    ctype = c.get("type", "")
-    c_cost = get_card_energy_cost(c, energy)
-    s_cost = get_card_star_cost(c)
-    desc = (c.get("description") or "").lower()
-    replay_mult = 1 + get_card_replay_count(c)
+    c_eval = dict(c)
+    if free_play:
+        if str(c_eval.get("cost", "")).upper() != "X":
+            c_eval["cost"] = 0
+        c_eval["can_play"] = True
+        c_eval["is_free_this_turn"] = True
 
+    cid = c_eval.get("id", "").upper().replace("CARD.", "").strip()
+    cname = c_eval.get("name", "")
+    ctype = c_eval.get("type", "")
+    c_cost = 0 if (free_play and str(c_eval.get("cost", "")).upper() != "X") else get_card_energy_cost(c_eval, energy)
+    s_cost = get_card_star_cost(c_eval)
+    desc = (c_eval.get("description") or "").lower()
+    replay_mult = 1 + get_card_replay_count(c_eval)
     if ctype in ["Status", "Curse", "Quest"] or any(w in cid for w in STATUS_AND_CURSE_IDS) or "SPOILS_MAP" in cid:
         return -2000
 
@@ -1390,7 +1396,7 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
         score -= 45
 
     if alive_enemies and can_afford_now:
-        hand_plus = list(hand) + [dict(c, can_play=True)]
+        hand_plus = list(hand) + [dict(c_eval, can_play=True)]
         is_lethal_any = False
         lethal_dmg = 0
         for e in alive_enemies:
@@ -1474,9 +1480,9 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
 
     dmg = 0
     for e in (alive_enemies or [None]):
-        dmg = max(dmg, estimate_card_damage(c, current_energy=energy, enemy=e, player=player))
-    blk = estimate_card_block(c, current_energy=energy, player=player)
-    intrinsic = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) * 0.35
+        dmg = max(dmg, estimate_card_damage(c_eval, current_energy=energy, enemy=e, player=player))
+    blk = estimate_card_block(c_eval, current_energy=energy, player=player)
+    intrinsic = evaluate_card(c_eval, deck=deck, character=character, include_duplicate_penalty=False) * 0.35
     if cid.startswith("STRIKE_") and replay_mult == 1:
         intrinsic = 2.0
     elif cid.startswith("DEFEND_") and replay_mult == 1:
@@ -1576,6 +1582,13 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         return
 
     prompt = (card_select.get("prompt") or "").lower()
+    is_free_play_select = (
+        bool(run_history.pop("pending_combat_free_select", False))
+        or ("free to play" in prompt)
+        or ("free" in prompt and ("play" in prompt or "turn" in prompt))
+        or ("costs 0" in prompt)
+        or ("cost 0" in prompt)
+    )
     is_to_draw_pile = ("draw pile" in prompt and "from your draw pile" not in prompt) or ("on top of" in prompt)
     screen_type = (card_select.get("screen_type") or "").lower()
     selected_cards = card_select.get("selected_cards") or []
@@ -1632,6 +1645,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     else:
         bound_dec = consume_ooc_binding(session_cache, "event_card_select")
 
+    bound_miss_warning = None
     if isinstance(bound_dec, dict):
         b_indices = []
         if isinstance(bound_dec.get("target_card_ids"), list):
@@ -1666,6 +1680,12 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 if _should_sleep:
                     time.sleep(0.5)
                 return
+        else:
+            bound_miss_warning = (
+                f"Bound card_select target {bound_dec.get('target_card_id') or bound_dec.get('target_card_ids') or bound_dec.get('target_card_index')} "
+                f"not found in available card_select pool ({len(unselected or cards)} cards)"
+            )
+            log(f"WARNING: {bound_miss_warning}")
 
     _injected_cs = _consume_injected_popup_decision(
         state, session_cache, ("combat_card_select", "combat_generated_card_choice", "card_select", "out_of_combat"), ("card_select_decision",)
@@ -1761,7 +1781,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         or any(w in prompt for w in ["hand", "draw pile", "discard pile", "exhaust pile", "this turn"])
     )
     if yield_for_agent and not is_in_combat and unselected:
-        return {
+        yield_payload = {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "card_select",
@@ -1775,6 +1795,9 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "actuarial_advisory": safe_advisory(state),
         }
+        if bound_miss_warning:
+            yield_payload["warning"] = bound_miss_warning
+        return yield_payload
 
     # Special case: "up to N" cards selection (e.g., Purity, remove up to 3 cards; Claws transform up to 6 cards)
     if can_confirm and is_up_to and len(selected_indices) >= 1:
@@ -1923,8 +1946,18 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                         "is_to_draw_pile": is_to_draw_pile,
                         "prompt": card_select.get("prompt", ""),
                     }
-            best_card = max(unselected, key=lambda c: combat_card_select_score(c, state, deck=deck, character=character, is_to_draw_pile=is_to_draw_pile))
-            log(f"Selected card (combat): {best_card.get('name')}")
+            best_card = max(
+                unselected,
+                key=lambda c: combat_card_select_score(
+                    c,
+                    state,
+                    deck=deck,
+                    character=character,
+                    is_to_draw_pile=is_to_draw_pile,
+                    free_play=is_free_play_select,
+                ),
+            )
+            log(f"Selected card (combat{' free-play' if is_free_play_select else ''}): {best_card.get('name')}")
         else:
             best_card = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character))
             if not any(w in prompt for w in ["deck", "enchant", "upgrade"]):
