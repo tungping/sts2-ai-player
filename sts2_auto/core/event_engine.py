@@ -526,6 +526,9 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
     hp_pct = player.get("hp", 50) / max(1, player.get("max_hp", 75))
     deck = get_current_deck({"player": player}) if player else get_current_deck()
     score = 50
+    if "MINIATURE_TENT" in relic_name and "FAKE_" not in relic_name:
+        return 999
+
 
     if "NEOW" in event_id or act == 1:
         if "ARCANE_SCROLL" in relic_name:
@@ -2309,6 +2312,22 @@ def handle_relic_select(state, api_post_fn=None, yield_for_agent=False, session_
                 msg += f" over [{', '.join(alt_rels)}]"
             append_decision_journal(msg)
             return
+    tent_rel = next(
+        (
+            r for r in relics
+            if isinstance(r, dict)
+            and "MINIATURE_TENT" in str(r.get("id") or r.get("name") or "").upper().replace(" ", "_")
+            and "FAKE_" not in str(r.get("id") or r.get("name") or "").upper()
+        ),
+        None,
+    )
+    if tent_rel is not None:
+        idx = tent_rel.get("index", 0)
+        res = api_post({"action": "select_relic", "index": idx})
+        log(f"Auto-selected must-take relic: {tent_rel.get('name') or 'Miniature Tent'} (idx {idx}) -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(0.8)
+        return
     if yield_for_agent:
         return {
             "status": "YIELD_FOR_AGENT",

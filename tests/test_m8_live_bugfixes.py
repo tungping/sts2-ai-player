@@ -2877,5 +2877,59 @@ class TestM8LiveBugfixes(unittest.TestCase):
         tent_item = {"relic_id": "MINIATURE_TENT", "relic_description": "You may choose any number of options at Rest Sites."}
         self.assertGreaterEqual(evaluate_shop_relic(tent_item, deck=core_deck, held_relics=[]), 92)
         self.assertGreaterEqual(evaluate_shop_relic(tent_item, deck=core_deck, held_relics=[{"id": "SHOVEL"}]), 106)
+        from sts2_auto.core.context_compiler import compile_shop_manifest
+        from sts2_auto.core.event_engine import handle_relic_select
+        from sts2_auto.core.route_shop_engine import handle_shop
+
+        self.assertGreaterEqual(evaluate_shop_relic(tent_item, deck=core_deck, held_relics=[]), 250)
+        tent_shop = {
+            "state_type": "shop",
+            "player": {"character": "The Fool", "hp": 25, "max_hp": 80, "gold": 210, "potions": [], "max_potion_slots": 2, "deck": core_deck, "relics": []},
+            "shop": {
+                "gold": 210,
+                "items": [
+                    {"index": 0, "category": "potion", "potion_id": "FRUIT_JUICE", "potion_name": "Fruit Juice", "price": 50, "is_stocked": True, "can_afford": True},
+                    {"index": 1, "category": "relic", "relic_id": "MINIATURE_TENT", "relic_name": "Miniature Tent", "relic_description": "You may choose any number of options at Rest Sites.", "price": 195, "is_stocked": True, "can_afford": True},
+                ],
+            },
+        }
+        manifest = compile_shop_manifest(tent_shop)
+        self.assertTrue(manifest["inventory"]["relics"][0]["must_buy"])
+        # Even with yield_for_agent=True and low HP, Miniature Tent is auto-purchased immediately when affordable!
+        tent_buy_yield = []
+        r_tent_y = handle_shop(tent_shop, api_post_fn=lambda p: (tent_buy_yield.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True)
+        self.assertIsNone(r_tent_y)
+        self.assertEqual(tent_buy_yield, [{"action": "shop_purchase", "index": 1}])
+        # Heuristic mode also auto-purchases Miniature Tent first even ahead of low-HP potions!
+        tent_buy_heur = []
+        handle_shop(tent_shop, api_post_fn=lambda p: (tent_buy_heur.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertEqual(tent_buy_heur, [{"action": "shop_purchase", "index": 1}])
+        # If unaffordable (can_afford=False), does NOT purchase
+        tent_shop_poor = {
+            "state_type": "shop",
+            "player": {"character": "The Fool", "hp": 75, "max_hp": 80, "gold": 100, "potions": [], "max_potion_slots": 2, "deck": core_deck, "relics": []},
+            "shop": {
+                "gold": 100,
+                "items": [
+                    {"index": 1, "category": "relic", "relic_id": "MINIATURE_TENT", "relic_name": "Miniature Tent", "price": 195, "is_stocked": True, "can_afford": False},
+                ],
+            },
+        }
+        tent_poor_posted = []
+        r_poor = handle_shop(tent_shop_poor, api_post_fn=lambda p: (tent_poor_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True)
+        self.assertEqual(r_poor["status"], "YIELD_FOR_AGENT")
+        self.assertEqual(tent_poor_posted, [])
+        # relic_select also auto-picks Miniature Tent immediately
+        rs_posted = []
+        handle_relic_select(
+            {
+                "state_type": "relic_select",
+                "player": {"character": "The Fool", "hp": 70, "max_hp": 80},
+                "relic_select": {"relics": [{"index": 0, "id": "ANCHOR", "name": "Anchor"}, {"index": 1, "id": "MINIATURE_TENT", "name": "Miniature Tent"}]},
+            },
+            api_post_fn=lambda p: (rs_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=True,
+        )
+        self.assertEqual(rs_posted, [{"action": "select_relic", "index": 1}])
 if __name__ == "__main__":
     unittest.main()

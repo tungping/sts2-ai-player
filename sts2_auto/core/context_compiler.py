@@ -509,6 +509,8 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
                     "description": it.get("relic_description") or it.get("description") or "",
                 }
             )
+            if rid == "MINIATURE_TENT":
+                base_entry["must_buy"] = True
             relics_list.append(base_entry)
         elif cat == "potion":
             pid = _norm_id(it.get("potion_id") or it.get("id"))

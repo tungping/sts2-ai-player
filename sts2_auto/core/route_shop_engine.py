@@ -847,9 +847,23 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             time.sleep(1.0)
 
 
+def _is_miniature_tent_item(it):
+    if not isinstance(it, dict):
+        return False
+    rid = str(it.get("relic_id") or it.get("id") or "").upper().replace("RELIC.", "").replace(" ", "_").replace("-", "_").strip()
+    rname = str(it.get("relic_name") or it.get("name") or "").upper().replace(" ", "_").replace("-", "_").strip()
+    if "FAKE_" in rid or "FAKE_" in rname or "???" in str(it.get("relic_name") or it.get("name") or ""):
+        return False
+    return "MINIATURE_TENT" in rid or "MINIATURE_TENT" in rname
+
+
 def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
     rid = (it.get("relic_id") or it.get("id") or "").upper()
     rdesc = (it.get("relic_description") or it.get("description") or "").lower()
+    if _is_miniature_tent_item(it):
+        score = 250.0
+        score += compute_deck_relic_synergy(it, deck=deck, held_relics=held_relics, character=character)
+        return score
     score = 72
 
     if "CHEMICAL_X" in rid:
@@ -881,13 +895,6 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
         score = 92
     elif any(w in rdesc for w in ["strength", "dexterity", "energy", "focus", "block", "draw", "heal", "vulnerable", "weak"]):
         score = 84
-    if "MINIATURE_TENT" in rid:
-        held_str = " ".join(
-            str((r.get("id") or r.get("relic_id") or r.get("name")) if isinstance(r, dict) else r).upper()
-            for r in (held_relics or [])
-        )
-        if any(k in held_str for k in ("SHOVEL", "GIRYA", "MEAT_CLEAVER", "STONE_HUMIDIFIER", "REGAL_PILLOW", "DREAM_CATCHER", "TINY_MAILBOX", "PUMPKIN_CANDLE")):
-            score += 14
     score += compute_deck_relic_synergy(it, deck=deck, held_relics=held_relics, character=character)
     return score
 
@@ -1088,6 +1095,32 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
 
         # Queue exhausted (e.g. only skipped/invalid items with no trailing leave_shop)
         consume_ooc_binding(session_cache, "shop_plan_queue")
+
+    # Always auto-buy Miniature Tent whenever stocked and affordable (before spending gold elsewhere or yielding)
+    tent_item = next(
+        (
+            it for it in items
+            if (str(it.get("category") or it.get("type") or "").lower() == "relic")
+            and _is_miniature_tent_item(it)
+            and _is_shop_item_purchasable(it, gold=gold)
+        ),
+        None,
+    )
+    if tent_item is not None and tent_item.get("index") is not None:
+        cur_floor = run_history.get("floor", 1)
+        shop_sum = run_history.get("shop_session_summary")
+        if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
+            shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
+            run_history["shop_session_summary"] = shop_sum
+        t_price = int(tent_item.get("price") if tent_item.get("price") is not None else tent_item.get("cost", 0) or 0)
+        shop_sum["spent"] = int(shop_sum.get("spent") or 0) + t_price
+        rname = str(tent_item.get("relic_name") or tent_item.get("name") or "Miniature Tent").strip()
+        shop_sum.setdefault("bought", []).append(rname)
+        res = api_post({"action": "shop_purchase", "index": tent_item["index"]})
+        log(f"Auto-purchased must-take relic: {rname} (price={t_price}) -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(0.8)
+        return
 
     if yield_for_agent:
         if not items:
