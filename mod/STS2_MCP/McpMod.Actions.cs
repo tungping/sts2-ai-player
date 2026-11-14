@@ -339,17 +339,34 @@ public static partial class McpMod
         if (restRoom == null)
             return Error("Rest site room is not open");
 
-        var buttons = FindAll<NRestSiteButton>(restRoom);
-
-        if (buttons.Count == 0)
+        var roomOptions = restRoom.Options;
+        if (roomOptions == null || roomOptions.Count == 0)
             return Error("No rest site options available");
-        if (index < 0 || index >= buttons.Count)
-            return Error($"Rest option index {index} out of range ({buttons.Count} options)");
+        if (index < 0 || index >= roomOptions.Count)
+            return Error($"Rest option index {index} out of range ({roomOptions.Count} options)");
 
-        var button = buttons[index];
-        if (!button.Option.IsEnabled)
-            return Error($"Rest option {index} ({button.Option.OptionId}) is disabled");
-        string optionName = SafeGetText(() => button.Option.Title) ?? button.Option.OptionId;
+        var targetOption = roomOptions[index];
+        if (!targetOption.IsEnabled)
+            return Error($"Rest option {index} ({targetOption.OptionId}) is disabled");
+
+        NRestSiteButton? button = null;
+        try { button = restRoom.GetButtonForOption(targetOption); }
+        catch { }
+        if (button == null)
+        {
+            foreach (var candidate in FindAll<NRestSiteButton>(restRoom))
+            {
+                if (ReferenceEquals(candidate.Option, targetOption))
+                {
+                    button = candidate;
+                    break;
+                }
+            }
+        }
+        if (button == null || !IsLiveNode(button) || !button.IsEnabled)
+            return Error($"Rest option {index} ({targetOption.OptionId}) is animating or not clickable yet; retry in a moment");
+
+        string optionName = SafeGetText(() => targetOption.Title) ?? targetOption.OptionId;
         button.ForceClick();
 
         return new Dictionary<string, object?>

@@ -28,6 +28,7 @@ using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
@@ -1917,11 +1918,19 @@ public static partial class McpMod
     private static Dictionary<string, object?> BuildRestSiteState(RestSiteRoom restSiteRoom, RunState runState)
     {
         var state = new Dictionary<string, object?>();
+        var restUi = NRestSiteRoom.Instance;
+        bool isAnimating = false;
 
         var options = new List<Dictionary<string, object?>>();
         int index = 0;
         foreach (var opt in restSiteRoom.Options)
         {
+            NRestSiteButton? btn = null;
+            try { btn = restUi?.GetButtonForOption(opt); }
+            catch { }
+            if (opt.IsEnabled && restUi != null && (btn == null || !IsLiveNode(btn) || !btn.IsEnabled))
+                isAnimating = true;
+
             options.Add(new Dictionary<string, object?>
             {
                 ["index"] = index,
@@ -1933,8 +1942,9 @@ public static partial class McpMod
             index++;
         }
         state["options"] = options;
+        state["is_animating"] = isAnimating;
 
-        var proceedButton = NRestSiteRoom.Instance?.ProceedButton;
+        var proceedButton = restUi?.ProceedButton;
         state["can_proceed"] = proceedButton?.IsEnabled ?? false;
 
         return state;

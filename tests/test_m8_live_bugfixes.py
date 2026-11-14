@@ -2678,5 +2678,204 @@ class TestM8LiveBugfixes(unittest.TestCase):
             api_post_fn=lambda p: (posted_fj.append(p), {"status": "ok"})[1],
         )
         self.assertEqual(posted_fj, [{"action": "use_potion", "slot": 1}])
+
+    def test_31_miniature_tent_and_campfire_relics(self):
+        reset_run_history()
+        from sts2_auto.core.route_shop_engine import evaluate_shop_relic
+        from sts2_auto.core.session_cache import SessionCache
+
+        # 1. Heuristic multi-option loop with Miniature Tent:
+        # Even when can_proceed=True after 1st option, remaining enabled options (DIG/SMITH/HEAL) must be taken before proceed!
+        posted = []
+        api = lambda p: (posted.append(dict(p)), {"status": "ok"})[1]
+        tent_state_1 = {
+            "state_type": "rest_site",
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 80,
+                "relics": [{"id": "MINIATURE_TENT", "name": "Miniature Tent"}],
+                "deck": [_make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=0)],
+            },
+            "rest_site": {
+                "can_proceed": False,
+                "is_animating": False,
+                "options": [
+                    {"index": 0, "id": "HEAL", "name": "Rest", "is_enabled": True},
+                    {"index": 1, "id": "SMITH", "name": "Smith", "is_enabled": True},
+                    {"index": 2, "id": "DIG", "name": "Dig", "is_enabled": True},
+                ],
+            },
+        }
+        handle_rest_site(tent_state_1, api_post_fn=api, yield_for_agent=False)
+        self.assertEqual(posted[-1], {"action": "choose_rest_option", "index": 2})  # DIG first
+
+        # After DIG, game removes DIG and sets can_proceed=True while SMITH + HEAL remain!
+        tent_state_2 = {
+            "state_type": "rest_site",
+            "player": tent_state_1["player"],
+            "rest_site": {
+                "can_proceed": True,
+                "is_animating": False,
+                "options": [
+                    {"index": 0, "id": "HEAL", "name": "Rest", "is_enabled": True},
+                    {"index": 1, "id": "SMITH", "name": "Smith", "is_enabled": True},
+                ],
+            },
+        }
+        handle_rest_site(tent_state_2, api_post_fn=api, yield_for_agent=False)
+        self.assertEqual(posted[-1], {"action": "choose_rest_option", "index": 1})  # SMITH next, NOT proceed!
+
+        # After SMITH, HEAL remains at 60/80 HP -> takes HEAL
+        tent_state_3 = {
+            "state_type": "rest_site",
+            "player": tent_state_1["player"],
+            "rest_site": {
+                "can_proceed": True,
+                "is_animating": False,
+                "options": [{"index": 0, "id": "HEAL", "name": "Rest", "is_enabled": True}],
+            },
+        }
+        handle_rest_site(tent_state_3, api_post_fn=api, yield_for_agent=False)
+        self.assertEqual(posted[-1], {"action": "choose_rest_option", "index": 0})
+
+        # At full HP (80/80) without Rest-trigger relics, useless HEAL is skipped and proceeds
+        tent_full_no_relic = {
+            "state_type": "rest_site",
+            "player": {
+                "character": "The Fool",
+                "hp": 80,
+                "max_hp": 80,
+                "relics": [{"id": "MINIATURE_TENT", "name": "Miniature Tent"}],
+            },
+            "rest_site": {
+                "can_proceed": True,
+                "is_animating": False,
+                "options": [{"index": 0, "id": "HEAL", "name": "Rest", "is_enabled": True}],
+            },
+        }
+        handle_rest_site(tent_full_no_relic, api_post_fn=api, yield_for_agent=False)
+        self.assertEqual(posted[-1], {"action": "proceed"})
+
+        # At full HP (80/80) WITH Stone Humidifier (+5 Max HP), HEAL IS taken even when can_proceed=True!
+        tent_full_humidifier = {
+            "state_type": "rest_site",
+            "player": {
+                "character": "The Fool",
+                "hp": 80,
+                "max_hp": 80,
+                "relics": [
+                    {"id": "MINIATURE_TENT", "name": "Miniature Tent"},
+                    {"id": "STONE_HUMIDIFIER", "name": "Stone Humidifier"},
+                ],
+            },
+            "rest_site": {
+                "can_proceed": True,
+                "is_animating": False,
+                "options": [{"index": 0, "id": "HEAL", "name": "Rest", "is_enabled": True}],
+            },
+        }
+        handle_rest_site(tent_full_humidifier, api_post_fn=api, yield_for_agent=False)
+        self.assertEqual(posted[-1], {"action": "choose_rest_option", "index": 0})
+
+        # 2. is_animating guard does not click or yield mid-transition
+        anim_posted = []
+        anim_res = handle_rest_site(
+            {
+                "state_type": "rest_site",
+                "player": tent_state_1["player"],
+                "rest_site": {"can_proceed": False, "is_animating": True, "options": [{"index": 0, "id": "SMITH", "is_enabled": True}]},
+            },
+            api_post_fn=lambda p: (anim_posted.append(p), {"status": "ok"})[1],
+            yield_for_agent=True,
+        )
+        self.assertIsNone(anim_res)
+        self.assertEqual(anim_posted, [])
+
+        # 3. yield_for_agent with Miniature Tent (can_proceed=True + remaining options) yields instead of proceeding!
+        cache = SessionCache(os.path.join(self.tmpdir.name, "tent_cache.json"))
+        y_tent = handle_rest_site(
+            {
+                "state_type": "rest_site",
+                "player": {
+                    "character": "The Fool",
+                    "hp": 60,
+                    "max_hp": 80,
+                    "relics": [
+                        {"id": "MINIATURE_TENT", "name": "Miniature Tent"},
+                        {"id": "REGAL_PILLOW", "name": "Regal Pillow"},
+                    ],
+                    "deck": tent_state_1["player"]["deck"],
+                },
+                "rest_site": {
+                    "can_proceed": True,
+                    "is_animating": False,
+                    "options": [{"index": 0, "id": "SMITH", "name": "Smith", "is_enabled": True}],
+                },
+            },
+            api_post_fn=api,
+            yield_for_agent=True,
+            session_cache=cache,
+        )
+        self.assertIsInstance(y_tent, dict)
+        self.assertEqual(y_tent["status"], "YIELD_FOR_AGENT")
+        self.assertTrue(y_tent["can_proceed"])
+        self.assertTrue(y_tent["has_miniature_tent"])
+        self.assertEqual(y_tent["estimated_rest_heal"], 39)  # int(80*0.30) + 15
+
+        # 4. Cook (Meat Cleaver): thin core deck skips auto-cook; injected cook with target_card_ids binds card_select
+        core_deck = [
+            _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 15 damage.", idx=0),
+            _make_card("STEADY_CADENCE", "Steady Cadence", cost=1, desc="Draw 1 card for each Melody.", idx=1),
+            _make_card("HARMONIC_SHIELD", "Harmonic Shield", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=2),
+        ]
+        cook_posted = []
+        handle_rest_site(
+            {
+                "state_type": "rest_site",
+                "player": {"character": "The Fool", "hp": 80, "max_hp": 80, "relics": [{"id": "MEAT_CLEAVER"}, {"id": "MINIATURE_TENT"}], "deck": core_deck},
+                "rest_site": {"can_proceed": True, "options": [{"index": 0, "id": "COOK", "name": "Cook", "is_enabled": True}]},
+            },
+            api_post_fn=lambda p: (cook_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=False,
+        )
+        self.assertEqual(cook_posted, [{"action": "proceed"}])
+
+        # Injected cook binds event_card_select for 2 removals
+        strike_a = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=0)
+        defend_b = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1)
+        cache.set_combat_decision("rest_site", "active", {"decision": "cook", "target_card_ids": ["STRIKE_FOOL", "DEFEND_FOOL"]})
+        cook_inj_posted = []
+        handle_rest_site(
+            {
+                "state_type": "rest_site",
+                "player": {"character": "The Fool", "hp": 80, "max_hp": 80, "relics": [{"id": "MEAT_CLEAVER"}], "deck": [strike_a, defend_b, core_deck[0]]},
+                "rest_site": {"can_proceed": False, "options": [{"index": 0, "id": "COOK", "name": "Cook", "is_enabled": True}]},
+            },
+            api_post_fn=lambda p: (cook_inj_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=True,
+            session_cache=cache,
+        )
+        self.assertEqual(cook_inj_posted, [{"action": "choose_rest_option", "index": 0}])
+        cs_cook_posted = []
+        handle_card_select(
+            {
+                "state_type": "card_select",
+                "player": {"character": "The Fool", "hp": 80, "max_hp": 80, "deck": [strike_a, defend_b, core_deck[0]]},
+                "card_select": {"prompt": "Choose 2 cards to remove from your deck.", "screen_type": "remove", "target_count": 2, "cards": [strike_a, defend_b, core_deck[0]]},
+            },
+            api_post_fn=lambda p: (cs_cook_posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=True,
+            session_cache=cache,
+        )
+        self.assertEqual(
+            cs_cook_posted,
+            [{"action": "select_card", "index": 0}, {"action": "select_card", "index": 1}, {"action": "confirm_selection"}],
+        )
+
+        # 5. Shop relic valuation for Miniature Tent & campfire relics
+        tent_item = {"relic_id": "MINIATURE_TENT", "relic_description": "You may choose any number of options at Rest Sites."}
+        self.assertGreaterEqual(evaluate_shop_relic(tent_item, deck=core_deck, held_relics=[]), 92)
+        self.assertGreaterEqual(evaluate_shop_relic(tent_item, deck=core_deck, held_relics=[{"id": "SHOVEL"}]), 106)
 if __name__ == "__main__":
     unittest.main()

@@ -461,19 +461,133 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         time.sleep(1.0)
 
 
+def _get_rest_site_relic_flags(player):
+    relics = player.get("relics") or [] if isinstance(player, dict) else []
+    r_ids = set()
+    for r in relics:
+        if isinstance(r, dict):
+            rid = str(r.get("id") or r.get("relic_id") or r.get("name") or "").upper()
+        else:
+            rid = str(r or "").upper()
+        rid = rid.replace("RELIC.", "").replace(" ", "_").strip()
+        if rid:
+            r_ids.add(rid)
+    has_tent = any("MINIATURE_TENT" in x for x in r_ids)
+    has_pillow = any("REGAL_PILLOW" in x for x in r_ids)
+    has_humidifier = any("STONE_HUMIDIFIER" in x for x in r_ids)
+    has_dream_catcher = any("DREAM_CATCHER" in x for x in r_ids)
+    has_tiny_mailbox = any("TINY_MAILBOX" in x for x in r_ids)
+    has_shovel = any("SHOVEL" in x for x in r_ids)
+    has_girya = any("GIRYA" in x for x in r_ids)
+    has_cleaver = any("MEAT_CLEAVER" in x for x in r_ids)
+    has_candle = any("PUMPKIN_CANDLE" in x for x in r_ids)
+    has_tea_set = any("VENERABLE_TEA_SET" in x for x in r_ids)
+    has_feather = any("ETERNAL_FEATHER" in x for x in r_ids)
+    return {
+        "relic_ids": r_ids,
+        "has_tent": has_tent,
+        "has_pillow": has_pillow,
+        "has_humidifier": has_humidifier,
+        "has_dream_catcher": has_dream_catcher,
+        "has_tiny_mailbox": has_tiny_mailbox,
+        "has_shovel": has_shovel,
+        "has_girya": has_girya,
+        "has_cleaver": has_cleaver,
+        "has_candle": has_candle,
+        "has_tea_set": has_tea_set,
+        "has_feather": has_feather,
+        "rest_has_non_hp_reward": has_humidifier or has_dream_catcher or has_tiny_mailbox,
+    }
+
+
+def _deck_has_cook_junk(deck, character=""):
+    if not deck or len(deck) < 2:
+        return False
+    junk_cnt = 0
+    for c in deck:
+        if not isinstance(c, dict):
+            continue
+        if c.get("is_removable") is False:
+            continue
+        ctype = str(c.get("type") or "")
+        cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+        if ctype in ("Curse", "Status") or any(w in cid for w in STATUS_AND_CURSE_IDS):
+            junk_cnt += 1
+            continue
+        if evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) < 40.0:
+            junk_cnt += 1
+    return junk_cnt >= 2
+
+
 def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     rest_data = state.get("rest_site", {})
-    if rest_data.get("can_proceed"):
-        run_history["_rest_empty_polls"] = 0
-        res = api_post({"action": "proceed"})
-        log(f"Proceeding from campfire -> {res.get('status')}")
+    if rest_data.get("is_animating"):
         if _should_sleep:
-            time.sleep(1.0)
+            time.sleep(0.3)
         return
 
     options = rest_data.get("options", [])
+    player = state.get("player", {}) or {}
+    hp = int(player.get("hp", 50) or 0)
+    max_hp = max(1, int(player.get("max_hp", 75) or 75))
+    hp_pct = hp / max_hp
+    current_floor = run_history.get("floor", 1)
+    relic_flags = _get_rest_site_relic_flags(player)
+    rest_has_non_hp_reward = relic_flags["rest_has_non_hp_reward"]
+
+    rest_opt = None
+    smith_opt = None
+    other_opt = None
+    enabled_by_idx = {}
+    enabled_by_id = {}
+    for opt in options:
+        opt_id = str(opt.get("id") or "").upper().strip()
+        opt_enabled = bool(opt.get("is_enabled", False) or opt.get("enabled", False))
+        if not opt_enabled:
+            continue
+        enabled_by_idx[opt.get("index")] = opt
+        if opt_id:
+            enabled_by_id[opt_id] = opt
+        if opt_id in ("HEAL", "REST") or (rest_opt is None and "HEAL" in opt_id):
+            rest_opt = opt
+        elif opt_id in ("SMITH", "UPGRADE") or (smith_opt is None and ("SMITH" in opt_id or "UPGRADE" in opt_id)):
+            smith_opt = opt
+        elif not other_opt:
+            other_opt = opt
+
+    can_proceed = bool(rest_data.get("can_proceed"))
+    deck_cache = None
+
+    def _get_deck():
+        nonlocal deck_cache
+        if deck_cache is None:
+            deck_cache = get_current_deck(state)
+        return deck_cache
+
+    # With Miniature Tent, ProceedButton becomes enabled immediately after the 1st choice
+    # while remaining options stay in `options`. Only auto-proceed if no actionable options remain.
+    if can_proceed:
+        actionable_remaining = []
+        for opt in enabled_by_idx.values():
+            oid = str(opt.get("id") or "").upper().strip()
+            if opt is rest_opt:
+                if hp < max_hp or rest_has_non_hp_reward:
+                    actionable_remaining.append(opt)
+            elif oid == "COOK" and not yield_for_agent:
+                if _deck_has_cook_junk(_get_deck(), character=player.get("character", run_history.get("character", ""))):
+                    actionable_remaining.append(opt)
+            else:
+                actionable_remaining.append(opt)
+        if not actionable_remaining:
+            run_history["_rest_empty_polls"] = 0
+            res = api_post({"action": "proceed"})
+            log(f"Proceeding from campfire -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.0)
+            return
+
     if not options:
         empty_polls = int(run_history.get("_rest_empty_polls") or 0) + 1
         run_history["_rest_empty_polls"] = empty_polls
@@ -484,28 +598,6 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         log("RestSite remained empty (no options, can_proceed=false) after 15 polls; exposing state")
     else:
         run_history["_rest_empty_polls"] = 0
-    player = state.get("player", {})
-    hp = player.get("hp", 50)
-    max_hp = max(1, player.get("max_hp", 75))
-    hp_pct = hp / max_hp
-    current_floor = run_history["floor"]
-
-    rest_opt = None
-    smith_opt = None
-    other_opt = None
-    enabled_by_idx = {}
-    for opt in options:
-        opt_id = opt.get("id", "").upper()
-        opt_enabled = opt.get("is_enabled", False) or opt.get("enabled", False)
-        if not opt_enabled:
-            continue
-        enabled_by_idx[opt.get("index")] = opt
-        if opt_id in ("HEAL", "REST") or (rest_opt is None and "HEAL" in opt_id):
-            rest_opt = opt
-        elif opt_id in ("SMITH", "UPGRADE") or (smith_opt is None and ("SMITH" in opt_id or "UPGRADE" in opt_id)):
-            smith_opt = opt
-        elif not other_opt:
-            other_opt = opt
 
     inj_rest = consume_ooc_decision(
         state, session_cache, ("rest_site", "campfire", "out_of_combat"), ("rest_decision", "rest_site_decision")
@@ -532,7 +624,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
                 greedy_ctx = None
                 if hp_cur <= 0.55 * hp_max:
                     target_label = None
-                    for dc in get_current_deck(state) or []:
+                    for dc in _get_deck() or []:
                         if not isinstance(dc, dict):
                             continue
                         dc_id = str(dc.get("id") or "").upper().replace("CARD.", "").strip()
@@ -549,7 +641,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
                             f"F{run_history.get('floor', 1)} RestSite ({hp_cur}/{hp_max} HP): chose Smith ({target_label}) over Rest"
                         )
                     else:
-                        greedy_ctx = {"floor": run_history.get("floor", 1), "hp": hp_cur, "max_hp": hp_max}
+                        greedy_ctx = {"floor": run_history.get('floor', 1), "hp": hp_cur, "max_hp": hp_max}
                 set_ooc_binding(
                     session_cache,
                     "rest_smith",
@@ -573,6 +665,36 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
                 if _should_sleep:
                     time.sleep(1.0)
                 return
+        elif dec == "cook" or (opt_idx in enabled_by_idx and str(enabled_by_idx[opt_idx].get("id") or "").upper() == "COOK"):
+            target_opt = enabled_by_idx.get(opt_idx) or enabled_by_id.get("COOK")
+            if target_opt is not None:
+                if isinstance(inj_rest, dict) and (
+                    inj_rest.get("target_card_ids") or inj_rest.get("target_card_id") or inj_rest.get("target_card_index") is not None
+                ):
+                    set_ooc_binding(
+                        session_cache,
+                        "event_card_select",
+                        {
+                            "action": "cook",
+                            "target_card_ids": inj_rest.get("target_card_ids"),
+                            "target_card_id": inj_rest.get("target_card_id"),
+                            "target_card_index": inj_rest.get("target_card_index"),
+                        },
+                    )
+                res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
+                log(f"AI Campfire Cook -> {res.get('status')}")
+                if _should_sleep:
+                    time.sleep(1.0)
+                return
+        elif dec in ("dig", "lift", "train", "kindle", "clone", "hatch", "evolve", "restore", "mend"):
+            want_id = "LIFT" if dec == "train" else dec.upper()
+            target_opt = enabled_by_idx.get(opt_idx) or enabled_by_id.get(want_id)
+            if target_opt is not None:
+                res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
+                log(f"AI Campfire {want_id.title()} -> {res.get('status')}")
+                if _should_sleep:
+                    time.sleep(1.0)
+                return
         elif opt_idx in enabled_by_idx:
             res = api_post({"action": "choose_rest_option", "index": opt_idx})
             log(f"AI Campfire Option {opt_idx} -> {res.get('status')}")
@@ -581,12 +703,30 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             return
 
     if yield_for_agent:
-        deck = get_current_deck(state)
+        deck = _get_deck()
         character = player.get("character", run_history.get("character", ""))
+        est_heal = int(max_hp * 0.30) + (15 if relic_flags["has_pillow"] else 0)
+        rest_relic_notes = []
+        if relic_flags["has_tent"] or (can_proceed and bool(enabled_by_idx)):
+            rest_relic_notes.append("MINIATURE_TENT: choose any number of options before proceeding")
+        if relic_flags["has_pillow"]:
+            rest_relic_notes.append("REGAL_PILLOW: +15 extra HP when Resting")
+        if relic_flags["has_humidifier"]:
+            rest_relic_notes.append("STONE_HUMIDIFIER: +5 Max HP when Resting")
+        if relic_flags["has_dream_catcher"]:
+            rest_relic_notes.append("DREAM_CATCHER: extra card reward when Resting")
+        if relic_flags["has_tiny_mailbox"]:
+            rest_relic_notes.append("TINY_MAILBOX: random potion when Resting")
+        if relic_flags["has_tea_set"]:
+            rest_relic_notes.append("VENERABLE_TEA_SET: extra Energy on turn 1 of next combat")
         return {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "rest_site",
+            "can_proceed": can_proceed,
+            "has_miniature_tent": bool(relic_flags["has_tent"] or (can_proceed and bool(enabled_by_idx))),
+            "rest_relics": rest_relic_notes,
+            "estimated_rest_heal": est_heal,
             "options": [
                 {
                     "index": o.get("index"),
@@ -622,15 +762,58 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     act2_rest_thresh = float(get_macro_param("act2_rest_hp_threshold", 0.58)) + (boss_hp_delta if act_num >= 2 else 0.0)
     boss_rest_thresh = float(get_macro_param("boss_rest_hp_threshold", 0.72)) + boss_hp_delta
     elite_rest_thresh = float(get_macro_param("forced_elite_rest_hp_threshold", 0.72))
-    can_meaningfully_rest = bool(rest_opt) and (hp < max_hp - 2)
+    can_meaningfully_rest = bool(rest_opt) and ((hp < max_hp - 2) or rest_has_non_hp_reward)
     critical_floor_hp = min(18, int(max_hp * 0.28))
-    needs_emergency_heal = can_meaningfully_rest and (
+    needs_emergency_heal = bool(rest_opt) and (hp < max_hp - 2) and (
         hp <= critical_floor_hp
         or hp_pct < rest_hp_thresh
         or (act_num >= 2 and hp_pct < act2_rest_thresh)
         or (boss_ahead and hp_pct < boss_rest_thresh)
         or (forced_elite_ahead and hp_pct < elite_rest_thresh)
     )
+
+    # Priority for special campfire options (Evolve/Hatch/Kindle/Dig/Lift/Restore/Clone, and Cook when >=2 junk cards exist)
+    character = player.get("character", run_history.get("character", ""))
+    safe_special_opt = None
+    for sp_id in ("EVOLVE", "HATCH", "KINDLE", "DIG", "LIFT", "RESTORE", "CLONE"):
+        if sp_id in enabled_by_id:
+            safe_special_opt = enabled_by_id[sp_id]
+            break
+    if safe_special_opt is None and "COOK" in enabled_by_id:
+        if _deck_has_cook_junk(_get_deck(), character=character):
+            safe_special_opt = enabled_by_id["COOK"]
+    if safe_special_opt is None and other_opt is not None:
+        if str(other_opt.get("id") or "").upper() != "COOK" or _deck_has_cook_junk(_get_deck(), character=character):
+            safe_special_opt = other_opt
+
+    # Multi-option mode (Miniature Tent): pick all useful options sequentially before proceeding
+    if relic_flags["has_tent"] or can_proceed:
+        if needs_emergency_heal and rest_opt:
+            res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
+            log(f"Emergency Resting at campfire (HP: {hp}/{max_hp}, Thresh: {rest_hp_thresh:.2f}, BossAhead: {boss_ahead}, ForcedEliteAhead: {forced_elite_ahead}) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.2)
+        elif safe_special_opt is not None:
+            res = api_post({"action": "choose_rest_option", "index": safe_special_opt["index"]})
+            log(f"Choosing rest site option {safe_special_opt.get('name') or safe_special_opt.get('id')} -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.2)
+        elif smith_opt is not None:
+            res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
+            log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.2)
+        elif rest_opt and (hp < max_hp or rest_has_non_hp_reward):
+            res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
+            log(f"Resting at campfire (Tent extra action) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.2)
+        else:
+            res = api_post({"action": "proceed"})
+            log(f"Proceeding from campfire (Tent done) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.0)
+        return
 
     if needs_emergency_heal and rest_opt:
         res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
@@ -642,9 +825,9 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.2)
-    elif other_opt:
-        res = api_post({"action": "choose_rest_option", "index": other_opt["index"]})
-        log(f"Choosing rest site option {other_opt.get('name')} -> {res.get('status')}")
+    elif safe_special_opt is not None:
+        res = api_post({"action": "choose_rest_option", "index": safe_special_opt["index"]})
+        log(f"Choosing rest site option {safe_special_opt.get('name') or safe_special_opt.get('id')} -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.2)
     elif rest_opt and can_meaningfully_rest:
@@ -691,14 +874,22 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
         "LETTER_OPENER", "KUSARIGAMA", "BONE_FLUTE", "BOOK_REPAIR_KNIFE",
         "DAUGHTER_OF_THE_WIND", "GALACTIC_DUST", "MINI_REGENT", "PERMAFROST",
         "REGALITE", "STURDY_CLAMP", "THE_ABACUS", "TOUGH_BANDAGES", "TUNING_FORK",
-        "UNDYING_SIGIL"
+        "UNDYING_SIGIL", "MINIATURE_TENT", "STONE_HUMIDIFIER", "REGAL_PILLOW",
+        "TINY_MAILBOX", "DREAM_CATCHER", "VENERABLE_TEA_SET", "MEAT_CLEAVER",
+        "SHOVEL", "GIRYA"
     ]):
         score = 92
     elif any(w in rdesc for w in ["strength", "dexterity", "energy", "focus", "block", "draw", "heal", "vulnerable", "weak"]):
         score = 84
+    if "MINIATURE_TENT" in rid:
+        held_str = " ".join(
+            str((r.get("id") or r.get("relic_id") or r.get("name")) if isinstance(r, dict) else r).upper()
+            for r in (held_relics or [])
+        )
+        if any(k in held_str for k in ("SHOVEL", "GIRYA", "MEAT_CLEAVER", "STONE_HUMIDIFIER", "REGAL_PILLOW", "DREAM_CATCHER", "TINY_MAILBOX", "PUMPKIN_CANDLE")):
+            score += 14
     score += compute_deck_relic_synergy(it, deck=deck, held_relics=held_relics, character=character)
     return score
-
 
 def _is_shop_item_purchasable(it, gold=None):
     """Checks whether a shop item is stocked and affordable."""

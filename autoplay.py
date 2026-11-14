@@ -1092,7 +1092,7 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
         "card_reward": [{"decision": "pick", "index": 0}, {"decision": "skip"}, {"decision": "reroll"}, {"decision": "sacrifice"}],
         "shop": [{"shop_plan": [{"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "leave_shop"}]}],
         "fake_merchant": [{"index": 0}, {"decision": "leave_shop"}],
-        "rest_site": [{"decision": "rest"}, {"decision": "smith", "target_card_id": "CARD_ID"}, {"option_index": 0}],
+        "rest_site": [{"decision": "rest"}, {"decision": "smith", "target_card_id": "CARD_ID"}, {"decision": "cook", "target_card_ids": ["CARD_A", "CARD_B"]}, {"decision": "dig"}, {"decision": "lift"}, {"decision": "kindle"}, {"decision": "clone"}, {"decision": "hatch"}, {"decision": "evolve"}, {"decision": "restore"}, {"option_index": 0}, {"decision": "proceed"}],
         "map": [{"node_index": 0}],
         "event": [{"option_index": 0, "target_card_ids": ["<optional follow-up card_id>"]}],
         "bundle_select": [{"bundle_index": 0}],
@@ -2581,7 +2581,7 @@ def _infer_ooc_decision_key(
             "character" in payload and "card_id" not in payload
         ):
             return "menu"
-        if dec in ("smith", "rest", "upgrade", "heal"):
+        if dec in ("smith", "rest", "upgrade", "heal", "dig", "lift", "train", "cook", "kindle", "clone", "hatch", "evolve", "restore", "mend"):
             return "rest_site"
         if "option_index" in payload:
             return "event"
