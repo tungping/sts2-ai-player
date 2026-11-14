@@ -2931,5 +2931,180 @@ class TestM8LiveBugfixes(unittest.TestCase):
             yield_for_agent=True,
         )
         self.assertEqual(rs_posted, [{"action": "select_relic", "index": 1}])
+
+    def test_32_foul_potion_merchant_and_fake_snecko_eye_exclusion(self):
+        reset_run_history()
+        from sts2_auto.core.context_compiler import compile_shop_manifest
+        from sts2_auto.core.event_engine import handle_rewards
+        from sts2_auto.core.route_shop_engine import (
+            evaluate_shop_relic,
+            handle_fake_merchant,
+            handle_shop,
+        )
+        from sts2_auto.core.session_cache import SessionCache
+
+        sc = SessionCache(self.cache_path)
+        # 1. Shop manifest surfaces foul_potion_opportunity & avoids Fake Snecko Eye
+        shop_state = {
+            "state_type": "shop",
+            "player": {
+                "character": "The Fool",
+                "hp": 65,
+                "max_hp": 80,
+                "gold": 90,
+                "potions": [{"slot": 1, "id": "FOUL_POTION", "name": "Foul Potion"}],
+                "max_potion_slots": 2,
+                "deck": [],
+                "relics": [],
+            },
+            "shop": {
+                "gold": 90,
+                "items": [
+                    {"index": 0, "category": "relic", "relic_id": "LANTERN", "relic_name": "Lantern", "price": 160, "is_stocked": True, "can_afford": False},
+                ],
+            },
+        }
+        manifest_shop = compile_shop_manifest(shop_state)
+        self.assertEqual(manifest_shop.get("foul_potion_opportunity", {}).get("target"), "merchant")
+        self.assertEqual(manifest_shop["foul_potion_opportunity"]["slots"], [1])
+
+        # 2. Shop plan executes use_potion first, preserves queue, then buys Lantern after +100g
+        sc.set_combat_decision("shop", "active", {"shop_plan": [{"action": "use_potion", "slot": 1}, {"action": "buy_relic", "index": 0}]})
+        shop_posted = []
+        handle_shop(shop_state, api_post_fn=lambda p: (shop_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertEqual(shop_posted, [{"action": "use_potion", "slot": 1}])
+
+        shop_state_after = {
+            **shop_state,
+            "player": {**shop_state["player"], "gold": 190, "potions": []},
+            "shop": {
+                "gold": 190,
+                "items": [
+                    {"index": 0, "category": "relic", "relic_id": "LANTERN", "relic_name": "Lantern", "price": 160, "is_stocked": True, "can_afford": True},
+                ],
+            },
+        }
+        handle_shop(shop_state_after, api_post_fn=lambda p: (shop_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertEqual(shop_posted, [{"action": "use_potion", "slot": 1}, {"action": "shop_purchase", "index": 0}])
+
+        # 3. Fake Merchant yields when holding Foul Potion even with 0 gold / no affordable items
+        fm_poor_foul = {
+            "state_type": "fake_merchant",
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 80,
+                "gold": 0,
+                "potions": [{"slot": 0, "id": "FOUL_POTION", "name": "Foul Potion"}],
+                "deck": [],
+                "relics": [],
+            },
+            "fake_merchant": {
+                "started_fight": False,
+                "shop": {
+                    "is_open": True,
+                    "can_proceed": True,
+                    "items": [
+                        {"index": 0, "category": "relic", "relic_id": "FAKE_ANCHOR", "relic_name": "Anchor???", "price": 50, "is_stocked": True, "can_afford": False},
+                        {"index": 1, "category": "relic", "relic_id": "FAKE_SNECKO_EYE", "relic_name": "Snecko Eye???", "price": 50, "is_stocked": True, "can_afford": False},
+                    ],
+                },
+            },
+        }
+        fm_posted = []
+        res_fm_yield = handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertEqual(res_fm_yield["status"], "YIELD_FOR_AGENT")
+        self.assertEqual(res_fm_yield["screen_type"], "fake_merchant")
+        self.assertEqual(res_fm_yield["shop_manifest"]["foul_potion_opportunity"]["target"], "fake_merchant")
+        self.assertTrue(res_fm_yield["shop_manifest"]["inventory"]["relics"][1].get("avoid_buy"))
+        self.assertEqual(fm_posted, [])
+
+        # Injecting use_potion at fake_merchant executes use_potion
+        sc.set_combat_decision("fake_merchant", "active", {"action": "use_potion", "slot": 0})
+        handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertEqual(fm_posted, [{"action": "use_potion", "slot": 0}])
+
+        # After fight already started, even if another Foul Potion exists, leave immediately
+        fm_after_fight = {
+            **fm_poor_foul,
+            "fake_merchant": {"started_fight": True, "shop": {"items": [], "can_proceed": True}},
+        }
+        fm_done_posted = []
+        res_after = handle_fake_merchant(fm_after_fight, api_post_fn=lambda p: (fm_done_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertIsNone(res_after)
+        self.assertEqual(fm_done_posted, [{"action": "proceed"}])
+
+        # 4. Fake Snecko Eye is NEVER purchased at Fake Merchant (heuristic or injection) and scored -999
+        fake_snecko_item = {"index": 0, "category": "relic", "relic_id": "FAKE_SNECKO_EYE", "relic_name": "Snecko Eye???", "price": 50, "is_stocked": True, "can_afford": True}
+        real_snecko_item = {"index": 1, "category": "relic", "relic_id": "SNECKO_EYE", "relic_name": "Snecko Eye", "price": 150, "is_stocked": True, "can_afford": True}
+        self.assertLess(evaluate_shop_relic(fake_snecko_item), -500)
+        self.assertGreater(evaluate_shop_relic(real_snecko_item), 0)
+
+        fm_only_fake_snecko = {
+            "state_type": "fake_merchant",
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "gold": 120, "potions": [], "deck": [], "relics": []},
+            "fake_merchant": {
+                "started_fight": False,
+                "shop": {"is_open": True, "can_proceed": True, "items": [fake_snecko_item]},
+            },
+        }
+        fm_skip_heur = []
+        handle_fake_merchant(fm_only_fake_snecko, api_post_fn=lambda p: (fm_skip_heur.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertEqual(fm_skip_heur, [{"action": "proceed"}])
+        fm_skip_yield = []
+        res_skip_yield = handle_fake_merchant(fm_only_fake_snecko, api_post_fn=lambda p: (fm_skip_yield.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True)
+        self.assertIsNone(res_skip_yield)
+        self.assertEqual(fm_skip_yield, [{"action": "proceed"}])
+
+        # Even injected purchase of Fake Snecko Eye is blocked
+        sc.set_combat_decision("fake_merchant", "active", {"index": 0})
+        fm_block_inj = []
+        handle_fake_merchant(fm_only_fake_snecko, api_post_fn=lambda p: (fm_block_inj.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertEqual(fm_block_inj, [{"action": "proceed"}])
+
+        # 5. Post-combat rewards skip Fake Snecko Eye (by relic_id OR localized name/description), while still claiming other relics & real Snecko Eye!
+        rew_posted = []
+        rewards_fake_snecko = {
+            "state_type": "rewards",
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "potions": [], "max_potion_slots": 2, "deck": []},
+            "rewards": {
+                "can_proceed": True,
+                "items": [
+                    {"index": 0, "type": "relic", "relic_id": "FAKE_SNECKO_EYE", "relic_name": "Snecko Eye???", "description": "Snecko Eye???"},
+                    {"index": 1, "type": "relic", "relic_id": "FAKE_MERCHANTS_RUG", "relic_name": "Merchant's Rug???", "description": "Merchant's Rug???"},
+                    {"index": 2, "type": "relic", "description": "蛇眼？？？"},
+                ],
+            },
+        }
+        handle_rewards(rewards_fake_snecko, api_post_fn=lambda p: (rew_posted.append(dict(p)), {"status": "ok"})[1])
+        self.assertEqual(rew_posted, [{"action": "claim_reward", "index": 1}])
+
+        # Once only Fake Snecko Eye rewards remain, proceed without claiming them
+        rew_proceed_posted = []
+        rewards_only_fake_snecko = {
+            "state_type": "rewards",
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "potions": [], "max_potion_slots": 2, "deck": []},
+            "rewards": {
+                "can_proceed": True,
+                "items": [
+                    {"index": 0, "type": "relic", "relic_id": "FAKE_SNECKO_EYE", "relic_name": "Snecko Eye???", "description": "Snecko Eye???"},
+                    {"index": 1, "type": "relic", "description": "蛇眼？？？"},
+                ],
+            },
+        }
+        handle_rewards(rewards_only_fake_snecko, api_post_fn=lambda p: (rew_proceed_posted.append(dict(p)), {"status": "ok"})[1])
+        self.assertEqual(rew_proceed_posted, [{"action": "proceed"}])
+
+        # Real Snecko Eye is NOT skipped
+        rew_real_posted = []
+        handle_rewards(
+            {
+                "state_type": "rewards",
+                "player": {"character": "The Fool", "hp": 70, "max_hp": 80, "potions": [], "max_potion_slots": 2, "deck": []},
+                "rewards": {"can_proceed": True, "items": [{"index": 0, "type": "relic", "relic_id": "SNECKO_EYE", "relic_name": "Snecko Eye", "description": "Snecko Eye"}]},
+            },
+            api_post_fn=lambda p: (rew_real_posted.append(dict(p)), {"status": "ok"})[1],
+        )
+        self.assertEqual(rew_real_posted, [{"action": "claim_reward", "index": 0}])
 if __name__ == "__main__":
     unittest.main()

@@ -2305,6 +2305,12 @@ public static partial class McpMod
                 item["potion_name"] = SafeGetText(() => potionReward.Potion.Title);
                 item["potion_description"] = SafeGetText(() => potionReward.Potion.DynamicDescription);
             }
+            else if (reward is RelicReward relicReward && relicReward.Relic != null)
+            {
+                item["relic_id"] = relicReward.Relic.Id.Entry;
+                item["relic_name"] = SafeGetText(() => relicReward.Relic.Title);
+                item["relic_description"] = SafeGetText(() => relicReward.Relic.DynamicDescription);
+            }
 
             items.Add(item);
             index++;

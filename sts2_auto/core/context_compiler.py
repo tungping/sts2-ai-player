@@ -511,6 +511,19 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
             )
             if rid == "MINIATURE_TENT":
                 base_entry["must_buy"] = True
+            rname_raw = str(it.get("relic_name") or it.get("name") or "")
+            rdesc_raw = str(it.get("relic_description") or it.get("description") or "")
+            rname_norm = rname_raw.upper().replace(" ", "_").replace("-", "_").strip()
+            if (
+                "FAKE_SNECKO_EYE" in rid
+                or "FAKE_SNECKO_EYE" in rname_norm
+                or (
+                    ("SNECKO" in rid or "SNECKO" in rname_norm or "snecko" in rdesc_raw.lower() or "蛇眼" in rname_raw or "蛇眼" in rdesc_raw)
+                    and ("FAKE" in rid or "FAKE" in rname_norm or "???" in rname_raw or "???" in rdesc_raw or "？？？" in rname_raw or "？？？" in rdesc_raw)
+                )
+            ):
+                base_entry["avoid_buy"] = True
+                base_entry["warning"] = "Do NOT buy Fake Snecko Eye"
             relics_list.append(base_entry)
         elif cat == "potion":
             pid = _norm_id(it.get("potion_id") or it.get("id"))
@@ -541,7 +554,37 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
     route_outlook = compile_route_outlook(map_data) if isinstance(map_data, dict) else []
     route_context = state.get("route_context") or run_history.get("route_context") or {}
 
-    return {
+    foul_potions = [
+        {
+            "slot": p.get("slot", idx),
+            "id": _norm_id(p.get("id")),
+            "name": p.get("name", ""),
+        }
+        for idx, p in enumerate(player.get("potions") or [])
+        if isinstance(p, dict)
+        and (_norm_id(p.get("id")) == "FOUL_POTION" or "foul potion" in str(p.get("name") or "").lower())
+    ]
+    foul_potion_opportunity = None
+    if foul_potions:
+        fm_obj = state.get("fake_merchant")
+        if isinstance(fm_obj, dict) and not fm_obj.get("started_fight"):
+            foul_potion_opportunity = {
+                "available": True,
+                "slots": [p["slot"] for p in foul_potions],
+                "target": "fake_merchant",
+                "effect": "Throw Foul Potion at Fake Merchant to start combat and win FakeMerchantsRug plus all unsold stocked relics as post-combat rewards.",
+                "action_payload": {"action": "use_potion", "slot": foul_potions[0]["slot"]},
+            }
+        elif state.get("state_type") == "shop" or isinstance(state.get("shop"), dict):
+            foul_potion_opportunity = {
+                "available": True,
+                "slots": [p["slot"] for p in foul_potions],
+                "target": "merchant",
+                "effect": "Throw Foul Potion at the Merchant to immediately gain +100 Gold (consumes Foul Potion).",
+                "action_payload": {"action": "use_potion", "slot": foul_potions[0]["slot"]},
+            }
+
+    manifest = {
         "gold": gold,
         "hp": hp,
         "max_hp": max_hp,
@@ -571,6 +614,9 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
             "card_removal": removal_list,
         },
     }
+    if foul_potion_opportunity is not None:
+        manifest["foul_potion_opportunity"] = foul_potion_opportunity
+    return manifest
 
 
 def safe_advisory(state: Dict[str, Any]) -> Dict[str, Any]:

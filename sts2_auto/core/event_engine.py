@@ -96,6 +96,27 @@ def try_auto_drink_fruit_juice(state, api_post_fn=None):
     return False
 
 
+def _is_fake_snecko_eye_reward(it):
+    if not isinstance(it, dict):
+        return False
+    rid = str(it.get("relic_id") or it.get("id") or "").upper().replace("RELIC.", "").replace(" ", "_").replace("-", "_").strip()
+    rname_raw = str(it.get("relic_name") or it.get("name") or "")
+    rdesc_raw = str(it.get("relic_description") or it.get("description") or "")
+    rname = rname_raw.upper().replace(" ", "_").replace("-", "_").strip()
+    if "FAKE_SNECKO_EYE" in rid or "FAKE_SNECKO_EYE" in rname:
+        return True
+    if ("SNECKO" in rid or "SNECKO" in rname or "snecko" in rdesc_raw.lower() or "蛇眼" in rname_raw or "蛇眼" in rdesc_raw) and (
+        "FAKE" in rid
+        or "FAKE" in rname
+        or "???" in rname_raw
+        or "???" in rdesc_raw
+        or "？？？" in rname_raw
+        or "？？？" in rdesc_raw
+    ):
+        return True
+    return False
+
+
 def handle_rewards(state, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -167,6 +188,9 @@ def handle_rewards(state, api_post_fn=None):
     for it in items:
         itype = it.get("type")
         if itype in ["card", "special_card"]:
+            continue
+        if itype == "relic" and _is_fake_snecko_eye_reward(it):
+            log(f"Intentionally skipped Fake Snecko Eye relic reward (idx {it.get('index', 0)})")
             continue
         if itype == "potion":
             if skipped_pot_floor == cur_floor:

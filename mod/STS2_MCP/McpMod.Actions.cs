@@ -192,10 +192,33 @@ public static partial class McpMod
             return Error($"Potion '{SafeGetText(() => potion.Title)}' is already queued for use");
         if (potion.Owner.Creature.IsDead)
             return Error("Cannot use potion - player creature is dead");
+        bool inCombat = CombatManager.Instance.IsInProgress;
+        if (!inCombat && string.Equals(potion.Id.Entry, "FOUL_POTION", System.StringComparison.OrdinalIgnoreCase))
+        {
+            if (player.RunState.CurrentRoom is MerchantRoom && NMerchantRoom.Instance?.Inventory is { IsOpen: true } merchInv)
+            {
+                var closeErr = TryCloseMerchantInventory(merchInv);
+                if (closeErr != null)
+                    return Error($"Cannot use Foul Potion while shop inventory is open ({closeErr})");
+            }
+            else if (player.RunState.CurrentRoom is EventRoom evtRoom
+                     && evtRoom.CanonicalEvent is FakeMerchant
+                     && NEventRoom.Instance is { } uiRoom)
+            {
+                var fmNode = FindFirst<NFakeMerchant>(uiRoom);
+                var fmInv = fmNode != null ? FindFirst<NMerchantInventory>(fmNode) : null;
+                if (fmInv is { IsOpen: true })
+                {
+                    var closeErr = TryCloseMerchantInventory(fmInv);
+                    if (closeErr != null)
+                        return Error($"Cannot use Foul Potion while fake merchant inventory is open ({closeErr})");
+                }
+            }
+        }
         if (!potion.PassesCustomUsabilityCheck)
             return Error($"Potion '{SafeGetText(() => potion.Title)}' cannot be used right now");
 
-        bool inCombat = CombatManager.Instance.IsInProgress;
+        // inCombat resolved above
         if (potion.Usage == PotionUsage.CombatOnly)
         {
             if (!inCombat)
@@ -710,7 +733,8 @@ public static partial class McpMod
             try
             {
                 clickable.ForceClick();
-                return null;
+                if (!inventory.IsOpen)
+                    return null;
             }
             catch (System.Exception ex)
             {

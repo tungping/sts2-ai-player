@@ -857,9 +857,83 @@ def _is_miniature_tent_item(it):
     return "MINIATURE_TENT" in rid or "MINIATURE_TENT" in rname
 
 
+def _is_fake_snecko_eye(it):
+    if not isinstance(it, dict):
+        return False
+    rid = str(it.get("relic_id") or it.get("id") or "").upper().replace("RELIC.", "").replace(" ", "_").replace("-", "_").strip()
+    rname_raw = str(it.get("relic_name") or it.get("name") or "")
+    rdesc_raw = str(it.get("relic_description") or it.get("description") or "")
+    rname = rname_raw.upper().replace(" ", "_").replace("-", "_").strip()
+    if "FAKE_SNECKO_EYE" in rid or "FAKE_SNECKO_EYE" in rname:
+        return True
+    if ("SNECKO" in rid or "SNECKO" in rname or "snecko" in rdesc_raw.lower() or "蛇眼" in rname_raw or "蛇眼" in rdesc_raw) and (
+        "FAKE" in rid
+        or "FAKE" in rname
+        or "???" in rname_raw
+        or "???" in rdesc_raw
+        or "？？？" in rname_raw
+        or "？？？" in rdesc_raw
+    ):
+        return True
+    return False
+
+
+def _find_foul_potion_slot(state):
+    potions = (state.get("player") or {}).get("potions") or []
+    for idx, p in enumerate(potions):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").upper().replace("POTION.", "").replace(" ", "_").strip()
+        pname = str(p.get("name") or "").lower()
+        if pid == "FOUL_POTION" or "foul potion" in pname:
+            slot = p.get("slot", idx)
+            return int(slot), p
+    return None, None
+
+
+def _resolve_shop_potion_step(state, step):
+    potions = (state.get("player") or {}).get("potions") or []
+    act = str((step or {}).get("action") or (step or {}).get("decision") or "").lower()
+    raw_slot = (step or {}).get("slot")
+    if raw_slot is None:
+        raw_slot = (step or {}).get("potion_slot")
+    want_pid = str((step or {}).get("potion_id") or (step or {}).get("id") or "").upper().replace("POTION.", "").replace(" ", "_").strip()
+    if not want_pid and act in ("throw_foul_potion", "foul_potion"):
+        want_pid = "FOUL_POTION"
+
+    if raw_slot is not None:
+        try:
+            target_slot = int(raw_slot)
+        except (TypeError, ValueError):
+            return None, None
+        for idx, p in enumerate(potions):
+            if not isinstance(p, dict):
+                continue
+            pslot = int(p.get("slot", idx))
+            if pslot == target_slot:
+                if want_pid:
+                    pid = str(p.get("id") or "").upper().replace("POTION.", "").replace(" ", "_").strip()
+                    if pid and pid != want_pid:
+                        return None, None
+                return pslot, p
+        return None, None
+
+    if want_pid:
+        for idx, p in enumerate(potions):
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get("id") or "").upper().replace("POTION.", "").replace(" ", "_").strip()
+            if pid == want_pid or (want_pid == "FOUL_POTION" and "foul potion" in str(p.get("name") or "").lower()):
+                return int(p.get("slot", idx)), p
+        return None, None
+
+    return _find_foul_potion_slot(state)
+
 def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
     rid = (it.get("relic_id") or it.get("id") or "").upper()
     rdesc = (it.get("relic_description") or it.get("description") or "").lower()
+    if _is_fake_snecko_eye(it):
+        return -999.0
     if _is_miniature_tent_item(it):
         score = 250.0
         score += compute_deck_relic_synergy(it, deck=deck, held_relics=held_relics, character=character)
@@ -1022,6 +1096,22 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 if _should_sleep:
                     time.sleep(0.8)
                 return
+            if act in ("use_potion", "throw_foul_potion", "foul_potion"):
+                pot_slot, pot_obj = _resolve_shop_potion_step(state, step)
+                if pot_slot is None:
+                    log(f"AI Shop Plan: Skipping unavailable potion step {step}")
+                    continue
+                if queue:
+                    set_ooc_binding(session_cache, "shop_plan_queue", queue)
+                else:
+                    consume_ooc_binding(session_cache, "shop_plan_queue")
+                res = api_post({"action": "use_potion", "slot": pot_slot})
+                pname = str((pot_obj or {}).get("name") or (pot_obj or {}).get("id") or f"slot {pot_slot}")
+                log(f"AI Shop Plan: Used potion '{pname}' (slot {pot_slot}) -> {res.get('status')}")
+                if _should_sleep:
+                    time.sleep(0.8)
+                return
+
 
             item_idx, matched_item = _resolve_shop_step_index(step, items, gold=gold)
             if item_idx is None:
@@ -1335,23 +1425,55 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     fm = state.get("fake_merchant", {})
+    if fm.get("started_fight"):
+        _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
+        log("Proceeding from defeated Fake Merchant")
+        if _should_sleep:
+            time.sleep(0.8)
+        return
     shop_data = fm.get("shop", {})
-    items = [it for it in shop_data.get("items", []) if it.get("is_stocked", True) and it.get("can_afford", False)]
+    all_items = shop_data.get("items", []) or []
+    items = [
+        it for it in all_items
+        if it.get("is_stocked", True)
+        and it.get("can_afford", False)
+        and not _is_fake_snecko_eye(it)
+    ]
+    foul_slot, _ = _find_foul_potion_slot(state)
     deck = get_current_deck(state)
     held_relics = state.get("player", {}).get("relics", [])
     character = state.get("player", {}).get("character", run_history.get("character", ""))
     inj = consume_ooc_decision(state, session_cache, ("fake_merchant", "shop", "out_of_combat"), ("shop_decision",))
     if inj is not None:
-        act = str(inj.get("action") or inj.get("decision") or "").lower() if isinstance(inj, dict) else str(inj).lower()
+        inj_step = inj
+        if isinstance(inj, dict) and isinstance(inj.get("shop_plan"), list) and inj["shop_plan"]:
+            inj_step = inj["shop_plan"][0]
+        elif isinstance(inj, list) and inj:
+            inj_step = inj[0]
+        act = str(inj_step.get("action") or inj_step.get("decision") or "").lower() if isinstance(inj_step, dict) else str(inj_step).lower()
         if act in ("leave", "leave_shop", "proceed", "skip"):
             _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
             return
-        idx = inj.get("index") if isinstance(inj, dict) else None
+        if act in ("use_potion", "throw_foul_potion", "foul_potion"):
+            pot_slot, pot_obj = _resolve_shop_potion_step(state, inj_step if isinstance(inj_step, dict) else {"action": act})
+            if pot_slot is not None:
+                res = api_post({"action": "use_potion", "slot": pot_slot})
+                pname = str((pot_obj or {}).get("name") or (pot_obj or {}).get("id") or f"slot {pot_slot}")
+                log(f"Fake Merchant: Used potion '{pname}' (slot {pot_slot}) -> {res.get('status')}")
+                if _should_sleep:
+                    time.sleep(1.0)
+                return
+            log(f"Fake Merchant: Requested potion step unavailable: {inj_step}")
+        idx = inj_step.get("index") if isinstance(inj_step, dict) else None
         if idx is not None:
-            api_post({"action": "shop_purchase", "index": idx})
-            return
+            matched = next((it for it in all_items if it.get("index") == idx), None)
+            if matched is not None and _is_fake_snecko_eye(matched):
+                log(f"Fake Merchant: Blocked purchase of Fake Snecko Eye (idx {idx})")
+            else:
+                api_post({"action": "shop_purchase", "index": idx})
+                return
     if yield_for_agent:
-        if not items:
+        if not items and foul_slot is None:
             _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
             return
         return {
