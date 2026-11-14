@@ -2444,9 +2444,16 @@ def beam_search_best_turn_action(
 
     if max_cards_to_play is None:
         max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand)
+    playable_cards = [c for c in hand if c.get("can_play")]
+    free_chain_cnt = sum(
+        1 for c in playable_cards
+        if get_card_energy_cost(c, energy) == 0
+        or any(k in (c.get("id") or "").upper() for k in ("TURBO", "BLOODLETTING", "OFFERING", "ADRENALINE", "DOUBLE_ENERGY", "BORROWED_TIME"))
+    )
+    if free_chain_cnt > 0 and len(playable_cards) > max_depth:
+        max_depth = min(9, max_depth + min(3, free_chain_cnt), len(playable_cards))
     if max_cards_to_play is not None:
         max_depth = min(max_depth, max(0, int(max_cards_to_play)))
-    playable_cards = [c for c in hand if c.get("can_play")]
     if not playable_cards or not alive_enemies:
         if isinstance(_out_details, dict):
             _out_details.clear()
@@ -2888,7 +2895,8 @@ def beam_search_best_turn_action(
                     preservation_bonus += 6.0
                 if draw_pile_def_density < 0.25 and combat_unblk > 0:
                     preservation_bonus -= combat_unblk * 1.5
-
+            if sim.get("next_turn_energy", 0) > 0:
+                preservation_bonus += float(sim["next_turn_energy"]) * 8.5
         # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
         total_hp_loss = sim["self_hp_loss"] + eot_hp_loss
         if combat_unblk <= acceptable_chip:
@@ -2958,6 +2966,7 @@ def beam_search_best_turn_action(
             bool(sim.get("bound_played", False)),
             sim.get("arrows") if track_arrows_bs else None,
             bool(sim.get("aim_used", False)) if track_arrows_bs else False,
+            int(sim.get("next_turn_energy", 0)),
             int(sim.get("aim_bonus", 0)) if track_arrows_bs else 0,
             orb_sig,
             sim["played_ids_tuple"],
@@ -3049,6 +3058,7 @@ def beam_search_best_turn_action(
         "bound_played": False,
         "arrows": init_arrows_bs if track_arrows_bs else None,
         "aim_used": False,
+        "next_turn_energy": 0,
         "aim_bonus": 0,
     }
 
@@ -3337,7 +3347,7 @@ def beam_search_best_turn_action(
                         else:
                             cost_add_val = 1
                         new_turn_cost_delta += cost_add_val
-
+                        util -= 0.8
                     new_no_draw = sim["no_draw"]
                     new_free_hand = sim["free_hand"]
                     if "cannot draw additional cards" in desc_low or cid in ["BATTLE_TRANCE", "BULLET_TIME"]:
@@ -3375,7 +3385,8 @@ def beam_search_best_turn_action(
                     if cid == "ACCURACY":
                         new_accuracy += (6 if is_upg else 4) * replay_mult
 
-                    # Energy & Star gain (current turn only — exclude "next turn" cards!)
+                    # Energy & Star gain (current turn + next-turn energy tracking)
+                    new_next_turn_energy = int(sim.get("next_turn_energy") or 0)
                     m_egen = re.search(r"\bgain\s+(\d+)(?:\s+energy\b|\s*\[[^\]]*energy)", desc_low)
                     m_egen_icons = re.search(r"\bgain\s+((?:\[(?:[a-z_]*_)?energy[^\]]*\]\s*(?:(?:,|and)\s*)?)+)", desc_low)
                     e_icons = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_egen_icons.group(1))) if m_egen_icons else 0
@@ -3385,6 +3396,8 @@ def beam_search_best_turn_action(
                         elif m_egen and "if " not in desc_low:
                             rem_e += int(m_egen.group(1)) * replay_mult
                         elif "DOUBLE_ENERGY" in cid:
+                            if rem_e <= 0:
+                                util -= 2.0
                             rem_e *= (2 ** replay_mult)
                         elif e_icons > 0 and "when this card is exhausted" not in desc_low and "every " not in desc_low and "if " not in desc_low:
                             rem_e += e_icons * replay_mult
@@ -3394,7 +3407,15 @@ def beam_search_best_turn_action(
                             rem_e += (3 if (cid == "BLOODLETTING" and card.get("is_upgraded")) else 2) * replay_mult
                         elif cid in ["ADRENALINE", "BIG_BANG", "WISP"]:
                             rem_e += 1 * replay_mult
-
+                    elif "if " not in desc_low:
+                        if m_egen:
+                            new_next_turn_energy += int(m_egen.group(1)) * replay_mult
+                        elif e_icons > 0:
+                            new_next_turn_energy += e_icons * replay_mult
+                        elif cid == "CHARGE_BATTERY":
+                            new_next_turn_energy += 1 * replay_mult
+                    if cid == "TURBO" or ("void" in desc_low and "discard pile" in desc_low):
+                        util -= 2.5 * replay_mult
                     new_stars_gained = sim["stars_gained_this_turn"]
                     m_sgen = re.search(r"\bgain\s+(\d+)(?:\s+star|\s*\[[^\]]*star)", desc_low)
                     if m_sgen and "next turn" not in desc_low and "if " not in desc_low:
@@ -3986,6 +4007,7 @@ def beam_search_best_turn_action(
                         "arrows": new_arrows_bs,
                         "aim_used": new_aim_used_bs,
                         "aim_bonus": new_aim_bonus_bs,
+                        "next_turn_energy": new_next_turn_energy,
                     }
 
                     sc, unblk_val = evaluate_sim_node(child_sim)
@@ -3995,6 +4017,20 @@ def beam_search_best_turn_action(
                     visited_best[sig] = sc
                     child_sim["_score"] = sc
                     child_sim["_unblk"] = unblk_val
+                    rem_needed_e = 0
+                    rem_has_draw = False
+                    for idx2 in new_rem:
+                        c2 = playable_cards[idx2]
+                        c2_cost = get_card_energy_cost(c2, rem_e)
+                        if str(c2.get("cost", "")).upper() != "X":
+                            c2_cost = 0 if new_free_hand else max(0, c2_cost + new_turn_cost_delta)
+                        else:
+                            c2_cost = min(3, max(1, rem_e))
+                        rem_needed_e += c2_cost
+                        if "draw" in (c2.get("description") or "").lower() and not new_no_draw:
+                            rem_has_draw = True
+                    e_pot = min(rem_e, rem_needed_e) * 8.0 + (min(rem_e, 2) * 4.5 if rem_has_draw else 0.0)
+                    child_sim["_beam_rank"] = sc + e_pot
                     next_candidates.append(child_sim)
 
                     if sc > best_overall_score + 0.2:
@@ -4008,7 +4044,7 @@ def beam_search_best_turn_action(
 
         if not next_candidates:
             break
-        next_candidates.sort(key=lambda x: x["_score"], reverse=True)
+        next_candidates.sort(key=lambda x: x["_beam_rank"], reverse=True)
         beam = next_candidates[:beam_width]
 
     if isinstance(_out_details, dict):
@@ -4813,9 +4849,9 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 continue
             # Side effect cards (draw ban, card cost change, osty death, sacrifice, self harm, discard, exhaust)
             # must be sequenced by Beam Search, NOT fired in Stage 1!
-            if any(w in desc for w in ["cannot draw", "additional", "osty dies", "he dies", "lose hp", "lose [hp", "damage to yourself", "discard", "exhaust"]):
+            if any(w in desc for w in ["cannot draw", "additional", "osty dies", "he dies", "lose hp", "lose [hp", "damage to yourself", "discard", "exhaust", "double your energy", "into your discard", "into your draw"]):
                 continue
-            if cid in ["BATTLE_TRANCE", "BORROWED_TIME", "BONE_SHARDS", "SACRIFICE", "PREPARED", "BEGONE", "BLOODLETTING", "OFFERING"]:
+            if cid in ["BATTLE_TRANCE", "BORROWED_TIME", "BONE_SHARDS", "SACRIFICE", "PREPARED", "BEGONE", "BLOODLETTING", "OFFERING", "TURBO", "DOUBLE_ENERGY", "OVERCLOCK"]:
                 continue
             if is_osty_attack(card) and any(
                 x.get("index") != card.get("index") and x.get("can_play") and x.get("id", "").upper() == "SIC_EM"

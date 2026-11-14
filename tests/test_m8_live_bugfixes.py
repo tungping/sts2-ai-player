@@ -1754,5 +1754,72 @@ class TestM8LiveBugfixes(unittest.TestCase):
         sc_0_draw = evaluate_card(zero_filler, deck=high_draw_deck, character="Ironclad")
         self.assertLess(sc_0_kd, sc_0_draw - 8.0)
 
+    def test_26_combat_energy_gain_beam_and_stage1_sequencing(self):
+        reset_run_history()
+        # 1. Double Energy+ (idx 0, 0-cost) + Adrenaline (idx 1, 0-cost) + Heavy Blow (2-cost, 24 dmg) at energy=0 vs 24 HP
+        #    Stage 1 must NOT fire Double Energy+ at 0 energy; Beam Search & Stage 1 must play Adrenaline first -> Double Energy+ -> Heavy Blow!
+        dbl_e = _make_card("DOUBLE_ENERGY", "Double Energy+", ctype="Skill", cost=0, desc="Double your Energy.", idx=0, is_upgraded=True)
+        adr = _make_card("ADRENALINE", "Adrenaline", ctype="Skill", cost=0, desc="Gain 1 Energy. Draw 1 card.", idx=1)
+        heavy = _make_card("HEAVY_BLOW", "Heavy Blow", ctype="Attack", cost=2, desc="Deal 24 damage.", idx=2)
+        en_24 = _make_enemy("E24", "Cultist", hp=24, max_hp=50)
+        st_dbl = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_24]},
+            "player": {"character": "Defect", "hp": 60, "max_hp": 70, "block": 0, "energy": 0, "hand": [dbl_e, adr, heavy], "draw_pile": [], "discard_pile": []},
+        }
+        posted_dbl = []
+        handle_combat(st_dbl, api_post_fn=lambda p: (posted_dbl.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertEqual(posted_dbl[0]["action"], "play_card")
+        self.assertEqual(posted_dbl[0]["card_index"], 1)  # Adrenaline, NOT Double Energy+ at idx 0
+
+        adv_dbl = build_combat_advisor(st_dbl)
+        self.assertTrue(adv_dbl["has_guaranteed_lethal"])
+        self.assertEqual([s["card_id"] for s in adv_dbl["lethal_sequence"] if s["action"] == "play_card"], ["ADRENALINE", "DOUBLE_ENERGY", "HEAVY_BLOW"])
+
+        # 2. Turbo wasted side-effect guard: at 3 energy with only Strike(1-cost), Turbo is NOT played pointlessly
+        turbo = _make_card("TURBO", "Turbo", ctype="Skill", cost=0, desc="Gain 2 Energy. Add a Void into your discard pile.", idx=0)
+        strike = _make_card("STRIKE_DEFECT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1)
+        en_20 = _make_enemy("E20", "Cultist", hp=20, max_hp=50)
+        adv_turbo_waste = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_20]},
+            "player": {"character": "Defect", "hp": 60, "max_hp": 70, "block": 0, "energy": 3, "hand": [turbo, strike]},
+        })
+        played_ids_waste = [s["card_id"] for s in adv_turbo_waste["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(played_ids_waste, ["STRIKE_DEFECT"])
+
+        # 3. Next-turn energy valuation: Charge Battery (7 blk + 1E next turn) beats Defend+ (8 blk) vs 6 incoming dmg
+        chg_bat = _make_card("CHARGE_BATTERY", "Charge Battery", ctype="Skill", cost=1, desc="Gain 7 Block. Gain 1 Energy next turn.", idx=0)
+        dfn_plus = _make_card("DEFEND_DEFECT", "Defend+", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=1, is_upgraded=True)
+        en_atk6 = _make_enemy("E6", "Louse", hp=30, max_hp=30, dmg=6)
+        adv_next_e = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_atk6]},
+            "player": {"character": "Defect", "hp": 60, "max_hp": 70, "block": 0, "energy": 1, "hand": [dfn_plus, chg_bat]},
+        })
+        played_next_e = [s["card_id"] for s in adv_next_e["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(played_next_e, ["CHARGE_BATTERY"])
+
+        # 4. Beam pruning protection in a wide hand: Turbo (0-cost +2E) unlocks two 2-cost heavies at energy=2
+        wide_hand = [
+            _make_card(f"STRIKE_W_{i}", f"Strike {i}", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=i)
+            for i in range(4)
+        ] + [
+            _make_card(f"DEFEND_W_{i}", f"Defend {i}", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=4 + i)
+            for i in range(3)
+        ] + [
+            _make_card("TURBO", "Turbo", ctype="Skill", cost=0, desc="Gain 2 Energy. Add a Void into your discard pile.", idx=7),
+            _make_card("HEAVY_A", "Heavy A", ctype="Attack", cost=2, desc="Deal 20 damage.", idx=8),
+            _make_card("HEAVY_B", "Heavy B", ctype="Attack", cost=2, desc="Deal 20 damage.", idx=9),
+        ]
+        en_40 = _make_enemy("E40", "Jaw Worm", hp=40, max_hp=40)
+        adv_wide = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_40]},
+            "player": {"character": "Defect", "hp": 60, "max_hp": 70, "block": 0, "energy": 2, "hand": wide_hand},
+        })
+        self.assertTrue(adv_wide["has_guaranteed_lethal"])
+        self.assertIn("TURBO", [s["card_id"] for s in adv_wide["lethal_sequence"] if s["action"] == "play_card"])
+
 if __name__ == "__main__":
     unittest.main()
