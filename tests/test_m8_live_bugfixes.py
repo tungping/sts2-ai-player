@@ -2251,5 +2251,172 @@ class TestM8LiveBugfixes(unittest.TestCase):
             },
         })
         self.assertIn("FOOLISH_SHOT", [s["card_id"] for s in adv_laga_1["recommended_sequence"] if s["action"] == "play_card"])
+
+    def test_29_multi_enemy_turret_stock_respawn_and_weak_aim_lethal_fixes(self):
+        reset_run_history()
+        from sts2_auto.core import combat_engine as ce
+        from sts2_auto.core.turn_planner import should_trigger_smart_turn_plan
+
+        # 1. Living Shield + Turret Operator: Turret Operator must NOT be treated as a Minion!
+        living_shield = _make_enemy("LIVING_SHIELD_0", "Living Shield", hp=55, max_hp=55, block=0, dmg=6)
+        turret_op = _make_enemy("TURRET_OPERATOR_0", "Turret Operator", hp=41, max_hp=41, block=25, dmg=15)
+        sky_54 = _make_card("SKY_SHOT", "Sky Shot+", cost=1, desc="Shoot an Arrow to deal 55 damage.", idx=0, is_upgraded=True)
+        wrest_0 = _make_card("WREST", "Wrest", ctype="Skill", cost=0, desc="If the enemy is Impaled, Dislodge and draw 2 cards.", idx=1)
+        adv_turret = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [living_shield, turret_op]},
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [sky_54, wrest_0],
+            },
+        })
+        self.assertFalse(adv_turret["has_guaranteed_lethal"])
+        self.assertEqual(adv_turret["lethal_sequence"], [])
+
+        # Small standalone non-minion co-enemies (22 HP next to 78 HP) must also not be treated as minions
+        axebot_plain = _make_enemy("AXEBOT_0", "Axebot", hp=78, max_hp=78, dmg=10)
+        zapbot = _make_enemy("ZAPBOT_0", "Zapbot", hp=22, max_hp=22, dmg=14)
+        big_shot = _make_card("SKY_SHOT", "Sky Shot+", cost=1, desc="Shoot an Arrow to deal 80 damage.", idx=0, is_upgraded=True)
+        adv_pair = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [axebot_plain, zapbot]},
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [big_shot],
+            },
+        })
+        self.assertFalse(adv_pair["has_guaranteed_lethal"])
+
+        # Genuine MINION_POWER enemy still allows guaranteed lethal when leader dies
+        queen = _make_enemy("QUEEN_0", "Queen", hp=50, max_hp=400, dmg=15)
+        minion_amalgam = _make_enemy("TORCH_HEAD_AMALGAM_0", "Torch Head Amalgam", hp=199, max_hp=199, dmg=18)
+        minion_amalgam["statuses"] = [{"id": "MINION_POWER", "name": "Minion", "amount": 1}]
+        adv_minion = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 6, "is_play_phase": True, "enemies": [queen, minion_amalgam]},
+            "player": {
+                "character": "The Fool",
+                "hp": 60,
+                "max_hp": 77,
+                "block": 35,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [big_shot],
+            },
+        })
+        self.assertTrue(adv_minion["has_guaranteed_lethal"])
+
+        # 2. Axebot STOCK_POWER: killing it summons a replacement Axebot, so never guaranteed lethal
+        axebot_stock = _make_enemy("AXEBOT_0", "Axebot", hp=70, max_hp=78, dmg=0)
+        axebot_stock["statuses"] = [{"id": "STOCK_POWER", "name": "Stock", "amount": 2}]
+        sky_81 = _make_card("SKY_SHOT", "Sky Shot+", cost=1, desc="Shoot an Arrow to deal 81 damage.", idx=0, is_upgraded=True)
+        song_path = _make_card("SONG_PATH", "Song Path", ctype="Power", cost=1, desc="Whenever you switch Melodies, gain 5 Block.", idx=1, target_type="Self")
+        stock_state = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [axebot_stock]},
+            "player": {
+                "character": "The Fool",
+                "hp": 70,
+                "max_hp": 77,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [sky_81, song_path],
+            },
+        }
+        adv_stock = build_combat_advisor(stock_state)
+        self.assertFalse(adv_stock["has_guaranteed_lethal"])
+        self.assertEqual(adv_stock["lethal_sequence"], [])
+        self.assertTrue(any("Stock=2" in w for w in adv_stock["warnings"]), adv_stock["warnings"])
+        should_yield, reasons = should_trigger_smart_turn_plan(stock_state, adv_stock)
+        self.assertTrue(should_yield)
+        self.assertIn("enemy_counter_mechanic", reasons)
+
+        # Passive poison lethal also must not mark Stock enemy as guaranteed combat win
+        axebot_poison_stock = dict(axebot_stock, hp=10, statuses=[
+            {"id": "STOCK_POWER", "name": "Stock", "amount": 1},
+            {"id": "POISON_POWER", "name": "Poison", "amount": 20},
+        ])
+        adv_stock_poison = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [axebot_poison_stock]},
+            "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3, "hand": []},
+        })
+        self.assertFalse(adv_stock_poison["has_guaranteed_lethal"])
+
+        # 3. Weak status scales mid-turn Aim bonus (Brace+ + Divine Shot+) and Strength gain
+        soul_nexus = _make_enemy("SOUL_NEXUS_0", "Soul Nexus", hp=70, max_hp=254, dmg=0)
+        brace_plus = _make_card("BRACE", "Brace+", ctype="Skill", cost="X", desc="Gain 11 Aim X times.", idx=0, target_type="Self", is_upgraded=True)
+        divine_weak = _make_card("DIVINE_SHOT", "Divine Shot+", cost=0, desc="Shoot an Arrow to deal 37 damage.", idx=1, is_upgraded=True)
+        weak_player = {
+            "character": "The Fool",
+            "hp": 60,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 3,
+            "arrows": 1,
+            "statuses": [{"id": "WEAK_POWER", "name": "Weak", "amount": 1}],
+            "hand": [brace_plus, divine_weak],
+        }
+        self.assertEqual(
+            ce.estimate_card_damage(divine_weak, current_energy=3, enemy=soul_nexus, player=weak_player, aim_bonus=33),
+            61,
+        )
+        is_l_weak, _, _, _, _ = solve_lethal_knapsack([brace_plus, divine_weak], 3, 0, soul_nexus, player=weak_player)
+        self.assertFalse(is_l_weak)
+        adv_weak = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [soul_nexus]},
+            "player": weak_player,
+        })
+        self.assertFalse(adv_weak["has_guaranteed_lethal"])
+
+        # Without Weak, Brace+ (33 Aim) + Divine Shot+ (50 base) = 83 >= 70 IS guaranteed lethal
+        divine_fresh = _make_card("DIVINE_SHOT", "Divine Shot+", cost=0, desc="Shoot an Arrow to deal 50 damage.", idx=1, is_upgraded=True)
+        fresh_player = {
+            "character": "The Fool",
+            "hp": 60,
+            "max_hp": 77,
+            "block": 0,
+            "energy": 3,
+            "arrows": 1,
+            "statuses": [],
+            "hand": [brace_plus, divine_fresh],
+        }
+        adv_fresh = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [soul_nexus]},
+            "player": fresh_player,
+        })
+        self.assertTrue(adv_fresh["has_guaranteed_lethal"])
+
+        # Mid-turn Strength gain under Weak also scales by 0.75x (4 + int(2 * 0.75) = 5 < 6)
+        en_6 = _make_enemy("E6", "Louse", hp=6, max_hp=10, dmg=0)
+        inflame = _make_card("INFLAME", "Inflame", ctype="Power", cost=1, desc="Gain 2 Strength.", idx=0, target_type="Self")
+        strike_weak = _make_card("STRIKE_IRONCLAD", "Strike", cost=1, desc="Deal 4 damage.", idx=1)
+        adv_str_weak = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [en_6]},
+            "player": {
+                "character": "Ironclad",
+                "hp": 60,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 2,
+                "statuses": [{"id": "WEAK_POWER", "name": "Weak", "amount": 1}],
+                "hand": [inflame, strike_weak],
+            },
+        })
+        self.assertFalse(adv_str_weak["has_guaranteed_lethal"])
 if __name__ == "__main__":
     unittest.main()

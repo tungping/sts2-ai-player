@@ -160,6 +160,7 @@ def should_trigger_smart_turn_plan(
             get_enemy_thorns(e) > 0
             or _is_enemy_asleep(e)
             or monster_engine.does_enemy_split_on_death(e)
+            or monster_engine.does_enemy_respawn_on_death(e)
             or "DECIMILLIPEDE" in eid_u
             or "DECIMILLIPEDE" in ename_u
             or enemy_has_status(e, "REATTACH")

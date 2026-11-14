@@ -1457,6 +1457,8 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
         is_lethal_any = False
         lethal_dmg = 0
         for e in alive_enemies:
+            if monster_engine.does_enemy_split_on_death(e) or monster_engine.does_enemy_respawn_on_death(e):
+                continue
             is_l, _, dmg, _, _ = solve_lethal_knapsack(
                 hand_plus, energy, stars, e, orbs=orbs, alive_enemy_count=len(alive_enemies),
                 alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,

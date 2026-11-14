@@ -102,6 +102,18 @@ def does_enemy_split_on_death(enemy: Dict[str, Any]) -> bool:
     return "GREMLIN_MERC" in eid or "GREMLINMERC" in eid
 
 
+def get_enemy_stock_amount(enemy: Dict[str, Any]) -> int:
+    return get_enemy_status_amount(enemy, "STOCK")
+
+
+def does_enemy_respawn_on_death(enemy: Dict[str, Any]) -> bool:
+    """
+    Enemies with STOCK_POWER (e.g. Axebot) summon a replacement enemy in their place when killed,
+    so killing them does NOT end combat.
+    """
+    return get_enemy_stock_amount(enemy) > 0
+
+
 def get_split_kill_reward(rem_energy: int, hp_pct: float, has_unplayed_zero_cost: bool = False) -> float:
     """
     Scoring bonus/penalty when Gremlin Merc is reduced to 0 HP:

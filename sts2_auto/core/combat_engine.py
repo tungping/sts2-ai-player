@@ -304,6 +304,39 @@ def is_enemy_dying_or_untargetable(enemy) -> bool:
     return False
 
 
+def _is_minion_enemy_default(enemy) -> bool:
+    if not isinstance(enemy, dict):
+        return False
+    if enemy.get("is_minion") is False:
+        return False
+    if enemy.get("is_minion") is True:
+        return True
+    eid_l = str(enemy.get("entity_id") or enemy.get("id") or "").lower()
+    name_l = str(enemy.get("name") or "").lower()
+    if any(
+        w in eid_l or w in name_l
+        for w in (
+            "eye_with_teeth",
+            "eye with teeth",
+            "gas_bomb",
+            "gas bomb",
+            "minion",
+            "illusion",
+            "hatchling",
+            "tough_egg",
+            "tough egg",
+            "larva",
+        )
+    ):
+        return True
+    for st in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
+        if isinstance(st, dict):
+            sid = str(st.get("id") or st.get("name") or "").upper()
+            if any(w in sid for w in ("MINION", "ILLUSION", "SUMMON")):
+                return True
+    return False
+
+
 def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None, arrows_available=None):
     if player and get_player_status_amount(player, "NO_BLOCK") > 0:
         return 0
@@ -920,13 +953,14 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         if dyn_hits == 0:
             return 0
     hits = 1
+    player_weak_mult = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
     if "BLADE_DANCE" in cid:
         hits = 4 if is_upg else 3
-        hit_dmg = 4 + acc_val
+        hit_dmg = int((4 + acc_val) * player_weak_mult)
         base_dmg = hit_dmg * hits
     elif "CLOAK_AND_DAGGER" in cid:
         hits = 2 if is_upg else 1
-        hit_dmg = 4 + acc_val
+        hit_dmg = int((4 + acc_val) * player_weak_mult)
         base_dmg = hit_dmg * hits
     elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
         m_hit = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
@@ -951,15 +985,15 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             if vigor_consumed and card.get("type") == "Attack" and player:
                 vigor = get_player_status_amount(player, "VIGOR")
                 if vigor > 0:
-                    hit_dmg = max(0, hit_dmg - vigor)
+                    hit_dmg = max(0, hit_dmg - int(vigor * player_weak_mult))
             if _card_shoots_arrow(card):
                 aim_mult = 2 if cid == "HEAVY_SHOT" else 1
                 if aim_consumed and player:
                     init_aim = get_player_status_amount(player, "AIM")
                     if init_aim > 0:
-                        hit_dmg = max(0, hit_dmg - init_aim * aim_mult)
+                        hit_dmg = max(0, hit_dmg - int(init_aim * aim_mult * player_weak_mult))
                 if aim_bonus > 0:
-                    hit_dmg += int(aim_bonus) * aim_mult
+                    hit_dmg += int(aim_bonus * aim_mult * player_weak_mult)
             if cid == "WAH_HAMMER" and force_impaled and not enemy_has_status(enemy, "IMPALED"):
                 hit_dmg *= 2
             if dyn_hits is not None:
@@ -1018,7 +1052,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         if vigor > 0:
             is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
             v_mult = ((1.75 if player_has_relic(player, "PAPER_PHROG") else 1.5) + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
-            res_dmg -= (replay_mult - 1) * int(vigor * hits * v_mult)
+            res_dmg -= (replay_mult - 1) * int(vigor * hits * player_weak_mult * v_mult)
     res_dmg = max(0, res_dmg)
     if apply_enemy_caps and res_dmg > 0 and enemy is not None:
         htk_cap = get_enemy_status_amount(enemy, "HARD_TO_KILL")
@@ -1769,7 +1803,7 @@ def _extract_card_enchantment(card: Dict[str, Any]) -> str:
 _ARROW_SHOT_CARD_IDS = {
     "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT",
     "RAIN_SHOT", "RAPID_SHOT", "SKY_SHOT", "TRICK_SHOT",
-    "MELODIC_SHOT", "BLOSSOM_SHOT",
+    "MELODIC_SHOT", "BLOSSOM_SHOT", "DIVINE_SHOT",
 }
 
 
@@ -2929,7 +2963,8 @@ def beam_search_best_turn_action(
         )
         if all_enemies_dead:
             for en in sim["enemies"]:
-                if monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}):
+                raw_en = en.get("raw_ref") or {}
+                if monster_engine.does_enemy_split_on_death(raw_en) or monster_engine.does_enemy_respawn_on_death(raw_en):
                     all_enemies_dead = False
                     break
 
@@ -3263,7 +3298,11 @@ def beam_search_best_turn_action(
         if sim_node.get("used_random_hand_loss"):
             return False
         cur_accel = accel_amt + int(sim_node.get("bonus_accel", 0))
-        if any(monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}) for en in sim_node["enemies"]):
+        if any(
+            monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {})
+            or monster_engine.does_enemy_respawn_on_death(en.get("raw_ref") or {})
+            for en in sim_node["enemies"]
+        ):
             return False
         non_minions = [en for en in sim_node["enemies"] if not en["is_minion"]]
         target_group = non_minions if non_minions else [en for en in sim_node["enemies"] if not en["is_eye"]]
@@ -3752,7 +3791,8 @@ def beam_search_best_turn_action(
                     )
                     if cid == "MAUL":
                         v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
-                        dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * v_mult)
+                        w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
+                        dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * w_mult * v_mult)
 
                     new_pen_nib = sim.get("pen_nib_cnt", -1)
                     new_pen_nib_consumed = bool(sim.get("pen_nib_consumed", False))
@@ -3776,7 +3816,8 @@ def beam_search_best_turn_action(
                                 new_blk += new_rage
                             if new_str > 0:
                                 v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
-                                str_add = int(new_str * card_hits * v_mult) * replay_mult
+                                w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
+                                str_add = int(new_str * card_hits * w_mult * v_mult) * replay_mult
                                 if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
                                     str_add *= 2
                                 dmg_dealt += str_add
@@ -4588,22 +4629,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         p += max(0, 120 - ef_hp) * 2
         return p
 
-    max_enemy_mhp = max((e.get("max_hp", 0) for e in alive_enemies), default=0)
-
     def is_minion_enemy(e):
-        if e.get("is_minion") is False:
-            return False
-        eid = e.get("entity_id", "").lower()
-        name = e.get("name", "").lower()
-        if any(w in eid or w in name for w in ["eye_with_teeth", "eye with teeth", "gas_bomb", "gas bomb", "minion", "illusion", "turret", "hatchling", "tough_egg", "egg", "larva"]):
-            return True
-        for st in (e.get("status") or e.get("statuses") or e.get("powers") or []):
-            sid = str(st.get("id", "")).upper()
-            if any(w in sid for w in ["MINION", "ILLUSION", "SUMMON"]):
-                return True
-        if len(alive_enemies) > 1 and max_enemy_mhp >= 40 and e.get("max_hp", 0) * 2 <= max_enemy_mhp:
-            return True
-        return False
+        return _is_minion_enemy_default(e)
 
     if alive_non_thorns:
         attack_target = max(alive_non_thorns, key=enemy_priority)
@@ -5794,22 +5821,8 @@ def build_combat_advisor(
         p += max(0, 120 - ef_hp) * 2
         return p
 
-    max_enemy_mhp = max((int(e.get("max_hp") or 0) for e in alive_enemies if not is_enemy_dying_or_untargetable(e)), default=0)
-
     def _advisor_is_minion(e):
-        if e.get("is_minion") is False:
-            return False
-        eid_l = str(e.get("entity_id") or "").lower()
-        name_l = str(e.get("name") or "").lower()
-        if any(w in eid_l or w in name_l for w in ["eye_with_teeth", "eye with teeth", "gas_bomb", "gas bomb", "minion", "illusion", "turret", "hatchling", "tough_egg", "egg", "larva"]):
-            return True
-        for st in (e.get("status") or e.get("statuses") or e.get("powers") or []):
-            sid = str(st.get("id", "")).upper()
-            if any(w in sid for w in ["MINION", "ILLUSION", "SUMMON"]):
-                return True
-        if len(alive_enemies) > 1 and max_enemy_mhp >= 40 and int(e.get("max_hp") or 0) * 2 <= max_enemy_mhp:
-            return True
-        return False
+        return _is_minion_enemy_default(e)
 
     _begone_skip = False
     for _c in hand:
@@ -5833,7 +5846,11 @@ def build_combat_advisor(
     bs_details: Dict[str, Any] = {}
 
     passive_all_dead = bool(alive_enemies) and all(_dies_before_atk(e) for e in alive_enemies) and unblocked == 0
-    has_split_enemy = any(monster_engine.does_enemy_split_on_death(e) for e in alive_enemies)
+    has_split_enemy = any(
+        monster_engine.does_enemy_split_on_death(e)
+        or monster_engine.does_enemy_respawn_on_death(e)
+        for e in alive_enemies
+    )
     if not alive_enemies:
         has_guaranteed_lethal = False
         lethal_sequence = []
@@ -5909,6 +5926,11 @@ def build_combat_advisor(
         ename_u = ename.upper()
         if monster_engine.does_enemy_split_on_death(e):
             warnings.append(f"Split on death: {ename} splits at 0 HP; reserve follow-up AOE/energy")
+        stock_amt = monster_engine.get_enemy_stock_amount(e)
+        if stock_amt > 0:
+            warnings.append(
+                f"Respawn on death: {ename} has Stock={stock_amt} (summons replacement on kill); combat will not end"
+            )
         elif "DECIMILLIPEDE" in eid_u or "DECIMILLIPEDE" in ename_u or enemy_has_status(e, "REATTACH") or enemy_has_status(e, "LIFE_LINK"):
             warnings.append(f"Multi-segment/Symbiote: {ename} reattaches/links segments; coordinate kills")
         if is_enemy_dying_or_untargetable(e):
