@@ -164,13 +164,7 @@ def get_enemy_asleep_amount(enemy: Dict[str, Any]) -> int:
 
 
 def is_enemy_asleep_state(enemy: Dict[str, Any]) -> bool:
-    if get_beetle_slumber(enemy) > 0 or get_enemy_asleep_amount(enemy) > 0:
-        return True
-    for it in (enemy.get("intents") or []):
-        if "sleep" in str(it.get("type", "")).lower():
-            return True
-    return False
-
+    return get_beetle_slumber(enemy) > 0 or get_enemy_asleep_amount(enemy) > 0
 
 def evaluate_asleep_wake_penalty(
     damaged_hp: bool,

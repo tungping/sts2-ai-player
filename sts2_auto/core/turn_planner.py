@@ -62,19 +62,10 @@ def _is_potion_usable(pot: Dict[str, Any]) -> bool:
 
 
 def _is_enemy_asleep(enemy: Dict[str, Any]) -> bool:
-    if (
-        monster_engine.is_slumbering_beetle(enemy)
-        or monster_engine.get_beetle_slumber(enemy) > 0
-        or enemy_has_status(enemy, "SLUMBER")
-        or enemy_has_status(enemy, "SLEEP")
-        or enemy_has_status(enemy, "ASLEEP")
-    ):
-        return True
-    for it in (enemy.get("intents") or []):
-        if "sleep" in str(it.get("type") or "").lower():
-            return True
-    return False
-
+    return (
+        monster_engine.get_beetle_slumber(enemy) > 0
+        or monster_engine.get_enemy_asleep_amount(enemy) > 0
+    )
 
 def _card_has_exhaust(card: Dict[str, Any]) -> bool:
     if "exhaust" in str(card.get("description") or "").lower():

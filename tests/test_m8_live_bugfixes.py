@@ -3148,5 +3148,162 @@ class TestM8LiveBugfixes(unittest.TestCase):
             api_post_fn=lambda p: (rew_real_posted.append(dict(p)), {"status": "ok"})[1],
         )
         self.assertEqual(rew_real_posted, [{"action": "claim_reward", "index": 0}])
+
+    def test_33_kaiser_sleep_intent_and_zero_arrow_quiver_kill_return(self):
+        reset_run_history()
+        from sts2_auto.core import combat_engine as ce
+        from sts2_auto.core import monster_engine as me
+        from sts2_auto.core.turn_planner import _is_enemy_asleep
+
+        # 1. Kaiser Crab Rocket recharging with Sleep intent (no SLUMBER/ASLEEP status) must NOT be treated as sleeping
+        rocket = {
+            "entity_id": "ROCKET_0",
+            "id": "ROCKET",
+            "name": "Rocket",
+            "hp": 62,
+            "max_hp": 220,
+            "block": 0,
+            "statuses": [],
+            "intents": [{"type": "Sleep"}],
+        }
+        crusher = _make_enemy("CRUSHER_0", "Crusher", hp=210, max_hp=240, dmg=16)
+        self.assertFalse(me.is_enemy_asleep_state(rocket))
+        self.assertFalse(_is_enemy_asleep(rocket))
+
+        repeat_shot = _make_card(
+            "REPEAT_SHOT", "Repeat Shot+", cost="X", desc="Shoot an Arrow to deal 21 damage X times.", idx=0, is_upgraded=True
+        )
+        adv_crab = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 5, "is_play_phase": True, "enemies": [crusher, rocket]},
+            "player": {
+                "character": "The Fool",
+                "hp": 65,
+                "max_hp": 85,
+                "block": 0,
+                "energy": 3,
+                "arrows": 1,
+                "hand": [repeat_shot],
+                "statuses": [],
+                "relics": [],
+            },
+        })
+        self.assertFalse(any("Slumber:" in w for w in adv_crab["warnings"]), adv_crab["warnings"])
+        self.assertEqual(
+            [(s["card_id"], s.get("target_id")) for s in adv_crab["recommended_sequence"] if s["action"] == "play_card"],
+            [("REPEAT_SHOT", "ROCKET_0")],
+        )
+
+        # Awakened Slumbering Beetle (SLUMBER == 0) must NOT emit Slumber warning or multi-enemy wake penalty
+        awake_beetle = {
+            "entity_id": "BEETLE_0",
+            "id": "SLUMBERING_BEETLE",
+            "name": "Slumbering Beetle",
+            "hp": 20,
+            "max_hp": 86,
+            "block": 0,
+            "statuses": [],
+            "intents": [{"type": "Attack", "label": "16"}],
+        }
+        adv_awake_beetle = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [awake_beetle]},
+            "player": {"character": "The Fool", "hp": 60, "max_hp": 77, "energy": 3, "arrows": 1, "hand": [repeat_shot]},
+        })
+        self.assertFalse(any("Slumber:" in w for w in adv_awake_beetle["warnings"]), adv_awake_beetle["warnings"])
+        self.assertTrue(adv_awake_beetle["has_guaranteed_lethal"])
+
+        # 2. 0 Arrows: Shot card (even with can_play=True & CORRUPTED) estimates 0 dmg and is never played in advisor or heuristic
+        self.assertTrue(ce._card_shoots_arrow(_make_card("THE_SHOT", "The Shot", cost=1, desc="Shoot an Arrow to deal 10 damage.")))
+        divine_corrupted = _make_card(
+            "DIVINE_SHOT", "Divine Shot", cost=0,
+            desc="Retain. Shoot an Arrow to deal 40 damage. Lose 2 HP.", idx=0
+        )
+        divine_corrupted["enchantment"] = "CORRUPTED"
+        defend_4 = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 4 Block.", idx=1, target_type="Self")
+        sculptor = _make_enemy("DEVOTED_SCULPTOR_0", "Devoted Sculptor", hp=40, max_hp=120, dmg=10)
+        sculptor["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 3}]
+        p_zero_arrow = {
+            "character": "The Fool",
+            "hp": 50,
+            "max_hp": 85,
+            "block": 0,
+            "energy": 1,
+            "arrows": 0,
+            "hand": [divine_corrupted, defend_4],
+            "statuses": [],
+            "relics": [],
+        }
+        self.assertEqual(ce.estimate_card_damage(divine_corrupted, 1, sculptor, player=p_zero_arrow), 0)
+        self.assertEqual(ce.estimate_card_damage(divine_corrupted, 1, sculptor, player={**p_zero_arrow, "arrows": 1}), 40)
+
+        adv_zero = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [sculptor]},
+            "player": p_zero_arrow,
+        })
+        self.assertFalse(adv_zero["has_guaranteed_lethal"])
+        self.assertEqual(
+            [s["card_id"] for s in adv_zero["recommended_sequence"] if s["action"] == "play_card"],
+            ["DEFEND_FOOL"],
+        )
+        self.assertTrue(any("0 Arrow(s)" in w and "deal 0 damage" in w for w in adv_zero["warnings"]), adv_zero["warnings"])
+
+        # Heuristic fallback (0 Arrows, only DIVINE_SHOT playable) must end_turn instead of playing DIVINE_SHOT
+        heur_posted = []
+        orig_get_mp = ce.get_macro_param
+        with unittest.mock.patch.object(
+            ce, "get_macro_param",
+            side_effect=lambda k, d=None: False if k == "beam_search_enabled" else orig_get_mp(k, d),
+        ):
+            ce.handle_combat(
+                {
+                    "state_type": "monster",
+                    "battle": {"round": 4, "is_play_phase": True, "enemies": [sculptor]},
+                    "player": {**p_zero_arrow, "energy": 0, "hand": [divine_corrupted]},
+                },
+                api_post_fn=lambda p: (heur_posted.append(dict(p)), {"status": "ok"})[1],
+            )
+        self.assertEqual(heur_posted, [{"action": "end_turn"}])
+
+        # 3. Quiver unlocks Shot lethal in both solve_lethal_knapsack and build_combat_advisor
+        divine_clean = _make_card(
+            "DIVINE_SHOT", "Divine Shot", cost=0,
+            desc="Retain. Shoot an Arrow to deal 40 damage.", idx=0
+        )
+        quiver = _make_card("QUIVER", "Quiver", ctype="Skill", cost=1, desc="Gain 1 additional Arrow.", idx=1, target_type="Self")
+        p_quiver = {**p_zero_arrow, "energy": 1, "hand": [divine_clean, quiver]}
+        is_l_q, first_q, _, _, _ = solve_lethal_knapsack(
+            [divine_clean, quiver], 1, 0, sculptor, alive_enemy_count=1, alive_enemies=[sculptor], player=p_quiver
+        )
+        self.assertTrue(is_l_q)
+        self.assertEqual(first_q["id"], "QUIVER")
+        adv_q = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [sculptor]},
+            "player": p_quiver,
+        })
+        self.assertTrue(adv_q["has_guaranteed_lethal"])
+        self.assertEqual(
+            [s["card_id"] for s in adv_q["lethal_sequence"] if s["action"] == "play_card"],
+            ["QUIVER", "DIVINE_SHOT"],
+        )
+
+        # 4. Multi-enemy kill returns Impaled Arrow in beam search (even from non-Attack / Skill trigger or secondary kill)
+        enemy_impaled = _make_enemy("IMP_0", "Impaled Cultist", hp=5, max_hp=50, dmg=8)
+        enemy_impaled["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 3}]
+        enemy_other = _make_enemy("OTHER_0", "Other Cultist", hp=40, max_hp=50, dmg=10)
+        zap_dmg = _make_card("WAH_SYMPHONY", "Wah Symphony", ctype="Skill", cost=1, desc="Deal 6 damage to ALL enemies.", idx=1, target_type="AllEnemies")
+        adv_multi = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [enemy_impaled, enemy_other]},
+            "player": {**p_zero_arrow, "energy": 1, "hand": [divine_clean, zap_dmg]},
+        })
+        self.assertEqual(
+            [(s["card_id"], s.get("target_id")) for s in adv_multi["recommended_sequence"] if s["action"] == "play_card"],
+            [("WAH_SYMPHONY", None), ("DIVINE_SHOT", "OTHER_0")],
+        )
+        self.assertTrue(adv_multi["has_guaranteed_lethal"])
+
 if __name__ == "__main__":
     unittest.main()

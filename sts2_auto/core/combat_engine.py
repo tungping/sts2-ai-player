@@ -918,7 +918,7 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
     return 1
 
 
-def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0):
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
         return 0
@@ -987,6 +987,14 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                 if vigor > 0:
                     hit_dmg = max(0, hit_dmg - int(vigor * player_weak_mult))
             if _card_shoots_arrow(card):
+                eff_arrows = arrows_available
+                if eff_arrows is None and isinstance(player, dict) and player.get("arrows") is not None:
+                    try:
+                        eff_arrows = int(player["arrows"])
+                    except Exception:
+                        eff_arrows = None
+                if eff_arrows is not None and eff_arrows <= 0:
+                    return 0
                 aim_mult = 2 if cid == "HEAVY_SHOT" else 1
                 if aim_consumed and player:
                     init_aim = get_player_status_amount(player, "AIM")
@@ -1286,6 +1294,7 @@ def solve_lethal_knapsack(
             orbs=orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player,
             stars_gained_this_turn=(2 if cid == "RADIATE" and has_star_gen_in_hand else 0),
             attacks_played_this_turn=(2 if _is_finisher_card(cid, desc_low) and has_other_atk_in_hand else 0),
+            arrows_available=1,
         )
         c_pois, c_acc, _ = estimate_card_poison(c, enemy=enemy, player=player, alive_enemy_count=alive_enemy_count)
         c_doom, c_imm_doom = estimate_card_doom(c, enemy=enemy, player=player, attack_dmg_dealt=c_dmg)
@@ -1294,8 +1303,7 @@ def solve_lethal_knapsack(
             _card_energy_gain_now(c, energy) > 0
             or _card_star_gain_now(c) > 0
             or _card_aim_gain_now(c, energy) > 0
-            or (track_arrows and _card_dislodges_arrow(c))
-            or (bool(_card_melodies(c)) and any(_norm_card_id(h.get("id")) in ("RHYTHM_STRIKE", "CODA") for h in hand))
+            or (track_arrows and (_card_dislodges_arrow(c) or cid == "QUIVER"))
             or bool(re.search(r"[Ss]ummon\s+\d+", c.get("description") or ""))
         )
         if (
@@ -1322,14 +1330,14 @@ def solve_lethal_knapsack(
     kusa_r_knap = get_player_relic(player, "KUSARIGAMA")
     kusa_init_knap = int(kusa_r_knap.get("counter", 0)) if (kusa_r_knap and alive_enemy_count == 1) else -1
 
-    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0):
+    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0, cur_arrows=None):
         dmg = estimate_card_damage(
             c, current_energy=rem_e, enemy=enemy, force_vulnerable=cur_vuln,
             orbs=cur_orbs if cur_orbs is not None else orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player,
             vigor_consumed=atk_played, osty_hp_bonus=osty_hp_bonus, stars_gained_this_turn=stars_gained_this_turn, include_orb_damage=False,
             attacks_played_this_turn=attacks_played_this_turn,
             aim_consumed=aim_consumed, aim_bonus=aim_bonus, force_impaled=(cur_impaled > 0), apply_enemy_caps=False,
-            bonus_melodies=bonus_melodies,
+            bonus_melodies=bonus_melodies, arrows_available=cur_arrows,
         )
         c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies))
         c_replay = 1 + get_card_replay_count(c)
@@ -1390,7 +1398,7 @@ def solve_lethal_knapsack(
         if c_cost <= energy and s_cost <= stars:
             b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d, _, _, _ = simulate_single_card(
                 c, energy, already_vuln, False, base_poison, base_accel, base_doom, 0, cur_orbs=init_orbs, stars_gained_this_turn=0,
-                cur_pen_nib=pen_nib_init_knap, pen_nib_consumed=False, cur_kusa=kusa_init_knap,
+                cur_pen_nib=pen_nib_init_knap, pen_nib_consumed=False, cur_kusa=kusa_init_knap, cur_arrows=init_arrows,
             )
             single_next_orbs, evoke_tgt_dmg, evoke_aoe_dmg, _, _ = advance_orb_queue(
                 init_orbs, max_slots, c, target_enemy=enemy, alive_enemies=alive, player=player, current_energy=energy
@@ -1439,6 +1447,8 @@ def solve_lethal_knapsack(
             return 4
         if cid in ["UNLEASH", "RATTLE"]:
             return 3
+        if cid == "QUIVER" and track_arrows:
+            return 0
         if cid == "EPIC_RETRIEVAL" and init_impaled == 1:
             return 0
         if cid == "BOW_SMACK" and init_impaled > 0:
@@ -1544,7 +1554,7 @@ def solve_lethal_knapsack(
                 attacks_played_this_turn=attacks_played,
                 aim_consumed=aim_used, aim_bonus=aim_bonus, cur_impaled=cur_impaled,
                 cur_pen_nib=cur_pen_nib, pen_nib_consumed=pen_nib_consumed, cur_kusa=cur_kusa,
-                bonus_melodies=new_melodies_cnt,
+                bonus_melodies=new_melodies_cnt, cur_arrows=arrows_rem,
             )
             next_orbs, evoke_tgt_dmg, evoke_aoe_dmg, _, orb_e = advance_orb_queue(
                 cur_orbs, max_slots, c, target_enemy=enemy, alive_enemies=alive, player=player, current_energy=rem_e
@@ -1618,6 +1628,8 @@ def solve_lethal_knapsack(
             aim_gain_c = _card_aim_gain_now(c, rem_e)
             if aim_gain_c > 0:
                 next_aim_bonus += aim_gain_c
+            if cid == "QUIVER" and next_arrows is not None:
+                next_arrows += (2 if c.get("is_upgraded") else 1) * c_replay_knap
             if cid == "BOW_SMACK" and pre_impaled > 0:
                 next_e += c_replay_knap
             if cid == "EPIC_RETRIEVAL" and dislodged_now > 0:
@@ -1729,6 +1741,7 @@ def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, e
         # Only play 1-cost Forge skills before attacks when we have >= 3 Energy to also play Sovereign Blade (2 cost) this turn!
         return energy >= 3
     if any(w in cid for w in [
+        "QUIVER",
         "CATASTROPHE", "TREMBLE",
         "FORGOTTEN_RITUAL", "RAGE",
         "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "DEADLY_POISON",
@@ -1821,7 +1834,7 @@ def _extract_card_enchantment(card: Dict[str, Any]) -> str:
 _ARROW_SHOT_CARD_IDS = {
     "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT",
     "RAIN_SHOT", "RAPID_SHOT", "SKY_SHOT", "TRICK_SHOT",
-    "MELODIC_SHOT", "BLOSSOM_SHOT", "DIVINE_SHOT",
+    "MELODIC_SHOT", "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
 }
 
 
@@ -2711,7 +2724,7 @@ def beam_search_best_turn_action(
     if draw_pile_cards and alive_enemies:
         avg_dp_dmg = sum(
             estimate_card_damage(
-                dc, current_energy=max(1, int(energy or 3)), enemy=alive_enemies[0], player=player, alive_enemies=alive_enemies, orbs=orbs
+                dc, current_energy=max(1, int(energy or 3)), enemy=alive_enemies[0], player=player, alive_enemies=alive_enemies, orbs=orbs, arrows_available=1
             )
             for dc in draw_pile_cards
         ) / len(draw_pile_cards)
@@ -3002,14 +3015,14 @@ def beam_search_best_turn_action(
 
         # Slumbering Beetle penalty
         for en in sim["enemies"]:
-            if monster_engine.is_slumbering_beetle(en.get("raw_ref") or {}):
+            if monster_engine.is_slumbering_beetle(en.get("raw_ref") or {}) and en.get("slumber", 0) > 0:
                 init_slumber = en.get("slumber", 0)
                 hp_hits_taken = en.get("hp_hits_taken", 0)
                 beetle_damaged_hp = (en["hp"] < en["init_hp"])
                 # 回合末自然减 1 层，每次受未格挡 HP 伤害额外减 1 层；仅当 init_slumber >= 2 且因为挨打导致本回合末层数提前 <= 0 时，才算“被玩家提前打醒”！
                 slumber_woke_up_early = (init_slumber >= 2 and hp_hits_taken > 0 and (init_slumber - hp_hits_taken - 1) <= 0)
                 other_enemies_alive = any(
-                    not e.get("is_dead") and e["hp"] > 0 and not monster_engine.is_slumbering_beetle(e.get("raw_ref") or {})
+                    not e.get("is_dead") and e["hp"] > 0 and not (monster_engine.is_slumbering_beetle(e.get("raw_ref") or {}) and e.get("slumber", 0) > 0)
                     for e in sim["enemies"]
                 )
                 beetle_penalty = monster_engine.evaluate_slumbering_beetle_penalty(
@@ -3819,6 +3832,7 @@ def beam_search_best_turn_action(
                         force_impaled=(t_en.get("impaled", 0) > 0),
                         apply_enemy_caps=False,
                         bonus_melodies=int(sim.get("new_melodies_cnt") or 0),
+                        arrows_available=sim.get("arrows"),
                     )
                     if cid == "MAUL":
                         v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
@@ -3881,6 +3895,7 @@ def beam_search_best_turn_action(
 
                     is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
                     hit_targets = new_enemies if is_aoe else [t_en]
+                    _pre_t_hp_rain = t_en["hp"] if (norm_cid == "RAIN_SHOT" and t_en) else 0
 
                     if dmg_dealt > 0:
                         for hen in hit_targets:
@@ -3909,7 +3924,12 @@ def beam_search_best_turn_action(
                                 new_thorns += hen["thorns"] * total_hits_atk
                             if ctype == "Attack" and hen.get("personal_hive", 0) > 0:
                                 new_dazed_added += int(hen["personal_hive"]) * total_hits_atk
-
+                        if norm_cid == "RAIN_SHOT" and t_en:
+                            rain_splash = max(0, _pre_t_hp_rain - t_en["hp"])
+                            if rain_splash > 0:
+                                for hen in new_enemies:
+                                    if hen["id"] != t_en["id"] and not is_enemy_dead_pre_attack(hen, cur_accel):
+                                        _apply_sim_damage_to_enemy(hen, rain_splash, hits=1, blockable=True, count_hit=False)
                     # Per-card triggers (Thousand Cuts, Gravity, Strangle, Letter Opener, etc.)
                     trig_blk, trig_hp = compute_per_card_trigger_damage(
                         card, t_en["raw_ref"], player, alive_enemy_count=len(new_enemies), include_kusarigama=False
@@ -4018,13 +4038,12 @@ def beam_search_best_turn_action(
                                 new_arrows_bs += h_dislodged
                         if cid == "EPIC_RETRIEVAL" and target_dislodged_bs > 0:
                             rem_e += _epic_retrieval_energy_gain(card) * target_dislodged_bs
-                    if ctype == "Attack":
-                        for hen in hit_targets:
-                            if hen and hen.get("hp", 0) <= 0 and hen.get("impaled", 0) > 0:
-                                rem_arrows_bs = (hen["impaled"] + 2) // 3
-                                hen["impaled"] = 0
-                                if new_arrows_bs is not None:
-                                    new_arrows_bs += rem_arrows_bs
+                    for hen in new_enemies:
+                        if hen and hen.get("hp", 0) <= 0 and hen.get("impaled", 0) > 0:
+                            rem_arrows_bs = (hen["impaled"] + 2) // 3
+                            hen["impaled"] = 0
+                            if new_arrows_bs is not None:
+                                new_arrows_bs += rem_arrows_bs
                     if cid == "QUIVER" and new_arrows_bs is not None:
                         new_arrows_bs += (2 if is_upg else 1) * replay_mult
                     if cid == "BOW_SMACK" and t_en and pre_target_impaled > 0:
@@ -4637,12 +4656,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     has_fogmog_alive = any("fogmog" in e.get("entity_id", "").lower() or "fogmog" in e.get("name", "").lower() for e in alive_enemies)
 
     def is_enemy_asleep(e):
-        if enemy_has_status(e, "SLUMBER") or enemy_has_status(e, "ASLEEP") or enemy_has_status(e, "SLEEP"):
-            return True
-        for it in (e.get("intents") or []):
-            if "sleep" in str(it.get("type", "")).lower():
-                return True
-        return False
+        return enemy_has_status(e, "SLUMBER") or enemy_has_status(e, "ASLEEP") or enemy_has_status(e, "SLEEP")
 
     has_awake_enemy = any(not is_enemy_asleep(e) for e in alive_enemies)
 
@@ -5577,8 +5591,11 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     # Skip attacking if `attack_target` is already guaranteed to die to Doom/Poison/Orbs!
     if can_attack and not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target) and not is_enemy_dying_or_untargetable(attack_target):
         offensive_pool = []
+        _track_arr_h, _init_arr_h = _get_initial_arrow_state(player, hand)
         for card in hand:
             if not card.get("can_play"):
+                continue
+            if _track_arr_h and _init_arr_h is not None and _init_arr_h <= 0 and _card_shoots_arrow(card):
                 continue
             cid = card.get("id", "").upper()
             ctype = card.get("type", "")
@@ -5591,7 +5608,6 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 continue
             if ctype == "Attack" or (not is_nob and is_scaling_or_engine_skill(card, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=energy)):
                 offensive_pool.append(card)
-
         def offense_priority(c):
             cost = max(0.5, get_card_energy_cost(c, energy))
             dmg = estimate_card_damage(
@@ -5834,9 +5850,7 @@ def build_combat_advisor(
     )
 
     def _is_enemy_asleep(e):
-        if enemy_has_status(e, "SLUMBER") or enemy_has_status(e, "ASLEEP") or enemy_has_status(e, "SLEEP"):
-            return True
-        return any("sleep" in str(it.get("type", "")).lower() for it in (e.get("intents") or []))
+        return enemy_has_status(e, "SLUMBER") or enemy_has_status(e, "ASLEEP") or enemy_has_status(e, "SLEEP")
 
     has_awake_enemy = any(not _is_enemy_asleep(e) for e in alive_enemies)
 
@@ -5991,7 +6005,7 @@ def build_combat_advisor(
         slumber_amt = monster_engine.get_beetle_slumber(e)
         asleep_amt = monster_engine.get_enemy_asleep_amount(e)
         sleep_amt = max(slumber_amt, asleep_amt)
-        if monster_engine.is_slumbering_beetle(e) or _is_enemy_asleep(e) or sleep_amt > 0:
+        if sleep_amt > 0:
             label_kw = "Asleep" if (asleep_amt > 0 and slumber_amt == 0) else "Slumber"
             warnings.append(f"Slumber: {ename} is asleep ({label_kw}={sleep_amt}); avoid waking early")
         eid_u = str(e.get("entity_id") or e.get("id") or "").upper()
@@ -6063,9 +6077,14 @@ def build_combat_advisor(
     if _track_arr_warn and _init_arr_warn is not None:
         _playable_shots = sum(1 for c in hand if c.get("can_play") and _card_shoots_arrow(c))
         if _playable_shots > _init_arr_warn:
-            warnings.append(
-                f"Arrow ammo: {_init_arr_warn} Arrow(s) available ({_playable_shots} Shot cards in hand require Dislodge/Quiver)"
-            )
+            if _init_arr_warn == 0:
+                warnings.append(
+                    f"Arrow ammo: 0 Arrow(s) available ({_playable_shots} Shot card(s) in hand deal 0 damage until Dislodge/Quiver/kill-return)"
+                )
+            else:
+                warnings.append(
+                    f"Arrow ammo: {_init_arr_warn} Arrow(s) available ({_playable_shots} Shot cards in hand require Dislodge/Quiver)"
+                )
 
     return {
         "has_guaranteed_lethal": bool(has_guaranteed_lethal),
