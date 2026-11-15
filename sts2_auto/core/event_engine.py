@@ -3,6 +3,7 @@ import re
 import time
 from ..config import STATUS_AND_CURSE_IDS
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
+from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow
 from . import monster_engine
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import (
@@ -939,7 +940,8 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
 
 
     if yield_for_agent:
-        return {
+        deck_for_ev = get_current_deck(state)
+        yield_ev = {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "event",
@@ -957,10 +959,24 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 }
                 for o in unlocked_options
             ],
-            "deck_profile": compile_deck_profile(get_current_deck(state), relics=player.get("relics"), character=character),
+            "deck_profile": compile_deck_profile(deck_for_ev, relics=player.get("relics"), character=character),
             "route_context": state.get("route_context") or run_history.get("route_context") or {},
             "actuarial_advisory": safe_advisory(state),
         }
+        if "DROWNING_BEACON" in event_id:
+            non_starter_blk_skills = sum(
+                1
+                for dc in (deck_for_ev or [])
+                if str(dc.get("type") or "") == "Skill"
+                and not str(dc.get("id") or "").upper().startswith("DEFEND_")
+                and str(dc.get("name") or "").replace("+", "").strip() != "Defend"
+                and (is_block_card(dc) or "stretch" in str(dc.get("description") or "").lower())
+            )
+            yield_ev["event_advisory"] = (
+                f"DROWNING_BEACON: Climb grants Fresnel Lens (permanent Nimble 2 enchant on future Block cards added to deck); "
+                f"strongly favored over Bottle when HP > 35% and non-starter block skills <= 3 (currently {non_starter_blk_skills})."
+            )
+        return yield_ev
 
     if is_ancient_ev:
         best_opt = max(unlocked_options, key=lambda o: evaluate_ancient_option(o, event_id, act, character, player))
@@ -1210,12 +1226,29 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 "relic" in desc
                 or "relic" in title
                 or bool(opt.get("relic_name"))
+                or ("DROWNING_BEACON" in event_id and ("climb" in title or "fresnel lens" in desc))
                 or any(rk in desc for rk in [
                     "fresnel lens", "chosen cheese", "sword of stone", "dream catcher",
                     "whetstone", "war paint", "reptile trinket", "mr. struggles",
                     "daughter of the wind", "bing bong", "potion belt"
                 ])
             )
+            if "DROWNING_BEACON" in event_id and ("climb" in title or "fresnel lens" in desc):
+                non_starter_blk_skills = sum(
+                    1
+                    for dc in (deck or [])
+                    if str(dc.get("type") or "") == "Skill"
+                    and not str(dc.get("id") or "").upper().startswith("DEFEND_")
+                    and str(dc.get("name") or "").replace("+", "").strip() != "Defend"
+                    and (is_block_card(dc) or "stretch" in str(dc.get("description") or "").lower())
+                )
+                if hp_pct > 0.35:
+                    if non_starter_blk_skills <= 3:
+                        score += 75.0
+                    elif non_starter_blk_skills <= 5:
+                        score += 40.0
+                    else:
+                        score += 20.0
             if grants_relic:
                 score += 48
                 if "DOLL_ROOM" in event_id:
@@ -2136,8 +2169,24 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
     mode = (hand_select.get("mode") or "").lower()
     selected_cards = hand_select.get("selected_cards") or []
     can_confirm = hand_select.get("can_confirm", False)
+    raw_min = hand_select.get("min_select")
+    raw_max = hand_select.get("max_select")
+    _is_any_text = ("any number" in prompt) or ("replace" in prompt)
+    try:
+        min_select = max(0, int(raw_min)) if raw_min is not None else (0 if _is_any_text else 1)
+    except (TypeError, ValueError):
+        min_select = 0 if _is_any_text else 1
+    try:
+        max_select = max(min_select, int(raw_max)) if raw_max is not None else (max(1, len(cards)) if _is_any_text else 1)
+    except (TypeError, ValueError):
+        max_select = max(1, len(cards)) if _is_any_text else 1
+    is_any_number = _is_any_text or (min_select == 0 and max_select > 1)
+    is_multi_select = (max_select > 1) or is_any_number
 
-    if can_confirm and (selected_cards or mode == "upgrade_select"):
+    if can_confirm and (
+        mode == "upgrade_select"
+        or (selected_cards and (not is_multi_select or len(selected_cards) >= max_select or not cards))
+    ):
         api_post({"action": "combat_confirm_selection"})
         log("Confirmed hand selection")
         if _should_sleep:
@@ -2148,6 +2197,15 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
         state, session_cache, ("combat_hand_select", "hand_select"), ("hand_select_decision",)
     )
     if _injected_hs is not None and cards:
+        if isinstance(_injected_hs, dict) and (
+            str(_injected_hs.get("decision") or _injected_hs.get("action") or "").lower() in ("confirm", "combat_confirm_selection")
+            or (isinstance(_injected_hs.get("indices"), list) and len(_injected_hs["indices"]) == 0)
+        ):
+            api_post({"action": "combat_confirm_selection"})
+            log("Injected hand select confirmed (0 cards)")
+            if _should_sleep:
+                time.sleep(0.5)
+            return
         if isinstance(_injected_hs, int):
             _hs_idxs = [_injected_hs]
         elif isinstance(_injected_hs, dict):
@@ -2158,12 +2216,18 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 _hs_idxs = [_hs_one] if _hs_one is not None else []
         else:
             _hs_idxs = []
-        _hs_picked = 0
+        _resolved_hs = []
         for _ri in _hs_idxs:
             _res_idx = _resolve_card_index_in_pool(cards, _ri)
-            if _res_idx is not None:
-                api_post({"action": "combat_select_card", "card_index": _res_idx})
-                _hs_picked += 1
+            if _res_idx is not None and _res_idx not in _resolved_hs:
+                _resolved_hs.append(_res_idx)
+        # NPlayerHand removes selected holders immediately on SelectCardInSimpleMode,
+        # so multi-card selections MUST be sent in descending card_index order!
+        _resolved_hs.sort(reverse=True)
+        _hs_picked = 0
+        for _res_idx in _resolved_hs[:max_select]:
+            api_post({"action": "combat_select_card", "card_index": _res_idx})
+            _hs_picked += 1
         if _hs_picked > 0:
             api_post({"action": "combat_confirm_selection"})
             log(f"Injected hand select confirmed ({_hs_picked} card(s))")
@@ -2172,6 +2236,17 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             return
 
     if yield_for_agent and cards:
+        if is_multi_select and len(cards) >= 2:
+            return {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "COMBAT_HAND_SELECT_DECISION",
+                "cards": cards,
+                "prompt": hand_select.get("prompt", ""),
+                "mode": hand_select.get("mode", ""),
+                "min_select": min_select,
+                "max_select": max_select,
+                "is_multi_select": True,
+            }
         _is_simple_purge = (
             any(w in prompt for w in ["discard", "exhaust", "recycle", "transform", "turn ", "replace"])
             or "transform" in mode
@@ -2198,20 +2273,34 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     "functional_candidates": _func_cands,
                     "prompt": hand_select.get("prompt", ""),
                     "mode": hand_select.get("mode", ""),
+                    "min_select": min_select,
+                    "max_select": max_select,
+                    "is_multi_select": is_multi_select,
                 }
 
     if cards:
         deck = get_current_deck(state)
         character = state.get("player", {}).get("character", run_history.get("character", ""))
+        selected_targets = None
         if mode == "upgrade_select" or "upgrade" in prompt:
             unupgraded = [c for c in cards if is_card_upgradable(c)]
             pool = unupgraded if unupgraded else cards
             target = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
         elif any(w in prompt for w in ["exhaust", "discard", "recycle", "put", "transform", "turn ", "replace"]) or "transform" in mode:
-            is_discard = "discard" in prompt
+            is_discard = ("discard" in prompt) or ("replace" in prompt)
 
             battle = state.get("battle", {})
             player_st = state.get("player", {})
+            arrows_avail = player_st.get("arrows")
+            try:
+                arrows_avail_int = int(arrows_avail) if arrows_avail is not None else None
+            except (TypeError, ValueError):
+                arrows_avail_int = None
+            has_arrow_recovery = any(
+                _card_dislodges_arrow(oc) or str(oc.get("id") or "").upper() == "QUIVER"
+                for oc in cards
+            )
+            cur_energy = int(player_st.get("energy", 3) or 0)
             incoming_now = 0
             for e in (battle.get("enemies") or []):
                 if e.get("hp", 0) > 0:
@@ -2290,17 +2379,64 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     return base
                 return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
 
-            target = min(cards, key=discard_priority)
+            if is_multi_select:
+                def _should_multi_discard(c):
+                    ctype_c = str(c.get("type") or "")
+                    cid_c = str(c.get("id") or "").upper()
+                    cname_c = str(c.get("name") or "")
+                    cdesc_c = str(c.get("description") or "").lower()
+                    is_upg_c = bool(c.get("is_upgraded") or cname_c.endswith("+"))
+                    enc_b = get_card_enchantment_bonus(c)
+                    rep_b = get_card_replay_count(c)
+                    prio = discard_priority(c)
+                    if prio < 0:
+                        return True
+                    if _card_shoots_arrow(c) and arrows_avail_int == 0 and not has_arrow_recovery:
+                        return True
+                    if "unplayable" in cdesc_c or str(c.get("cost", "")) in ("-1", "-2"):
+                        return True
+                    if c.get("can_play") is False:
+                        return True
+                    if get_card_energy_cost(c, cur_energy) > cur_energy and is_discard:
+                        return True
+                    if (cid_c.startswith("STRIKE_") or cname_c.replace("+", "").strip() == "Strike") and not is_upg_c and rep_b == 0 and enc_b == 0:
+                        return True
+                    if (cid_c.startswith("DEFEND_") or cname_c.replace("+", "").strip() == "Defend") and not is_upg_c and rep_b == 0 and enc_b == 0 and not facing_damage:
+                        return True
+                    if prio < 48:
+                        return True
+                    return False
+
+                picked = [c for c in cards if _should_multi_discard(c)]
+                picked.sort(key=discard_priority)
+                if len(picked) < min_select:
+                    picked_ids = {id(c) for c in picked}
+                    extras = sorted((c for c in cards if id(c) not in picked_ids), key=discard_priority)
+                    picked.extend(extras[: min_select - len(picked)])
+                selected_targets = picked[:max_select]
+                target = None
+            else:
+                target = min(cards, key=discard_priority)
         elif "retain" in prompt:
             target = max(cards, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
         else:
             target = max(cards, key=lambda c: evaluate_card(c, deck=deck, character=character))
 
-        idx = target.get("index", 0)
-        api_post({"action": "combat_select_card", "card_index": idx})
-        log(f"Hand select ({prompt or mode}): picked {target.get('name')} (idx {idx})")
-        if _should_sleep:
-            time.sleep(0.4)
+        if selected_targets is not None:
+            # Submit multi-card selections in descending card_index order to avoid ActiveHolders index shifts
+            ordered_targets = sorted(selected_targets, key=lambda c: int(c.get("index", 0)), reverse=True)
+            for tc in ordered_targets:
+                idx = tc.get("index", 0)
+                api_post({"action": "combat_select_card", "card_index": idx})
+                log(f"Hand select ({prompt or mode}): picked {tc.get('name')} (idx {idx})")
+                if _should_sleep:
+                    time.sleep(0.25)
+        elif target is not None:
+            idx = target.get("index", 0)
+            api_post({"action": "combat_select_card", "card_index": idx})
+            log(f"Hand select ({prompt or mode}): picked {target.get('name')} (idx {idx})")
+            if _should_sleep:
+                time.sleep(0.4)
 
     api_post({"action": "combat_confirm_selection"})
     log("Confirmed hand selection")

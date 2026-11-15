@@ -740,6 +740,10 @@ KNOWN_ENEMY_STATUS_IDS = frozenset(
         "IMPALED",
         "BURROWED",
         "STEAM_ERUPTION",
+        "FLUTTER",
+        "BACK_ATTACK_LEFT",
+        "BACK_ATTACK_RIGHT",
+        "CRAB_RAGE",
     }
 )
 

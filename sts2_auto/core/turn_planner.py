@@ -30,6 +30,7 @@ from .combat_engine import (
     build_combat_advisor,
     check_combat_jit_requirements,
     enemy_has_status,
+    estimate_card_damage,
     estimate_card_block,
     get_enemy_status_amount,
     get_enemy_thorns,
@@ -98,6 +99,17 @@ def _get_draw_pile_len(player: Dict[str, Any]) -> Optional[int]:
     if "draw_pile_count" in player and player.get("draw_pile_count") is not None:
         try:
             return int(player["draw_pile_count"])
+        except Exception:
+            return None
+    return None
+
+
+def _get_discard_pile_len(player: Dict[str, Any]) -> Optional[int]:
+    if "discard_pile" in player and player.get("discard_pile") is not None:
+        return len(player.get("discard_pile") or [])
+    if "discard_pile_count" in player and player.get("discard_pile_count") is not None:
+        try:
+            return int(player["discard_pile_count"])
         except Exception:
             return None
     return None
@@ -829,6 +841,17 @@ class CombatSequenceExecutor:
                 target_enemy_obj is None or get_enemy_status_amount(target_enemy_obj, "IMPALED") <= 0
             ):
                 draws_cards = False
+            returns_self_to_hand = (norm_cid == "TRICK_SHOT") or ("return this card to your hand" in desc_low)
+            if norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low:
+                mel_cnt_now = player.get("melodies_this_turn")
+                if "(draw 0 cards)" in desc_low or (mel_cnt_now is not None and int(mel_cnt_now or 0) <= 0):
+                    draws_cards = False
+            _dp_len_now = _get_draw_pile_len(player)
+            _disc_len_now = _get_discard_pile_len(player)
+            if _dp_len_now == 0 and _disc_len_now == 0:
+                draws_cards = False
+            if len(hand) >= (10 if returns_self_to_hand else 11):
+                draws_cards = False
             allow_shiv_add = 0
             if norm_cid == "CLOAK_AND_DAGGER":
                 allow_shiv_add = (2 if is_upg else 1) * replay_mult
@@ -851,9 +874,40 @@ class CombatSequenceExecutor:
                         "from your exhaust pile",
                     )
                 )
+                if norm_cid == "ARROW_STAB" or ("from your discard" in desc_low and "shoot" in desc_low):
+                    if len(hand) >= 11:
+                        fetches_or_creates_random = False
+                    else:
+                        has_shoot_in_discard = True
+                        if "discard_pile" in player and player.get("discard_pile") is not None:
+                            has_shoot_in_discard = any(_card_shoots_arrow(dc) for dc in (player.get("discard_pile") or []))
+                        elif _disc_len_now == 0:
+                            has_shoot_in_discard = False
+                        has_post_atk_arrow = True
+                        if player.get("arrows") is not None:
+                            cur_arr = int(player.get("arrows") or 0)
+                            has_post_atk_arrow = cur_arr > 0
+                            if not has_post_atk_arrow and target_enemy_obj is not None:
+                                tgt_imp = get_enemy_status_amount(target_enemy_obj, "IMPALED")
+                                if tgt_imp > 0:
+                                    post_imp = max(0, tgt_imp - max(1, replay_mult))
+                                    if ((tgt_imp + 2) // 3) > ((post_imp + 2) // 3):
+                                        has_post_atk_arrow = True
+                                    else:
+                                        est_d = estimate_card_damage(
+                                            resolved_card,
+                                            current_energy=int(player.get("energy") or 0),
+                                            enemy=target_enemy_obj,
+                                            player=player,
+                                            alive_enemies=alive_enemies,
+                                        )
+                                        tgt_ehp = int(target_enemy_obj.get("hp") or 0) + int(target_enemy_obj.get("block") or 0)
+                                        if est_d >= tgt_ehp:
+                                            has_post_atk_arrow = True
+                        if not has_shoot_in_discard or not has_post_atk_arrow:
+                            fetches_or_creates_random = False
 
             exp_counts = _hand_sig_counts(hand)
-            returns_self_to_hand = (norm_cid == "TRICK_SHOT") or ("return this card to your hand" in desc_low)
             rsig = _card_sig(resolved_card)
             if returns_self_to_hand:
                 if (not is_upg) and player_has_relic(player, "RAZOR_TOOTH"):

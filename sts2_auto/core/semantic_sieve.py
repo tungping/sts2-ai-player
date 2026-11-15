@@ -192,6 +192,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         "dexterity": 0,
         "vigor": 0,
         "plating": 0,
+        "stretch": 0,
         "vulnerable": 0,
         "weak": 0,
         "poison": 0,
@@ -211,6 +212,8 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         "osty_dies": False,
         "strangle": 0,
         "rage": 0,
+        "bounce_return": False,
+        "retain_stretch": False,
     }
 
     # 1. Bracket Live Combat Truth Value Extraction (Highest priority)
@@ -303,6 +306,8 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             ("osty_dies", re.compile(r"\b(?:osty\s+dies|he\s+dies)\b", re.I)),
             ("strangle", re.compile(r"whenever\s+you\s+play\s+a\s+card\s+this\s+turn[,\s]+the\s+enemy\s+loses\s+(\d+)\s+hp", re.I)),
             ("rage", re.compile(r"whenever\s+you\s+play\s+an\s+attack\s+this\s+turn[,\s]+gain\s+(\d+)\s+block", re.I)),
+            ("bounce_return", re.compile(r"next\s+turn[,\s]+return\s+this\s+card\s+to\s+your\s+hand", re.I)),
+            ("retain_stretch", re.compile(r"stretch\s+is\s+not\s+consumed\s+by\s+this\s+card", re.I)),
         ]
 
         matched_rule_out_of_combat = False
@@ -310,7 +315,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             for m in list(pat.finditer(rem)):
                 has_rule_operator = True
                 if in_combat:
-                    if op_name in ("no_draw", "free_hand", "osty_dies"):
+                    if op_name in ("no_draw", "free_hand", "osty_dies", "bounce_return", "retain_stretch"):
                         atomic[op_name] = True
                     elif op_name == "turn_cost_delta":
                         if m.group(1):
@@ -506,12 +511,12 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
         # 8. Regular status & attributes
         buff_pat = re.compile(
-            r"\bgain\s+(\d+\s+(?:strength|dexterity|vigor|plating)"
-            r"(?:\s*(?:,|and)\s*\d+\s+(?:strength|dexterity|vigor|plating))*)\b",
+            r"\bgain\s+(\d+\s+(?:strength|dexterity|vigor|plating|stretch)"
+            r"(?:\s*(?:,|and)\s*\d+\s+(?:strength|dexterity|vigor|plating|stretch))*)\b",
             re.I,
         )
         for m in buff_pat.finditer(rem):
-            for val_s, stat_name in re.findall(r"(\d+)\s+(strength|dexterity|vigor|plating)", m.group(1), re.I):
+            for val_s, stat_name in re.findall(r"(\d+)\s+(strength|dexterity|vigor|plating|stretch)", m.group(1), re.I):
                 atomic[stat_name.lower()] += int(val_s)
             rem = _erase_span(rem, m.start(), m.end())
 

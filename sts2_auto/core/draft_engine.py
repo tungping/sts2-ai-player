@@ -1472,6 +1472,8 @@ def evaluate_potion_quality(pot, character=""):
         return 95
     if "blood" in pname or "regen" in pname or "fruit" in pname or "heal" in pdesc or "max hp" in pdesc:
         return 90
+    if "GLOWWATER" in pid or "glowwater" in pname or ("exhaust your hand" in pdesc and "draw" in pdesc):
+        return 85
     if any(k in pname for k in ["cultist", "heart of iron", "capacity", "ambrosia", "essence"]):
         return 85
     if any(k in pname for k in ["dexterity", "strength", "focus", "liquid bronze", "thorns"]) and "lose" not in pdesc:

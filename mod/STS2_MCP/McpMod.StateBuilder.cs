@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Entities.Save;
 using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -1424,6 +1428,29 @@ public static partial class McpMod
                 state["total_arrows"] = arrows.Count;
             }
 
+            // Melodies played this turn (The Fool's resource)
+            try
+            {
+                var melodiesPlayed = new List<string>();
+                if (MelodyCmd.PlayedWahThisTurn(player)) melodiesPlayed.Add("WAH");
+                if (MelodyCmd.PlayedChoThisTurn(player)) melodiesPlayed.Add("CHO");
+                if (MelodyCmd.PlayedKiThisTurn(player)) melodiesPlayed.Add("KI");
+                int melodiesThisTurn = MelodyCmd.MelodiesThisTurn(player);
+                if (melodiesThisTurn > 0 || melodiesPlayed.Count > 0 || string.Equals(player.Character.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase))
+                {
+                    state["melodies_this_turn"] = melodiesThisTurn;
+                    state["melodies_played_this_turn"] = melodiesPlayed;
+                }
+            }
+            catch { /* non-fatal during state transitions */ }
+
+            // Facing direction when Surrounded (e.g., Kaiser Crab boss)
+            var surrounded = creature.Powers.OfType<SurroundedPower>().FirstOrDefault();
+            if (surrounded != null)
+            {
+                state["facing"] = surrounded.Facing.ToString().ToLowerInvariant();
+            }
+
             // Hand
             var hand = new List<Dictionary<string, object?>>();
             int cardIndex = 0;
@@ -1497,14 +1524,21 @@ public static partial class McpMod
         var relics = new List<Dictionary<string, object?>>();
         foreach (var relic in player.Relics)
         {
-            relics.Add(new Dictionary<string, object?>
+            var relicEntry = new Dictionary<string, object?>
             {
                 ["id"] = relic.Id.Entry,
                 ["name"] = SafeGetText(() => relic.Title),
                 ["description"] = SafeGetText(() => relic.DynamicDescription),
                 ["counter"] = relic.ShowCounter ? relic.DisplayAmount : null,
                 ["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic)
-            });
+            };
+            if (relic is Vambrace vambrace)
+            {
+                var bgProp = typeof(Vambrace).GetProperty("BlockGainedThisCombat", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                bool blockGained = bgProp?.GetValue(vambrace) is bool b ? b : !string.Equals(vambrace.Status.ToString(), "Active", StringComparison.OrdinalIgnoreCase);
+                relicEntry["active"] = !blockGained;
+            }
+            relics.Add(relicEntry);
         }
         state["relics"] = relics;
 
@@ -2701,6 +2735,18 @@ public static partial class McpMod
             _ => hand.CurrentMode.ToString()
         };
 
+        // Selection bounds from NPlayerHand._prefs (CardSelectorPrefs)
+        try
+        {
+            var prefsField = typeof(NPlayerHand).GetField("_prefs", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (prefsField != null && prefsField.GetValue(hand) is CardSelectorPrefs prefs)
+            {
+                state["min_select"] = prefs.MinSelect;
+                state["max_select"] = prefs.MaxSelect;
+            }
+        }
+        catch { /* non-fatal if field absent */ }
+
         // Prompt text from %SelectionHeader
         var headerLabel = hand.GetNodeOrNull<Godot.Control>("%SelectionHeader");
         if (headerLabel != null)
@@ -3007,7 +3053,7 @@ public static partial class McpMod
                 }
                 resolvedDesc ??= SafeGetText(() => power.SmartDescription);
 
-                powers.Add(new Dictionary<string, object?>
+                var powerEntry = new Dictionary<string, object?>
                 {
                     ["id"] = power.Id.Entry,
                     ["name"] = SafeGetText(() => power.Title),
@@ -3015,7 +3061,12 @@ public static partial class McpMod
                     ["type"] = power.Type.ToString(),
                     ["description"] = resolvedDesc,
                     ["keywords"] = BuildHoverTips(extraTips)
-                });
+                };
+                if (power is SurroundedPower surroundedPower)
+                {
+                    powerEntry["facing"] = surroundedPower.Facing.ToString().ToLowerInvariant();
+                }
+                powers.Add(powerEntry);
             }
             catch { /* skip this power - game engine state may be inconsistent */ }
         }
