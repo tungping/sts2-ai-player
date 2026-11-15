@@ -1170,6 +1170,13 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     return round(delta_score, 1)
 
 
+_NON_ATTACK_INTENT_TYPES_DRAFT = frozenset({
+    "statuscard", "status", "heal", "summon", "escape",
+    "unknown", "hidden", "carddebuff", "buff", "debuff",
+    "defend", "block", "sleep", "stun",
+})
+
+
 def evaluate_retain_target(c, deck=None, character="", state=None):
     """
     Evaluates which card in hand/deck should receive Retain (e.g., Snap, Well-Laid Plans, Steady enchantment).
@@ -1234,6 +1241,9 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
         for en in (battle.get("enemies") or []):
             if en.get("hp", 0) > 0:
                 for intent in (en.get("intents") or []):
+                    itype_l = str(intent.get("type") or "").strip().lower()
+                    if itype_l in _NON_ATTACK_INTENT_TYPES_DRAFT and "attack" not in itype_l and "blow" not in itype_l:
+                        continue
                     lbl = str(intent.get("label", ""))
                     if any(ch.isdigit() for ch in lbl):
                         try:

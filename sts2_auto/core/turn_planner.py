@@ -52,6 +52,21 @@ def _is_card_playable(card: Dict[str, Any]) -> bool:
     return str(card.get("cost", "")) not in ("-1", "-2")
 
 
+def _has_playable_card_in_hand(hand: List[Dict[str, Any]], player: Dict[str, Any]) -> bool:
+    cur_e = int(player.get("energy") or 0)
+    cur_s = int(player.get("stars") or 0)
+    for card in (hand or []):
+        if not isinstance(card, dict):
+            continue
+        if "can_play" in card:
+            if bool(card["can_play"]):
+                return True
+        elif _is_card_playable(card):
+            if get_card_energy_cost(card, cur_e) <= cur_e and get_card_star_cost(card) <= cur_s:
+                return True
+    return False
+
+
 def _is_potion_usable(pot: Dict[str, Any]) -> bool:
     if not isinstance(pot, dict) or not (pot.get("id") or pot.get("name")):
         return False
@@ -506,12 +521,23 @@ class CombatSequenceExecutor:
                     unexpected_card = True
                     break
             if bool(snap.get("step_triggers_new_info")) or draw_changed or unexpected_card:
-                return self._clear_and_yield(
-                    state,
-                    session_cache,
-                    combat_mode,
-                    interrupt_reason="NEW_CARD_INFO",
+                steps_peek = list(queue_obj.get("steps") or [])
+                no_playable_left = (
+                    int(player.get("energy") or 0) <= 0
+                    and not _has_playable_card_in_hand(hand, player)
+                    and bool(steps_peek)
+                    and all(
+                        isinstance(s, dict) and str(s.get("action") or "").strip().lower() == "end_turn"
+                        for s in steps_peek
+                    )
                 )
+                if not no_playable_left:
+                    return self._clear_and_yield(
+                        state,
+                        session_cache,
+                        combat_mode,
+                        interrupt_reason="NEW_CARD_INFO",
+                    )
 
         steps = list(queue_obj.get("steps") or [])
         if not steps:
@@ -766,7 +792,12 @@ class CombatSequenceExecutor:
 
             m_self = re.search(r"lose\s+(\d+)\s+hp", desc_low)
             self_hp_loss = 0
-            if (m_self and ctype != "Power") or norm_cid in ("BLOODLETTING", "OFFERING", "HEMOKINESIS"):
+            is_eot_hand_hazard = (
+                norm_cid in ("BECKON", "BAD_LUCK", "REGRET", "TOXIC")
+                or "at the end of your turn" in desc_low
+                or "if this is in your hand" in desc_low
+            )
+            if (m_self and ctype != "Power" and not is_eot_hand_hazard) or norm_cid in ("BLOODLETTING", "OFFERING", "HEMOKINESIS"):
                 base_loss = (
                     int(m_self.group(1))
                     if m_self
@@ -823,10 +854,26 @@ class CombatSequenceExecutor:
                 or "whenever " in desc_low
                 or "at the start of your turn" in desc_low
                 or "at the end of your turn" in desc_low
+                or "next turn" in desc_low
             )
+            immediate_clauses = [
+                cl.strip()
+                for cl in re.split(r"[.;!\n]+", desc_low)
+                if cl.strip()
+                and not any(
+                    tok in cl
+                    for tok in (
+                        "next turn",
+                        "whenever ",
+                        "when you ",
+                        "at the start of your turn",
+                        "at the end of your turn",
+                        "cannot draw",
+                    )
+                )
+            ]
             has_immediate_draw_text = (
-                bool(re.search(r"(?:^|\.\s*)draw\s+(?:\d+|a|an)\s+cards?\b", desc_low))
-                or (not is_passive_draw_card and bool(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", desc_low)))
+                (ctype != "Power" and any(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", cl) for cl in immediate_clauses))
                 or ("SWIFT" in _extract_card_enchantment(resolved_card))
             )
             is_impaled_conditional_draw = (
@@ -834,7 +881,7 @@ class CombatSequenceExecutor:
                 or "if the enemy is impaled" in desc_low
             )
             draws_cards = (not has_no_draw) and (
-                (sieve_draw > 0 and not is_passive_draw_card)
+                (sieve_draw > 0 and ctype != "Power")
                 or (has_immediate_draw_text and "cannot draw" not in desc_low)
             )
             if is_impaled_conditional_draw and (

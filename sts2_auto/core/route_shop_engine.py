@@ -3,6 +3,7 @@ import re
 from ..config import STATUS_AND_CURSE_IDS
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
+from .draft_engine import is_card_upgradable
 from ..adaptive import get_macro_param, compute_deck_relic_synergy
 from .context_compiler import (
     compile_deck_profile,
@@ -469,7 +470,7 @@ def _get_rest_site_relic_flags(player):
             rid = str(r.get("id") or r.get("relic_id") or r.get("name") or "").upper()
         else:
             rid = str(r or "").upper()
-        rid = rid.replace("RELIC.", "").replace(" ", "_").strip()
+        rid = rid.replace("RELIC.", "").replace(" ", "_").replace("-", "_").strip()
         if rid:
             r_ids.add(rid)
     has_tent = any("MINIATURE_TENT" in x for x in r_ids)
@@ -483,6 +484,11 @@ def _get_rest_site_relic_flags(player):
     has_candle = any("PUMPKIN_CANDLE" in x for x in r_ids)
     has_tea_set = any("VENERABLE_TEA_SET" in x for x in r_ids)
     has_feather = any("ETERNAL_FEATHER" in x for x in r_ids)
+    has_pantograph = any("PANTOGRAPH" in x and "FAKE" not in x for x in r_ids)
+    has_blood_vial = any("BLOOD_VIAL" in x and "FAKE" not in x for x in r_ids)
+    has_fake_blood_vial = any("FAKE_BLOOD_VIAL" in x for x in r_ids)
+    has_royal_poison = any("ROYAL_POISON" in x for x in r_ids)
+    has_stone_cracker = any("STONE_CRACKER" in x and "FAKE" not in x for x in r_ids)
     return {
         "relic_ids": r_ids,
         "has_tent": has_tent,
@@ -496,8 +502,62 @@ def _get_rest_site_relic_flags(player):
         "has_candle": has_candle,
         "has_tea_set": has_tea_set,
         "has_feather": has_feather,
+        "has_pantograph": has_pantograph,
+        "has_blood_vial": has_blood_vial,
+        "has_fake_blood_vial": has_fake_blood_vial,
+        "has_royal_poison": has_royal_poison,
+        "has_stone_cracker": has_stone_cracker,
         "rest_has_non_hp_reward": has_humidifier or has_dream_catcher or has_tiny_mailbox,
     }
+
+
+def _card_is_innate(card) -> bool:
+    if not isinstance(card, dict):
+        return False
+    for kw in (card.get("keywords") or []):
+        kw_s = str(kw.get("name") or kw.get("id") or "" if isinstance(kw, dict) else kw).lower()
+        if "innate" in kw_s:
+            return True
+    return bool(re.search(r"\binnate\b", str(card.get("description") or "").lower()))
+
+
+def _is_rest_site_boss_ahead(state, current_floor: int) -> bool:
+    if run_history.get("next_node_is_boss") or (isinstance(state, dict) and state.get("next_node_is_boss")):
+        return True
+    map_data = (state.get("map") or {}) if isinstance(state, dict) else {}
+    next_opts = map_data.get("next_options") or []
+    if any(str(o.get("type") or "").strip().lower() == "boss" for o in next_opts if isinstance(o, dict)):
+        return True
+    curr_pos = map_data.get("current_position") or {}
+    nodes = map_data.get("nodes") or []
+    if curr_pos and nodes:
+        node_lookup = {
+            (nd.get("col"), nd.get("row")): nd
+            for nd in nodes
+            if isinstance(nd, dict) and nd.get("col") is not None and nd.get("row") is not None
+        }
+        cur_nd = node_lookup.get((curr_pos.get("col"), curr_pos.get("row")))
+        if cur_nd:
+            for ch in (cur_nd.get("children") or []):
+                if isinstance(ch, (list, tuple)) and len(ch) >= 2:
+                    cnd = node_lookup.get((ch[0], ch[1]))
+                    if cnd and str(cnd.get("type") or "").strip().lower() == "boss":
+                        return True
+    act_rel_floor = ((max(1, int(current_floor or 1)) - 1) % 17) + 1
+    return act_rel_floor >= 15
+
+
+def _compute_combat_entry_hp(hp: int, max_hp: int, relic_flags: dict, boss_ahead: bool) -> int:
+    delta = 0
+    if boss_ahead and relic_flags.get("has_pantograph"):
+        delta += 25
+    if relic_flags.get("has_blood_vial"):
+        delta += 2
+    if relic_flags.get("has_fake_blood_vial"):
+        delta += 1
+    if relic_flags.get("has_royal_poison"):
+        delta -= 4
+    return max(1, min(max(1, int(max_hp)), int(hp) + delta))
 
 
 def _deck_has_cook_junk(deck, character=""):
@@ -533,9 +593,12 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     hp = int(player.get("hp", 50) or 0)
     max_hp = max(1, int(player.get("max_hp", 75) or 75))
     hp_pct = hp / max_hp
-    current_floor = run_history.get("floor", 1)
+    current_floor = int((state.get("run") or {}).get("floor") or run_history.get("floor") or 1)
     relic_flags = _get_rest_site_relic_flags(player)
     rest_has_non_hp_reward = relic_flags["rest_has_non_hp_reward"]
+    boss_ahead = _is_rest_site_boss_ahead(state, current_floor)
+    combat_entry_hp = _compute_combat_entry_hp(hp, max_hp, relic_flags, boss_ahead)
+    entry_hp_pct = combat_entry_hp / max_hp
 
     rest_opt = None
     smith_opt = None
@@ -705,6 +768,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     if yield_for_agent:
         deck = _get_deck()
         character = player.get("character", run_history.get("character", ""))
+        upgradable_non_innate_cnt = sum(1 for c in deck if is_card_upgradable(c) and not _card_is_innate(c))
         est_heal = int(max_hp * 0.30) + (15 if relic_flags["has_pillow"] else 0)
         rest_relic_notes = []
         if relic_flags["has_tent"] or (can_proceed and bool(enabled_by_idx)):
@@ -719,6 +783,20 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             rest_relic_notes.append("TINY_MAILBOX: random potion when Resting")
         if relic_flags["has_tea_set"]:
             rest_relic_notes.append("VENERABLE_TEA_SET: extra Energy on turn 1 of next combat")
+        if relic_flags["has_pantograph"]:
+            rest_relic_notes.append(
+                f"PANTOGRAPH: +25 HP at start of Boss combat ({f'Boss ahead -> entry HP {combat_entry_hp}/{max_hp}' if boss_ahead else 'inactive until Boss'})"
+            )
+        if relic_flags["has_blood_vial"]:
+            rest_relic_notes.append("BLOOD_VIAL: +2 HP at start of each combat")
+        if relic_flags["has_fake_blood_vial"]:
+            rest_relic_notes.append("FAKE_BLOOD_VIAL: +1 HP at start of each combat")
+        if relic_flags["has_royal_poison"]:
+            rest_relic_notes.append("ROYAL_POISON: -4 HP at start of each combat")
+        if relic_flags["has_stone_cracker"]:
+            rest_relic_notes.append(
+                f"STONE_CRACKER: upgrades 2 random Draw Pile cards at combat start ({upgradable_non_innate_cnt} upgradable non-Innate card(s) left; Smith redundant if <=2)"
+            )
         return {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
@@ -727,6 +805,8 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             "has_miniature_tent": bool(relic_flags["has_tent"] or (can_proceed and bool(enabled_by_idx))),
             "rest_relics": rest_relic_notes,
             "estimated_rest_heal": est_heal,
+            "estimated_combat_entry_hp": combat_entry_hp,
+            "boss_ahead": bool(boss_ahead),
             "options": [
                 {
                     "index": o.get("index"),
@@ -753,7 +833,6 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         }
 
     forced_elite_ahead = run_history.get("next_node_forced_elite", False)
-    boss_ahead = run_history.get("next_node_is_boss", False) or (current_floor in [14, 15])
     act_num = state.get("run", {}).get("act", run_history.get("act", 1))
     act_boss = str(run_history.get("act_boss") or (state.get("route_context") or {}).get("act_boss") or "").upper()
     boss_hp_delta = monster_engine.get_boss_rest_hp_delta(act_boss, cur_floor=current_floor, boss_ahead=boss_ahead)
@@ -765,12 +844,18 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     can_meaningfully_rest = bool(rest_opt) and ((hp < max_hp - 2) or rest_has_non_hp_reward)
     critical_floor_hp = min(18, int(max_hp * 0.28))
     needs_emergency_heal = bool(rest_opt) and (hp < max_hp - 2) and (
-        hp <= critical_floor_hp
-        or hp_pct < rest_hp_thresh
-        or (act_num >= 2 and hp_pct < act2_rest_thresh)
-        or (boss_ahead and hp_pct < boss_rest_thresh)
-        or (forced_elite_ahead and hp_pct < elite_rest_thresh)
+        combat_entry_hp <= critical_floor_hp
+        or entry_hp_pct < rest_hp_thresh
+        or (act_num >= 2 and entry_hp_pct < act2_rest_thresh)
+        or (boss_ahead and entry_hp_pct < boss_rest_thresh)
+        or (forced_elite_ahead and entry_hp_pct < elite_rest_thresh)
     )
+    skip_redundant_smith = False
+    if smith_opt and relic_flags["has_stone_cracker"]:
+        upgradable_non_innate_cnt = sum(
+            1 for c in _get_deck() if is_card_upgradable(c) and not _card_is_innate(c)
+        )
+        skip_redundant_smith = (upgradable_non_innate_cnt <= 2)
 
     # Priority for special campfire options (Evolve/Hatch/Kindle/Dig/Lift/Restore/Clone, and Cook when >=2 junk cards exist)
     character = player.get("character", run_history.get("character", ""))
@@ -798,7 +883,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             log(f"Choosing rest site option {safe_special_opt.get('name') or safe_special_opt.get('id')} -> {res.get('status')}")
             if _should_sleep:
                 time.sleep(1.2)
-        elif smith_opt is not None:
+        elif smith_opt is not None and not skip_redundant_smith:
             res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
             log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
             if _should_sleep:
@@ -806,6 +891,11 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         elif rest_opt and (hp < max_hp or rest_has_non_hp_reward):
             res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
             log(f"Resting at campfire (Tent extra action) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.2)
+        elif smith_opt is not None and not can_proceed:
+            res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
+            log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
             if _should_sleep:
                 time.sleep(1.2)
         else:
@@ -817,10 +907,10 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
 
     if needs_emergency_heal and rest_opt:
         res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
-        log(f"Emergency Resting at campfire (HP: {hp}/{max_hp}, Thresh: {rest_hp_thresh:.2f}, BossAhead: {boss_ahead}, ForcedEliteAhead: {forced_elite_ahead}) -> {res.get('status')}")
+        log(f"Emergency Resting at campfire (HP: {hp}/{max_hp}, EntryHP: {combat_entry_hp}/{max_hp}, Thresh: {rest_hp_thresh:.2f}, BossAhead: {boss_ahead}, ForcedEliteAhead: {forced_elite_ahead}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.2)
-    elif smith_opt:
+    elif smith_opt and not skip_redundant_smith:
         res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
         log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
         if _should_sleep:
@@ -833,6 +923,11 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     elif rest_opt and can_meaningfully_rest:
         res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
         log(f"Resting at campfire -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(1.2)
+    elif smith_opt:
+        res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
+        log(f"Smithing card at campfire (Stone Cracker fallback, HP: {hp}/{max_hp}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.2)
     elif rest_opt:

@@ -3,7 +3,7 @@ import re
 import time
 from ..config import STATUS_AND_CURSE_IDS
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
-from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow
+from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent
 from . import monster_engine
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import (
@@ -1576,6 +1576,8 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
             if et is None:
                 et_calc = 0
                 for intent in (e.get("intents") or []):
+                    if not _is_attack_intent(intent):
+                        continue
                     lbl = str(intent.get("label") or "").strip()
                     m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)$", lbl)
                     if m_x:

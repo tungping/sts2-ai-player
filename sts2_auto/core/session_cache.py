@@ -82,6 +82,7 @@ def compute_combat_state_bucket(
                     or "blow" in itype_low
                     or (
                         itype_low not in ("buff", "debuff", "defend", "block", "sleep", "stun", "escape", "heal", "unknown")
+                        and itype_low not in ("statuscard", "status", "summon", "hidden", "carddebuff")
                         and bool(it.get("label"))
                     )
                 )
