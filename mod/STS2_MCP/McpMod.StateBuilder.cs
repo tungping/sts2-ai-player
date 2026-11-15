@@ -1567,8 +1567,14 @@ public static partial class McpMod
             ["description"] = SafeGetCardDescription(card, pile),
             ["rarity"] = card.Rarity.ToString(),
             ["is_upgraded"] = card.IsUpgraded,
+            ["is_upgradable"] = card.IsUpgradable,
             ["keywords"] = BuildHoverTips(card.HoverTips)
         };
+        if (card.CurrentUpgradeLevel > 0 || card.MaxUpgradeLevel > 1)
+        {
+            info["current_upgrade_level"] = card.CurrentUpgradeLevel;
+            info["max_upgrade_level"] = card.MaxUpgradeLevel;
+        }
         if (card.Enchantment != null)
             info["enchantment"] = card.Enchantment.Id.Entry;
         if (card.Affliction != null)

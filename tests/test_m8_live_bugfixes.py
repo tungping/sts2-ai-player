@@ -3305,5 +3305,229 @@ class TestM8LiveBugfixes(unittest.TestCase):
         )
         self.assertTrue(adv_multi["has_guaranteed_lethal"])
 
+    def test_34_infinite_upgrade_dingy_dagger_and_is_upgradable(self):
+        from sts2_auto.core import context_compiler, draft_engine, event_engine
+
+        dagger_1 = {
+            "index": 0,
+            "id": "DINGY_DAGGER",
+            "name": "Dingy Dagger+",
+            "type": "Attack",
+            "cost": "0",
+            "description": "Deal 11 damage. Can be upgraded any number of times.",
+            "is_upgraded": True,
+            "is_upgradable": True,
+            "current_upgrade_level": 1,
+            "max_upgrade_level": 999999999,
+        }
+        dagger_2_inferred = {
+            "index": 1,
+            "id": "DINGY_DAGGER",
+            "name": "Dingy Dagger+2",
+            "type": "Attack",
+            "cost": "0",
+            "description": "Deal 15 damage. Can be upgraded any number of times.",
+            "is_upgraded": True,
+        }
+        blade_dance_plus = {
+            "index": 2,
+            "id": "BLADE_DANCE",
+            "name": "Blade Dance+",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Add 4 Shivs into your Hand. Exhaust.",
+            "is_upgraded": True,
+        }
+        strike = {
+            "index": 3,
+            "id": "STRIKE_FOOL",
+            "name": "Strike",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 6 damage.",
+            "is_upgraded": False,
+        }
+
+        self.assertTrue(draft_engine.is_infinite_upgrade_card(dagger_1))
+        self.assertTrue(draft_engine.is_card_upgradable(dagger_1))
+        self.assertTrue(draft_engine.is_card_upgradable(dagger_2_inferred))
+        self.assertFalse(draft_engine.is_card_upgradable(blade_dance_plus))
+        self.assertTrue(draft_engine.is_card_upgradable(strike))
+
+        fake_wiki = {
+            "DINGY_DAGGER": {
+                "base": {"id": "DINGY_DAGGER", "cost": "0", "description": "Deal 7 damage. Can be upgraded any number of times."},
+                "upgraded": {"id": "DINGY_DAGGER", "cost": "0", "description": "Deal 11 damage. Can be upgraded any number of times."},
+            }
+        }
+        deck = [dagger_1, dagger_2_inferred, blade_dance_plus, strike]
+        with unittest.mock.patch.object(context_compiler, "get_wiki_card", side_effect=lambda cid, cname="": fake_wiki.get(cid)):
+            cands = context_compiler.compile_upgrade_candidates(deck)
+        # Two separate Dingy Dagger levels + Strike; Blade Dance+ excluded
+        self.assertEqual(len(cands), 3)
+        dagger_cands = [c for c in cands if c["id"] == "DINGY_DAGGER"]
+        self.assertEqual(len(dagger_cands), 2)
+        self.assertTrue(all(c.get("is_upgradable") and c.get("is_infinite_upgrade") for c in dagger_cands))
+        self.assertEqual([c.get("current_upgrade_level") for c in dagger_cands], [1, 2])
+        self.assertTrue(all(c["atomic_diffs"].get("damage") == 4 for c in dagger_cands))
+
+        with unittest.mock.patch.object(draft_engine, "get_wiki_card", side_effect=lambda cid, cname="": fake_wiki.get(cid)):
+            s1 = draft_engine.evaluate_card_upgrade(dagger_1, deck=deck, character="The Fool")
+            s2 = draft_engine.evaluate_card_upgrade(dagger_2_inferred, deck=deck, character="The Fool")
+            ss = draft_engine.evaluate_card_upgrade(strike, deck=deck, character="The Fool")
+            sb = draft_engine.evaluate_card_upgrade(blade_dance_plus, deck=deck, character="The Fool")
+        self.assertGreater(s1, 60.0)
+        self.assertGreater(s2, s1)
+        self.assertGreater(s1, ss)
+        self.assertEqual(sb, -1000)
+
+        # Auto card_select upgrade screen picks Dingy Dagger+ over unupgraded Strike
+        posted = []
+        event_engine.handle_card_select(
+            {
+                "state_type": "card_select",
+                "player": {"character": "The Fool", "deck": deck},
+                "card_select": {
+                    "screen_type": "upgrade",
+                    "prompt": "Choose a card to Upgrade.",
+                    "target_count": 1,
+                    "can_confirm": False,
+                    "cards": [strike, dagger_1, blade_dance_plus],
+                },
+            },
+            api_post_fn=lambda p: (posted.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=False,
+        )
+        self.assertEqual(posted, [{"action": "select_card", "index": 0}, {"action": "confirm_selection"}])
+
+    def test_35_yah_power_no_false_instant_energy_and_dislodge_trigger(self):
+        reset_run_history()
+        from sts2_auto.core.semantic_sieve import sieve_card_text
+
+        yah_plus = _make_card(
+            "YAH", "Yah!+", ctype="Power", cost=1,
+            desc="The first time you Dislodge an Arrow each turn, gain [fool_energy_icon.png][fool_energy_icon.png].",
+            idx=0, target_type="Self", is_upgraded=True,
+        )
+        self.assertEqual(sieve_card_text(yah_plus, in_combat=True)["atomic"]["energy_gain"], 0)
+
+        sky_shot = _make_card(
+            "SKY_SHOT", "Sky Shot", cost=1,
+            desc="Innate. Shoot an Arrow to deal 30 damage. Exhaust.", idx=1,
+        )
+        wah_ki = _make_card("WAH_KI", "Wah Ki", cost=1, desc="Deal 10 damage.", idx=2)
+        wah_hammer = _make_card(
+            "WAH_HAMMER", "Wah Hammer", cost=1,
+            desc="Deal 9 damage. Deals double damage to Impaled enemies.", idx=3,
+        )
+        sculptor = _make_enemy("DEVOTED_SCULPTOR_0", "Devoted Sculptor", hp=120, max_hp=120, dmg=0)
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [sculptor]},
+            "player": {
+                "character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3, "arrows": 1,
+                "hand": [yah_plus, sky_shot, wah_ki, wah_hammer],
+            },
+        })
+        played = [s for s in adv["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertLessEqual(sum(s.get("current_cost", 1) for s in played), 3, adv["recommended_sequence"])
+
+        # Playing Yah!+ before Recall+ on an Impaled enemy triggers +2 energy on Dislodge, enabling a 2-cost follow-up
+        impaled_enemy = _make_enemy("SCULPTOR_1", "Devoted Sculptor", hp=60, max_hp=120, dmg=0)
+        impaled_enemy["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 3}]
+        recall_plus = _make_card(
+            "RECALL", "Recall+", cost=1,
+            desc="Dislodge an Arrow to put a card from your Discard Pile on top of your Draw Pile.",
+            idx=1, is_upgraded=True,
+        )
+        heavy_nuke = _make_card("HEAVY_NUKE", "Heavy Blow", cost=2, desc="Deal 35 damage.", idx=2)
+        adv_combo = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [impaled_enemy]},
+            "player": {
+                "character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 2, "arrows": 0,
+                "hand": [yah_plus, recall_plus, heavy_nuke],
+            },
+        })
+        combo_ids = [s["card_id"] for s in adv_combo["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(combo_ids, ["YAH", "RECALL", "HEAVY_NUKE"])
+
+    def test_36_chemical_x_cost_x_hit_count_and_lethal(self):
+        from sts2_auto.core import combat_engine as ce
+        reset_run_history()
+        repeat_shot = _make_card(
+            "REPEAT_SHOT", "Repeat Shot+", cost="X",
+            desc="Shoot an Arrow to deal 20 damage X times.", idx=0, is_upgraded=True,
+        )
+        wah_ki = _make_card("WAH_KI", "Wah Ki", cost=1, desc="Deal 30 damage.", idx=1)
+        enemy_108 = _make_enemy("MECHA_KNIGHT_0", "Mecha Knight", hp=108, max_hp=120, dmg=15)
+        player_cx = {
+            "character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3, "arrows": 2,
+            "relics": [{"id": "CHEMICAL_X", "name": "Chemical X"}],
+            "hand": [repeat_shot, wah_ki],
+        }
+
+        self.assertEqual(ce._estimate_card_hit_count(repeat_shot, current_energy=1, player=player_cx), 3)
+        self.assertEqual(ce.estimate_card_damage(repeat_shot, current_energy=1, enemy=enemy_108, player=player_cx), 60)
+        self.assertEqual(ce.estimate_card_damage(repeat_shot, current_energy=0, enemy=enemy_108, player=player_cx), 40)
+
+        is_l, first_c, tot_dmg, _, _ = solve_lethal_knapsack(
+            [repeat_shot, wah_ki], 3, 0, enemy_108, alive_enemy_count=1, alive_enemies=[enemy_108], player=player_cx
+        )
+        self.assertTrue(is_l)
+        self.assertEqual(first_c["id"], "WAH_KI")
+        self.assertGreaterEqual(tot_dmg, 108)
+
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [enemy_108]},
+            "player": player_cx,
+        })
+        self.assertTrue(adv["has_guaranteed_lethal"])
+        self.assertEqual(
+            [s["card_id"] for s in adv["lethal_sequence"] if s["action"] == "play_card"],
+            ["WAH_KI", "REPEAT_SHOT"],
+        )
+
+    def test_37_queen_boss_avoids_torch_head_amalgam_focus_and_kill(self):
+        reset_run_history()
+        amalgam = _make_enemy("TORCH_HEAD_AMALGAM_0", "Torch Head Amalgam", hp=36, max_hp=190, dmg=0)
+        amalgam["statuses"] = [{"id": "MINION_POWER", "name": "Minion", "amount": 1}]
+        queen = _make_enemy("QUEEN_0", "Queen", hp=80, max_hp=400, dmg=18)
+        queen["block"] = 20
+
+        repeat_shot = _make_card(
+            "REPEAT_SHOT", "Repeat Shot+", cost="X",
+            desc="Shoot an Arrow to deal 20 damage X times.", idx=0, is_upgraded=True,
+        )
+        adv = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 6, "is_play_phase": True, "enemies": [amalgam, queen]},
+            "player": {
+                "character": "The Fool", "hp": 59, "max_hp": 77, "block": 11, "energy": 3, "arrows": 1,
+                "hand": [repeat_shot],
+            },
+        })
+        played = [s for s in adv["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(len(played), 1)
+        self.assertEqual(played[0]["target_id"], "QUEEN_0")
+
+        # Even with 0 simulated damage (Quick Shot with 0 arrows), target defaults to QUEEN_0, never TORCH_HEAD_AMALGAM_0
+        quick_shot = _make_card(
+            "QUICK_SHOT", "Quick Shot", cost=0,
+            desc="Shoot an Arrow to deal 10 damage.", idx=0,
+        )
+        adv_zero = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [amalgam, queen]},
+            "player": {
+                "character": "The Fool", "hp": 59, "max_hp": 77, "block": 0, "energy": 0, "arrows": 0,
+                "hand": [quick_shot],
+            },
+        })
+        played_zero = [s for s in adv_zero["recommended_sequence"] if s["action"] == "play_card"]
+        if played_zero:
+            self.assertEqual(played_zero[0]["target_id"], "QUEEN_0")
+
 if __name__ == "__main__":
     unittest.main()

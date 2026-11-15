@@ -337,6 +337,27 @@ def _is_minion_enemy_default(enemy) -> bool:
     return False
 
 
+def _effective_x_value(current_energy: int, player: Optional[Dict[str, Any]] = None) -> int:
+    x_val = max(0, int(current_energy or 0))
+    if player and player_has_relic(player, "CHEMICAL_X"):
+        x_val += 2
+    return x_val
+
+
+def _is_unconditional_instant_energy_card(card: Dict[str, Any], desc_low: str) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("type") or "").strip().lower() == "power":
+        return False
+    if "next turn" in desc_low:
+        return False
+    if any(
+        tok in desc_low
+        for tok in ("if ", "whenever ", "when ", "the first time", "each turn", "every ")
+    ):
+        return False
+    return True
+
 def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None, arrows_available=None):
     if player and get_player_status_amount(player, "NO_BLOCK") > 0:
         return 0
@@ -377,7 +398,7 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
     if match:
         val = int(match.group(1)) * cho_mult
         if str(card.get("cost", "")).upper() == "X":
-            return val * max(0, current_energy) * replay_mult
+            return val * _effective_x_value(current_energy, player) * replay_mult
         return val * replay_mult
 
     # Necrobinder Summon X (e.g. Bodyguard, Dirge, Cleanse) raises Osty HP which directly blocks incoming damage!
@@ -385,7 +406,7 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
     if m_sum and "next turn" not in desc_low and card.get("type") == "Skill":
         s_val = int(m_sum.group(1))
         if str(card.get("cost", "")).upper() == "X" or cid == "DIRGE":
-            return s_val * max(0, current_energy) * replay_mult
+            return s_val * _effective_x_value(current_energy, player) * replay_mult
         return s_val * replay_mult
 
     if "gain block equal to damage dealt" in desc_low or "FISTICUFFS" in cid:
@@ -578,7 +599,7 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
             elif cid == "QUADCAST":
                 times = 4
             else:
-                times = max(0, current_energy) + (1 if is_upg else 0)
+                times = _effective_x_value(current_energy, player) + (1 if is_upg else 0)
             evoke_orb(first_orb, times)
         return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
 
@@ -594,7 +615,7 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
     if cid == "RAINBOW":
         chan_types = ["lightning", "frost", "dark"]
     elif cid == "TEMPEST":
-        cnt = max(0, current_energy) + (1 if is_upg else 0)
+        cnt = _effective_x_value(current_energy, player) + (1 if is_upg else 0)
         chan_types = ["lightning"] * cnt
     elif cid in ["ZAP", "BALL_LIGHTNING"]:
         chan_types = ["lightning"]
@@ -825,7 +846,7 @@ def estimate_card_orb_damage(card, current_energy=3, enemy=None, orbs=None, orb_
         elif cid == "QUADCAST":
             times = 4
         else:
-            times = max(0, current_energy) + (1 if is_upg else 0)
+            times = _effective_x_value(current_energy, player) + (1 if is_upg else 0)
         return evoke_single_orb_damage(orb_list[0], enemy, alive_enemies=alive, player=player) * times
 
     # Channel overflow + newly channeled Orb EOT passive
@@ -834,7 +855,7 @@ def estimate_card_orb_damage(card, current_energy=3, enemy=None, orbs=None, orb_
         if cid == "RAINBOW":
             chan_types = ["lightning", "frost", "dark"]
         elif cid == "TEMPEST":
-            cnt = max(0, current_energy) + (1 if is_upg else 0)
+            cnt = _effective_x_value(current_energy, player) + (1 if is_upg else 0)
             chan_types = ["lightning"] * cnt
         elif cid in ["ZAP", "BALL_LIGHTNING"]:
             chan_types = ["lightning"]
@@ -874,7 +895,7 @@ def _is_finisher_card(cid: str, desc_low: str) -> bool:
     return cid == "FINISHER" or ("for each attack" in desc_low and "played this turn" in desc_low)
 
 
-def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, bonus_melodies=0):
+def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, bonus_melodies=0, player=None):
     if card.get("type") == "Power":
         return 0
     desc_low = (card.get("description") or "").lower()
@@ -914,7 +935,7 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
     if m_times and "evoke" not in desc_low:
         return int(m_times.group(1))
     if str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
-        return max(0, current_energy)
+        return _effective_x_value(current_energy, player)
     return 1
 
 
@@ -1017,7 +1038,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                 if m_times and "evoke" not in desc_low:
                     hits = int(m_times.group(1))
                 elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
-                    hits = max(0, current_energy)
+                    hits = _effective_x_value(current_energy, player)
             base_dmg = hit_dmg * hits
         elif card.get("type") == "Attack":
             cost = str(card.get("cost", "1"))
@@ -1212,7 +1233,7 @@ def solve_lethal_knapsack(
     def _card_energy_gain_now(c, cur_e):
         cid = c.get("id", "").upper()
         desc_l = (c.get("description") or "").lower()
-        if "next turn" in desc_l:
+        if not _is_unconditional_instant_energy_card(c, desc_l):
             return 0
         replay_m = 1 + get_card_replay_count(c)
         m_eg = re.search(r"\bgain\s+(\d+)(?:\s+energy\b|\s*\[[^\]]*energy)", desc_l)
@@ -1220,11 +1241,11 @@ def solve_lethal_knapsack(
         e_ic = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_eg_icons.group(1))) if m_eg_icons else 0
         if cid == "BORROWED_TIME":
             return (int(m_eg.group(1)) if m_eg else (6 if c.get("is_upgraded") else 4)) * replay_m
-        if m_eg and "if " not in desc_l:
+        if m_eg:
             return int(m_eg.group(1)) * replay_m
         if "DOUBLE_ENERGY" in cid:
             return cur_e * ((2 ** replay_m) - 1)
-        if e_ic > 0 and "when this card is exhausted" not in desc_l and "every " not in desc_l and "if " not in desc_l:
+        if e_ic > 0:
             return e_ic * replay_m
         if cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
             return 3 * replay_m
@@ -1302,7 +1323,7 @@ def solve_lethal_knapsack(
         is_res_gen = (
             _card_energy_gain_now(c, energy) > 0
             or _card_star_gain_now(c) > 0
-            or _card_aim_gain_now(c, energy) > 0
+            or _card_aim_gain_now(c, energy, player=player) > 0
             or (track_arrows and (_card_dislodges_arrow(c) or cid == "QUIVER"))
             or bool(re.search(r"[Ss]ummon\s+\d+", c.get("description") or ""))
         )
@@ -1339,7 +1360,7 @@ def solve_lethal_knapsack(
             aim_consumed=aim_consumed, aim_bonus=aim_bonus, force_impaled=(cur_impaled > 0), apply_enemy_caps=False,
             bonus_melodies=bonus_melodies, arrows_available=cur_arrows,
         )
-        c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies))
+        c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies, player=player))
         c_replay = 1 + get_card_replay_count(c)
         next_pen = cur_pen_nib
         next_pen_cons = pen_nib_consumed
@@ -1408,7 +1429,7 @@ def solve_lethal_knapsack(
             b_dmg += evoke_tgt_dmg
             extra_blk_s = 0
             if curl_up_blk > 0 and c.get("type") == "Attack" and b_dmg > 0:
-                c_hits_s = max(1, _estimate_card_hit_count(c, current_energy=energy, orbs=orbs))
+                c_hits_s = max(1, _estimate_card_hit_count(c, current_energy=energy, orbs=orbs, player=player))
                 c_rep_s = 1 + get_card_replay_count(c)
                 hit1_s = b_dmg // max(1, c_hits_s * c_rep_s)
                 if max(0, hit1_s - enemy_blk) + d_hp < enemy_hp:
@@ -1577,7 +1598,10 @@ def solve_lethal_knapsack(
             bonus_add = 0
             m_sum_l = re.search(r"[Ss]ummon\s+(\d+)", c.get("description") or "")
             if m_sum_l and "next turn" not in desc_l:
-                bonus_add += int(m_sum_l.group(1)) * (1 + get_card_replay_count(c))
+                sum_add_l = int(m_sum_l.group(1))
+                if str(c.get("cost", "")).upper() == "X" or cid == "DIRGE":
+                    sum_add_l *= _effective_x_value(rem_e, player)
+                bonus_add += sum_add_l * (1 + get_card_replay_count(c))
                 next_osty_alive = True
             if cid == "SIC_EM":
                 bonus_add += 5 if c.get("is_upgraded") else 3
@@ -1890,7 +1914,7 @@ def _epic_retrieval_energy_gain(card: Dict[str, Any]) -> int:
             return cnt
     return 4 if card.get("is_upgraded") else 3
 
-def _card_aim_gain_now(card: Dict[str, Any], cur_energy: int = 0) -> int:
+def _card_aim_gain_now(card: Dict[str, Any], cur_energy: int = 0, player: Optional[Dict[str, Any]] = None) -> int:
     if not isinstance(card, dict):
         return 0
     desc_low = str(card.get("description") or "").lower()
@@ -1903,7 +1927,7 @@ def _card_aim_gain_now(card: Dict[str, Any], cur_energy: int = 0) -> int:
     if m_aim:
         val = int(m_aim.group(1))
         if str(card.get("cost", "")).upper() == "X" or cid == "BRACE":
-            val *= max(0, int(cur_energy))
+            val *= _effective_x_value(cur_energy, player)
         return val * replay_m
     if cid == "NOCK":
         return (7 if is_upg else 5) * replay_m
@@ -2190,7 +2214,7 @@ def _score_live_pile_card(
 
     raw_cost = str(card.get("cost", "1")).upper()
     if raw_cost == "X":
-        c_cost = 1 if rem_e > 0 else 99
+        c_cost = 1 if rem_e > 0 else (0 if player_has_relic(player, "CHEMICAL_X") else 99)
     else:
         c_cost = get_card_energy_cost(card, rem_e)
     s_cost = get_card_star_cost(card)
@@ -2777,7 +2801,7 @@ def beam_search_best_turn_action(
         init_en_prio = float(enemy_priority_fn(e))
         en_skill_enrage = 0.0
         en_unblk_hit_pen = 0.0
-        en_avoid_kill_pen = 0.0
+        en_avoid_kill_pen = float(monster_engine.get_enemy_avoid_kill_penalty(e, alive_enemies))
         if session_cache is not None:
             for st_u in monster_engine.find_unknown_enemy_statuses([e]):
                 raw_es = session_cache.get_combat_scalar(
@@ -2935,19 +2959,18 @@ def beam_search_best_turn_action(
         for en in sim["enemies"]:
             dead_pre = is_enemy_dead_pre_attack(en, cur_accel)
             doomed_post = is_enemy_doomed_post_attack(en, cur_accel)
+            other_non_minion_alive = any(
+                not oe["is_minion"] and oe["id"] != en["id"] and not is_enemy_dead_pre_attack(oe, cur_accel)
+                for oe in sim["enemies"]
+            )
             if en.get("unblocked_hit_pen", 0.0) > 0 and en.get("hp_hits_taken", 0) > 0:
                 dmg_score -= en["unblocked_hit_pen"] * en["hp_hits_taken"]
-            if (dead_pre or doomed_post) and en.get("avoid_kill_pen", 0.0) > 0:
-                other_non_minion_alive = any(
-                    not oe["is_minion"] and oe["id"] != en["id"] and not is_enemy_dead_pre_attack(oe, cur_accel)
-                    for oe in sim["enemies"]
-                )
-                if other_non_minion_alive:
-                    dmg_score -= en["avoid_kill_pen"]
+            if (dead_pre or doomed_post) and en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive:
+                dmg_score -= en["avoid_kill_pen"]
 
             if dead_pre:
                 if en["is_minion"]:
-                    if not en["is_eye"]:
+                    if not en["is_eye"] and not (en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive):
                         minion_kills += 1
                 else:
                     kills_pre += 1
@@ -2983,11 +3006,12 @@ def beam_search_best_turn_action(
                     blk_broken = max(0, en["init_block"] - en["block"])
                     if not en["is_minion"]:
                         prio_mult = 1.0 + max(0.0, min(200.0, en["prio"])) / 250.0
-                        dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 0.9
+                        dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 1.1 * prio_mult
                         if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
                             vuln_setup_bonus += 10.0
                     elif not en["is_eye"]:
-                        dmg_score += eff_hp_lost * 0.9
+                        minion_dmg_w = 0.25 if (en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive) else 0.9
+                        dmg_score += eff_hp_lost * minion_dmg_w
         # End-of-turn status cards damage / HP loss
         all_enemies_dead = all(
             is_enemy_dead_pre_attack(en, cur_accel) or (is_enemy_doomed_post_attack(en, cur_accel) and total_inc <= sim["block"])
@@ -3227,6 +3251,7 @@ def beam_search_best_turn_action(
             int(sim.get("motif_amt", 0)),
             int(sim.get("dazed_added", 0)),
             int(sim.get("tune_amt", 0)),
+            int(sim.get("yah_pending", 0)),
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -3326,6 +3351,7 @@ def beam_search_best_turn_action(
         "motif_amt": get_player_status_amount(player, "MOTIF"),
         "tune_amt": get_player_status_amount(player, "TUNE"),
         "dazed_added": 0,
+        "yah_pending": 0,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
@@ -3607,7 +3633,7 @@ def beam_search_best_turn_action(
                     if m_sum and "next turn" not in desc_low:
                         sum_val = int(m_sum.group(1))
                         if str(card.get("cost", "")).upper() == "X" or cid == "DIRGE":
-                            sum_val *= max(0, sim["energy"])
+                            sum_val *= _effective_x_value(sim["energy"], player)
                         new_osty_alive = True
                         new_osty_hp += sum_val * replay_mult
 
@@ -3663,16 +3689,19 @@ def beam_search_best_turn_action(
                     m_egen = re.search(r"\bgain\s+(\d+)(?:\s+energy\b|\s*\[[^\]]*energy)", desc_low)
                     m_egen_icons = re.search(r"\bgain\s+((?:\[(?:[a-z_]*_)?energy[^\]]*\]\s*(?:(?:,|and)\s*)?)+)", desc_low)
                     e_icons = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", m_egen_icons.group(1))) if m_egen_icons else 0
-                    if "next turn" not in desc_low:
+                    new_yah_pending = int(sim.get("yah_pending") or 0)
+                    if norm_cid == "YAH":
+                        new_yah_pending += (2 if is_upg else 1) * replay_mult
+                    if _is_unconditional_instant_energy_card(card, desc_low):
                         if cid == "BORROWED_TIME":
                             rem_e += (int(m_egen.group(1)) if m_egen else (6 if is_upg else 4)) * replay_mult
-                        elif m_egen and "if " not in desc_low:
+                        elif m_egen:
                             rem_e += int(m_egen.group(1)) * replay_mult
                         elif "DOUBLE_ENERGY" in cid:
                             if rem_e <= 0:
                                 util -= 2.0
                             rem_e *= (2 ** replay_mult)
-                        elif e_icons > 0 and "when this card is exhausted" not in desc_low and "every " not in desc_low and "if " not in desc_low:
+                        elif e_icons > 0:
                             rem_e += e_icons * replay_mult
                         elif cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
                             rem_e += 3 * replay_mult
@@ -3680,7 +3709,7 @@ def beam_search_best_turn_action(
                             rem_e += (3 if (cid == "BLOODLETTING" and card.get("is_upgraded")) else 2) * replay_mult
                         elif cid in ["ADRENALINE", "BIG_BANG", "WISP"]:
                             rem_e += 1 * replay_mult
-                    else:
+                    elif "next turn" in desc_low:
                         if cid == "KI_REST":
                             new_next_turn_energy += 5 * replay_mult
                         elif m_egen and ("if " not in desc_low or re.search(r"next turn,\s*gain\s+\d+(?:\s+energy\b|\s*\[[^\]]*energy)", desc_low)):
@@ -3805,7 +3834,7 @@ def beam_search_best_turn_action(
                     elif "thrice" in desc_low or "three times" in desc_low:
                         card_hits = 3
                     elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
-                        card_hits = max(0, sim["energy"])
+                        card_hits = _effective_x_value(sim["energy"], player)
                     else:
                         m_times = re.search(r"(\d+)\s+times", desc_low)
                         if m_times and "evoke" not in desc_low:
@@ -3955,11 +3984,17 @@ def beam_search_best_turn_action(
                         for hen in hit_targets:
                             hen["vuln"] += 2 * replay_mult
                     if applies_weak_or_str_down(card):
+                        is_x_cost_debuff = str(card.get("cost", "")).upper() == "X"
+                        x_debuff_val = _effective_x_value(sim["energy"], player) if is_x_cost_debuff else 0
                         m_str_loss = re.search(r"lose[s]?\s+(\d+)\s+strength", desc_low)
                         for hen in hit_targets:
                             if m_str_loss:
                                 new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1)) * replay_mult
-                            else:
+                            elif is_x_cost_debuff and "lose x strength" in desc_low:
+                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + x_debuff_val * replay_mult
+                            if is_x_cost_debuff and "apply x weak" in desc_low:
+                                hen["weak"] += x_debuff_val * replay_mult
+                            elif not m_str_loss and "lose x strength" not in desc_low:
                                 hen["weak"] += 2 * replay_mult
 
                     p_add, acc_add, p_now = estimate_card_poison(
@@ -4004,6 +4039,7 @@ def beam_search_best_turn_action(
                     new_arrows_bs = sim.get("arrows")
                     new_aim_used_bs = bool(sim.get("aim_used", False))
                     new_aim_bonus_bs = int(sim.get("aim_bonus", 0))
+                    any_dislodged_bs = False
                     if _card_shoots_arrow(card):
                         if new_arrows_bs is not None:
                             new_arrows_bs = max(0, new_arrows_bs - 1)
@@ -4015,8 +4051,10 @@ def beam_search_best_turn_action(
                         if pre_target_impaled > 0:
                             t_en["impaled"] = max(0, pre_target_impaled - 3)
                             dislodged_bs = ((pre_target_impaled + 2) // 3) - ((t_en["impaled"] + 2) // 3)
-                            if new_arrows_bs is not None and dislodged_bs > 0:
-                                new_arrows_bs += dislodged_bs
+                            if dislodged_bs > 0:
+                                any_dislodged_bs = True
+                                if new_arrows_bs is not None:
+                                    new_arrows_bs += dislodged_bs
                             util += 8.0
                         elif norm_cid == "WREST" or any(_card_shoots_arrow(playable_cards[idx2]) for idx2 in sim["remaining"] if idx2 != c_idx):
                             util -= 8.0
@@ -4032,6 +4070,8 @@ def beam_search_best_turn_action(
                             h_new_imp = max(0, h_pre_imp - total_hits_bs)
                             h_dislodged = ((h_pre_imp + 2) // 3) - ((h_new_imp + 2) // 3)
                             hen["impaled"] = h_new_imp
+                            if h_dislodged > 0:
+                                any_dislodged_bs = True
                             if hen is t_en:
                                 target_dislodged_bs = h_dislodged
                             if new_arrows_bs is not None and h_dislodged > 0:
@@ -4044,13 +4084,16 @@ def beam_search_best_turn_action(
                             hen["impaled"] = 0
                             if new_arrows_bs is not None:
                                 new_arrows_bs += rem_arrows_bs
+                    if any_dislodged_bs and new_yah_pending > 0:
+                        rem_e += new_yah_pending
+                        new_yah_pending = 0
                     if cid == "QUIVER" and new_arrows_bs is not None:
                         new_arrows_bs += (2 if is_upg else 1) * replay_mult
                     if cid == "BOW_SMACK" and t_en and pre_target_impaled > 0:
                         rem_e += 1 * replay_mult
                     if cid == "KI_HOP" and t_en and pre_target_impaled > 0:
                         util += 10.0
-                    aim_gain_bs = _card_aim_gain_now(card, sim["energy"])
+                    aim_gain_bs = _card_aim_gain_now(card, sim["energy"], player=player)
                     if aim_gain_bs > 0:
                         new_aim_bonus_bs += aim_gain_bs
                     _card_mels_bs = _card_melodies(card)
@@ -4386,6 +4429,7 @@ def beam_search_best_turn_action(
                         "motif_amt": new_motif_amt,
                         "tune_amt": new_tune_amt,
                         "dazed_added": new_dazed_added,
+                        "yah_pending": new_yah_pending,
                     }
 
                     sc, unblk_val = evaluate_sim_node(child_sim)
@@ -4707,7 +4751,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             p += 45
         p += get_adaptive_enemy_focus_bonus(eid or name)
         p += float(e.get("focus_priority_bonus", 0.0))
-        p += monster_engine.get_monster_combat_focus_bonus(e, round_num=round_num)
+        p += monster_engine.get_monster_combat_focus_bonus(e, round_num=round_num, alive_enemies=alive_enemies)
         p += threat * 2
         ef_hp = max(1, enemy_remaining_hp_before_attack(e)) + e.get("block", 0)
         if e.get("hp", 0) < e.get("max_hp", 0):
@@ -5899,7 +5943,7 @@ def build_combat_advisor(
             p += 45
         p += get_adaptive_enemy_focus_bonus(eid_l or name_l)
         p += float(e.get("focus_priority_bonus", 0.0))
-        p += monster_engine.get_monster_combat_focus_bonus(e, round_num=round_num)
+        p += monster_engine.get_monster_combat_focus_bonus(e, round_num=round_num, alive_enemies=alive_enemies)
         p += threat * 2
         ef_hp = max(1, _rem_hp_before_atk(e)) + int(e.get("block") or 0)
         if int(e.get("hp") or 0) < int(e.get("max_hp") or 0):

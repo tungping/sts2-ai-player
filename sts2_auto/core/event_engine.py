@@ -17,6 +17,7 @@ from ..cards import (
     get_card_replay_count,
     get_card_enchantment_bonus,
     is_block_card,
+    is_card_upgradable,
     analyze_deck_archetype,
 )
 from ..adaptive import (
@@ -676,7 +677,7 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         if "YUMMY_COOKIE" in relic_name:
             if deck:
                 upg_gains = sorted(
-                    [evaluate_card_upgrade(dc, deck=deck, character=character) for dc in deck if not dc.get("is_upgraded") and "+" not in str(dc.get("name", ""))],
+                    [evaluate_card_upgrade(dc, deck=deck, character=character) for dc in deck if is_card_upgradable(dc)],
                     reverse=True
                 )
                 score = 55.0 + sum(upg_gains[:4]) * 0.30
@@ -1772,10 +1773,14 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     bound_miss_warning = None
     if isinstance(bound_dec, dict):
         b_indices = []
+        avail_pool = unselected or cards
+        avail_idx_set = {c.get("index") for c in (avail_pool or []) if isinstance(c, dict)}
         if isinstance(bound_dec.get("target_card_ids"), list):
-            b_indices = match_card_indices_by_id(unselected or cards, bound_dec["target_card_ids"])
+            b_indices = match_card_indices_by_id(avail_pool, bound_dec["target_card_ids"])
+        elif bound_dec.get("target_card_index") is not None and bound_dec.get("target_card_index") in avail_idx_set:
+            b_indices = [bound_dec["target_card_index"]]
         elif bound_dec.get("target_card_id"):
-            b_indices = match_card_indices_by_id(unselected or cards, [bound_dec["target_card_id"]])
+            b_indices = match_card_indices_by_id(avail_pool, [bound_dec["target_card_id"]])
         elif bound_dec.get("target_card_index") is not None:
             b_indices = [bound_dec["target_card_index"]]
         if b_indices:
@@ -1979,7 +1984,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 return
 
     if "upgrade" in prompt or "smith" in prompt or screen_type == "upgrade":
-        unselected_upg = [c for c in unselected if not c.get("is_upgraded")]
+        unselected_upg = [c for c in unselected if is_card_upgradable(c)]
         pool = unselected_upg if unselected_upg else unselected
         best_card = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
         upg_score = evaluate_card_upgrade(best_card, deck=deck, character=character)
@@ -2199,7 +2204,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
         deck = get_current_deck(state)
         character = state.get("player", {}).get("character", run_history.get("character", ""))
         if mode == "upgrade_select" or "upgrade" in prompt:
-            unupgraded = [c for c in cards if not c.get("is_upgraded")]
+            unupgraded = [c for c in cards if is_card_upgradable(c)]
             pool = unupgraded if unupgraded else cards
             target = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
         elif any(w in prompt for w in ["exhaust", "discard", "recycle", "put", "transform", "turn ", "replace"]) or "transform" in mode:

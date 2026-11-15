@@ -1000,13 +1000,51 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     return round(score, 1)
 
 
+def is_infinite_upgrade_card(c):
+    if not isinstance(c, dict):
+        return False
+    cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+    desc = str(c.get("description") or "").lower()
+    try:
+        max_upg = int(c.get("max_upgrade_level") or 0)
+    except Exception:
+        max_upg = 0
+    return (
+        max_upg > 1
+        or cid == "DINGY_DAGGER"
+        or "can be upgraded any number of times" in desc
+    )
+
+
+def is_card_upgradable(c):
+    if not isinstance(c, dict):
+        return False
+    cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+    ctype = str(c.get("type") or "").strip()
+    if ctype in ("Status", "Curse", "Quest") or any(w in cid for w in STATUS_AND_CURSE_IDS):
+        return False
+    if c.get("is_upgradable") is not None:
+        return bool(c.get("is_upgradable"))
+    if is_infinite_upgrade_card(c):
+        try:
+            max_upg = int(c.get("max_upgrade_level") or 0)
+            cur_upg = int(c.get("current_upgrade_level") or 0)
+            if max_upg > 1 and cur_upg >= max_upg:
+                return False
+        except Exception:
+            pass
+        return True
+    cname = str(c.get("name") or "")
+    return not (bool(c.get("is_upgraded")) or "+" in cname)
+
+
 def evaluate_card_upgrade(c, deck=None, character=""):
     """
     Evaluates the net upgrade delta (升级收益) of a card already in deck/hand,
     querying /api/v1/wiki for exact base vs upgraded cost & description changes,
     without applying draft duplicate penalties.
     """
-    if c.get("is_upgraded"):
+    if not is_card_upgradable(c):
         return -1000
     cid = c.get("id", "").upper().replace("CARD.", "").strip()
     cname = c.get("name", "")
@@ -1040,7 +1078,7 @@ def evaluate_card_upgrade(c, deck=None, character=""):
             return 68.0
         return 48.0
     elif cid == "ARMAMENTS":
-        unupg_cnt = sum(1 for dc in (deck or []) if not dc.get("is_upgraded") and dc.get("type") not in ("Status", "Curse"))
+        unupg_cnt = sum(1 for dc in (deck or []) if is_card_upgradable(dc))
         delta_score += 60.0 + min(24.0, unupg_cnt * 3.0)
     elif cid == "TRUE_GRIT":
         delta_score += 38.0
@@ -1113,6 +1151,8 @@ def evaluate_card_upgrade(c, deck=None, character=""):
             dv = int(adiffs.get(sk) or 0)
             if dv > 0:
                 delta_score += dv * (10 if sk not in ("block",) else 6)
+    elif is_infinite_upgrade_card(c):
+        delta_score += 24.0
 
     # 3. Single-combat cycle frequency multiplier
     c_desc_low = (c.get("description") or "").lower()
@@ -1123,6 +1163,8 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     elif raw_cost <= 1 and ctype != "Power":
         delta_score *= 1.28
 
+    if is_infinite_upgrade_card(c):
+        delta_score += 12.0 if raw_cost == 0 else 8.0
     if replay_cnt > 0:
         delta_score *= (1.0 + 0.65 * replay_cnt)
     return round(delta_score, 1)

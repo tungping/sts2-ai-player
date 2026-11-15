@@ -657,15 +657,45 @@ def evaluate_knowledge_demon_curse_choice(
     }
 
 
-def get_monster_combat_focus_bonus(enemy: Dict[str, Any], round_num: int = 1) -> float:
+def is_torch_head_amalgam(enemy: Dict[str, Any]) -> bool:
+    if not isinstance(enemy, dict):
+        return False
+    eid = _norm(enemy.get("entity_id") or enemy.get("id"))
+    ename = _norm(enemy.get("name"))
+    return "TORCH_HEAD_AMALGAM" in eid or "TORCH_HEAD" in eid or "TORCH_HEAD" in ename or "AMALGAM" in eid or "AMALGAM" in ename
+
+
+def has_live_queen_boss(alive_enemies: Optional[List[Dict[str, Any]]]) -> bool:
+    for oe in (alive_enemies or []):
+        if not isinstance(oe, dict) or int(oe.get("hp") or 0) <= 0 or oe.get("is_dead"):
+            continue
+        oid = _norm(oe.get("entity_id") or oe.get("id"))
+        oname = _norm(oe.get("name"))
+        if "QUEEN" in oid or oname == "QUEEN":
+            return True
+    return False
+
+
+def get_enemy_avoid_kill_penalty(enemy: Dict[str, Any], alive_enemies: Optional[List[Dict[str, Any]]] = None) -> float:
+    if is_torch_head_amalgam(enemy) and has_live_queen_boss(alive_enemies):
+        return 250.0
+    return 0.0
+
+
+def get_monster_combat_focus_bonus(
+    enemy: Dict[str, Any],
+    round_num: int = 1,
+    alive_enemies: Optional[List[Dict[str, Any]]] = None,
+) -> float:
     """
     Aggregates runtime focus bonuses across all monster mechanics.
     """
     bonus = float(enemy.get("focus_priority_bonus", 0.0))
     if is_thieving_hopper(enemy):
         bonus += get_hopper_combat_focus(enemy, round_num)
+    if is_torch_head_amalgam(enemy) and has_live_queen_boss(alive_enemies):
+        bonus -= 250.0
     return bonus
-
 
 KNOWN_ENEMY_STATUS_IDS = frozenset(
     {

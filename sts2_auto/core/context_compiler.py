@@ -7,12 +7,13 @@ Monte-Carlo actuarial advisory — without making prescriptive heuristic picks.
 Zero external LLM APIs; offline, fast, and strictly STS2-native.
 """
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from ..config import STATUS_AND_CURSE_IDS
 from ..state import get_current_deck, get_wiki_card, run_history
 from ..adaptive import get_actuarial_advisory
 from .semantic_sieve import sieve_card_text, diff_card_upgrade
-from .draft_engine import get_card_energy_cost, get_card_star_cost, is_block_card
+from .draft_engine import get_card_energy_cost, get_card_star_cost, is_block_card, is_card_upgradable, is_infinite_upgrade_card
 
 
 def _norm_id(raw_id: Any) -> str:
@@ -203,7 +204,7 @@ def compile_upgrade_candidates(deck: Optional[List[Dict[str, Any]]]) -> List[Dic
     upgrade deltas (cost_diff, star_cost_diff, atomic_diffs, replay_mult, has_semantic_leap).
     """
     candidates: List[Dict[str, Any]] = []
-    seen_groups: Dict[Tuple[str, str, bool], Dict[str, Any]] = {}
+    seen_groups: Dict[Tuple[str, str, bool, int], Dict[str, Any]] = {}
 
     for pos, c in enumerate(deck or []):
         if not isinstance(c, dict):
@@ -211,13 +212,24 @@ def compile_upgrade_candidates(deck: Optional[List[Dict[str, Any]]]) -> List[Dic
         cid = _norm_id(c.get("id"))
         cname = str(c.get("name") or cid).strip()
         ctype = str(c.get("type") or "Skill").strip()
-        if c.get("is_upgraded") or "+" in cname:
-            continue
-        if ctype in ("Status", "Curse", "Quest") or any(w in cid for w in STATUS_AND_CURSE_IDS):
+        if not is_card_upgradable(c):
             continue
 
         has_enc = bool(c.get("enchantment") or c.get("is_enchanted"))
-        group_key = (cid, cname, has_enc)
+        try:
+            if c.get("current_upgrade_level") is not None:
+                cur_upg_lvl = int(c.get("current_upgrade_level"))
+            else:
+                m_lvl = re.search(r"\+(\d+)\b", cname)
+                if m_lvl:
+                    cur_upg_lvl = int(m_lvl.group(1))
+                elif c.get("is_upgraded") or "+" in cname:
+                    cur_upg_lvl = 1
+                else:
+                    cur_upg_lvl = 0
+        except Exception:
+            cur_upg_lvl = 1 if (c.get("is_upgraded") or "+" in cname) else 0
+        group_key = (cid, cname, has_enc, cur_upg_lvl)
         c_index = c.get("index", pos)
 
         if group_key in seen_groups:
@@ -245,6 +257,15 @@ def compile_upgrade_candidates(deck: Optional[List[Dict[str, Any]]]) -> List[Dic
             "has_semantic_leap": sdiff.get("has_semantic_leap", False),
             "leap_summary": sdiff.get("leap_summary", []),
         }
+        if is_infinite_upgrade_card(c) or cur_upg_lvl > 0 or c.get("max_upgrade_level") is not None:
+            entry["is_upgradable"] = True
+            entry["current_upgrade_level"] = cur_upg_lvl
+            if c.get("max_upgrade_level") is not None:
+                entry["max_upgrade_level"] = c.get("max_upgrade_level")
+            elif is_infinite_upgrade_card(c):
+                entry["max_upgrade_level"] = 999999999
+            if is_infinite_upgrade_card(c):
+                entry["is_infinite_upgrade"] = True
         seen_groups[group_key] = entry
         candidates.append(entry)
 

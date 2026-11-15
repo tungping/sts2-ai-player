@@ -16,6 +16,8 @@ CONDITIONAL_TOKENS = (
     "if ",
     "when ",
     "whenever ",
+    "the first time",
+    "each turn",
     "next turn",
     "per ",
     "for each",
