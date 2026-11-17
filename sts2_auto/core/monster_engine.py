@@ -744,6 +744,7 @@ KNOWN_ENEMY_STATUS_IDS = frozenset(
         "BACK_ATTACK_LEFT",
         "BACK_ATTACK_RIGHT",
         "CRAB_RAGE",
+        "GALVANIC",
     }
 )
 

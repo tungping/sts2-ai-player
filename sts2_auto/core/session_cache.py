@@ -35,11 +35,12 @@ def _parse_intent_damage(val: Any) -> int:
     s = str(val or "").strip()
     if not s:
         return 0
-    m = re.match(r"^(\d+)\s*[xX×]\s*(\d+)$", s)
+    m = re.match(r"^(\d+)\s*[xX×]\s*(\d+)\b", s)
     if m:
         return int(m.group(1)) * int(m.group(2))
-    if s.isdigit():
-        return int(s)
+    m_num = re.match(r"^(\d+)\b", s)
+    if m_num:
+        return int(m_num.group(1))
     return 0
 
 

@@ -31,6 +31,7 @@ from .combat_engine import (
     check_combat_jit_requirements,
     enemy_has_status,
     estimate_card_damage,
+    extract_card_self_take_damage,
     estimate_card_block,
     get_enemy_status_amount,
     get_enemy_thorns,
@@ -184,6 +185,7 @@ def should_trigger_smart_turn_plan(
             or "DECIMILLIPEDE" in ename_u
             or enemy_has_status(e, "REATTACH")
             or enemy_has_status(e, "LIFE_LINK")
+            or enemy_has_status(e, "GALVANIC")
         ):
             has_counter = True
             break
@@ -805,7 +807,8 @@ class CombatSequenceExecutor:
                 )
                 self_hp_loss = base_loss * replay_mult
 
-            unblocked_thorns = 0
+            self_take_dmg = extract_card_self_take_damage(resolved_card, alive_enemies=alive_enemies) * replay_mult
+            thorns_dmg = 0
             if ctype == "Attack":
                 card_hits = self._compute_card_hits(resolved_card, energy, player, attacks_played_this_turn=prev_atks)
                 is_aoe = (resolved_card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
@@ -822,13 +825,15 @@ class CombatSequenceExecutor:
                     get_enemy_thorns(en) * max(1, card_hits) * replay_mult
                     for en in hit_enemies
                 )
+            unblocked_thorns = 0
+            if thorns_dmg > 0 or self_take_dmg > 0:
                 player_block = int(player.get("block") or 0)
                 instant_blk = (
                     estimate_card_block(resolved_card, current_energy=energy, player=player, alive_enemies=alive_enemies)
                     if is_block_card(resolved_card)
                     else 0
                 )
-                unblocked_thorns = max(0, thorns_dmg - (player_block + instant_blk))
+                unblocked_thorns = max(0, thorns_dmg + self_take_dmg - (player_block + instant_blk))
 
             total_fatal_risk = self_hp_loss + unblocked_thorns
             player_hp = int(player.get("hp") or 0)

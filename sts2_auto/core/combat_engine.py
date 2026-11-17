@@ -376,6 +376,152 @@ def _is_attack_intent(intent: Any) -> bool:
     label = str(intent.get("label") or "").strip()
     return bool(label and any(ch.isdigit() for ch in label))
 
+def _parse_attack_intent_label(label: Any) -> Tuple[int, int, int]:
+    """
+    Parses an STS2 attack intent label (e.g. '13', '6x5', '21x3 (63)', '7×5 (35)')
+    into `(total_dmg, base_hit_dmg, hits)`.
+    """
+    lbl = str(label or "").strip()
+    if not lbl:
+        return 0, 0, 1
+    m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)", lbl)
+    if m_x:
+        base = int(m_x.group(1))
+        mult = max(1, int(m_x.group(2)))
+        return base * mult, base, mult
+    m_num = re.match(r"^(\d+)\b", lbl)
+    if m_num:
+        val = int(m_num.group(1))
+        return val, val, 1
+    return 6, 6, 1
+
+
+def _is_delicate_frond_protected_potion(
+    pot: Dict[str, Any],
+    player: Optional[Dict[str, Any]] = None,
+    character: str = "",
+) -> bool:
+    """
+    Returns True for S-tier life-saving / high-leverage potions that should NOT be
+    casually burned or discarded even when holding Delicate Frond.
+    """
+    if not isinstance(pot, dict):
+        return False
+    pid = str(pot.get("potion_id") or pot.get("id") or "").upper().replace("POTION.", "").strip()
+    pname = str(pot.get("potion_name") or pot.get("name") or "").lower()
+    pdesc = str(pot.get("description") or "").lower()
+
+    if any(k in pid for k in (
+        "FAIRY_IN_A_BOTTLE", "AMBERGRIS", "GHOST_IN_A_JAR",
+        "LUCKY_TONIC", "SHACKLING_POTION", "BEETLE_JUICE",
+        "ENTROPIC_BREW", "FRUIT_JUICE", "GLOWWATER",
+    )):
+        return True
+    if any(k in pname for k in (
+        "fairy", "ambergris", "ghost", "lucky tonic",
+        "shackling", "beetle juice", "entropic", "fruit juice", "glowwater",
+    )):
+        return True
+    if any(k in pdesc for k in (
+        "revive", "50% of your max hp", "extra turn",
+        "intangible", "1 buffer", "lose 7 strength",
+        "30% less damage", "empty potion slots with random potions",
+        "exhaust your hand",
+    )):
+        return True
+    if isinstance(player, dict):
+        hp = int(player.get("hp") or 0)
+        max_hp = max(1, int(player.get("max_hp") or 75))
+        missing_hp = max(0, max_hp - hp)
+        if ("BLOOD_POTION" in pid or "blood" in pname) and missing_hp < max(10, int(max_hp * 0.16)):
+            return True
+        if ("REGEN_POTION" in pid or "regen" in pname or re.search(r"\bgain\s+\d+\s+regen\b", pdesc)) and missing_hp < 10:
+            return True
+    return False
+
+
+def _detect_draw_pile_tutor_mode(card: Dict[str, Any]) -> Optional[str]:
+    if not isinstance(card, dict):
+        return None
+    cid = _norm_card_id(card.get("id"))
+    desc_low = str(card.get("description") or "").lower()
+    if cid == "SECRET_TECHNIQUE" or ("put a skill from your draw pile into your hand" in desc_low):
+        return "Skill"
+    if cid == "SECRET_WEAPON" or ("put an attack from your draw pile into your hand" in desc_low):
+        return "Attack"
+    if cid == "WISH" or ("put a card from your draw pile into your hand" in desc_low):
+        return "Any"
+    return None
+
+
+def _evaluate_tutor_candidates(
+    tutor_mode: str,
+    draw_pile: List[Dict[str, Any]],
+    sim: Dict[str, Any],
+    player: Dict[str, Any],
+    alive_enemies: list,
+    orbs=None,
+) -> Tuple[int, float, Optional[Dict[str, Any]]]:
+    rem_e = int(sim.get("energy", 0))
+    rem_s = int(sim.get("stars", 0))
+    def_deficit = _sim_current_unblocked_threat(sim, player) if "enemies" in sim else 0
+    sim_mels = sim.get("melodies", frozenset()) or frozenset()
+    new_mels_cnt = int(sim.get("new_melodies_cnt") or 0)
+    motif_amt = int(sim.get("motif_amt") or 0)
+    song_path_amt = get_player_status_amount(player, "SONG_PATH")
+    violent_chord_amt = get_player_status_amount(player, "VIOLENT_CHORD")
+    best_score = -1e9
+    best_card = None
+    match_cnt = 0
+    for dc in draw_pile:
+        if not isinstance(dc, dict):
+            continue
+        dtype = str(dc.get("type") or "").strip().lower()
+        if tutor_mode == "Skill" and dtype != "skill":
+            continue
+        if tutor_mode == "Attack" and dtype != "attack":
+            continue
+        if tutor_mode == "Any" and (_is_status_or_curse_card(dc) or "unplayable" in str(dc.get("description") or "").lower()):
+            continue
+        match_cnt += 1
+        dc_cid = _norm_card_id(dc.get("id"))
+        dc_desc = str(dc.get("description") or "").lower()
+        raw_cost = str(dc.get("cost", "1")).upper()
+        if raw_cost == "X":
+            dc_cost = 1 if rem_e > 0 else (0 if player_has_relic(player, "CHEMICAL_X") else 99)
+        else:
+            dc_cost = get_card_energy_cost(dc, rem_e)
+            if dc_cid == "CODA":
+                dc_cost = max(0, dc_cost - 2 * new_mels_cnt)
+            elif (dc_cid == "CHO_LIMBS" or "if you have a wah or ki" in dc_desc) and (sim_mels & {"WAH", "KI"}):
+                dc_cost = max(0, dc_cost - 2)
+        dc_scost = get_card_star_cost(dc)
+        if dc_cost > rem_e or dc_scost > rem_s:
+            cand_sc = -2.0 if "retain" not in dc_desc else 2.5
+        else:
+            dc_eval = dict(dc)
+            dc_eval["cost"] = str(dc_cost)
+            cand_sc = _score_live_pile_card(
+                dc_eval, rem_e, rem_s, def_deficit, player, alive_enemies, orbs=orbs
+            )
+            gained_mels = [m for m in _card_melodies(dc) if m not in sim_mels]
+            if gained_mels:
+                if motif_amt > 0:
+                    cand_sc += 11.0 * motif_amt * len(gained_mels)
+                if "WAH" in gained_mels and song_path_amt > 0:
+                    sp_blk = song_path_amt
+                    cand_sc += min(def_deficit, sp_blk) * 3.0 if def_deficit > 0 else sp_blk * 0.9
+                if "CHO" in gained_mels and violent_chord_amt > 0:
+                    cand_sc += violent_chord_amt * 2.1 * max(1, len(alive_enemies))
+            if dc_cid in ("PREPARED", "ENCORE", "DARK_SHACKLES", "BLUR"):
+                cand_sc += 4.5
+        if cand_sc > best_score:
+            best_score = cand_sc
+            best_card = dc
+    if match_cnt == 0:
+        return 0, 0.0, None
+    return match_cnt, round(best_score, 2), best_card
+
 def _estimate_card_block_applications(card, player=None, arrows_available=None) -> int:
     if not isinstance(card, dict):
         return 1
@@ -1145,6 +1291,55 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             e_blk = int(enemy.get("block") or 0)
             res_dmg = min(res_dmg, e_blk + max(0, hs_cap))
     return res_dmg
+
+def extract_card_self_take_damage(
+    card: Dict[str, Any],
+    alive_enemies: Optional[List[Dict[str, Any]]] = None,
+) -> int:
+    """
+    Extracts blockable self-damage taken immediately upon playing `card`
+    (e.g. `Galvanized` Powers afflicted by `GALVANIC_POWER` appending `Take 6 damage.`).
+    Excludes end-of-turn hand hazards (`Take 6 damage at the end of your turn.`)
+    and enemy-targeted clauses (`enemies take 25% more damage`).
+    """
+    if not isinstance(card, dict):
+        return 0
+    desc_low = str(card.get("description") or "").lower()
+    explicit_take = 0
+    if "take " in desc_low and "damage" in desc_low:
+        for clause in re.split(r"[.;\n]+", desc_low):
+            cl = clause.strip()
+            if not cl:
+                continue
+            if any(
+                skip_tok in cl
+                for skip_tok in (
+                    "at the end of your turn",
+                    "if this is in your hand",
+                    "end of turn",
+                    "enemies take",
+                    "enemy takes",
+                    "whenever",
+                    "when ",
+                    "if ",
+                    "additional damage",
+                    "more damage",
+                )
+            ):
+                continue
+            for m in re.finditer(r"\btake\s+(\d+)\s+damage\b", cl):
+                explicit_take += int(m.group(1))
+    if explicit_take > 0:
+        return explicit_take
+    ctype = str(card.get("type") or "").strip().lower()
+    if ctype == "power" and alive_enemies:
+        return sum(
+            get_enemy_status_amount(en, "GALVANIC")
+            for en in alive_enemies
+            if int(en.get("hp") or 0) > 0 and not en.get("is_dead")
+        )
+    return 0
+
 
 def compute_per_card_trigger_damage(card, enemy, player, alive_enemy_count=1, include_kusarigama=True):
     """
@@ -2393,7 +2588,7 @@ def _sim_current_unblocked_threat(sim: Dict[str, Any], player: Dict[str, Any]) -
         total_inc += _compute_sim_enemy_threat(en, sim, player, weak_mult)
     osty_pool = int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0
     inc_after_osty = max(0, total_inc - osty_pool)
-    return max(0, inc_after_osty - int(sim.get("block", 0)))
+    return max(0, inc_after_osty - int(sim.get("block", 0))) + int(sim.get("self_dmg_unblk", 0))
 
 
 def _score_live_pile_card(
@@ -2780,11 +2975,8 @@ def should_trigger_potion_stop_loss(
                     if not _is_attack_intent(intent):
                         continue
                     lbl = str(intent.get("label") or "").strip()
-                    m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)$", lbl)
-                    if m_x:
-                        raw_inc += int(m_x.group(1)) * int(m_x.group(2))
-                    elif lbl.isdigit():
-                        raw_inc += int(lbl)
+                    t_dmg, _, _ = _parse_attack_intent_label(lbl)
+                    raw_inc += t_dmg
         pred_unblk = max(0, raw_inc - int(player.get("block") or 0))
     else:
         pred_unblk = max(0, int(predicted_unblocked))
@@ -2811,11 +3003,8 @@ def should_trigger_potion_stop_loss(
                     if not _is_attack_intent(intent):
                         continue
                     lbl = str(intent.get("label") or "").strip()
-                    m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)$", lbl)
-                    if m_x:
-                        ethreat += int(m_x.group(1)) * int(m_x.group(2))
-                    elif lbl.isdigit():
-                        ethreat += int(lbl)
+                    t_dmg, _, _ = _parse_attack_intent_label(lbl)
+                    ethreat += t_dmg
             is_high_risk = (
                 ethreat >= 12
                 or room_type in ("elite", "boss")
@@ -3001,13 +3190,11 @@ def beam_search_best_turn_action(
             if not _is_attack_intent(intent):
                 continue
             label = str(intent.get("label", "")).strip()
-            if "x" in label:
-                try:
-                    b_val, m_val = label.split("x")
-                    base_hit_dmg = int(b_val)
-                    hits = max(1, int(m_val))
-                except Exception:
-                    pass
+            if "x" in label.lower() or "×" in label:
+                _, b_val, m_val = _parse_attack_intent_label(label)
+                if m_val > 1:
+                    base_hit_dmg = b_val
+                    hits = m_val
         init_en_prio = float(enemy_priority_fn(e))
         back_side = (
             "left" if enemy_has_status(e, "BACK_ATTACK_LEFT")
@@ -3333,21 +3520,22 @@ def beam_search_best_turn_action(
         # Incoming damage is absorbed first by Osty (meat shield), then by player block
         osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
         inc_after_osty = max(0, total_inc - osty_pool)
-        unblk = max(0, inc_after_osty - sim["block"]) + sim["self_hp_loss"] + eot_hp_loss
+        combat_unblk = max(0, inc_after_osty - sim["block"]) + int(sim.get("self_dmg_unblk", 0))
+        unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
 
         # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
         has_gambit = (
             get_player_status_amount(player, "GAMBIT") > 0
             or sim.get("gambit_played", False)
         )
-        combat_unblk = max(0, inc_after_osty - sim["block"])
         if has_gambit and combat_unblk > 0:
             return -100000.0 - combat_unblk * 500.0, unblk
 
         # Hard anti-suicide guard
         if unblk >= hp:
-            # If self_hp_loss from playing a card caused an otherwise survivable turn to become fatal, penalize heavily
-            if sim["self_hp_loss"] > 0 and (unblk - sim["self_hp_loss"]) < hp:
+            # If immediate self HP loss / unblocked self damage caused an otherwise survivable turn to become fatal, penalize heavily
+            immediate_self_loss = sim["self_hp_loss"] + int(sim.get("self_dmg_unblk", 0))
+            if immediate_self_loss > 0 and (unblk - immediate_self_loss) < hp:
                 return -150000.0 - unblk * 200.0, unblk
             struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
             return -100000.0 - unblk * 200.0 + struggle_tiebreak, unblk
@@ -3497,6 +3685,7 @@ def beam_search_best_turn_action(
             bool(sim.get("violent_chord_ready", False)),
             bool(sim.get("shoot_played_to_discard", False)),
             int(sim.get("bounce_returned", 0)),
+            int(sim.get("self_dmg_unblk", 0)),
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -3551,6 +3740,7 @@ def beam_search_best_turn_action(
         "bonus_accel": 0,
         "nob_enrage": 0,
         "self_hp_loss": 0,
+        "self_dmg_unblk": 0,
         "thorns_taken": 0,
         "str_down": {},
         "remaining": tuple(range(len(playable_cards))),
@@ -3724,6 +3914,19 @@ def beam_search_best_turn_action(
                     continue
                 if "HAVOC" in cid and c_cost > 0:
                     continue
+                tutor_mode_bs = _detect_draw_pile_tutor_mode(card)
+                if tutor_mode_bs is not None and "draw_pile" in player:
+                    if len(sim["remaining"]) + init_unplayable_all >= 10:
+                        continue
+                    _dp_cards_bs = list(player.get("draw_pile") or [])
+                    _sim_after_tutor_cost = dict(sim, energy=max(0, sim["energy"] - c_cost), stars=max(0, sim["stars"] - s_cost))
+                    _tut_cnt, _tut_best, _ = _evaluate_tutor_candidates(
+                        tutor_mode_bs, _dp_cards_bs, _sim_after_tutor_cost, player, alive_enemies, orbs=orbs
+                    )
+                    if _tut_cnt == 0:
+                        continue
+                else:
+                    _tut_cnt, _tut_best = 0, 0.0
                 if ctype in ["Status", "Curse"] and norm_cid_pre not in ["BECKON", "TOXIC"]:
                     if "take " in desc_low or "lose " in desc_low:
                         continue
@@ -3811,6 +4014,7 @@ def beam_search_best_turn_action(
                     new_accel = sim["bonus_accel"]
                     new_nob = sim["nob_enrage"] + (2 * replay_mult if (is_nob and ctype == "Skill") else 0)
                     new_self_hp = sim["self_hp_loss"]
+                    new_self_dmg_unblk = int(sim.get("self_dmg_unblk", 0))
                     new_thorns = sim["thorns_taken"]
                     new_dazed_added = int(sim.get("dazed_added", 0))
                     new_str_down = dict(sim["str_down"])
@@ -4566,6 +4770,19 @@ def beam_search_best_turn_action(
                         else 0
                     )
                     can_draw_now_bs = (not is_turn_ended) and (not sim["no_draw"]) and (next_plays_cap_bs is None or next_plays_cap_bs > 0)
+                    self_take_dmg = extract_card_self_take_damage(card, alive_enemies=alive_enemies) * replay_mult
+                    _galvanic_pruned = False
+                    if self_take_dmg > 0:
+                        blocked_self_dmg = min(new_blk, self_take_dmg)
+                        new_blk -= blocked_self_dmg
+                        unblocked_self_dmg = self_take_dmg - blocked_self_dmg
+                        if unblocked_self_dmg > 0:
+                            if hp - (new_self_hp + new_self_dmg_unblk + unblocked_self_dmg) <= 0:
+                                _galvanic_pruned = True
+                            else:
+                                new_self_dmg_unblk += unblocked_self_dmg
+                    if _galvanic_pruned:
+                        continue
                     sim_for_ev = None
                     if can_draw_now_bs and has_pile_telemetry and (card_own_draw_cnt > 0 or motif_draw_cnt > 0):
                         sim_for_ev = dict(sim)
@@ -4620,7 +4837,16 @@ def beam_search_best_turn_action(
                             util += motif_ev
                         else:
                             util += motif_draw_cnt * (6.0 if rem_e >= 1 else 2.5)
-
+                    if tutor_mode_bs is not None:
+                        if "draw_pile" in player and _tut_cnt > 0:
+                            _has_exh_kw = ("exhaust" in desc_low) or any(
+                                "exhaust" in (str(k.get("name") or k.get("id") or "") if isinstance(k, dict) else str(k)).lower()
+                                for k in (card.get("keywords") or [])
+                            )
+                            _exh_tax = 2.0 if _has_exh_kw else 0.0
+                            util += max(2.0, _tut_best) - _exh_tax
+                        else:
+                            util += 10.0
                     new_rem = sim["remaining"][:r_pos] + sim["remaining"][r_pos + 1 :]
 
                     # JIT Sequence hooks applied for subsequent cards in this turn
@@ -4793,6 +5019,7 @@ def beam_search_best_turn_action(
                         "bonus_accel": new_accel,
                         "nob_enrage": new_nob,
                         "self_hp_loss": new_self_hp,
+                        "self_dmg_unblk": new_self_dmg_unblk,
                         "thorns_taken": new_thorns,
                         "str_down": new_str_down,
                         "remaining": new_rem,
@@ -4829,7 +5056,7 @@ def beam_search_best_turn_action(
                         "stars_gained_this_turn": new_stars_gained,
                         "exhausted_this_turn": new_exhausted,
                         "attacks_played_this_turn": new_attacks_played,
-                        "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]),
+                        "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]) + (new_self_dmg_unblk - int(sim.get("self_dmg_unblk", 0))),
                         "gambit_played": new_gambit_played,
                         "accuracy": new_accuracy,
                         "danse_macabre": new_danse,
@@ -5021,17 +5248,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             itype = str(intent.get("type", ""))
             label = str(intent.get("label", "")).strip()
             if _is_attack_intent(intent):
-                if "x" in label:
-                    try:
-                        base, mult = label.split("x")
-                        dmg += int(base) * int(mult)
-                    except Exception:
-                        dmg += 6
-                else:
-                    try:
-                        dmg += int(label)
-                    except Exception:
-                        dmg += 6
+                t_dmg, _, _ = _parse_attack_intent_label(label)
+                dmg += t_dmg
             elif itype in ["Buff", "Debuff"]:
                 if any(w in name or w in eid for w in ["cultist", "byrdonis", "seapunk"]):
                     is_dps_race = True
@@ -5528,6 +5746,10 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             if any(k in pd for k in ["dexterity", "strength", "focus", "weak", "vulnerable", "energy", "draw"]):
                 return (0, evaluate_potion_quality(p, character))
             return (1, evaluate_potion_quality(p, character))
+        has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
+        floor_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
+        act_num = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
+        is_final_boss_combat = (act_num >= 3 or floor_num >= 45) and stype == "boss"
         for pot in sorted(potions, key=potion_order):
             if not pot.get("can_use_in_combat"):
                 continue
@@ -5536,8 +5758,16 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             pname = (pot.get("name") or pot.get("id") or "").lower()
             pdesc = (pot.get("description") or "").lower()
             pot_q = evaluate_potion_quality(pot, character)
+            is_frond_protected = _is_delicate_frond_protected_potion(pot, player=player, character=character)
+            frond_expendable = bool(has_delicate_frond and not is_frond_protected)
             if "fairy" in pname or "revive" in pdesc:
                 continue
+            if ("AMBERGRIS" in str(pot.get("id") or "").upper() or "ambergris" in pname or ("50% of your max hp" in pdesc and "extra turn" in pdesc)):
+                if not is_emergency and stype != "boss":
+                    continue
+            if ("ghost" in pname or "intangible" in pdesc or "GHOST_IN_A_JAR" in str(pot.get("id") or "").upper()):
+                if not is_emergency and effective_unblocked_after_hand < 18:
+                    continue
             if ("discard pile" in pdesc or "liquid memories" in pname) and (discard_count == 0 or round_num <= 1):
                 continue
             if "orb slot" in pdesc and "defect" not in character.lower() and not orbs:
@@ -5557,11 +5787,18 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                     stype == "boss"
                     or (stype == "elite" and total_enemy_hp >= 55)
                     or (total_enemy_hp >= 45 and round_num <= 2)
+                    or (has_delicate_frond and total_enemy_hp >= 22 and round_num <= 3)
                 )
-                if not regen_lethal_save and (missing_hp < 12 or not expected_long_fight):
+                min_missing_regen = 10 if has_delicate_frond else 12
+                if not regen_lethal_save and (missing_hp < min_missing_regen or not expected_long_fight):
                     continue
-            elif ("heal" in pdesc or "blood" in pname) and hp_pct > 0.65:
-                continue
+            elif ("heal" in pdesc or "blood" in pname):
+                missing_hp = max(0, max_hp - hp)
+                if has_delicate_frond and ("blood" in pname or "BLOOD_POTION" in str(pot.get("id") or "").upper()):
+                    if missing_hp < max(10, int(max_hp * 0.16)):
+                        continue
+                elif hp_pct > 0.65:
+                    continue
             is_mult_block_potion = ("fortifier" in pname or "triple" in pdesc or "double your block" in pdesc or "triple your block" in pdesc)
             if is_mult_block_potion:
                 # 三倍/翻倍格挡药水：必须已有格挡且仍有未格挡伤害才使用，绝不在 block == 0 时空交！
@@ -5569,15 +5806,17 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                     continue
             if ("block" in pname or "block" in pdesc) and not is_mult_block_potion and "dexterity" not in pdesc:
                 # 伤害极低或手牌格挡已足够全防时，不要白交 Ship in a Bottle / Block Potion！
-                if unblocked <= 3 or (playable_hand_block >= unblocked and energy >= 2 and not is_emergency):
+                min_blk_unblk = 2 if frond_expendable else 3
+                if unblocked <= min_blk_unblk or (playable_hand_block >= unblocked and energy >= 2 and not is_emergency):
                     continue
 
             is_dex_potion = "dexterity" in pdesc or "speed" in pname
             # 敏捷/速度药水：必须手牌有格挡牌且扣除手牌已有格挡后仍面临实质伤害才喝，避免 3 伤刮痧白喝 Speed Potion！
+            min_dex_unblk = 2 if frond_expendable else 3
             if is_dex_potion and (
-                unblocked <= 3
+                unblocked <= min_dex_unblk
                 or not has_block_in_hand
-                or (effective_unblocked_after_hand <= 3 and not is_emergency and stype not in ("elite", "boss"))
+                or (effective_unblocked_after_hand <= min_dex_unblk and not is_emergency and stype not in ("elite", "boss"))
             ):
                 continue
 
@@ -5597,7 +5836,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 or (("choose 1 of" in pdesc or "add a random" in pdesc) and "card" in pdesc)
             )
             if is_card_gen_potion and not is_emergency:
-                if unblocked == 0 and energy <= 1 and not potions_full:
+                if unblocked == 0 and energy <= 1 and not potions_full and not frond_expendable:
                     continue
 
             is_glowwater = (
@@ -5633,20 +5872,28 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
                 or (pot_q <= 75 and (potions_full or stype in ["elite", "boss"] or effective_unblocked_after_hand >= 14))
             )
+            # Delicate Frond expendable tier (non-protected potions): consume proactively for real HP/tempo gain so empty slot refills next fight!
+            proactive_frond_expendable = frond_expendable and not is_final_boss_combat and (
+                effective_unblocked_after_hand >= 2
+                or (round_num <= 3 and total_enemy_hp >= 24 and energy >= 1)
+                or is_regen_potion
+                or ("blood" in pname or "BLOOD_POTION" in str(pot.get("id") or "").upper())
+            )
             # Boss preparation potion lock:
             # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
-            floor_num = int(state.get("floor") or run_history.get("floor", 1) or 1)
+            # (Disabled for expendable potions when Delicate Frond is active, since slots refill every combat!)
             is_near_boss = (floor_num % 17 >= 11) or run_history.get("next_node_is_boss", False)
-            if is_near_boss and stype not in ["elite", "boss"]:
+            if is_near_boss and stype not in ["elite", "boss"] and not frond_expendable:
                 if hp_pct > 0.45 and unblocked < (hp - 15):
                     if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):
                         continue
 
             should_use = (
                 is_emergency
-                or (is_elite_boss_opener and not is_glowwater)
+                or (is_elite_boss_opener and not is_glowwater and not is_frond_protected)
                 or proactive_low_tier
                 or proactive_mid_tier
+                or proactive_frond_expendable
                 or (is_dex_potion and effective_unblocked_after_hand >= 4 and has_block_in_hand)
                 or is_glowwater
             )
@@ -5688,6 +5935,27 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         and _norm_card_id(lethal_card_primary.get("id")) not in _HARVEST_CARD_IDS
     )
     _harvest_suppressed_kill = bool(can_attack and is_lethal_primary and _skip_non_harvest_preempt)
+    if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt:
+        if len(alive_enemies) == 1 and player_has_relic(player, "DELICATE_FROND"):
+            _fl_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
+            _act_num_l = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
+            if not ((_act_num_l >= 3 or _fl_num >= 45) and stype == "boss"):
+                _missing_hp_l = max(0, max_hp - hp)
+                for _lp in potions:
+                    if not isinstance(_lp, dict) or not _lp.get("can_use_in_combat"):
+                        continue
+                    _lpid = str(_lp.get("potion_id") or _lp.get("id") or "").upper()
+                    _lpname = str(_lp.get("potion_name") or _lp.get("name") or "").lower()
+                    if (
+                        ("FRUIT_JUICE" in _lpid or "fruit juice" in _lpname)
+                        or (("BLOOD_POTION" in _lpid or "blood" in _lpname) and _missing_hp_l >= max(10, int(max_hp * 0.16)))
+                    ):
+                        _lres = api_post({"action": "use_potion", "slot": _lp.get("slot", 0)})
+                        if str((_lres or {}).get("status") or "").lower() == "ok":
+                            log(f"[Delicate Frond] Used '{_lp.get('name')}' before lethal blow to gain value & free slot -> ok")
+                            if _should_sleep:
+                                time.sleep(0.4)
+                            return
     if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt:
         target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
         log(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}, Energy {energy}) ***")
@@ -6276,17 +6544,8 @@ def build_combat_advisor(
             itype = str(intent.get("type", ""))
             label = str(intent.get("label", "")).strip()
             if _is_attack_intent(intent):
-                if "x" in label:
-                    try:
-                        base, mult = label.split("x")
-                        dmg += int(base) * int(mult)
-                    except Exception:
-                        dmg += 6
-                else:
-                    try:
-                        dmg += int(label)
-                    except Exception:
-                        dmg += 6
+                t_dmg, _, _ = _parse_attack_intent_label(label)
+                dmg += t_dmg
             elif itype in ["Buff", "Debuff"]:
                 if any(w in ename_l or w in eid_l for w in ["cultist", "byrdonis", "seapunk"]):
                     is_dps_race = True
@@ -6614,23 +6873,37 @@ def build_combat_advisor(
         or (_adv_room_type == "elite" and _adv_total_ehp >= 55)
         or (_adv_total_ehp >= 45 and round_num <= 2)
     )
+    _adv_has_frond = player_has_relic(player, "DELICATE_FROND")
+    _adv_frond_exp = []
+    _adv_frond_prot = []
     for _rp in (player.get("potions") or []):
         if not isinstance(_rp, dict) or _rp.get("can_use_in_combat") is False:
             continue
         _rp_id = str(_rp.get("id") or "").upper()
         _rp_name = str(_rp.get("name") or "").lower()
         _rp_desc = str(_rp.get("description") or "").lower()
+        if _adv_has_frond:
+            if _is_delicate_frond_protected_potion(_rp, player=player):
+                _adv_frond_prot.append(f"{_rp.get('name') or _rp_id}(slot {_rp.get('slot', 0)})")
+            else:
+                _adv_frond_exp.append(f"{_rp.get('name') or _rp_id}(slot {_rp.get('slot', 0)})")
         if "REGEN_POTION" in _rp_id or "regen" in _rp_name or re.search(r"\bgain\s+\d+\s+regen\b", _rp_desc):
             if _adv_missing_hp >= 12 and _adv_long_fight:
                 warnings.append(
                     f"Regen Potion available (slot {_rp.get('slot', 0)}): optimal timing (missing {_adv_missing_hp} HP >= 12 in multi-turn fight -> full 15 HP value)"
                 )
+            elif _adv_has_frond and _adv_missing_hp >= 10:
+                warnings.append(
+                    f"Regen Potion available (slot {_rp.get('slot', 0)}): DELICATE_FROND active (missing {_adv_missing_hp} HP >= 10 -> drink to heal & refill slot next fight)"
+                )
             else:
                 warnings.append(
                     f"Regen Potion hold advisory (slot {_rp.get('slot', 0)}): hold unless lethal-save (missing {_adv_missing_hp} HP, total_enemy_hp={_adv_total_ehp}, round={round_num}; wait for >=12 missing HP and >=4 expected turns)"
                 )
-            break
-
+    if _adv_has_frond and (_adv_frond_exp or _adv_frond_prot):
+        warnings.append(
+            f"Delicate Frond active: empty potion slots refill next combat (spend expendable: {_adv_frond_exp or ['none']}; protect S-tier: {_adv_frond_prot or ['none']})"
+        )
     return {
         "has_guaranteed_lethal": bool(has_guaranteed_lethal),
         "lethal_sequence": lethal_sequence,

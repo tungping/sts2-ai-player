@@ -10,6 +10,7 @@ from sts2_auto.core.combat_engine import (
     beam_search_best_turn_action,
     build_combat_advisor,
     estimate_card_block,
+    extract_card_self_take_damage,
     handle_combat,
 )
 from sts2_auto.core.draft_engine import evaluate_retain_target
@@ -606,6 +607,311 @@ class TestV29Bugfixes(unittest.TestCase):
             }
         )
         self.assertTrue(any("hold advisory" in w for w in adv_hold["warnings"]))
+
+    def test_8_galvanic_power_self_damage_penalty_and_guardrail(self):
+        globe_head = _make_enemy(
+            "GLOBE_HEAD_0", "Globe Head", hp=124, max_hp=158, dmg=6, hits=3,
+            statuses=[{"id": "GALVANIC_POWER", "name": "Galvanic", "amount": 6, "description": "Powers are afflicted with Galvanized."}],
+        )
+        quiver_galv = _make_card(
+            "QUIVER", "Quiver+", ctype="Power", cost=1,
+            desc="Gain 2 additional Arrows. Take 6 damage.",
+            idx=0, target_type="Self", is_upgraded=True,
+        )
+        serrated_galv = _make_card(
+            "SERRATED_ARROWS", "Serrated Arrows", ctype="Power", cost=1,
+            desc="Retain. Impaled enemies take 25% more damage from your Attacks. Take 6 damage.",
+            idx=1, target_type="Self",
+        )
+        beckon = _make_card(
+            "BECKON", "Beckon", ctype="Status", cost=1,
+            desc="Take 6 damage at the end of your turn.",
+            idx=2, target_type="None",
+        )
+        # 8a. Extraction excludes EOT hazards and enemy-damage clauses
+        self.assertEqual(extract_card_self_take_damage(quiver_galv, [globe_head]), 6)
+        self.assertEqual(extract_card_self_take_damage(serrated_galv, [globe_head]), 6)
+        self.assertEqual(extract_card_self_take_damage(beckon, [globe_head]), 0)
+        # Fallback via GALVANIC_POWER when description omits Take X damage
+        quiver_plain = _make_card("QUIVER", "Quiver", ctype="Power", cost=1, desc="Gain 1 additional Arrow.", idx=0, target_type="Self")
+        self.assertEqual(extract_card_self_take_damage(quiver_plain, [globe_head]), 6)
+
+        # 8b. Low HP (19/75) with incoming 18 and 11 block available: skip Galvanized Quiver+ (would cost 6 HP)
+        cho_ready = _make_card("CHO_READY", "Cho Ready", ctype="Skill", cost=1, desc="Gain 6 Block. Gain 3 Aim.", idx=1, target_type="Self")
+        defend = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self")
+        adv_low = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [globe_head]},
+            "player": {
+                "character": "The Fool", "hp": 19, "max_hp": 75, "block": 0, "energy": 3,
+                "hand": [quiver_galv, cho_ready, defend],
+            },
+        })
+        played_low = [s["card_id"] for s in adv_low["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertNotIn("QUIVER", played_low)
+
+        # 8c. Safe turn (70/75 HP, enemy buffing 0 dmg) with Spiral Defend+ (16 block): plays Defend+ BEFORE Quiver+ so 0 HP lost
+        globe_buff = _make_enemy(
+            "GLOBE_HEAD_0", "Globe Head", hp=124, max_hp=158, dmg=0,
+            statuses=[{"id": "GALVANIC_POWER", "name": "Galvanic", "amount": 6, "description": "Powers are afflicted with Galvanized."}],
+        )
+        defend_spiral = _make_card(
+            "DEFEND_FOOL", "Defend+", ctype="Skill", cost=1,
+            desc="Gain 8 Block. Replay 1.", idx=1, target_type="Self", is_upgraded=True,
+            keywords=[{"name": "Replay 1"}],
+        )
+        adv_safe = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [globe_buff]},
+            "player": {
+                "character": "The Fool", "hp": 70, "max_hp": 75, "block": 0, "energy": 2,
+                "hand": [quiver_galv, defend_spiral],
+            },
+        })
+        played_safe = [s["card_id"] for s in adv_safe["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(played_safe, ["DEFEND_FOOL", "QUIVER"])
+        self.assertEqual(adv_safe["est_unblocked"], 0)
+
+        # 8d. Hard Guardrail 3A intercepts lethal Galvanized Power at 6 HP with 0 Block
+        cache = SessionCache(os.path.join(self.tmpdir.name, "galv_guard.json"))
+        fatal_state = {
+            "state_type": "monster",
+            "run": {"act": 3, "floor": 46, "seed": "GALV_FATAL"},
+            "player": {
+                "character": "The Fool", "hp": 6, "max_hp": 75, "block": 0, "energy": 1, "stars": 0,
+                "hand": [quiver_galv],
+                "relics": [],
+            },
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [globe_buff]},
+        }
+        import autoplay
+        fatal_cache_path = os.path.join(self.tmpdir.name, "galv_guard.json")
+        posted_fatal = []
+        autoplay.step_autopilot(
+            mode="coach",
+            combat_mode="smart",
+            max_steps=5,
+            api_get_fn=lambda: fatal_state,
+            api_post_fn=lambda p: (posted_fatal.append(dict(p)), {"status": "ok"})[1],
+            cache_path=fatal_cache_path,
+        )
+        res_fatal = autoplay.inject_and_continue(
+            {"plan": [{"action": "play_card", "card_id": "QUIVER", "upgraded": True}]},
+            continue_run=True,
+            mode="coach",
+            max_steps=5,
+            api_get_fn=lambda: fatal_state,
+            api_post_fn=lambda p: (posted_fatal.append(dict(p)), {"status": "ok"})[1],
+            cache_path=fatal_cache_path,
+        )
+        self.assertEqual(res_fatal["yield_type"], "COMBAT_TURN_PLAN")
+        self.assertTrue(res_fatal["state_context"]["guardrail_warning"].startswith("FATAL_SELF_OR_THORNS_INTERCEPTED"))
+        self.assertEqual(posted_fatal, [])
+
+
+    def test_9_multi_hit_intent_parenthetical_total_parsed_accurately(self):
+        from sts2_auto.core.combat_engine import _parse_attack_intent_label, should_trigger_potion_stop_loss
+        self.assertEqual(_parse_attack_intent_label("21x3 (63)"), (63, 21, 3))
+        self.assertEqual(_parse_attack_intent_label("7×5 (35)"), (35, 7, 5))
+        self.assertEqual(_parse_attack_intent_label("10x5 (50)"), (50, 10, 5))
+        self.assertEqual(_parse_attack_intent_label("13"), (13, 13, 1))
+
+        amalgam = {
+            "entity_id": "TORCH_HEAD_AMALGAM_0",
+            "id": "TORCH_HEAD_AMALGAM_0",
+            "name": "Torch Head Amalgam",
+            "hp": 104,
+            "max_hp": 211,
+            "block": 0,
+            "intents": [{"type": "Attack", "label": "21x3 (63)", "title": "Aggressive"}],
+            "statuses": [],
+        }
+        queen = {
+            "entity_id": "QUEEN_0",
+            "id": "QUEEN_0",
+            "name": "Queen",
+            "hp": 196,
+            "max_hp": 419,
+            "block": 0,
+            "intents": [{"type": "Attack", "label": "7x5 (35)", "title": "Aggressive"}],
+            "statuses": [],
+        }
+        adv = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 9, "is_play_phase": True, "enemies": [amalgam, queen]},
+            "player": {"character": "The Fool", "hp": 60, "max_hp": 77, "block": 0, "energy": 3, "hand": []},
+        })
+        self.assertEqual(adv["incoming_damage"], 98)
+        self.assertEqual(adv["est_unblocked"], 98)
+
+        stop_loss = should_trigger_potion_stop_loss({
+            "state_type": "boss",
+            "battle": {"round": 9, "enemies": [amalgam]},
+            "player": {
+                "character": "The Fool", "hp": 60, "max_hp": 77, "block": 0,
+                "potions": [{"slot": 0, "id": "BLOCK_POTION", "name": "Block Potion", "can_use_in_combat": True}],
+            },
+        })
+        self.assertEqual(stop_loss["predicted_unblocked"], 63)
+        self.assertTrue(stop_loss["should_yield"])
+
+    def test_10_in_combat_card_select_neows_fury_does_not_early_confirm_draft_guard(self):
+        from sts2_auto.core.event_engine import handle_card_select
+        wah_cho_ki = _make_card(
+            "WAH_CHO_KI", "Wah Cho Ki+", ctype="Attack", cost=1,
+            desc="Gain 10 Block. Deal 9 damage. Draw 2 cards.", idx=0, is_upgraded=True,
+        )
+        prepared = _make_card(
+            "PREPARED", "Prepared+", ctype="Skill", cost=0,
+            desc="Draw 2 cards. Discard 2 cards.", idx=1, target_type="Self", is_upgraded=True,
+        )
+        state = {
+            "state_type": "card_select",
+            "player": {
+                "character": "The Fool", "hp": 60, "max_hp": 77, "energy": 3,
+                "hand": [],
+                "deck": [wah_cho_ki, wah_cho_ki, wah_cho_ki, prepared, prepared],
+                "discard_pile": [wah_cho_ki, prepared],
+            },
+            "battle": {
+                "round": 9,
+                "enemies": [_make_enemy("QUEEN_0", "Queen", hp=196, max_hp=419, dmg=21)],
+            },
+            "card_select": {
+                "prompt": "Choose up to 2 cards from your Discard Pile to put into your Hand.",
+                "screen_type": "choose_card",
+                "target_count": 2,
+                "can_confirm": True,
+                "selected_cards": [],
+                "cards": [wah_cho_ki, prepared],
+            },
+        }
+        posted = []
+        handle_card_select(state, api_post_fn=lambda p: (posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertTrue(any(p.get("action") == "select_card" for p in posted), f"Expected card selection instead of early confirm: {posted}")
+        self.assertNotEqual(posted, [{"action": "confirm_selection"}])
+
+        # Under yield_for_agent=True, target_count >= 2 must yield COMBAT_CARD_SELECT_DECISION instead of early confirming
+        posted_y = []
+        y_res = handle_card_select(state, api_post_fn=lambda p: (posted_y.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True)
+        self.assertIsInstance(y_res, dict)
+        self.assertEqual(y_res.get("yield_type"), "COMBAT_CARD_SELECT_DECISION")
+        self.assertEqual(posted_y, [])
+
+    def test_11_delicate_frond_tiered_potion_protection_and_expendable_cycling(self):
+        from sts2_auto.core.combat_engine import _is_delicate_frond_protected_potion
+        from sts2_auto.core.draft_engine import evaluate_potion_quality
+        from sts2_auto.core.event_engine import try_auto_drink_fruit_juice
+
+        ambergris = {"id": "AMBERGRIS", "name": "Ambergris", "description": "Heal for 50% of your max HP. If used in combat, take an extra turn.", "can_use_in_combat": True, "slot": 0}
+        ghost = {"id": "GHOST_IN_A_JAR", "name": "Ghost in a Jar", "description": "Gain 1 Intangible.", "can_use_in_combat": True, "slot": 1}
+        fairy = {"id": "FAIRY_IN_A_BOTTLE", "name": "Fairy in a Bottle", "description": "When your HP would be reduced to 0, revive to 30% Max HP.", "can_use_in_combat": False, "slot": 2}
+        fire_pot = {"id": "FIRE_POTION", "name": "Fire Potion", "description": "Deal 20 damage.", "can_use_in_combat": True, "target_type": "SingleEnemy", "slot": 0}
+        snecko = {"id": "SNECKO_OIL", "name": "Snecko Oil", "description": "Draw 7 cards. Randomize the cost of cards in your Hand.", "can_use_in_combat": True, "slot": 1}
+
+        self.assertGreaterEqual(evaluate_potion_quality(ambergris, "The Fool"), 95)
+        self.assertGreaterEqual(evaluate_potion_quality(ghost, "The Fool"), 95)
+        self.assertTrue(_is_delicate_frond_protected_potion(ambergris, player={"hp": 50, "max_hp": 77}))
+        self.assertTrue(_is_delicate_frond_protected_potion(ghost, player={"hp": 50, "max_hp": 77}))
+        self.assertTrue(_is_delicate_frond_protected_potion(fairy, player={"hp": 50, "max_hp": 77}))
+        self.assertFalse(_is_delicate_frond_protected_potion(fire_pot, player={"hp": 50, "max_hp": 77}))
+
+        # Protected S-tier Ambergris is NOT burned in trivial hallway fight even with Delicate Frond
+        posted_s = []
+        handle_combat(
+            {
+                "state_type": "monster",
+                "floor": 36,
+                "act": 3,
+                "player": {
+                    "character": "The Fool", "hp": 68, "max_hp": 77, "block": 0, "energy": 3,
+                    "relics": [{"id": "DELICATE_FROND", "name": "Delicate Frond"}],
+                    "potions": [ambergris],
+                    "hand": [_make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=0)],
+                },
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("LOUSE_0", "Louse", hp=35, max_hp=35, dmg=6)]},
+            },
+            api_post_fn=lambda p: (posted_s.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=False,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_s))
+
+        # Expendable Fire Potion IS proactively used near boss (floor 30) when holding Delicate Frond so slot refills next combat
+        posted_exp = []
+        handle_combat(
+            {
+                "state_type": "monster",
+                "floor": 30,
+                "act": 2,
+                "player": {
+                    "character": "The Fool", "hp": 70, "max_hp": 77, "block": 0, "energy": 3,
+                    "relics": [{"id": "DELICATE_FROND", "name": "Delicate Frond"}],
+                    "potions": [fire_pot],
+                    "hand": [_make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self")],
+                },
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("JAW_WORM_0", "Jaw Worm", hp=44, max_hp=44, dmg=11)]},
+            },
+            api_post_fn=lambda p: (posted_exp.append(dict(p)), {"status": "ok"})[1],
+            yield_for_agent=False,
+        )
+        self.assertTrue(any(p.get("action") == "use_potion" and p.get("slot") == 0 for p in posted_exp))
+
+        # OOC Delicate Frond cleanup: discards Snecko Oil (q=20 <= 25) to reroll slot, keeps Ghost in a Jar
+        posted_ooc = []
+        state_mod.run_history["floor"] = 36
+        did_ooc = try_auto_drink_fruit_juice(
+            {
+                "state_type": "rewards",
+                "player": {
+                    "character": "The Fool", "hp": 75, "max_hp": 77,
+                    "relics": [{"id": "DELICATE_FROND", "name": "Delicate Frond"}],
+                    "potions": [ghost, snecko],
+                },
+                "rewards": {"items": []},
+            },
+            api_post_fn=lambda p: (posted_ooc.append(dict(p)), {"status": "ok"})[1],
+        )
+        self.assertTrue(did_ooc)
+        self.assertEqual(posted_ooc, [{"action": "discard_potion", "slot": 1}])
+
+    def test_12_secret_technique_tutor_scored_by_best_affordable_draw_pile_skill(self):
+        secret_tech = _make_card(
+            "SECRET_TECHNIQUE", "Secret Technique", ctype="Skill", cost=0,
+            desc="Put a Skill from your Draw Pile into your Hand. Exhaust.", idx=0, target_type="Self",
+            keywords=[{"name": "Exhaust"}],
+        )
+        strike = _make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1)
+        cho_limbs = _make_card(
+            "CHO_LIMBS", "Cho Limbs", ctype="Skill", cost=2,
+            desc="Gain 5 Block twice. Costs 2 less Energy if you have a Wah or Ki.", idx=0, target_type="Self",
+        )
+        # With Wah active, Cho Limbs in draw_pile costs 0 and grants 10+ Block vs 20 incoming!
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("JAW_WORM_0", "Jaw Worm", hp=50, max_hp=50, dmg=20)]},
+            "player": {
+                "character": "The Fool", "hp": 40, "max_hp": 77, "block": 0, "energy": 1,
+                "melodies_played_this_turn": ["WAH"],
+                "statuses": [{"id": "MOTIF_POWER", "name": "Motif", "amount": 1}],
+                "hand": [secret_tech, strike],
+                "draw_pile": [cho_limbs],
+            },
+        })
+        played = [s["card_id"] for s in adv["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertIn("SECRET_TECHNIQUE", played)
+
+        # With 0 Skills in draw_pile, Secret Technique is NOT wasted
+        adv_empty = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("JAW_WORM_0", "Jaw Worm", hp=50, max_hp=50, dmg=20)]},
+            "player": {
+                "character": "The Fool", "hp": 40, "max_hp": 77, "block": 0, "energy": 1,
+                "hand": [secret_tech, strike],
+                "draw_pile": [strike],
+            },
+        })
+        played_empty = [s["card_id"] for s in adv_empty["recommended_sequence"] if s["action"] == "play_card"]
+        self.assertNotIn("SECRET_TECHNIQUE", played_empty)
 
 
 if __name__ == "__main__":

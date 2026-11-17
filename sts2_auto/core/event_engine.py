@@ -3,7 +3,7 @@ import re
 import time
 from ..config import STATUS_AND_CURSE_IDS
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
-from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent
+from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent, player_has_relic
 from . import monster_engine
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import (
@@ -95,6 +95,41 @@ def try_auto_drink_fruit_juice(state, api_post_fn=None):
             if _should_sleep:
                 time.sleep(0.5)
             return True
+    if player_has_relic(player, "DELICATE_FROND"):
+        hp = int(player.get("hp") or 0)
+        max_hp = max(1, int(player.get("max_hp") or 75))
+        missing_hp = max(0, max_hp - hp)
+        character = player.get("character", run_history.get("character", ""))
+        if run_history.get("_frond_ooc_failed_floor") != cur_floor:
+            for p in list(potions):
+                if not isinstance(p, dict):
+                    continue
+                pid = str(p.get("potion_id") or p.get("id") or "").upper().replace("POTION.", "").strip()
+                pname = str(p.get("potion_name") or p.get("name") or "").lower()
+                slot = p.get("slot", 0)
+                if ("BLOOD_POTION" in pid or "blood potion" in pname) and missing_hp >= max(10, int(max_hp * 0.16)):
+                    d_res = api_post({"action": "use_potion", "slot": slot})
+                    if str((d_res or {}).get("status") or "").lower() == "error":
+                        run_history["_frond_ooc_failed_floor"] = cur_floor
+                        return False
+                    log(f"[Delicate Frond] Drank Blood Potion out of combat (slot {slot}, missing {missing_hp} HP) to heal & free slot -> {(d_res or {}).get('status')}")
+                    if _should_sleep:
+                        time.sleep(0.5)
+                    return True
+            for p in list(potions):
+                if not isinstance(p, dict):
+                    continue
+                pq = evaluate_potion_quality(p, character)
+                if pq <= 25:
+                    slot = p.get("slot", 0)
+                    d_res = api_post({"action": "discard_potion", "slot": slot})
+                    if str((d_res or {}).get("status") or "").lower() == "error":
+                        run_history["_frond_ooc_failed_floor"] = cur_floor
+                        return False
+                    log(f"[Delicate Frond] Discarded low-value/off-kit potion '{p.get('name') or p.get('id')}' (q={pq} <= 25) to reroll slot {slot} -> {(d_res or {}).get('status')}")
+                    if _should_sleep:
+                        time.sleep(0.4)
+                    return True
     return False
 
 
@@ -201,7 +236,8 @@ def handle_rewards(state, api_post_fn=None):
                 new_q = evaluate_potion_quality(it, character)
                 worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character)) if potions else None
                 worst_q = evaluate_potion_quality(worst_pot, character) if worst_pot else 100
-                if worst_pot and new_q >= worst_q + 12 and worst_q < 80:
+                has_frond = player_has_relic(player, "DELICATE_FROND")
+                if worst_pot and ((new_q >= worst_q + (5 if has_frond else 12) and worst_q < (85 if has_frond else 80))):
                     slot = worst_pot.get("slot", 0)
                     d_res = api_post({"action": "discard_potion", "slot": slot})
                     log(f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name')}' (q={new_q}) -> {d_res.get('status')}")
@@ -1579,11 +1615,13 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
                     if not _is_attack_intent(intent):
                         continue
                     lbl = str(intent.get("label") or "").strip()
-                    m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)$", lbl)
+                    m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)", lbl)
                     if m_x:
                         et_calc += int(m_x.group(1)) * int(m_x.group(2))
-                    elif lbl.isdigit():
-                        et_calc += int(lbl)
+                    else:
+                        m_num = re.match(r"^(\d+)\b", lbl)
+                        if m_num:
+                            et_calc += int(m_num.group(1))
                 et = et_calc
             enemy_threats[eid] = int(et or 0)
 
@@ -2006,7 +2044,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 return
 
     # Early stop guard for "any number" / "sea glass" / optional additive selection (E.1)
-    if can_confirm and ("any number" in prompt or "sea glass" in prompt or (is_up_to and any(w in prompt for w in ["add", "choose", "obtain"]))):
+    if (not is_in_combat) and can_confirm and ("any number" in prompt or "sea glass" in prompt or (is_up_to and any(w in prompt for w in ["add", "choose", "obtain"]))):
         if unselected:
             best_c = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character, player=player))
             best_sc = evaluate_card(best_c, deck=deck, character=character, player=player)
@@ -2016,6 +2054,34 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 run_history["pending_enchant_type"] = None
                 if _should_sleep:
                     time.sleep(0.8)
+                return
+    elif is_in_combat and can_confirm and is_up_to and len(selected_indices) >= 1 and not any(w in prompt for w in ["exhaust", "remove", "purge", "transform", "turn ", "maul"]):
+        if unselected:
+            best_c = max(
+                unselected,
+                key=lambda c: combat_card_select_score(
+                    c,
+                    state,
+                    deck=deck,
+                    character=character,
+                    is_to_draw_pile=is_to_draw_pile,
+                    free_play=is_free_play_select,
+                ),
+            )
+            best_sc = combat_card_select_score(
+                best_c,
+                state,
+                deck=deck,
+                character=character,
+                is_to_draw_pile=is_to_draw_pile,
+                free_play=is_free_play_select,
+            )
+            if best_sc < 0:
+                api_post({"action": "confirm_selection"})
+                log(f"Confirmed combat card selection early (remaining best {best_c.get('name')} score {best_sc:.1f} < 0)")
+                run_history["pending_enchant_type"] = None
+                if _should_sleep:
+                    time.sleep(0.6)
                 return
 
     if "upgrade" in prompt or "smith" in prompt or screen_type == "upgrade":
@@ -2310,14 +2376,16 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                         itype = str(intent.get("type", ""))
                         label = str(intent.get("label", ""))
                         if ("attack" in itype.lower() or "blow" in itype.lower()) and any(ch.isdigit() for ch in label):
-                            try:
-                                if "x" in label:
-                                    base, mult = label.split("x")
-                                    incoming_now += int(base) * int(mult)
+                            lbl_s = str(label or "").strip()
+                            m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)", lbl_s)
+                            if m_x:
+                                incoming_now += int(m_x.group(1)) * int(m_x.group(2))
+                            else:
+                                m_num = re.match(r"^(\d+)\b", lbl_s)
+                                if m_num:
+                                    incoming_now += int(m_num.group(1))
                                 else:
-                                    incoming_now += int(label)
-                            except Exception:
-                                incoming_now += 6
+                                    incoming_now += 6
             facing_damage = incoming_now > (player_st.get("block", 0) or 0)
 
             def discard_priority(c):

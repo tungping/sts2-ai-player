@@ -1244,16 +1244,14 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
                     itype_l = str(intent.get("type") or "").strip().lower()
                     if itype_l in _NON_ATTACK_INTENT_TYPES_DRAFT and "attack" not in itype_l and "blow" not in itype_l:
                         continue
-                    lbl = str(intent.get("label", ""))
-                    if any(ch.isdigit() for ch in lbl):
-                        try:
-                            if "x" in lbl:
-                                b_v, m_v = lbl.split("x")
-                                inc_dmg += int(b_v) * int(m_v)
-                            else:
-                                inc_dmg += int(lbl)
-                        except Exception:
-                            pass
+                    lbl = str(intent.get("label", "")).strip()
+                    m_x = re.match(r"^(\d+)\s*[xX×]\s*(\d+)", lbl)
+                    if m_x:
+                        inc_dmg += int(m_x.group(1)) * int(m_x.group(2))
+                    else:
+                        m_num = re.match(r"^(\d+)\b", lbl)
+                        if m_num:
+                            inc_dmg += int(m_num.group(1))
         cur_blk = int(player.get("block") or 0) + sum(p.get("hp", 0) for p in (player.get("pets") or []) if p.get("alive"))
         if inc_dmg <= cur_blk:
             # Safe this turn -> strongly prefer retaining Block / Summon cards or scaling finishers for next turn!
@@ -1471,33 +1469,60 @@ def evaluate_potion_quality(pot, character=""):
 
     if "snecko" in pname or "SNECKO" in pid:
         return 20
-    if ("orb slot" in pdesc or "focus" in pdesc) and "defect" not in char_low:
+    if ("orb slot" in pdesc or "focus" in pdesc or "essence_of_darkness" in pid or "essence of darkness" in pname) and "defect" not in char_low:
         return 5
-    if "star" in pname and "regent" not in char_low:
+    if ("star" in pname or "STAR_POTION" in pid) and "regent" not in char_low:
         return 5
+    if ("soul" in pname or "summon" in pdesc or "BONE_BREW" in pid or "POT_OF_GHOULS" in pid) and "necrobinder" not in char_low:
+        # Bone Brew (Summon 15) / Pot of Ghouls (2 Souls) are off-kit outside Necrobinder, though Souls can still exhaust/draw
+        if "BONE_BREW" in pid or "bone brew" in pname:
+            return 12
 
     if "fairy" in pname or "revive" in pdesc or "FAIRY" in pid:
         return 100
-    if "ghost" in pname or "intangible" in pdesc:
+    if "AMBERGRIS" in pid or "ambergris" in pname or ("50% of your max hp" in pdesc and "extra turn" in pdesc):
+        return 98
+    if "ghost" in pname or "intangible" in pdesc or "GHOST_IN_A_JAR" in pid:
         return 95
+    if "ENTROPIC_BREW" in pid or "entropic" in pname or "empty potion slots with random potions" in pdesc:
+        return 92
+    if "LUCKY_TONIC" in pid or "lucky tonic" in pname or "1 buffer" in pdesc:
+        return 90
+    if "SHACKLING_POTION" in pid or "shackling" in pname or ("lose 7 strength" in pdesc and "all enemies" in pdesc):
+        return 90
     if "blood" in pname or "regen" in pname or "fruit" in pname or "heal" in pdesc or "max hp" in pdesc:
         return 90
+    if "BEETLE_JUICE" in pid or "beetle juice" in pname or "30% less damage" in pdesc:
+        return 88
     if "GLOWWATER" in pid or "glowwater" in pname or ("exhaust your hand" in pdesc and "draw" in pdesc):
         return 85
-    if any(k in pname for k in ["cultist", "heart of iron", "capacity", "ambrosia", "essence"]):
+    if "DUPLICATOR" in pid or "duplicator" in pname or "next card is played an extra time" in pdesc:
         return 85
+    if "LIQUID_MEMORIES" in pid or "memories" in pname or ("discard pile into your hand" in pdesc and "free to play" in pdesc):
+        return 85
+    if any(k in pname for k in ["cultist", "heart of iron", "capacity", "ambrosia", "essence", "droplet of precognition"]):
+        return 85
+    if "DISTILLED_CHAOS" in pid or "distilled chaos" in pname or "BOTTLED_POTENTIAL" in pid or "bottled potential" in pname:
+        return 82
     if any(k in pname for k in ["dexterity", "strength", "focus", "liquid bronze", "thorns"]) and "lose" not in pdesc:
         return 80
+    if any(k in pname for k in ["gambler", "mazaleth", "soldier", "gigantification", "orobic", "cosmic concoction", "touch of insanity"]):
+        return 78
     if "CRYSTALLINE_EUPHORIA" in pid or "crystalline euphoria" in pname:
         return 75
-    if any(k in pname for k in ["fire", "explosive", "orobic", "block", "ship in a bottle", "fortifier", "gambler", "swift", "energy", "memories", "stable serum"]):
+    if any(k in pname for k in ["ship in a bottle", "fortifier"]):
+        return 72
+    if any(k in pname for k in ["fire", "explosive", "block", "swift", "energy", "cure all", "fysh oil"]):
         return 70
-    if any(k in pname for k in ["flex", "speed", "steroid", "weak", "fear", "vulnerable", "binding", "poison", "radiant"]):
-        return 50
+    if any(k in pname for k in ["radiant", "clarity", "binding", "stable serum", "potion-shaped rock", "rock"]):
+        return 64
+    if any(k in pname for k in ["flex", "speed", "steroid", "weak", "fear", "vulnerable", "poison", "doom", "powdered demise", "cunning", "blessing of the forge"]):
+        return 52
+    if "FOUL_POTION" in pid or "foul potion" in pname:
+        return 45
     if any(k in pname for k in ["attack", "skill", "power", "colorless"]):
         return 42
     return 55
-
 
 def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False):
     """

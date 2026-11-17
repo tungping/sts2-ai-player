@@ -4,6 +4,7 @@ from ..config import STATUS_AND_CURSE_IDS
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
 from .draft_engine import is_card_upgradable
+from .combat_engine import player_has_relic
 from ..adaptive import get_macro_param, compute_deck_relic_synergy
 from .context_compiler import (
     compile_deck_profile,
@@ -1400,9 +1401,12 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         None,
     )
 
+    has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
     # 1. CRITICAL SURVIVAL POTION FIRST: When at critical HP (<=22 HP or <=35% HP) or moderate HP (<58%) with open slots,
     #    buy any combat-saving / healing / block / scaling potion BEFORE spending gold on cards!
     min_emergency_pot_q = 50 if (hp <= 22 or hp_pct <= 0.35) else (70 if hp_pct < 0.58 else 85)
+    if has_delicate_frond and not run_history.get("next_node_is_boss", False):
+        min_emergency_pot_q = max(min_emergency_pot_q, 88)
     if scored_potions and hp_pct < 0.58 and best_pot_score >= min_emergency_pot_q and len(potions) < max_potions:
         best_pot = scored_potions[0][1]
         res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
@@ -1490,7 +1494,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             time.sleep(1.0)
         return
 
-    if scored_potions and best_pot_score >= 65:
+    min_shop_pot_q = (88 if not run_history.get("next_node_is_boss", False) else 78) if has_delicate_frond else 65
+    if scored_potions and best_pot_score >= min_shop_pot_q:
         best_pot = scored_potions[0][1]
         pname = best_pot.get("potion_name") or best_pot.get("name", "Potion")
         if len(potions) < max_potions:
