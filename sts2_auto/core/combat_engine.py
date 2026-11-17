@@ -414,12 +414,12 @@ def _is_delicate_frond_protected_potion(
     if any(k in pid for k in (
         "FAIRY_IN_A_BOTTLE", "AMBERGRIS", "GHOST_IN_A_JAR",
         "LUCKY_TONIC", "SHACKLING_POTION", "BEETLE_JUICE",
-        "ENTROPIC_BREW", "FRUIT_JUICE", "GLOWWATER",
+        "ENTROPIC_BREW", "GLOWWATER",
     )):
         return True
     if any(k in pname for k in (
         "fairy", "ambergris", "ghost", "lucky tonic",
-        "shackling", "beetle juice", "entropic", "fruit juice", "glowwater",
+        "shackling", "beetle juice", "entropic", "glowwater",
     )):
         return True
     if any(k in pdesc for k in (
@@ -5946,10 +5946,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                         continue
                     _lpid = str(_lp.get("potion_id") or _lp.get("id") or "").upper()
                     _lpname = str(_lp.get("potion_name") or _lp.get("name") or "").lower()
-                    if (
-                        ("FRUIT_JUICE" in _lpid or "fruit juice" in _lpname)
-                        or (("BLOOD_POTION" in _lpid or "blood" in _lpname) and _missing_hp_l >= max(10, int(max_hp * 0.16)))
-                    ):
+                    if ("BLOOD_POTION" in _lpid or "blood" in _lpname) and _missing_hp_l >= max(10, int(max_hp * 0.16)):
                         _lres = api_post({"action": "use_potion", "slot": _lp.get("slot", 0)})
                         if str((_lres or {}).get("status") or "").lower() == "ok":
                             log(f"[Delicate Frond] Used '{_lp.get('name')}' before lethal blow to gain value & free slot -> ok")
