@@ -35,9 +35,14 @@ def get_enemy_thorns(enemy):
 def is_osty_attack(card):
     cid = card.get("id", "").upper()
     desc = (card.get("description") or "").lower()
-    return ("osty deals" in desc) or cid in [
-        "SIC_EM", "POKE", "SNAP", "FETCH", "UNLEASH", "HIGH_FIVE", "FLATTEN", "RATTLE", "SQUEEZE",
-    ]
+    return (
+        ("osty deals" in desc)
+        or ("osty" in desc and "he deals" in desc)
+        or cid in [
+            "SIC_EM", "POKE", "SNAP", "FETCH", "UNLEASH", "HIGH_FIVE", "FLATTEN",
+            "RATTLE", "SQUEEZE", "PROTECTOR", "RIGHT_HAND_HAND", "SWEEPING_GAZE", "BONE_SHARDS",
+        ]
+    )
 
 def _has_any_debuff_card(player):
     if not player:
@@ -342,6 +347,45 @@ def _effective_x_value(current_energy: int, player: Optional[Dict[str, Any]] = N
     if player and player_has_relic(player, "CHEMICAL_X"):
         x_val += 2
     return x_val
+
+_X_COST_CARD_IDS = frozenset({
+    "BRACE", "CASCADE", "DIRGE", "ERADICATE", "HEAVENLY_DRILL", "MALAISE",
+    "MULTI_CAST", "REPEAT_SHOT", "SKEWER", "TEMPEST", "VOLLEY", "WHIRLWIND",
+})
+_X_PLUS_ONE_ON_UPGRADE_IDS = frozenset({"CASCADE", "MALAISE", "MULTI_CAST", "TEMPEST"})
+_SUMMON_ONLY_CARD_IDS = frozenset({
+    "AFTERLIFE", "BODYGUARD", "CLEANSE", "DIRGE",
+    "LEGION_OF_BONE", "NECRO_MASTERY", "REANIMATE", "SPUR",
+})
+
+
+def _is_x_cost_card(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("cost", "")).upper() == "X":
+        return True
+    return _norm_card_id(card.get("id")) in _X_COST_CARD_IDS
+
+
+def _card_effective_x_yield(card: Dict[str, Any], current_energy: int, player: Optional[Dict[str, Any]] = None) -> int:
+    eff_x = _effective_x_value(current_energy, player)
+    if not isinstance(card, dict):
+        return eff_x
+    desc_low = str(card.get("description") or "").lower()
+    cid = _norm_card_id(card.get("id"))
+    if "x+1" in desc_low or (bool(card.get("is_upgraded", False)) and cid in _X_PLUS_ONE_ON_UPGRADE_IDS):
+        eff_x += 1
+    return eff_x
+
+
+def _is_summon_only_card(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    cid = _norm_card_id(card.get("id"))
+    desc_low = str(card.get("description") or "").lower()
+    if cid == "PULL_AGGRO" or "block" in desc_low:
+        return False
+    return ("summon " in desc_low) or (cid in _SUMMON_ONLY_CARD_IDS)
 
 
 def _is_unconditional_instant_energy_card(card: Dict[str, Any], desc_low: str) -> bool:
@@ -1175,9 +1219,9 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         hits = dyn_hits if dyn_hits is not None else len(orbs or [])
         base_dmg = hit_dmg * hits
     else:
-        match = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
+        match = re.search(r"[Dd]eals?\s+(\d+)\s+damage", desc)
         m_calc_dmg = re.search(r"\([Dd]eals?\s+(\d+)\s+damage\)", desc)
-        if match:
+        if match or m_calc_dmg:
             hit_dmg = int(m_calc_dmg.group(1)) if m_calc_dmg else int(match.group(1))
             if vigor_consumed and card.get("type") == "Attack" and player:
                 vigor = get_player_status_amount(player, "VIGOR")
@@ -1222,6 +1266,13 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         else:
             base_dmg = 0
 
+    if osty_hp_bonus > 0 and (
+        cid in ("UNLEASH", "PROTECTOR")
+        or "osty's current hp" in desc_low
+        or "osty's max hp" in desc_low
+    ):
+        base_dmg += osty_hp_bonus * hits
+
     if base_dmg > 0 and (card.get("type") == "Attack" or "BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid):
         # Note: McpMod.StateBuilder.cs renders hand cards with PileType.Hand (without target), so Vulnerable is NOT yet multiplied in `desc`!
         is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
@@ -1265,8 +1316,6 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         )
     else:
         orb_dmg = 0
-    if osty_hp_bonus > 0 and is_osty_attack(card):
-        base_dmg += osty_hp_bonus
     res_dmg = (base_dmg + orb_dmg) * replay_mult
     if not vigor_consumed and card.get("type") == "Attack" and player and replay_mult > 1:
         vigor = get_player_status_amount(player, "VIGOR")
@@ -1818,6 +1867,8 @@ def solve_lethal_knapsack(
         s_cost = get_card_star_cost(c)
 
         can_play_state = True
+        if _is_x_cost_card(c) and _card_effective_x_yield(c, rem_e, player) <= 0:
+            can_play_state = False
         if (is_osty_attack(c) or "if osty is alive" in desc_l) and not cur_osty_alive:
             can_play_state = False
         if "(hits 0 times)" in desc_l:
@@ -1873,12 +1924,13 @@ def solve_lethal_knapsack(
                 next_osty_alive = False
             bonus_add = 0
             m_sum_l = re.search(r"[Ss]ummon\s+(\d+)", c.get("description") or "")
-            if m_sum_l and "next turn" not in desc_l:
+            if m_sum_l and "next turn" not in desc_l and "whenever" not in desc_l:
                 sum_add_l = int(m_sum_l.group(1))
                 if str(c.get("cost", "")).upper() == "X" or cid == "DIRGE":
                     sum_add_l *= _effective_x_value(rem_e, player)
-                bonus_add += sum_add_l * (1 + get_card_replay_count(c))
-                next_osty_alive = True
+                if sum_add_l > 0:
+                    bonus_add += sum_add_l * (1 + get_card_replay_count(c))
+                    next_osty_alive = True
             if cid == "SIC_EM":
                 bonus_add += 5 if c.get("is_upgraded") else 3
             elif sic_em_played and is_osty_attack(c) and b_dmg > 0:
@@ -2047,11 +2099,13 @@ def is_draw_or_energy_card(card):
         return True
     return False
 
-def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, energy=0):
+def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, energy=0, player=None):
     cid = card.get("id", "").upper()
     desc = card.get("description", "").lower()
     ctype = card.get("type", "")
     if ctype != "Skill":
+        return False
+    if _is_x_cost_card(card) and _card_effective_x_yield(card, energy, player) <= 0:
         return False
     if cid in ["ACCELERANT", "BUBBLE_BUBBLE", "MIRAGE"]:
         return any(enemy_has_status(e, "POISON") for e in (alive_enemies or []))
@@ -3272,6 +3326,7 @@ def beam_search_best_turn_action(
             "hardened_shell_rem": get_enemy_status_amount(e, "HARDENED_SHELL"),
             "flutter": get_enemy_status_amount(e, "FLUTTER"),
             "stunned": enemy_has_status(e, "STUN"),
+            "burrowed": enemy_has_status(e, "BURROWED"),
             "crab_rage": enemy_has_status(e, "CRAB_RAGE"),
             "str_up": 0,
             "back_side": back_side,
@@ -3304,6 +3359,8 @@ def beam_search_best_turn_action(
     for _b_idx, _b_en in enumerate(init_enemies):
         if _b_en.get("back_side") is not None and _b_idx not in cand_target_indices:
             cand_target_indices.append(_b_idx)
+        if _b_en.get("burrowed") and _b_idx not in cand_target_indices:
+            cand_target_indices.append(_b_idx)
 
     def _apply_sim_damage_to_enemy(hen, raw_dmg, hits=1, blockable=True, count_hit=True, is_powered_attack=False):
         if not hen or raw_dmg <= 0:
@@ -3314,6 +3371,12 @@ def beam_search_best_turn_action(
             eff = min(eff, htk_cap * max(1, int(hits)))
         if blockable:
             orig_b = int(hen.get("block") or 0)
+            if orig_b > 0 and eff >= orig_b and hen.get("burrowed"):
+                hen["burrowed"] = False
+                hen["threat"] = 0
+                hen["extra_threat"] = 0.0
+                hen["hits"] = 1
+                hen["stunned"] = True
             if eff <= orig_b:
                 hen["block"] = orig_b - eff
                 return
@@ -3635,6 +3698,7 @@ def beam_search_best_turn_action(
                 en.get("hardened_shell_rem", 0) if en.get("has_hardened_shell") else 0,
                 en.get("flutter", 0),
                 bool(en.get("stunned", False)),
+                bool(en.get("burrowed", False)),
                 bool(en.get("crab_rage", False)),
                 en.get("str_up", 0),
             )
@@ -3871,6 +3935,8 @@ def beam_search_best_turn_action(
                     c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"])
                 s_cost = get_card_star_cost(card)
                 if c_cost > sim["energy"] or s_cost > sim["stars"]:
+                    continue
+                if _is_x_cost_card(card) and _card_effective_x_yield(card, sim["energy"], player) <= 0:
                     continue
 
                 # Respect card-specific safety filters
@@ -4135,12 +4201,17 @@ def beam_search_best_turn_action(
                         new_osty_sacrificed = True
 
                     m_sum = re.search(r"[Ss]ummon\s+(\d+)", desc)
-                    if m_sum and "next turn" not in desc_low:
+                    sum_val = 0
+                    if m_sum and "next turn" not in desc_low and "whenever" not in desc_low:
                         sum_val = int(m_sum.group(1))
-                        if str(card.get("cost", "")).upper() == "X" or cid == "DIRGE":
-                            sum_val *= _effective_x_value(sim["energy"], player)
+                    elif not m_sum and cid == "BODYGUARD":
+                        sum_val = 7 if is_upg else 5
+                    if sum_val > 0 and (str(card.get("cost", "")).upper() == "X" or cid == "DIRGE"):
+                        sum_val *= _effective_x_value(sim["energy"], player)
+                    if sum_val > 0:
                         new_osty_alive = True
                         new_osty_hp += sum_val * replay_mult
+                        new_osty += sum_val * replay_mult
 
                     # Turn rule mutations (Borrowed Time / Bullet Time)
                     new_turn_cost_delta = sim["turn_cost_delta"]
@@ -4287,11 +4358,10 @@ def beam_search_best_turn_action(
                     # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
                     new_stretch = int(sim.get("stretch", 0))
                     new_vambrace_active = bool(sim.get("vambrace_active", False))
-                    if is_block_card(card):
+                    if is_block_card(card) and not _is_summon_only_card(card):
                         blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk, arrows_available=sim.get("arrows"))
                         blk_apps_bs = _estimate_card_block_applications(card, player=player, arrows_available=sim.get("arrows"))
-                        is_summon_only = ("summon " in desc_low and "block" not in desc_low)
-                        if blk_gain > 0 and not is_summon_only:
+                        if blk_gain > 0:
                             if norm_cid not in ("ENTRENCH", "MIRAGE"):
                                 frail_mult = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
                                 blk_gain = max(0, blk_gain + int((new_stretch - init_stretch) * frail_mult) * blk_apps_bs * replay_mult)
@@ -4309,7 +4379,7 @@ def beam_search_best_turn_action(
                             if new_orichalcum:
                                 new_blk -= orichalcum_init
                                 new_orichalcum = False
-                        new_blk += blk_gain
+                            new_blk += blk_gain
                     stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
                     if stretch_gain_bs > 0:
                         new_stretch += stretch_gain_bs
@@ -4739,7 +4809,7 @@ def beam_search_best_turn_action(
                         rem_s = 0
                     if ctype == "Power":
                         util += max(18.0, evaluate_card(card) * 0.32)
-                    elif is_scaling_or_engine_skill(card, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=sim["energy"]):
+                    elif is_scaling_or_engine_skill(card, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=sim["energy"], player=player):
                         util += 11.0 * replay_mult
 
                     new_has_drawn = sim.get("has_drawn", False)

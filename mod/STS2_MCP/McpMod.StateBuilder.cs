@@ -526,10 +526,53 @@ public static partial class McpMod
         }
         else if (topOverlay is NGameOverScreen gameOverScreen)
         {
+            bool continueReady = GetInstanceFieldValue(gameOverScreen, "_continueButton") is NClickableControl goContinueBtn
+                && IsNodeVisible(goContinueBtn)
+                && goContinueBtn.IsEnabled;
+            bool leaderboardReady = GetInstanceFieldValue(gameOverScreen, "_leaderboardButton") is NClickableControl goLeaderboardBtn
+                && IsNodeVisible(goLeaderboardBtn)
+                && goLeaderboardBtn.IsEnabled;
+            bool mainMenuReady = GetInstanceFieldValue(gameOverScreen, "_mainMenuButton") is NClickableControl goMainMenuBtn
+                && IsNodeVisible(goMainMenuBtn)
+                && goMainMenuBtn.IsEnabled;
+            bool isAnimatingSummary = GetInstanceFieldValue(gameOverScreen, "_isAnimatingSummary") is true;
+            bool discoveredEpochs = false;
+            try
+            {
+                var discMethod = typeof(NGameOverScreen).GetMethod(
+                    "DiscoveredAnyEpochs",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                if (discMethod?.Invoke(gameOverScreen, null) is bool discVal)
+                    discoveredEpochs = discVal;
+            }
+            catch { }
+            var actionableOptions = new List<string>();
+            if (continueReady)
+                actionableOptions.Add("continue");
+            if (leaderboardReady)
+                actionableOptions.Add("leaderboard");
+            if (mainMenuReady)
+                actionableOptions.Add("main_menu");
+            var options = new List<string>(actionableOptions);
+            if (!options.Contains("main_menu"))
+                options.Add("main_menu");
+            string stage = mainMenuReady
+                ? "main_menu_ready"
+                : leaderboardReady
+                    ? "leaderboard_ready"
+                    : continueReady
+                        ? "continue_ready"
+                        : isAnimatingSummary
+                            ? "animating_summary"
+                            : "intro";
             var goDict = new Dictionary<string, object?>
             {
                 ["message"] = "Run ended.",
-                ["options"] = new List<string> { "main_menu" }
+                ["options"] = options,
+                ["actionable_options"] = actionableOptions,
+                ["stage"] = stage,
+                ["is_animating_summary"] = isAnimatingSummary,
+                ["discovered_epochs"] = discoveredEpochs
             };
             var history = RunManager.Instance?.History;
             if (history == null)

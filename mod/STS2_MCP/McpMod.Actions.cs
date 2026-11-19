@@ -1284,14 +1284,48 @@ public static partial class McpMod
         if (gameOver != null)
         {
             if (string.Equals(option, "continue", System.StringComparison.OrdinalIgnoreCase))
-                return Error("Game-over option 'continue' is not actionable. Use: main_menu");
+                return ClickMenuButtonField(
+                    gameOver,
+                    "_continueButton",
+                    "Advancing game over summary",
+                    "Game-over continue button is not ready yet");
+
+            if (string.Equals(option, "leaderboard", System.StringComparison.OrdinalIgnoreCase))
+                return ClickMenuButtonField(
+                    gameOver,
+                    "_leaderboardButton",
+                    "Advancing daily run leaderboard",
+                    "Game-over leaderboard button is not ready yet");
 
             if (!string.Equals(option, "main_menu", System.StringComparison.OrdinalIgnoreCase))
-                return Error($"Unknown game over option: {option}. Use: main_menu");
+                return Error($"Unknown game over option: {option}. Use: continue, leaderboard, main_menu");
 
-            var result = ClickMenuButtonField(gameOver, "_mainMenuButton", "Returning to main menu");
-            if ((string?)result["status"] == "ok")
-                return result;
+            bool discoveredEpochs = false;
+            try
+            {
+                var discMethod = gameOver.GetType().GetMethod(
+                    "DiscoveredAnyEpochs",
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance);
+                if (discMethod?.Invoke(gameOver, null) is bool discVal)
+                    discoveredEpochs = discVal;
+            }
+            catch { }
+
+            if (!discoveredEpochs)
+            {
+                var result = ClickMenuButtonField(gameOver, "_mainMenuButton", "Returning to main menu");
+                if ((string?)result["status"] == "ok")
+                    return result;
+            }
+            else
+            {
+                // Avoid OnMainMenuButtonPressed -> OpenTimeline() when unrevealed epochs exist;
+                // disable button and invoke ReturnToMainMenu() directly so unlocks remain safe for manual reveal.
+                if (GetInstanceFieldValue(gameOver, "_mainMenuButton") is NClickableControl mmBtn && mmBtn.IsEnabled)
+                    mmBtn.Disable();
+            }
 
             var returnMethod = gameOver.GetType().GetMethod(
                 "ReturnToMainMenu",
@@ -1301,7 +1335,13 @@ public static partial class McpMod
             if (returnMethod != null)
             {
                 returnMethod.Invoke(gameOver, null);
-                return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Returning to main menu" };
+                return new Dictionary<string, object?>
+                {
+                    ["status"] = "ok",
+                    ["message"] = discoveredEpochs
+                        ? "Returning to main menu (skipped automatic Timeline open for unrevealed epochs)"
+                        : "Returning to main menu"
+                };
             }
 
             return Error("Game-over main_menu option is not available");

@@ -2022,6 +2022,107 @@ def _detect_shop_serialization_error(obj: Any) -> Tuple[bool, str]:
         return True, detail
     return False, ""
 
+def _advance_game_over_to_main_menu(
+    initial_state: Dict[str, Any],
+    *,
+    api_get_fn: Callable[[], Dict[str, Any]],
+    api_post_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
+    is_mock: bool = False,
+    max_attempts: int = 35,
+    poll_delay: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Advances through STS2's multi-step NGameOverScreen (intro -> continue ->
+    summary animation -> optional daily leaderboard -> main_menu) and verifies
+    transition back to the main menu.
+
+    For legacy payloads without `stage` / `actionable_options` (e.g. older mod
+    builds or static unit-test mocks), sends a single `main_menu` select.
+    """
+    actions_sent: List[str] = []
+    go_init = (initial_state or {}).get("game_over") or {}
+    has_stage_telemetry = isinstance(go_init, dict) and (
+        "stage" in go_init or "actionable_options" in go_init
+    )
+    if not has_stage_telemetry:
+        api_post_fn({"action": "menu_select", "option": "main_menu"})
+        actions_sent.append("main_menu")
+        return {"returned_to_menu": True, "final_state_type": "menu", "actions": actions_sent}
+
+    delay = 0.0 if is_mock else (0.4 if poll_delay is None else max(0.0, float(poll_delay)))
+    cur_state = initial_state
+    continue_clicked = False
+    leaderboard_clicked = False
+    main_menu_clicked = False
+    consecutive_errors = 0
+
+    for _ in range(max(1, int(max_attempts))):
+        if str((cur_state or {}).get("state_type") or "").lower() != "game_over":
+            return {
+                "returned_to_menu": True,
+                "final_state_type": str((cur_state or {}).get("state_type") or ""),
+                "actions": actions_sent,
+            }
+
+        go = (cur_state or {}).get("game_over") or {}
+        stage = str(go.get("stage") or "").lower()
+        actionable = [str(o).lower() for o in (go.get("actionable_options") or [])]
+
+        option_to_click: Optional[str] = None
+        if ("main_menu" in actionable or stage == "main_menu_ready") and not main_menu_clicked:
+            option_to_click = "main_menu"
+        elif ("leaderboard" in actionable or stage == "leaderboard_ready") and not leaderboard_clicked:
+            option_to_click = "leaderboard"
+        elif ("continue" in actionable or stage == "continue_ready") and not continue_clicked:
+            option_to_click = "continue"
+
+        if option_to_click is not None:
+            resp = api_post_fn({"action": "menu_select", "option": option_to_click})
+            actions_sent.append(option_to_click)
+            if isinstance(resp, dict) and resp.get("status") == "error":
+                consecutive_errors += 1
+                if consecutive_errors >= 3 and option_to_click != "main_menu":
+                    api_post_fn({"action": "menu_select", "option": "main_menu"})
+                    actions_sent.append("main_menu")
+                    main_menu_clicked = True
+            else:
+                consecutive_errors = 0
+                if option_to_click == "continue":
+                    continue_clicked = True
+                elif option_to_click == "leaderboard":
+                    leaderboard_clicked = True
+                elif option_to_click == "main_menu":
+                    main_menu_clicked = True
+
+        if delay > 0:
+            time.sleep(delay)
+        try:
+            cur_state = api_get_fn()
+        except StopIteration:
+            break
+        except Exception as exc:
+            log(f"GAME_OVER advance poll error: {exc}")
+            break
+
+    still_game_over = str((cur_state or {}).get("state_type") or "").lower() == "game_over"
+    if still_game_over and not main_menu_clicked:
+        api_post_fn({"action": "menu_select", "option": "main_menu"})
+        actions_sent.append("main_menu")
+        if delay > 0:
+            time.sleep(delay)
+        try:
+            cur_state = api_get_fn()
+        except Exception:
+            pass
+        still_game_over = str((cur_state or {}).get("state_type") or "").lower() == "game_over"
+
+    return {
+        "returned_to_menu": not still_game_over,
+        "final_state_type": str((cur_state or {}).get("state_type") or ""),
+        "actions": actions_sent,
+    }
+
+
 def step_autopilot(
     mode: Optional[str] = None,
     max_steps: int = 100,
@@ -2432,7 +2533,14 @@ def step_autopilot(
                 res_summary["ai_reflection_recorded"] = ai_reflection_recorded
             if autonomy_mode != "combat_only":
                 try:
-                    (post_for_dispatch or _default_api_post)({"action": "menu_select", "option": "main_menu"})
+                    adv_res = _advance_game_over_to_main_menu(
+                        state,
+                        api_get_fn=api_get,
+                        api_post_fn=(post_for_dispatch or _default_api_post),
+                        is_mock=is_mock,
+                    )
+                    res_summary["returned_to_menu"] = bool(adv_res.get("returned_to_menu", False))
+                    res_summary["game_over_actions"] = list(adv_res.get("actions") or [])
                 except Exception as exc:
                     log(f"GAME_OVER main_menu return skipped: {exc}")
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
@@ -3224,7 +3332,15 @@ def run_continuous(target_runs: int = 1) -> None:
                 combat_mode="heuristic",
                 ascension=run_history.get("ascension"),
             )
-            _default_api_post({"action": "menu_select", "option": "main_menu"})
+            try:
+                _advance_game_over_to_main_menu(
+                    state,
+                    api_get_fn=_default_api_get,
+                    api_post_fn=_default_api_post,
+                    is_mock=False,
+                )
+            except Exception as exc:
+                log(f"GAME_OVER main_menu return skipped: {exc}")
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
             reset_run_history()
             run_history["autonomy_mode"] = "full_auto"

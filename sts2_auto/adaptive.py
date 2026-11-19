@@ -388,8 +388,14 @@ def get_actuarial_advisory(state=None):
     """
     state = state or {}
     player = state.get("player") or {}
-    character = state.get("character") or player.get("character") or "DEFAULT"
-    act = int(state.get("act", player.get("act", 1)))
+    run_info = state.get("run") or {}
+    character = state.get("character") or player.get("character") or run_info.get("character") or "DEFAULT"
+    raw_act = state.get("act")
+    if raw_act is None:
+        raw_act = run_info.get("act")
+    if raw_act is None:
+        raw_act = player.get("act")
+    act = int(1 if raw_act is None else raw_act)
     deck = state.get("deck") or player.get("deck") or []
     deck_size = len(deck)
 
