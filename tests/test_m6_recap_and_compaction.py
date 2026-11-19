@@ -59,6 +59,14 @@ def _make_enemy(eid="byrdonis_1", name="Byrdonis", hp=40, max_hp=60, dmg=18):
 
 
 class TestM6RecapAndCompaction(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root_cache = os.path.join(PROJECT_ROOT, ".session_cache.json")
+        cls._root_cache_before = None
+        if os.path.exists(root_cache):
+            st = os.stat(root_cache)
+            cls._root_cache_before = (st.st_mtime_ns, st.st_size)
+
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.cache_path = os.path.join(self.tmpdir.name, "m6_session_cache.json")
@@ -720,7 +728,12 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         ):
             self.assertIn(token, skill_txt)
 
-        self.assertFalse(os.path.exists(os.path.join(PROJECT_ROOT, ".session_cache.json")))
+        root_cache = os.path.join(PROJECT_ROOT, ".session_cache.json")
+        root_cache_after = None
+        if os.path.exists(root_cache):
+            st = os.stat(root_cache)
+            root_cache_after = (st.st_mtime_ns, st.st_size)
+        self.assertEqual(root_cache_after, self._root_cache_before)
 
     def test_6_shop_session_summary_flushes_on_empty_shop_and_map_exit(self):
         """

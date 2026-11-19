@@ -59,7 +59,7 @@ python3 autoplay.py watch-ooc --model "<实际模型版本>"
 ### 1.2 返回状态（`status` 字段）
 
 - `YIELD_FOR_AGENT`：引擎已在决策点安全挂起；读取 `yield_type`、`screen_type`、`escalation_hint`、`state_context` 与 `required_response_schema`，决策后调用 `inject`。
-- `RUN_COMPLETE`：到达 `game_over` 结算界面（含 `victory` 与 `final_hp`），`.session_cache.json` 的 `run_state` 与战斗瞬时槽已自动清理。
+- `RUN_COMPLETE`：到达 `game_over` 结算界面（含 `victory`、`final_hp` 与 `game_over_actions`），`.session_cache.json` 的 `run_state` 与战斗瞬时槽已自动清理；非 `--mode combat_only` 模式下已在复盘写入完成后自动按阶段推进结算页返回主菜单（`continue` → 结算/徽章保存 → 每日 `leaderboard` → `main_menu`，若有新解锁 Epoch 则直接安全返回主菜单不自动误入 Timeline）。
 - `MAX_STEPS_REACHED`：达到 `--max-steps` 上限，可继续调用 `step`。
 - `ERROR`：本地游戏接口不可达或 `--payload` JSON 非法（进程退出码 `1`）。
 
@@ -210,7 +210,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
   - `inject` 响应后脚本将 `last_acknowledged_act` 更新为 `to_act`（并将 `act_note` 记入上一幕 `act_digest.agent_note`），跨进程同幕不再重复触发；**从第 2/3 幕中途接管存档时会自动初始化为当前幕数，绝不误触发**。
 - **`LOSS_RECAP_SUMMARY`**（`screen_type: "game_over"`，仅战败触发）：
   - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`model_version`、`max_reflection_chars: 300`；
-  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **游戏版本**：...`、`- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；**通关局也会写入 `- **游戏版本**：...` 与 `- **模型版本**：...`，随后直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**。
+  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **游戏版本**：...`、`- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；随后（非 `--mode combat_only` 模式下）自动按阶段点击离开 `game_over` 返回主菜单；**通关局也会写入 `- **游戏版本**：...` 与 `- **模型版本**：...`，随后自动返回主菜单并直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**（`--mode combat_only` 保持局外零操作边界，不自动点击离开结算页）。
 
 ---
 
@@ -296,6 +296,10 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
    - **`Impaled`（穿刺）**：敌人身上的 `Impaled` 在受到来自 `Shot` / `Arrow` 的命中时触发增伤或翻倍联动，且受到敌人被命中 3 次后脱落（`Dislodged`）；
    - **`Melody`（旋律：`Wah` / `Cho` / `Ki`）**：通过 `Wah`、`Cho`、`Ki` 牌激活与切换音律状态，触发对应音律共鸣（如 `Harmonic Shield`、`Melodic Shot`、`Steady Cadence`、`Wah Cho` / `Cho Ki` 等）；
    - **`Bound` 约束与战中抽牌堆选卡**：携带 `Bound` 关键词的牌存在同回合出牌顺序/条件约束；`Ki Chant` 等检视抽牌堆顶选卡效果会触发战斗内 `card_select` 子交互重挂起。
+10. **`BURROWED`（掘地潜行，如 Act 2 `Tunneler`）**：
+   - 敌人格挡在回合初不衰减，但**击破其全部格挡（含伤害恰好将格挡归零）立即触发眩晕**并取消本回合攻击；高伤回合优先寻找破盾眩晕线路，而非盲目全防吃伤。
+11. **`Delicate Frond` 药水槽管理与 `Fruit Juice` 例外**：
+   - 持有 `Delicate Frond` 时，优先保留高价值保命或大额减伤药水（如 `Fairy in a Bottle`、`Ambergris`、`Ghost in a Jar`），勿为腾空药水槽而随意饮用或丢弃；`Fruit Juice` 拾取即生效不占药水槽，不纳入药水清理规则。
 
 ---
 

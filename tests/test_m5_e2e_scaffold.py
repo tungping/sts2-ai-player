@@ -49,6 +49,15 @@ def _make_enemy(eid="enemy_1", name="Louse", hp=12, dmg=6, max_hp=None):
 
 
 class TestM5E2EScaffold(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        root_cache = os.path.join(pkg_root, ".session_cache.json")
+        cls._root_cache_before = None
+        if os.path.exists(root_cache):
+            st = os.stat(root_cache)
+            cls._root_cache_before = (st.st_mtime_ns, st.st_size)
+
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.cache_path = os.path.join(self.tmpdir.name, "m5_session_cache.json")
@@ -713,10 +722,16 @@ class TestM5E2EScaffold(unittest.TestCase):
         self.assertGreaterEqual(ver_tuple, (2, 5, 0))
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-        # Verify no session cache or stray test artifacts were written to repo root
-        self.assertFalse(
-            os.path.exists(os.path.join(pkg_root, ".session_cache.json")),
-            "Tests must use tempfile cache_path and never leave .session_cache.json in repo root",
+        # Verify tests never create or mutate .session_cache.json in repo root
+        root_cache = os.path.join(pkg_root, ".session_cache.json")
+        root_cache_after = None
+        if os.path.exists(root_cache):
+            st = os.stat(root_cache)
+            root_cache_after = (st.st_mtime_ns, st.st_size)
+        self.assertEqual(
+            root_cache_after,
+            self._root_cache_before,
+            "Tests must use tempfile cache_path and never create or modify .session_cache.json in repo root",
         )
 
         # Verify README.md covers v2.5.0 CLI subcommands and test command
