@@ -72,8 +72,8 @@ public static partial class McpMod
         // Store reference and correct initial tick state
         // (NFastModeTickbox._Ready() already ran via AddChild, but used original SetFromSettings logic)
         _instantModeTickbox = FindChildOfType<NFastModeTickbox>(instantLine);
-        if (_instantModeTickbox != null)
-            _instantModeTickbox.IsTicked = SaveManager.Instance.PrefsSave.FastMode == FastModeType.Instant;
+        if (_instantModeTickbox != null && GodotObject.IsInstanceValid(_instantModeTickbox))
+            _instantModeTickbox.IsTicked = SaveManager.Instance?.PrefsSave?.FastMode == FastModeType.Instant;
 
         GD.Print("[STS2 MCP] Instant Mode checkbox injected into settings");
     }
@@ -96,7 +96,7 @@ public static partial class McpMod
         static bool Prefix(NFastModeTickbox __instance)
         {
             if (!IsInInstantModeLine(__instance)) return true;
-            __instance.IsTicked = SaveManager.Instance.PrefsSave.FastMode == FastModeType.Instant;
+            __instance.IsTicked = SaveManager.Instance?.PrefsSave?.FastMode == FastModeType.Instant;
             return false;
         }
     }
@@ -108,9 +108,10 @@ public static partial class McpMod
         {
             if (!IsInInstantModeLine(__instance)) return true;
             // Instant Mode turned on
-            SaveManager.Instance.PrefsSave.FastMode = FastModeType.Instant;
+            if (SaveManager.Instance?.PrefsSave != null)
+                SaveManager.Instance.PrefsSave.FastMode = FastModeType.Instant;
             // Ensure the original Fast Mode checkbox also shows ticked
-            if (_originalFastModeTickbox != null && !_originalFastModeTickbox.IsTicked)
+            if (_originalFastModeTickbox != null && GodotObject.IsInstanceValid(_originalFastModeTickbox) && !_originalFastModeTickbox.IsTicked)
                 _originalFastModeTickbox.IsTicked = true;
             return false;
         }
@@ -123,7 +124,8 @@ public static partial class McpMod
         {
             if (!IsInInstantModeLine(__instance)) return true;
             // Instant Mode turned off - fall back to Fast
-            SaveManager.Instance.PrefsSave.FastMode = FastModeType.Fast;
+            if (SaveManager.Instance?.PrefsSave != null)
+                SaveManager.Instance.PrefsSave.FastMode = FastModeType.Fast;
             return false;
         }
 
@@ -131,7 +133,7 @@ public static partial class McpMod
         {
             // Only for the ORIGINAL Fast Mode tickbox being unticked (→ Normal)
             if (IsInInstantModeLine(__instance)) return;
-            if (_instantModeTickbox != null && _instantModeTickbox.IsTicked)
+            if (_instantModeTickbox != null && GodotObject.IsInstanceValid(_instantModeTickbox) && _instantModeTickbox.IsTicked)
                 _instantModeTickbox.IsTicked = false;
         }
     }
@@ -141,26 +143,33 @@ public static partial class McpMod
     {
         static void Postfix(NFastModeHoverTip __instance)
         {
-            if (!IsInInstantModeLine(__instance)) return;
+            try
+            {
+                if (!IsInInstantModeLine(__instance)) return;
 
-            // Build a HoverTip with custom strings via reflection
-            // (HoverTip is a record struct; Title/Description have private setters)
-            object boxed = (object)default(HoverTip);
-            var ht = typeof(HoverTip);
-            ht.GetProperty("Id")!.SetValue(boxed, "sts2mcp_instant_mode");
-            ht.GetProperty("Title")!.GetSetMethod(true)!
-                .Invoke(boxed, ["Instant Mode"]);
-            ht.GetProperty("Description")!.GetSetMethod(true)!
-                .Invoke(boxed, [
-                    "This option is added by the STS2MCP mod.\n" +
-                    "When enabled, most in-game animations will become instant.\n" +
-                    "Can reduce token usage as get-state calls will no longer receive an intermediate state."
-                ]);
+                // Build a HoverTip with custom strings via reflection
+                // (HoverTip is a record struct; Title/Description have private setters)
+                object boxed = (object)default(HoverTip);
+                var ht = typeof(HoverTip);
+                ht.GetProperty("Id")!.SetValue(boxed, "sts2mcp_instant_mode");
+                ht.GetProperty("Title")!.GetSetMethod(true)!
+                    .Invoke(boxed, ["Instant Mode"]);
+                ht.GetProperty("Description")!.GetSetMethod(true)!
+                    .Invoke(boxed, [
+                        "This option is added by the STS2MCP mod.\n" +
+                        "When enabled, most in-game animations will become instant.\n" +
+                        "Can reduce token usage as get-state calls will no longer receive an intermediate state."
+                    ]);
 
-            // Replace the _hoverTip field set by the original _Ready
-            typeof(NFastModeHoverTip)
-                .GetField("_hoverTip", BindingFlags.NonPublic | BindingFlags.Instance)
-                ?.SetValue(__instance, (IHoverTip)boxed);
+                // Replace the _hoverTip field set by the original _Ready
+                typeof(NFastModeHoverTip)
+                    .GetField("_hoverTip", BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?.SetValue(__instance, (IHoverTip)boxed);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[STS2 MCP] InstantModeHoverTipPatch error: {ex}");
+            }
         }
     }
 }

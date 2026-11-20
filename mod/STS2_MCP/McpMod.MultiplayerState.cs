@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
@@ -103,7 +104,7 @@ public static partial class McpMod
             result["state_type"] = "relic_select";
             result["relic_select"] = BuildRelicSelectState(relicSelectScreen, runState);
         }
-        else if (topOverlay is NCrystalSphereScreen crystalSphereScreen)
+        else if (!mapIsOpen && topOverlay is NCrystalSphereScreen crystalSphereScreen)
         {
             result["state_type"] = "crystal_sphere";
             result["crystal_sphere"] = BuildCrystalSphereState(crystalSphereScreen, runState);
@@ -118,9 +119,14 @@ public static partial class McpMod
             result["state_type"] = "rewards";
             result["rewards"] = BuildRewardsState(rewardsScreen, runState);
         }
+        else if (topOverlay is NGameOverScreen gameOverScreen)
+        {
+            PopulateGameOverState(result, gameOverScreen, runState);
+        }
         else if (topOverlay is IOverlayScreen
                  && topOverlay is not NRewardsScreen
-                 && topOverlay is not NCardRewardSelectionScreen)
+                 && topOverlay is not NCardRewardSelectionScreen
+                 && topOverlay is not NCrystalSphereScreen)
         {
             result["state_type"] = "overlay";
             result["overlay"] = new Dictionary<string, object?>
@@ -193,12 +199,6 @@ public static partial class McpMod
             }
             else
             {
-                var merchUI = NMerchantRoom.Instance;
-                if (merchUI?.Inventory != null && !merchUI.Inventory.IsOpen)
-                {
-                    merchUI.OpenInventory();
-                }
-
                 result["state_type"] = "shop";
                 result["shop"] = BuildShopState(merchantRoom, runState);
             }
@@ -240,7 +240,10 @@ public static partial class McpMod
         {
             ["act"] = runState.CurrentActIndex + 1,
             ["floor"] = runState.TotalFloor,
-            ["ascension"] = runState.AscensionLevel
+            ["game_mode"] = runState.IsCustomGame ? "custom" : runState.GameMode.ToString().ToLowerInvariant(),
+            ["ascension"] = runState.AscensionLevel,
+            ["seed"] = runState.Rng?.StringSeed ?? runState.Rng?.Seed.ToString(),
+            ["build_id"] = GetGameBuildId()
         };
 
         // All players summary (always included for multiplayer)
@@ -272,15 +275,42 @@ public static partial class McpMod
         battle["is_play_phase"] = IsPlayPhase(combatState);
         battle["all_players_ready"] = CombatManager.Instance.AllPlayersReadyToEndTurn();
 
+        var uiHand = NCombatRoom.Instance?.Ui?.Hand;
+        bool inCardPlay = (uiHand != null && uiHand.InCardPlay)
+                          || (RunManager.Instance?.ActionExecutor?.IsRunning == true);
+        battle["in_card_play"] = inCardPlay;
+
         // Enemies
         var enemies = new List<Dictionary<string, object?>>();
+        var revivingEnemies = new List<Dictionary<string, object?>>();
         var entityCounts = new Dictionary<string, int>();
         foreach (var creature in combatState.Enemies)
         {
             if (creature.IsAlive)
+            {
                 enemies.Add(BuildEnemyState(creature, entityCounts));
+                continue;
+            }
+            bool isReviving = creature.Powers.Any(IsPowerReviving);
+            if (isReviving)
+            {
+                var monster = creature.Monster;
+                string baseId = monster?.Id.Entry ?? "unknown";
+                revivingEnemies.Add(new Dictionary<string, object?>
+                {
+                    ["id"] = baseId,
+                    ["name"] = SafeGetText(() => monster?.Title) ?? creature.Name,
+                    ["is_reviving"] = true,
+                    ["powers"] = creature.Powers.Select(p => p.Id.Entry).ToList()
+                });
+            }
         }
         battle["enemies"] = enemies;
+        if (revivingEnemies.Count > 0)
+        {
+            battle["has_pending_revive"] = true;
+            battle["reviving_enemies"] = revivingEnemies;
+        }
 
         return battle;
     }

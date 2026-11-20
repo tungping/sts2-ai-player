@@ -364,11 +364,19 @@ public static partial class McpMod
                         {
                             result["menu_screen"] = "compendium";
                             result["message"] = "Compendium screen.";
+                            result["options"] = new List<Dictionary<string, object?>>
+                            {
+                                new() { ["name"] = "back", ["enabled"] = true }
+                            };
                         }
                         else if (settingsScreen != null && IsNodeVisible(settingsScreen))
                         {
                             result["menu_screen"] = "settings";
                             result["message"] = "Settings screen.";
+                            result["options"] = new List<Dictionary<string, object?>>
+                            {
+                                new() { ["name"] = "back", ["enabled"] = true }
+                            };
                         }
                         else
                         {
@@ -535,146 +543,7 @@ public static partial class McpMod
         }
         else if (topOverlay is NGameOverScreen gameOverScreen)
         {
-            bool continueReady = GetInstanceFieldValue(gameOverScreen, "_continueButton") is NClickableControl goContinueBtn
-                && IsNodeVisible(goContinueBtn)
-                && goContinueBtn.IsEnabled;
-            bool leaderboardReady = GetInstanceFieldValue(gameOverScreen, "_leaderboardButton") is NClickableControl goLeaderboardBtn
-                && IsNodeVisible(goLeaderboardBtn)
-                && goLeaderboardBtn.IsEnabled;
-            bool mainMenuReady = GetInstanceFieldValue(gameOverScreen, "_mainMenuButton") is NClickableControl goMainMenuBtn
-                && IsNodeVisible(goMainMenuBtn)
-                && goMainMenuBtn.IsEnabled;
-            bool isAnimatingSummary = GetInstanceFieldValue(gameOverScreen, "_isAnimatingSummary") is true;
-            bool discoveredEpochs = false;
-            try
-            {
-                var discMethod = typeof(NGameOverScreen).GetMethod(
-                    "DiscoveredAnyEpochs",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                if (discMethod?.Invoke(gameOverScreen, null) is bool discVal)
-                    discoveredEpochs = discVal;
-            }
-            catch { }
-            var actionableOptions = new List<string>();
-            if (continueReady)
-                actionableOptions.Add("continue");
-            if (leaderboardReady)
-                actionableOptions.Add("leaderboard");
-            if (mainMenuReady)
-                actionableOptions.Add("main_menu");
-            var options = new List<string>(actionableOptions);
-            if (!options.Contains("main_menu"))
-                options.Add("main_menu");
-            string stage = mainMenuReady
-                ? "main_menu_ready"
-                : leaderboardReady
-                    ? "leaderboard_ready"
-                    : continueReady
-                        ? "continue_ready"
-                        : isAnimatingSummary
-                            ? "animating_summary"
-                            : "intro";
-            var goDict = new Dictionary<string, object?>
-            {
-                ["message"] = "Run ended.",
-                ["options"] = options,
-                ["actionable_options"] = actionableOptions,
-                ["stage"] = stage,
-                ["is_animating_summary"] = isAnimatingSummary,
-                ["discovered_epochs"] = discoveredEpochs
-            };
-            var history = RunManager.Instance?.History;
-            if (history == null)
-            {
-                var histField = typeof(NGameOverScreen).GetField(
-                    "_history",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                history = histField?.GetValue(gameOverScreen) as RunHistory;
-            }
-            if (history != null)
-            {
-                goDict["is_victory"] = history.Win;
-                goDict["was_abandoned"] = history.WasAbandoned;
-                string? killedBy = null;
-                if (history.KilledByEncounter != null
-                    && !string.IsNullOrEmpty(history.KilledByEncounter.Entry)
-                    && history.KilledByEncounter.Entry != "NONE")
-                {
-                    killedBy = history.KilledByEncounter.Entry;
-                }
-                else if (history.KilledByEvent != null
-                         && !string.IsNullOrEmpty(history.KilledByEvent.Entry)
-                         && history.KilledByEvent.Entry != "NONE")
-                {
-                    killedBy = history.KilledByEvent.Entry;
-                }
-                if (killedBy != null)
-                    goDict["killed_by"] = killedBy;
-            }
-            if (!goDict.ContainsKey("is_victory"))
-            {
-                var resultField = typeof(NGameOverScreen).GetField(
-                    "_result",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                if (resultField?.GetValue(gameOverScreen) is PostRunProgressUpdateResult updateResult)
-                {
-                    var serializableRun = updateResult.run;
-                    if (serializableRun != null)
-                    {
-                        if (serializableRun.WinTime > 0)
-                            goDict["is_victory"] = true;
-                        else if (serializableRun.EventsSeen != null
-                                 && serializableRun.EventsSeen.Any(ev => string.Equals(ev.Entry, "THE_ARCHITECT", StringComparison.OrdinalIgnoreCase)))
-                            goDict["is_victory"] = true;
-                    }
-                }
-            }
-            if (!goDict.ContainsKey("is_victory"))
-            {
-                var rm = RunManager.Instance;
-                if (rm != null)
-                {
-                    if (rm.IsAbandoned)
-                    {
-                        goDict["was_abandoned"] = true;
-                        goDict["is_victory"] = false;
-                    }
-                    else if (rm.WinTime > 0)
-                    {
-                        goDict["is_victory"] = true;
-                    }
-                }
-            }
-            if (!goDict.ContainsKey("is_victory"))
-            {
-                var runStateField = typeof(NGameOverScreen).GetField(
-                    "_runState",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                var goRunState = runStateField?.GetValue(gameOverScreen) as RunState ?? runState;
-                if (goRunState != null)
-                {
-                    bool sawArchitect = goRunState.VisitedEventIds != null
-                        && goRunState.VisitedEventIds.Any(ev => string.Equals(ev.Entry, "THE_ARCHITECT", StringComparison.OrdinalIgnoreCase));
-                    bool wasAbandoned = goDict.TryGetValue("was_abandoned", out var abObj) && abObj is true;
-                    if (sawArchitect && !wasAbandoned)
-                    {
-                        goDict["is_victory"] = true;
-                    }
-                    else
-                    {
-                        var localPlayerField = typeof(NGameOverScreen).GetField(
-                            "_localPlayer",
-                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                        var localPlayer = localPlayerField?.GetValue(gameOverScreen) as Player
-                            ?? LocalContext.GetMe(goRunState)
-                            ?? goRunState.Players.FirstOrDefault();
-                        if (localPlayer?.Creature != null && localPlayer.Creature.IsAlive && !wasAbandoned)
-                            goDict["is_victory"] = true;
-                    }
-                }
-            }
-            result["state_type"] = "game_over";
-            result["game_over"] = goDict;
+            PopulateGameOverState(result, gameOverScreen, runState);
         }
         else if (topOverlay is IOverlayScreen
                  && topOverlay is not NRewardsScreen
@@ -831,6 +700,150 @@ public static partial class McpMod
         }
 
         return result;
+    }
+
+    internal static void PopulateGameOverState(Dictionary<string, object?> result, NGameOverScreen gameOverScreen, RunState? runState)
+    {
+        bool continueReady = GetInstanceFieldValue(gameOverScreen, "_continueButton") is NClickableControl goContinueBtn
+            && IsNodeVisible(goContinueBtn)
+            && goContinueBtn.IsEnabled;
+        bool leaderboardReady = GetInstanceFieldValue(gameOverScreen, "_leaderboardButton") is NClickableControl goLeaderboardBtn
+            && IsNodeVisible(goLeaderboardBtn)
+            && goLeaderboardBtn.IsEnabled;
+        bool mainMenuReady = GetInstanceFieldValue(gameOverScreen, "_mainMenuButton") is NClickableControl goMainMenuBtn
+            && IsNodeVisible(goMainMenuBtn)
+            && goMainMenuBtn.IsEnabled;
+        bool isAnimatingSummary = GetInstanceFieldValue(gameOverScreen, "_isAnimatingSummary") is true;
+        bool discoveredEpochs = false;
+        try
+        {
+            var discMethod = typeof(NGameOverScreen).GetMethod(
+                "DiscoveredAnyEpochs",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+            if (discMethod?.Invoke(gameOverScreen, null) is bool discVal)
+                discoveredEpochs = discVal;
+        }
+        catch { }
+        var actionableOptions = new List<string>();
+        if (continueReady)
+            actionableOptions.Add("continue");
+        if (leaderboardReady)
+            actionableOptions.Add("leaderboard");
+        if (mainMenuReady)
+            actionableOptions.Add("main_menu");
+        var options = new List<string>(actionableOptions);
+        if (!options.Contains("main_menu"))
+            options.Add("main_menu");
+        string stage = mainMenuReady
+            ? "main_menu_ready"
+            : leaderboardReady
+                ? "leaderboard_ready"
+                : continueReady
+                    ? "continue_ready"
+                    : isAnimatingSummary
+                        ? "animating_summary"
+                        : "intro";
+        var goDict = new Dictionary<string, object?>
+        {
+            ["message"] = "Run ended.",
+            ["options"] = options,
+            ["actionable_options"] = actionableOptions,
+            ["stage"] = stage,
+            ["is_animating_summary"] = isAnimatingSummary,
+            ["discovered_epochs"] = discoveredEpochs
+        };
+        var history = RunManager.Instance?.History;
+        if (history == null)
+        {
+            var histField = typeof(NGameOverScreen).GetField(
+                "_history",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            history = histField?.GetValue(gameOverScreen) as RunHistory;
+        }
+        if (history != null)
+        {
+            goDict["is_victory"] = history.Win;
+            goDict["was_abandoned"] = history.WasAbandoned;
+            string? killedBy = null;
+            if (history.KilledByEncounter != null
+                && !string.IsNullOrEmpty(history.KilledByEncounter.Entry)
+                && history.KilledByEncounter.Entry != "NONE")
+            {
+                killedBy = history.KilledByEncounter.Entry;
+            }
+            else if (history.KilledByEvent != null
+                     && !string.IsNullOrEmpty(history.KilledByEvent.Entry)
+                     && history.KilledByEvent.Entry != "NONE")
+            {
+                killedBy = history.KilledByEvent.Entry;
+            }
+            if (killedBy != null)
+                goDict["killed_by"] = killedBy;
+        }
+        if (!goDict.ContainsKey("is_victory"))
+        {
+            var resultField = typeof(NGameOverScreen).GetField(
+                "_result",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (resultField?.GetValue(gameOverScreen) is PostRunProgressUpdateResult updateResult)
+            {
+                var serializableRun = updateResult.run;
+                if (serializableRun != null)
+                {
+                    if (serializableRun.WinTime > 0)
+                        goDict["is_victory"] = true;
+                    else if (serializableRun.EventsSeen != null
+                             && serializableRun.EventsSeen.Any(ev => string.Equals(ev.Entry, "THE_ARCHITECT", StringComparison.OrdinalIgnoreCase)))
+                        goDict["is_victory"] = true;
+                }
+            }
+        }
+        if (!goDict.ContainsKey("is_victory"))
+        {
+            var rm = RunManager.Instance;
+            if (rm != null)
+            {
+                if (rm.IsAbandoned)
+                {
+                    goDict["was_abandoned"] = true;
+                    goDict["is_victory"] = false;
+                }
+                else if (rm.WinTime > 0)
+                {
+                    goDict["is_victory"] = true;
+                }
+            }
+        }
+        if (!goDict.ContainsKey("is_victory"))
+        {
+            var runStateField = typeof(NGameOverScreen).GetField(
+                "_runState",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var goRunState = runStateField?.GetValue(gameOverScreen) as RunState ?? runState;
+            if (goRunState != null)
+            {
+                bool sawArchitect = goRunState.VisitedEventIds != null
+                    && goRunState.VisitedEventIds.Any(ev => string.Equals(ev.Entry, "THE_ARCHITECT", StringComparison.OrdinalIgnoreCase));
+                bool wasAbandoned = goDict.TryGetValue("was_abandoned", out var abObj) && abObj is true;
+                if (sawArchitect && !wasAbandoned)
+                {
+                    goDict["is_victory"] = true;
+                }
+                else
+                {
+                    var localPlayerField = typeof(NGameOverScreen).GetField(
+                        "_localPlayer",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var localPlayer = localPlayerField?.GetValue(gameOverScreen) as Player
+                        ?? LocalContext.GetMe(goRunState)
+                        ?? goRunState.Players.FirstOrDefault();
+                    if (localPlayer?.Creature != null && localPlayer.Creature.IsAlive && !wasAbandoned)
+                        goDict["is_victory"] = true;
+                }
+            }
+        }
+        result["state_type"] = "game_over";
+        result["game_over"] = goDict;
     }
 
     private static void PopulateLobbyCharacterOptions(

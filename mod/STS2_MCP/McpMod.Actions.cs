@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Relics;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
+using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes.Events;
@@ -144,6 +146,20 @@ public static partial class McpMod
             if (target == null)
                 return Error($"Target '{targetId}' not found among alive enemies");
         }
+        else if (card.TargetType == TargetType.AnyAlly || card.TargetType == TargetType.AnyPlayer)
+        {
+            if (data.TryGetValue("target", out var targetElem))
+            {
+                string targetId = targetElem.TryGetString(out var tid) ? tid ?? "" : targetElem.ToString();
+                target = ResolveAllyTarget(combatState, player.RunState, targetId);
+                if (target == null)
+                    return Error($"Target '{targetId}' not found among alive allies");
+            }
+            else
+            {
+                target = player.Creature;
+            }
+        }
 
         // Play the card via the action queue (same path as the game UI)
         RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new PlayCardAction(card, target));
@@ -250,9 +266,19 @@ public static partial class McpMod
                     return Error($"Target '{targetId}' not found among alive enemies");
                 break;
             case TargetType.Self:
+                target = player.Creature;
+                break;
             case TargetType.AnyAlly:
             case TargetType.AnyPlayer:
-                target = player.Creature;
+                if (data.TryGetValue("target", out var allyTargetElem))
+                {
+                    string allyId = allyTargetElem.TryGetString(out var atid) ? atid ?? "" : allyTargetElem.ToString();
+                    target = (combatState != null ? ResolveAllyTarget(combatState, player.RunState, allyId) : null) ?? player.Creature;
+                }
+                else
+                {
+                    target = player.Creature;
+                }
                 break;
             default:
                 target = null;
@@ -264,7 +290,8 @@ public static partial class McpMod
         string targetMsg = potion.TargetType switch
         {
             TargetType.AnyEnemy => $" targeting {SafeGetText(() => target?.Monster?.Title) ?? "enemy"}",
-            TargetType.Self or TargetType.AnyPlayer or TargetType.AnyAlly => " on self",
+            TargetType.Self => " on self",
+            TargetType.AnyPlayer or TargetType.AnyAlly => target == player.Creature ? " on self" : $" targeting {SafeGetText(() => target?.Name) ?? "ally"}",
             _ => ""
         };
 
@@ -1270,6 +1297,31 @@ public static partial class McpMod
         return null;
     }
 
+    private static Creature? ResolveAllyTarget(ICombatState combatState, IRunState runState, string targetId)
+    {
+        if (uint.TryParse(targetId, out uint combatId))
+        {
+            var c = combatState.GetCreature(combatId);
+            if (c is { IsAlive: true, Side: CombatSide.Player })
+                return c;
+        }
+
+        foreach (var p in runState.Players)
+        {
+            if (p.Creature is { IsAlive: true } creature)
+            {
+                if (string.Equals(p.Character?.Id.Entry, targetId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p.NetId.ToString(), targetId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p.Creature.CombatId.ToString(), targetId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return creature;
+                }
+            }
+        }
+
+        return null;
+    }
+
     internal static Dictionary<string, object?> ExecuteMenuSelect(string option, string? seed = null, int? ascension = null)
     {
         option = option.Trim();
@@ -1317,6 +1369,11 @@ public static partial class McpMod
             }
             catch { }
 
+            if (GetInstanceFieldValue(gameOver, "_mainMenuButton") is not NClickableControl mmBtn || !mmBtn.IsEnabled || !IsNodeVisible(mmBtn))
+            {
+                return Error("Game-over main menu button is not ready yet");
+            }
+
             if (!discoveredEpochs)
             {
                 var result = ClickMenuButtonField(gameOver, "_mainMenuButton", "Returning to main menu");
@@ -1327,8 +1384,7 @@ public static partial class McpMod
             {
                 // Avoid OnMainMenuButtonPressed -> OpenTimeline() when unrevealed epochs exist;
                 // disable button and invoke ReturnToMainMenu() directly so unlocks remain safe for manual reveal.
-                if (GetInstanceFieldValue(gameOver, "_mainMenuButton") is NClickableControl mmBtn && mmBtn.IsEnabled)
-                    mmBtn.Disable();
+                mmBtn.Disable();
             }
 
             var returnMethod = gameOver.GetType().GetMethod(
@@ -1556,6 +1612,22 @@ public static partial class McpMod
         if (profileScreen != null && IsNodeVisible(profileScreen))
         {
             return ExecuteProfileSelectMenuOption(profileScreen, option);
+        }
+
+        var compendiumSubmenu = FindFirst<NCompendiumSubmenu>(tree.Root);
+        if (compendiumSubmenu != null && IsNodeVisible(compendiumSubmenu))
+        {
+            if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
+                return ClickMenuButtonField(compendiumSubmenu, "_backButton", "Going back from compendium", "Back button is not available");
+            return Error($"Unknown compendium option: {option}. Use: back");
+        }
+
+        var settingsScreen = FindFirst<NSettingsScreen>(tree.Root);
+        if (settingsScreen != null && IsNodeVisible(settingsScreen))
+        {
+            if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
+                return ClickMenuButtonField(settingsScreen, "_backButton", "Going back from settings", "Back button is not available");
+            return Error($"Unknown settings option: {option}. Use: back");
         }
 
         // Main menu — click a menu button

@@ -354,7 +354,11 @@ public static partial class McpMod
         {
             sb.AppendLine("## Player (You)");
             string stars = player.TryGetValue("stars", out var s) && s != null ? $" | Stars: {s}" : "";
-            sb.AppendLine($"**{player["character"]}** - HP: {player["hp"]}/{player["max_hp"]} | Block: {player["block"]} | Energy: {player["energy"]}/{player["max_energy"]}{stars} | Gold: {player["gold"]}");
+            string arrows = player.TryGetValue("arrows", out var arr) && arr != null
+                ? $" | Arrows: {arr}/{(player.TryGetValue("total_arrows", out var totArr) ? totArr : "?")}"
+                : "";
+            string melodies = player.TryGetValue("melodies_this_turn", out var mel) && mel != null ? $" | Melodies: {mel}" : "";
+            sb.AppendLine($"**{player["character"]}** - HP: {player["hp"]}/{player["max_hp"]} | Block: {player["block"]} | Energy: {player["energy"]}/{player["max_energy"]}{stars}{arrows}{melodies} | Gold: {player["gold"]}");
             sb.AppendLine();
 
             FormatListSection(sb, "Status", player, "status", p => $"- **{p["name"]}** ({FormatStatusAmount(p["amount"])}): {p["description"]}");
@@ -370,11 +374,10 @@ public static partial class McpMod
                 sb.AppendLine("### Hand");
                 foreach (var card in hand)
                 {
-                    string playable = card["can_play"] is true ? "✓" : "✗";
-                    string keywords = card.TryGetValue("keywords", out var kw) && kw is List<string> kwList && kwList.Count > 0
-                        ? $" [{string.Join(", ", kwList)}]" : "";
+                    string playable = card.TryGetValue("can_play", out var cp) && cp is true ? "✓" : "✗";
+                    string keywords = FormatKeywordsString(card);
                     string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                    sb.AppendLine($"- [{card["index"]}] **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] {playable}{keywords} - {card["description"]} (target: {card["target_type"]})");
+                    sb.AppendLine($"- [{card.GetValueOrDefault("index")}] **{card.GetValueOrDefault("name")}** ({card.GetValueOrDefault("cost")} energy{starCost}) [{card.GetValueOrDefault("type")}] {playable}{keywords} - {card.GetValueOrDefault("description")} (target: {card.GetValueOrDefault("target_type")})");
                 }
                 sb.AppendLine();
             }
@@ -650,32 +653,42 @@ public static partial class McpMod
     /// <summary>
     /// BFS from a node through its children to build a future path tree string.
     /// Format: -> Type (col,row) or Type (col,row) -> Type (col,row) or ...
+    /// Protected against cycles and bounded in traversal depth.
     /// </summary>
     private static string BuildFuturePathTree(Dictionary<string, object?> startNode, Dictionary<string, Dictionary<string, object?>> nodeLookup)
     {
         // Look up the canonical node (with children) from the full node list
-        string startKey = $"{startNode["col"]},{startNode["row"]}";
+        string startKey = $"{startNode.GetValueOrDefault("col")},{startNode.GetValueOrDefault("row")}";
         var canonicalStart = nodeLookup.TryGetValue(startKey, out var cs) ? cs : startNode;
         var currentKeys = GetChildKeys(canonicalStart);
         var sb = new StringBuilder();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { startKey };
+        int depth = 0;
 
-        while (currentKeys.Count > 0)
+        while (currentKeys.Count > 0 && depth < 20)
         {
+            depth++;
             // Collect node info for this level
             var levelNodes = new List<(string type, int col, int row)>();
             var nextKeys = new HashSet<string>();
 
             foreach (var key in currentKeys.OrderBy(k => k))
             {
+                if (!visited.Add(key))
+                    continue;
+
                 if (nodeLookup.TryGetValue(key, out var node))
                 {
-                    string type = node["type"]?.ToString() ?? "Unknown";
-                    int col = node["col"] is int c ? c : Convert.ToInt32(node["col"]);
-                    int row = node["row"] is int r ? r : Convert.ToInt32(node["row"]);
+                    string type = node.TryGetValue("type", out var t) ? t?.ToString() ?? "Unknown" : "Unknown";
+                    int col = node.TryGetValue("col", out var cObj) && cObj is int c ? c : (int.TryParse(cObj?.ToString(), out int parsedC) ? parsedC : 0);
+                    int row = node.TryGetValue("row", out var rObj) && rObj is int r ? r : (int.TryParse(rObj?.ToString(), out int parsedR) ? parsedR : 0);
                     levelNodes.Add((type, col, row));
 
                     foreach (var childKey in GetChildKeys(node))
-                        nextKeys.Add(childKey);
+                    {
+                        if (!visited.Contains(childKey))
+                            nextKeys.Add(childKey);
+                    }
                 }
             }
 
@@ -746,9 +759,8 @@ public static partial class McpMod
             foreach (var card in cards)
             {
                 string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                string keywords = card.TryGetValue("keywords", out var kw) && kw is List<string> kwList && kwList.Count > 0
-                    ? $" [{string.Join(", ", kwList)}]" : "";
-                sb.AppendLine($"- [{card["index"]}] **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] {card["rarity"]}{keywords} - {card["description"]}");
+                string keywords = FormatKeywordsString(card);
+                sb.AppendLine($"- [{card.GetValueOrDefault("index")}] **{card.GetValueOrDefault("name")}** ({card.GetValueOrDefault("cost")} energy{starCost}) [{card.GetValueOrDefault("type")}] {card.GetValueOrDefault("rarity")}{keywords} - {card.GetValueOrDefault("description")}");
             }
             sb.AppendLine();
         }
@@ -979,7 +991,7 @@ public static partial class McpMod
                 sb.AppendLine($"- [{relic["index"]}] **{relic["name"]}**{rarity} - {relic["description"]}");
             }
             sb.AppendLine();
-            sb.AppendLine("Use `treasure_claim_relic(relic_index)` to claim a relic.");
+            sb.AppendLine("Use `claim_treasure_relic(index)` to claim a relic.");
         }
         else
         {
@@ -1115,5 +1127,25 @@ public static partial class McpMod
             foreach (var item in list)
                 CollectKeywordsFromState(item, glossary);
         }
+    }
+
+    private static string FormatKeywordsString(Dictionary<string, object?> dict)
+    {
+        if (!dict.TryGetValue("keywords", out var kw) || kw == null)
+            return "";
+
+        if (kw is List<string> strList && strList.Count > 0)
+            return $" [{string.Join(", ", strList)}]";
+
+        if (kw is List<Dictionary<string, object?>> dictList && dictList.Count > 0)
+        {
+            var names = dictList
+                .Select(d => d.TryGetValue("name", out var n) ? n?.ToString() : null)
+                .Where(s => !string.IsNullOrWhiteSpace(s));
+            var joined = string.Join(", ", names);
+            return string.IsNullOrEmpty(joined) ? "" : $" [{joined}]";
+        }
+
+        return "";
     }
 }
