@@ -3447,6 +3447,131 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             confirm_calls = [c for c in api_calls if c.get("action") == "combat_confirm_selection"]
             self.assertEqual(len(confirm_calls), 1)
 
+    def test_fix13_cli_main_invalid_ascension_returns_exit1_json(self):
+        import io
+        import json
+        import tempfile
+        from contextlib import redirect_stdout
+        import autoplay
+
+        with tempfile.TemporaryDirectory() as td:
+            cpath = os.path.join(td, "cache.json")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = autoplay.main(["step", "--ascension", "invalid_val", "--cache-path", cpath])
+            self.assertEqual(rc, 1)
+            raw = out.getvalue().strip()
+            res = json.loads(raw)
+            self.assertEqual(res.get("status"), "ERROR")
+            self.assertIn("Invalid --ascension", res.get("error", ""))
+
+    def test_fix13_cli_main_invalid_payload_returns_exit1_json(self):
+        import io
+        import json
+        import tempfile
+        from contextlib import redirect_stdout
+        import autoplay
+
+        with tempfile.TemporaryDirectory() as td:
+            cpath = os.path.join(td, "cache.json")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = autoplay.main(["inject", "--payload", "not_a_json_object", "--cache-path", cpath])
+            self.assertEqual(rc, 1)
+            raw = out.getvalue().strip()
+            res = json.loads(raw)
+            self.assertEqual(res.get("status"), "ERROR")
+            self.assertIn("Invalid --payload", res.get("error", ""))
+
+    def test_fix13_menu_auto_start_starts_new_run_even_with_saved_run(self):
+        import tempfile
+        import autoplay
+
+        with tempfile.TemporaryDirectory() as td:
+            cpath = os.path.join(td, "cache.json")
+            actions = []
+            menu_state = {
+                "state_type": "menu",
+                "options": ["continue", "start_new_run", "abandon_run"],
+            }
+            map_state = {
+                "state_type": "map",
+                "run": {"act": 1, "floor": 0, "seed": "TEST_SEED"},
+                "player": {"character": "Defect", "hp": 75, "max_hp": 75, "gold": 99, "relics": []},
+                "map": {"current_position": {"col": 0, "row": 0}, "next_options": [], "nodes": []},
+            }
+
+            def mock_get():
+                return map_state if any(a.get("option") == "embark" for a in actions) else menu_state
+
+            def mock_post(payload):
+                actions.append(payload)
+                return {"status": "ok"}
+
+            res = autoplay.step_autopilot(
+                mode="coach",
+                max_steps=5,
+                auto_start=True,
+                character="DEFECT",
+                api_get_fn=mock_get,
+                api_post_fn=mock_post,
+                cache_path=cpath,
+            )
+            self.assertNotIn({"action": "menu_select", "option": "continue"}, actions)
+            self.assertIn({"action": "menu_select", "option": "DEFECT"}, actions)
+            self.assertIn({"action": "menu_select", "option": "embark"}, actions)
+
+    def test_fix13_advance_game_over_retries_on_animation_swallowed(self):
+        import autoplay
+
+        states = [
+            {"state_type": "game_over", "game_over": {"stage": "continue_ready", "actionable_options": ["continue"]}},
+            {"state_type": "game_over", "game_over": {"stage": "continue_ready", "actionable_options": ["continue"]}},
+            {"state_type": "game_over", "game_over": {"stage": "main_menu_ready", "actionable_options": ["main_menu"]}},
+            {"state_type": "menu", "menu_screen": "main"},
+        ]
+        state_idx = [0]
+
+        def mock_get():
+            idx = min(state_idx[0], len(states) - 1)
+            return states[idx]
+
+        actions_sent = []
+
+        def mock_post(payload):
+            actions_sent.append(payload.get("option"))
+            state_idx[0] += 1
+            return {"status": "ok"}
+
+        adv_res = autoplay._advance_game_over_to_main_menu(
+            states[0],
+            api_get_fn=mock_get,
+            api_post_fn=mock_post,
+            is_mock=True,
+        )
+        self.assertTrue(adv_res.get("returned_to_menu"))
+        self.assertEqual(adv_res.get("final_state_type"), "menu")
+        self.assertIn("continue", actions_sent)
+        self.assertIn("main_menu", actions_sent)
+
+    def test_fix13_adaptive_3act_partitioning_and_deepcopy(self):
+        from sts2_auto.adaptive import load_strategy_params
+        from sts2_auto.core.monster_engine import compute_act_relative_floor
+
+        # 1. Deepcopy isolation
+        p1 = load_strategy_params()
+        p1["macro_params"]["test_poison_key"] = 12345
+        p2 = load_strategy_params()
+        self.assertNotIn("test_poison_key", p2.get("macro_params", {}))
+
+        # 2. 3-Act relative floor computation
+        self.assertEqual(compute_act_relative_floor(1), 1)
+        self.assertEqual(compute_act_relative_floor(17), 17)
+        self.assertEqual(compute_act_relative_floor(18), 1)
+        self.assertEqual(compute_act_relative_floor(33), 16)
+        self.assertEqual(compute_act_relative_floor(34), 1)
+        self.assertEqual(compute_act_relative_floor(50), 17)
+
 
 if __name__ == "__main__":
     unittest.main()

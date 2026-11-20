@@ -372,9 +372,9 @@ def build_unlocked_setup_choices(
     elif max_asc_by_char:
         max_asc = max(max_asc_by_char.values())
 
-    ascension_choices: List[str] = (["MAX"] + [str(i) for i in range(max_asc, -1, -1)]) if max_asc > 0 else ["0"]
+    ascension_choices: List[str] = (["MAX"] + [str(i) for i in range(max_asc, -1, -1)]) if max_asc > 0 else ["MAX", "0"]
     default_char = "RANDOM_CHARACTER" if random_unlocked else (unlocked_chars[0] if unlocked_chars else "IRONCLAD")
-    default_asc = "MAX" if max_asc > 0 else "0"
+    default_asc = "MAX"
 
     return {
         "has_continue_save": has_continue,
@@ -593,8 +593,8 @@ def sync_run_history_from_state(
 
     if str(state.get("state_type") or "").lower() == "event":
         ev_obj = state.get("event") if isinstance(state.get("event"), dict) else {}
-        ev_id = str(ev_obj.get("id") or state.get("event_id") or "").upper()
-        ev_title = str(ev_obj.get("title") or state.get("title") or "").upper()
+        ev_id = str(ev_obj.get("event_id") or ev_obj.get("id") or state.get("event_id") or "").upper()
+        ev_title = str(ev_obj.get("event_name") or ev_obj.get("title") or state.get("title") or "").upper()
         if "THE_ARCHITECT" in ev_id or "THE ARCHITECT" in ev_title:
             run_history["seen_architect"] = True
     cur_act = int(run_history.get("act") or 1)
@@ -1401,7 +1401,7 @@ def start_new_run(
     preserved_setup_confirmed = bool(run_history.get("setup_confirmed"))
     preserved_char_target = str(character or run_history.get("target_character") or "RANDOM_CHARACTER")
 
-    if "continue" in options and str(game_mode or "").strip().lower() in ("", "continue"):
+    if "continue" in options and str(game_mode or "").strip().lower() == "continue":
         if preserved_model:
             run_history["model_version"] = preserved_model
         if preserved_combat_mode:
@@ -1446,11 +1446,15 @@ def start_new_run(
         if preserved_game_mode == "dread" or menu_screen == "dread":
             return
         if preserved_asc == "MAX":
-            api_post({"action": "menu_select", "option": "ascension_max"})
+            asc_res = api_post({"action": "menu_select", "option": "ascension_max"})
+            if isinstance(asc_res, dict) and asc_res.get("status") == "error":
+                log(f"[WARNING] ascension_max error: {asc_res}")
             if _should_sleep:
                 time.sleep(0.25)
         elif isinstance(preserved_asc, int):
-            api_post({"action": "menu_select", "option": f"ascension_{preserved_asc}", "ascension": preserved_asc})
+            asc_res = api_post({"action": "menu_select", "option": f"ascension_{preserved_asc}", "ascension": preserved_asc})
+            if isinstance(asc_res, dict) and asc_res.get("status") == "error":
+                log(f"[WARNING] ascension_{preserved_asc} error: {asc_res}")
             if _should_sleep:
                 time.sleep(0.25)
 
@@ -1489,10 +1493,14 @@ def start_new_run(
             log(f"Confirmed abandon_run -> {yes_res.get('status')}")
             if _should_sleep:
                 time.sleep(0.6)
-        api_post({"action": "menu_select", "option": "singleplayer"})
+        sp_res = api_post({"action": "menu_select", "option": "singleplayer"})
+        if isinstance(sp_res, dict) and sp_res.get("status") == "error":
+            log(f"[WARNING] singleplayer menu_select error: {sp_res}")
         if _should_sleep:
             time.sleep(0.6)
-    api_post({"action": "menu_select", "option": preserved_game_mode})
+    gm_res = api_post({"action": "menu_select", "option": preserved_game_mode})
+    if isinstance(gm_res, dict) and gm_res.get("status") == "error":
+        log(f"[WARNING] {preserved_game_mode} menu_select error: {gm_res}")
     if _should_sleep:
         time.sleep(0.6)
     if preserved_game_mode == "daily":
@@ -1567,7 +1575,7 @@ def dispatch_state(
     session_cache: Optional[SessionCache] = None,
     yield_for_agent: bool = True,
     auto_start: bool = False,
-    character: str = "RANDOM_CHARACTER",
+    character: Optional[str] = None,
     no_act_yield: bool = False,
     model_version: Optional[str] = None,
     combat_mode: Optional[str] = None,
@@ -1635,8 +1643,11 @@ def dispatch_state(
                         time.sleep(1.5)
                     return {"kind": "STEP"}
                 if dec in ("start_run", "new_run", "start", "embark") or (isinstance(inj_menu, dict) and inj_menu.get("character")):
+                    new_run_state = dict(state) if isinstance(state, dict) else {}
+                    new_run_state["menu_screen"] = menu_screen
+                    new_run_state["options"] = [o for o in options if o != "continue"]
                     start_new_run(
-                        {"menu_screen": menu_screen, "options": [o for o in options if o != "continue"]},
+                        new_run_state,
                         api_post_fn=api_post_fn,
                         character=inj_char,
                         clear_cache=session_cache,
@@ -1662,7 +1673,13 @@ def dispatch_state(
                     time.sleep(0.5)
                 return {"kind": "STEP"}
             run_history["_embark_in_flight"] = None
-        if "continue" in options:
+        eff_character = str(character or "").strip().upper()
+        has_new_run_intent = (
+            bool(auto_start)
+            or (bool(eff_character) and eff_character != "RANDOM_CHARACTER")
+            or (str(game_mode or "").strip().lower() not in ("", "standard", "continue"))
+        )
+        if "continue" in options and not has_new_run_intent:
             res = api_post({"action": "menu_select", "option": "continue"})
             log(f"Resuming saved run from menu (continue): {res.get('status')}")
             if _should_sleep:
@@ -1671,8 +1688,14 @@ def dispatch_state(
 
         if menu_screen == "compendium":
             log("At compendium menu, sending Escape to return to main menu...")
-            if api_post_fn is None:
-                os.system("osascript -e 'tell application \"SlayTheSpire2\" to activate' -e 'delay 0.3' -e 'tell application \"System Events\" to key code 53'")
+            if api_post_fn is None and sys.platform == "darwin":
+                import subprocess
+                subprocess.run(
+                    ["osascript", "-e", 'tell application "SlayTheSpire2" to activate', "-e", "delay 0.3", "-e", 'tell application "System Events" to key code 53'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
             if _should_sleep:
                 time.sleep(1.0)
             return {"kind": "STEP"}
@@ -2070,16 +2093,15 @@ def _advance_game_over_to_main_menu(
 
     delay = 0.0 if is_mock else (0.4 if poll_delay is None else max(0.0, float(poll_delay)))
     cur_state = initial_state
-    continue_clicked = False
-    leaderboard_clicked = False
-    main_menu_clicked = False
+    click_counts = {"continue": 0, "leaderboard": 0, "main_menu": 0}
     consecutive_errors = 0
 
     for _ in range(max(1, int(max_attempts))):
-        if str((cur_state or {}).get("state_type") or "").lower() != "game_over":
+        stype = str((cur_state or {}).get("state_type") or "").lower()
+        if stype != "game_over":
             return {
-                "returned_to_menu": True,
-                "final_state_type": str((cur_state or {}).get("state_type") or ""),
+                "returned_to_menu": stype in ("menu", "main"),
+                "final_state_type": stype,
                 "actions": actions_sent,
             }
 
@@ -2088,30 +2110,28 @@ def _advance_game_over_to_main_menu(
         actionable = [str(o).lower() for o in (go.get("actionable_options") or [])]
 
         option_to_click: Optional[str] = None
-        if ("main_menu" in actionable or stage == "main_menu_ready") and not main_menu_clicked:
-            option_to_click = "main_menu"
-        elif ("leaderboard" in actionable or stage == "leaderboard_ready") and not leaderboard_clicked:
-            option_to_click = "leaderboard"
-        elif ("continue" in actionable or stage == "continue_ready") and not continue_clicked:
-            option_to_click = "continue"
+        if "main_menu" in actionable or stage == "main_menu_ready":
+            if click_counts["main_menu"] < 5:
+                option_to_click = "main_menu"
+        elif "leaderboard" in actionable or stage == "leaderboard_ready":
+            if click_counts["leaderboard"] < 5:
+                option_to_click = "leaderboard"
+        elif "continue" in actionable or stage == "continue_ready":
+            if click_counts["continue"] < 5:
+                option_to_click = "continue"
 
         if option_to_click is not None:
             resp = api_post_fn({"action": "menu_select", "option": option_to_click})
             actions_sent.append(option_to_click)
+            click_counts[option_to_click] += 1
             if isinstance(resp, dict) and resp.get("status") == "error":
                 consecutive_errors += 1
                 if consecutive_errors >= 3 and option_to_click != "main_menu":
                     api_post_fn({"action": "menu_select", "option": "main_menu"})
                     actions_sent.append("main_menu")
-                    main_menu_clicked = True
+                    click_counts["main_menu"] += 1
             else:
                 consecutive_errors = 0
-                if option_to_click == "continue":
-                    continue_clicked = True
-                elif option_to_click == "leaderboard":
-                    leaderboard_clicked = True
-                elif option_to_click == "main_menu":
-                    main_menu_clicked = True
 
         if delay > 0:
             time.sleep(delay)
@@ -2123,21 +2143,22 @@ def _advance_game_over_to_main_menu(
             log(f"GAME_OVER advance poll error: {exc}")
             break
 
-    still_game_over = str((cur_state or {}).get("state_type") or "").lower() == "game_over"
-    if still_game_over and not main_menu_clicked:
+    final_stype = str((cur_state or {}).get("state_type") or "").lower()
+    if final_stype == "game_over" and click_counts["main_menu"] < 5:
         api_post_fn({"action": "menu_select", "option": "main_menu"})
         actions_sent.append("main_menu")
+        click_counts["main_menu"] += 1
         if delay > 0:
             time.sleep(delay)
         try:
             cur_state = api_get_fn()
+            final_stype = str((cur_state or {}).get("state_type") or "").lower()
         except Exception:
             pass
-        still_game_over = str((cur_state or {}).get("state_type") or "").lower() == "game_over"
 
     return {
-        "returned_to_menu": not still_game_over,
-        "final_state_type": str((cur_state or {}).get("state_type") or ""),
+        "returned_to_menu": final_stype in ("menu", "main"),
+        "final_state_type": final_stype,
         "actions": actions_sent,
     }
 
@@ -2150,7 +2171,7 @@ def step_autopilot(
     session_cache: Optional[SessionCache] = None,
     cache_path: Optional[str] = None,
     auto_start: bool = False,
-    character: str = "RANDOM_CHARACTER",
+    character: Optional[str] = None,
     no_act_yield: bool = False,
     recap_dir: Optional[str] = None,
     model_version: Optional[str] = None,
@@ -2173,7 +2194,7 @@ def step_autopilot(
 
     _restore_if_cold_process(cache)
     has_saved_mode = bool(str(run_history.get("autonomy_mode") or "").strip())
-    need_setup_prompt = bool(ask_setup) or (
+    need_setup_prompt = (bool(ask_setup) and not bool(run_history.get("setup_confirmed"))) or (
         mode is None
         and not has_saved_mode
         and not bool(run_history.get("setup_confirmed"))
@@ -2191,7 +2212,7 @@ def step_autopilot(
             run_history["target_ascension"] = nasc
             if isinstance(nasc, int):
                 run_history["ascension"] = nasc
-    if character and character != "RANDOM_CHARACTER":
+    if character is not None:
         run_history["target_character"] = _normalize_character_option(character)
 
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
@@ -2379,17 +2400,25 @@ def step_autopilot(
                 cache.clear_last_yield()
         if stype == last_state_type and (not in_cmb) and autonomy_mode != "combat_only":
             stuck_counter += 1
-            if stuck_counter > 25:
+            if stuck_counter >= 30:
+                log(f"[CIRCUIT_BREAKER] Stuck loop detected in state '{stype}' (stuck_counter={stuck_counter}). Halting.")
+                return {
+                    "status": "ERROR",
+                    "error": f"Circuit breaker tripped: stuck in state '{stype}' for >= 30 iterations",
+                    "autonomy_mode": autonomy_mode,
+                    "steps_executed": steps,
+                }
+            elif stuck_counter > 25:
                 post_fn = post_for_dispatch or _default_api_post
+                log(f"[WARNING] Potential soft-lock in {stype} (stuck_counter={stuck_counter}), trying proceed...")
                 post_fn({"action": "proceed"})
-                stuck_counter = 0
         else:
             stuck_counter = 0
             last_state_type = stype
 
-        eff_char = character
-        if eff_char == "RANDOM_CHARACTER" and run_history.get("target_character"):
-            eff_char = str(run_history["target_character"])
+        eff_char = character or run_history.get("target_character")
+        if auto_start and not eff_char:
+            eff_char = "RANDOM_CHARACTER"
         eff_gm = game_mode or run_history.get("target_game_mode") or run_history.get("game_mode")
         eff_asc = ascension if ascension is not None else run_history.get("target_ascension")
         outcome = dispatch_state(
@@ -3149,7 +3178,7 @@ def inject_and_continue(
     session_cache: Optional[SessionCache] = None,
     cache_path: Optional[str] = None,
     auto_start: bool = False,
-    character: str = "RANDOM_CHARACTER",
+    character: Optional[str] = None,
     no_act_yield: bool = False,
     recap_dir: Optional[str] = None,
     model_version: Optional[str] = None,
@@ -3220,7 +3249,7 @@ def inject_and_continue(
         wait_ooc=wait_ooc,
         poll_interval=poll_interval,
         wait_combat=wait_combat,
-        ask_setup=False,
+        ask_setup=ask_setup,
         game_mode=game_mode,
         ascension=ascension,
         api_get_profile_fn=api_get_profile_fn,
@@ -3334,7 +3363,17 @@ def run_continuous(target_runs: int = 1) -> None:
     while True:
         try:
             state = _default_api_get()
+            is_shop_err, shop_err_detail = _detect_shop_serialization_error(state)
+            if is_shop_err:
+                log(f"[Shop Serialization] Detected {shop_err_detail}, backing off 1.0s...")
+                time.sleep(1.0)
+                continue
         except Exception as e:
+            is_shop_err, shop_err_detail = _detect_shop_serialization_error(e)
+            if is_shop_err:
+                log(f"[Shop Serialization] Detected {shop_err_detail}, backing off 1.0s...")
+                time.sleep(1.0)
+                continue
             log(f"Waiting for game API connection: {e}")
             time.sleep(1.5)
             continue
@@ -3342,11 +3381,13 @@ def run_continuous(target_runs: int = 1) -> None:
         stype = state.get("state_type", "unknown")
         if stype == last_state_type:
             stuck_counter += 1
-            if stuck_counter > 25:
-                if stype not in ("monster", "elite", "boss"):
+            if stuck_counter >= 30:
+                log(f"[CIRCUIT_BREAKER] Stuck loop detected in state '{stype}' (stuck_counter={stuck_counter}). Tripping circuit breaker.")
+                raise RuntimeError(f"Circuit breaker tripped: stuck in state '{stype}' for >= 30 iterations")
+            elif stuck_counter > 25:
+                if stype not in ("monster", "elite", "boss", "combat"):
                     log(f"[WARNING] Potential soft-lock in {stype}, trying fallback proceed...")
                     _default_api_post({"action": "proceed"})
-                stuck_counter = 0
                 time.sleep(1)
         else:
             stuck_counter = 0
@@ -3461,6 +3502,7 @@ def watch_combat_only(
             stype = str(state.get("state_type") or "unknown").lower()
             if stype == "menu":
                 last_game_over_sig = None
+                _cleanup_act_handoff_file(cache)
                 label = "menu"
                 if last_ooc_label != label:
                     log("[watch] At menu — waiting for user to start or continue a run...")
@@ -3469,16 +3511,17 @@ def watch_combat_only(
                     time.sleep(ooc_delay)
                 continue
 
-            sync_run_history_from_state(state, session_cache=cache)
-            if cli_or_env_model and not run_history.get("model_version"):
-                run_history["model_version"] = cli_or_env_model
-            _update_combat_journal_snapshot(state)
-            _clear_stale_combat_transients(cache, state)
-
             if stype == "game_over":
-                go_sig = f"{run_history.get('seed', '')}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
+                run_data = state.get("run") or {}
+                r_seed = run_data.get("seed") or run_history.get("seed") or ""
+                r_act = run_data.get("act") or run_history.get("act") or 1
+                r_floor = run_data.get("floor") or run_history.get("floor") or 1
+                go_sig = f"{r_seed}:{r_act}:{r_floor}"
                 if go_sig != last_game_over_sig:
                     last_game_over_sig = go_sig
+                    sync_run_history_from_state(state, session_cache=cache)
+                    if cli_or_env_model and not run_history.get("model_version"):
+                        run_history["model_version"] = cli_or_env_model
                     flush_shop_session_summary()
                     go_data = state.get("game_over") or {}
                     is_win, _ = _resolve_game_over_victory(state)
@@ -3502,6 +3545,7 @@ def watch_combat_only(
                     cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
                     cache.clear_run_state()
                     cache.clear_last_yield()
+                    _cleanup_act_handoff_file(cache)
                     reset_run_history()
                     _resolve_autonomy_mode("combat_only", session_cache=cache)
                     _resolve_combat_mode("heuristic", session_cache=cache)
@@ -3509,6 +3553,12 @@ def watch_combat_only(
                 if not is_mock:
                     time.sleep(ooc_delay)
                 continue
+
+            sync_run_history_from_state(state, session_cache=cache)
+            if cli_or_env_model and not run_history.get("model_version"):
+                run_history["model_version"] = cli_or_env_model
+            _update_combat_journal_snapshot(state)
+            _clear_stale_combat_transients(cache, state)
 
             last_game_over_sig = None
 
@@ -3655,6 +3705,7 @@ def watch_ooc_only(
             stype = str(state.get("state_type") or "unknown").lower()
             if stype == "menu":
                 last_game_over_sig = None
+                _cleanup_act_handoff_file(cache)
                 if auto_start:
                     dispatch_state(
                         state,
@@ -3677,16 +3728,17 @@ def watch_ooc_only(
                     time.sleep(cmb_delay)
                 continue
 
-            sync_run_history_from_state(state, session_cache=cache)
-            if cli_or_env_model and not run_history.get("model_version"):
-                run_history["model_version"] = cli_or_env_model
-            _update_combat_journal_snapshot(state)
-            _clear_stale_combat_transients(cache, state)
-
             if stype == "game_over":
-                go_sig = f"{run_history.get('seed', '')}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
+                run_data = state.get("run") or {}
+                r_seed = run_data.get("seed") or run_history.get("seed") or ""
+                r_act = run_data.get("act") or run_history.get("act") or 1
+                r_floor = run_data.get("floor") or run_history.get("floor") or 1
+                go_sig = f"{r_seed}:{r_act}:{r_floor}"
                 if go_sig != last_game_over_sig:
                     last_game_over_sig = go_sig
+                    sync_run_history_from_state(state, session_cache=cache)
+                    if cli_or_env_model and not run_history.get("model_version"):
+                        run_history["model_version"] = cli_or_env_model
                     flush_shop_session_summary()
                     go_data = state.get("game_over") or {}
                     is_win, _ = _resolve_game_over_victory(state)
@@ -3710,6 +3762,7 @@ def watch_ooc_only(
                     cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
                     cache.clear_run_state()
                     cache.clear_last_yield()
+                    _cleanup_act_handoff_file(cache)
                     reset_run_history()
                     _resolve_autonomy_mode("ooc_only", session_cache=cache)
                     run_history["target_game_mode"] = eff_gm
@@ -3718,6 +3771,12 @@ def watch_ooc_only(
                 if not is_mock:
                     time.sleep(cmb_delay)
                 continue
+
+            sync_run_history_from_state(state, session_cache=cache)
+            if cli_or_env_model and not run_history.get("model_version"):
+                run_history["model_version"] = cli_or_env_model
+            _update_combat_journal_snapshot(state)
+            _clear_stale_combat_transients(cache, state)
 
             last_game_over_sig = None
 
@@ -3774,7 +3833,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_step.add_argument("--max-steps", type=int, default=100)
     p_step.add_argument("--cache-path", default=None)
     p_step.add_argument("--auto-start", action="store_true", default=False)
-    p_step.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
+    p_step.add_argument("--character", choices=VALID_CHARACTERS, default=None)
     p_step.add_argument("--no-act-yield", action="store_true", default=False)
     p_step.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
     p_step.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
@@ -3794,7 +3853,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_inj.add_argument("--max-steps", type=int, default=100)
     p_inj.add_argument("--cache-path", default=None)
     p_inj.add_argument("--auto-start", action="store_true", default=False)
-    p_inj.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
+    p_inj.add_argument("--character", choices=VALID_CHARACTERS, default=None)
     p_inj.add_argument("--no-act-yield", action="store_true", default=False)
     p_inj.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
     p_inj.add_argument("--combat-mode", choices=VALID_COMBAT_MODES, default=None, help="Combat control mode (heuristic | smart | full_ai)")
@@ -3823,7 +3882,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_wooc.add_argument("--poll-interval", type=float, default=0.5, help="In-combat polling interval in seconds")
     p_wooc.add_argument("--ooc-poll-interval", type=float, default=0.2, help="Out-of-combat polling interval in seconds")
     p_wooc.add_argument("--auto-start", action="store_true", default=False)
-    p_wooc.add_argument("--character", choices=VALID_CHARACTERS, default="RANDOM_CHARACTER")
+    p_wooc.add_argument("--character", choices=VALID_CHARACTERS, default=None)
     p_wooc.add_argument("--game-mode", choices=VALID_GAME_MODES, default=None)
     p_wooc.add_argument("--ascension", default=None)
     p_wooc.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
@@ -3852,7 +3911,15 @@ def main(
     # Route operational logs to stderr in coroutine CLI mode so stdout stays pure JSON
     write_logs = (api_get_fn is None and api_post_fn is None)
     set_log_options(stream=sys.stderr, write_files=write_logs)
+    _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
     try:
+        asc_val = getattr(args, "ascension", None)
+        if asc_val is not None:
+            s_asc = str(asc_val).strip().upper()
+            if s_asc != "MAX" and not s_asc.isdigit():
+                print(_dump_json({"status": "ERROR", "error": f"Invalid --ascension '{asc_val}'. Expected 'MAX' or 0..20."}), flush=True)
+                return 1
+
         if args.command == "step":
             res = step_autopilot(
                 mode=args.mode,
@@ -3873,14 +3940,14 @@ def main(
                 game_mode=args.game_mode,
                 ascension=args.ascension,
             )
-            _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
             print(_dump_json(res), flush=True)
             return 1 if res.get("status") == "ERROR" else 0
 
         if args.command == "inject":
-            _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
             try:
                 parsed_payload = json.loads(args.payload)
+                if not isinstance(parsed_payload, (dict, list)):
+                    raise ValueError("Payload must be a JSON object or array")
             except Exception as exc:
                 err_out = {"status": "ERROR", "error": f"Invalid --payload JSON: {exc}"}
                 print(_dump_json(err_out), flush=True)
@@ -3910,7 +3977,6 @@ def main(
             return 1 if res.get("status") == "ERROR" else 0
 
         if args.command == "status":
-            _dump_json = (lambda obj: json.dumps(obj, ensure_ascii=False, indent=2)) if getattr(args, "pretty", False) else (lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
             res = get_status_report(
                 api_get_fn=api_get_fn,
                 session_cache=session_cache,
@@ -3931,7 +3997,7 @@ def main(
                 model_version=args.model,
                 max_cycles=args.max_cycles,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2) if getattr(args, "pretty", False) else json.dumps(res, ensure_ascii=False, separators=(",", ":")), flush=True)
+            print(_dump_json(res), flush=True)
             return 0
         if args.command == "watch-ooc":
             res = watch_ooc_only(
@@ -3948,8 +4014,11 @@ def main(
                 model_version=args.model,
                 max_cycles=args.max_cycles,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2) if getattr(args, "pretty", False) else json.dumps(res, ensure_ascii=False, separators=(",", ":")), flush=True)
+            print(_dump_json(res), flush=True)
             return 0
+    except Exception as exc:
+        print(_dump_json({"status": "ERROR", "error": f"Autopilot command failed: {exc}"}), flush=True)
+        return 1
     finally:
         set_log_options(stream=None, write_files=True)
 

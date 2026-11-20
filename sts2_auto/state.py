@@ -5,7 +5,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from .config import BASE_URL, WIKI_URL, RECAP_DIR, LOG_DIR, STEAM_HISTORY_BASE, STARTER_CARD_IDS
+from .config import BASE_URL, WIKI_URL, RECAP_DIR, LOG_DIR, STEAM_HISTORY_BASE, STARTER_CARD_IDS, STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from .adaptive import (
     update_from_run_telemetry,
     evolve_macro_strategy_on_batch_complete,
@@ -566,7 +566,7 @@ def _extract_telemetry_from_run_file(run_file_data):
         gained_raw = [str(c.get("id", "")).replace("CARD.", "") for c in (pstats.get("cards_gained") or []) if isinstance(c, dict)]
         gained_clean = []
         for c in gained_raw:
-            if c not in STARTER_CARD_IDS:
+            if c not in STARTER_CARD_IDS and not is_status_or_curse_id(c):
                 cname = c.replace("_", " ").title()
                 picked_cards.append(cname)
                 gained_clean.append(c)

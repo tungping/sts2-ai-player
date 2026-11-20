@@ -492,6 +492,26 @@ def get_boss_draft_bonus(card: Dict[str, Any], boss_id: str, cur_floor: int) -> 
     return 0.0
 
 
+def compute_act_relative_floor(cur_floor: int = 1, act: Optional[int] = None) -> int:
+    """
+    Computes floor index relative to current Act start (1-based) without modulo-17 drift.
+    STS2 3-Act Structure:
+      Act 1: Floors 1..17 (Boss on F17)
+      Act 2: Floors 18..33 (Boss on F33)
+      Act 3: Floors 34..50 (Boss on F49/50)
+    """
+    f = max(1, int(cur_floor or 1))
+    if act == 1 or (act is None and f <= 17):
+        return f
+    elif act == 2 or (act is None and 18 <= f <= 33):
+        return f - 17
+    elif act is not None and act >= 3:
+        return max(1, f - 33)
+    elif f >= 34:
+        return max(1, f - 33)
+    return max(1, ((f - 1) % 17) + 1)
+
+
 def get_boss_potion_bonus(potion: Dict[str, Any], boss_id: str, cur_floor: int = 1) -> float:
     """Evaluates shop/reward potion bonus tuned to the current Act Boss."""
     prof = get_boss_prep_profile(boss_id)
@@ -521,7 +541,7 @@ def get_boss_potion_bonus(potion: Dict[str, Any], boss_id: str, cur_floor: int =
         elif tag == "aoe" and "all enemies" in text:
             bonus += 8.0
     # Extra urgency in second half of Act
-    act_rel_floor = ((max(1, int(cur_floor or 1)) - 1) % 17) + 1
+    act_rel_floor = compute_act_relative_floor(cur_floor)
     if act_rel_floor < 7:
         bonus *= 0.5
     return min(15.0, bonus)
@@ -533,7 +553,7 @@ def get_boss_rest_hp_delta(boss_id: str, cur_floor: int = 1, boss_ahead: bool = 
     if not prof:
         return 0.0
     delta = float(prof.get("rest_hp_pct_delta") or 0.0)
-    act_rel_floor = ((max(1, int(cur_floor or 1)) - 1) % 17) + 1
+    act_rel_floor = compute_act_relative_floor(cur_floor)
     if boss_ahead or act_rel_floor >= 12:
         return delta
     if act_rel_floor >= 8:

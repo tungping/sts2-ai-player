@@ -157,12 +157,14 @@ def load_char_params(character, force_reload=False):
     try:
         mtime = os.path.getmtime(fpath)
         if not force_reload and ck in _CACHED_CHAR_PARAMS and mtime <= _CACHED_CHAR_MTIME.get(ck, 0.0):
-            return _CACHED_CHAR_PARAMS[ck]
+            return copy.deepcopy(_CACHED_CHAR_PARAMS[ck])
         with open(fpath, "r", encoding="utf-8") as fp:
             data = json.load(fp)
+        if data.get("character") == "DEFAULT":
+            data["character"] = ck
         _CACHED_CHAR_PARAMS[ck] = data
         _CACHED_CHAR_MTIME[ck] = mtime
-        return _CACHED_CHAR_PARAMS[ck]
+        return copy.deepcopy(_CACHED_CHAR_PARAMS[ck])
     except Exception:
         prof = get_profile(ck)
         return {
@@ -183,6 +185,8 @@ def save_char_params(character, params_data):
     ck = normalize_char_key(character)
     if ck == "DEFAULT":
         ck = "IRONCLAD"
+    if params_data.get("character") == "DEFAULT":
+        params_data["character"] = ck
     fpath = get_char_params_path(ck)
     params_data["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
     _CACHED_CHAR_PARAMS[ck] = params_data
@@ -250,7 +254,7 @@ def load_shared_knowledge(force_reload=False):
     try:
         mtime = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
         if not force_reload and _CACHED_SHARED is not None and mtime <= _CACHED_SHARED_MTIME:
-            return _CACHED_SHARED
+            return copy.deepcopy(_CACHED_SHARED)
         with open(SHARED_KNOWLEDGE_PATH, "r", encoding="utf-8") as fp:
             data = json.load(fp)
 
@@ -263,10 +267,10 @@ def load_shared_knowledge(force_reload=False):
             data.pop(deprecated_k, None)
         _CACHED_SHARED = data
         _CACHED_SHARED_MTIME = mtime
-        return _CACHED_SHARED
+        return copy.deepcopy(_CACHED_SHARED)
     except Exception:
         if _CACHED_SHARED is not None:
-            return _CACHED_SHARED
+            return copy.deepcopy(_CACHED_SHARED)
         fallback = copy.deepcopy(initial_template)
         fallback["_unwritable"] = True
         return fallback
@@ -361,12 +365,12 @@ def load_strategy_params(force_reload=False):
             if isinstance(shared.get("character_baselines"), dict):
                 _CACHED_PARAMS["character_baselines"].update(copy.deepcopy(shared["character_baselines"]))
         save_strategy_params(_CACHED_PARAMS)
-        return _CACHED_PARAMS
+        return copy.deepcopy(_CACHED_PARAMS)
 
     try:
         mtime = os.path.getmtime(STRATEGY_PARAMS_PATH)
         if not force_reload and _CACHED_PARAMS is not None and mtime <= _CACHED_MTIME:
-            return _CACHED_PARAMS
+            return copy.deepcopy(_CACHED_PARAMS)
         with open(STRATEGY_PARAMS_PATH, "r", encoding="utf-8") as fp:
             data = json.load(fp)
         for deprecated_k in ("card_signatures", "reworked_cards"):
@@ -379,10 +383,10 @@ def load_strategy_params(force_reload=False):
                 merged[k] = v
         _CACHED_PARAMS = merged
         _CACHED_MTIME = mtime
-        return _CACHED_PARAMS
+        return copy.deepcopy(_CACHED_PARAMS)
     except Exception:
         _CACHED_PARAMS = copy.deepcopy(DEFAULT_STRATEGY_PARAMS)
-        return _CACHED_PARAMS
+        return copy.deepcopy(_CACHED_PARAMS)
 
 
 def save_strategy_params(params=None):
@@ -563,7 +567,8 @@ def _evolve_char_macro_params(char_key, char_params, runs):
             best_snap["macro_params"] = copy.deepcopy(macro)
             action_notes.append(f"New best batch fitness ({fitness})")
 
-        if early_hallway_deaths / n >= 0.40 or avg_major_dmg >= 38.0:
+        act_norm_dmg = avg_major_dmg / max(1.0, avg_floor / 16.0)
+        if early_hallway_deaths / n >= 0.40 or act_norm_dmg >= 38.0:
             macro["rest_hp_threshold"] = round(clamp(macro.get("rest_hp_threshold", 0.48) + 0.03, *MACRO_BOUNDS["rest_hp_threshold"]), 2)
             macro["act2_rest_hp_threshold"] = round(clamp(macro.get("act2_rest_hp_threshold", 0.58) + 0.03, *MACRO_BOUNDS["act2_rest_hp_threshold"]), 2)
             macro["act1_tempo_weight"] = round(clamp(macro.get("act1_tempo_weight", 1.25) + 0.08, *MACRO_BOUNDS["act1_tempo_weight"]), 2)
@@ -626,7 +631,13 @@ def update_from_run_telemetry(
     if not (seed_str and seed_str != "UNKNOWN" and seed_str in c_seeds):
         total_major_dmg = sum(d for d, _ in (damage_events or [])) + int(killer_dmg or 0)
         event_self_harm = any(ev_dmg >= 7 for _, _, ev_dmg in (event_choices or [])) or "BATHS" in str(killer_name or "").upper()
-        act_val = 3 if is_win else (2 if int(total_floor or 1) >= 17 else 1)
+        tf = int(total_floor or 1)
+        if is_win or tf >= 34:
+            act_val = 3
+        elif tf >= 18:
+            act_val = 2
+        else:
+            act_val = 1
 
         run_summary = {
             "seed": seed_str,
@@ -748,7 +759,7 @@ def parse_recap_markdown_runs(filepath):
         blk_facts = re.sub(r"- \*\*(?:AI 复盘结论|模型版本|游戏版本|运行模式|游戏内模式|进阶)\*\*：[^\n]*", "", blk)
         m_char = re.search(r"\*\*职业\*\*：([^\n]+)", blk_facts)
         m_seed = re.search(r"\*\*种子\*\*：`([^`]+)`", blk_facts)
-        is_win = bool(re.search(r"\*\*(?:对局结果|战况|战绩|结果)\*\*：\s*通关", blk_facts) or "通关" in blk_facts)
+        is_win = bool(re.search(r"(?:- )?\*\*(?:对局结果|战况|战绩|结果)\*\*：\s*(?:胜利|通关)\b", blk_facts))
         m_floor = re.search(r"(?:\*\*止步层数\*\*：|第)\s*(\d+)\s*幕\s*第\s*(\d+)\s*层", blk_facts)
         m_ref = re.search(r"- \*\*AI 复盘结论\*\*：([^\n]+)", blk)
         m_model = re.search(r"- \*\*模型版本\*\*：([^\n]+)", blk)
@@ -763,7 +774,7 @@ def parse_recap_markdown_runs(filepath):
             floor = int(m_floor.group(2))
         elif is_win:
             act = 3
-            floor = 33
+            floor = 51
         else:
             act = 1
             floor = 1
@@ -918,7 +929,8 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
             }
             action_notes.append(f"New best batch fitness achieved ({fitness})")
 
-        if early_hallway_deaths / n >= 0.40 or avg_major_dmg >= 38.0:
+        act_norm_dmg = avg_major_dmg / max(1.0, avg_floor / 16.0)
+        if early_hallway_deaths / n >= 0.40 or act_norm_dmg >= 38.0:
             macro["rest_hp_threshold"] = round(
                 clamp(macro["rest_hp_threshold"] + 0.03, *MACRO_BOUNDS["rest_hp_threshold"]), 2
             )
@@ -987,15 +999,6 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
     }
     params.setdefault("batch_history", []).append(summary)
     save_strategy_params(params)
-    participating_chars = {normalize_char_key(r.get("character")) for r in (runs or [])}
-    for ck in participating_chars:
-        if ck != "DEFAULT":
-            char_params = load_char_params(ck)
-            if "macro_params" not in char_params:
-                char_params["macro_params"] = {}
-            for mk, mv in params["macro_params"].items():
-                char_params["macro_params"][mk] = mv
-            save_char_params(ck, char_params)
     return params, "; ".join(action_notes) if action_notes else "no_macro_change"
 
 

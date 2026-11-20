@@ -54,9 +54,20 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     _should_sleep = api_post is _default_api_post
     map_data = state.get("map", {})
     boss_info = map_data.get("boss") or {}
+    bosses_info = map_data.get("bosses") or []
     boss_id = str(boss_info.get("id", "")).upper()
+    if not boss_id and bosses_info and isinstance(bosses_info[0], dict):
+        boss_id = str(bosses_info[0].get("id", "")).upper()
+    cur_act = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
+    last_act = int(run_history.get("_last_seen_map_act") or cur_act)
+    if cur_act != last_act:
+        run_history["act_boss"] = ""
+        run_history["act_bosses"] = []
+    run_history["_last_seen_map_act"] = cur_act
     if boss_id:
         run_history["act_boss"] = boss_id
+    if bosses_info:
+        run_history["act_bosses"] = [str(b.get("id") or "").upper() for b in bosses_info if isinstance(b, dict) and b.get("id")]
     eff_boss_id = boss_id or str(run_history.get("act_boss") or "").upper()
     boss_prof = monster_engine.get_boss_prep_profile(eff_boss_id)
     boss_prep_brief = (
@@ -114,8 +125,13 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     shop_hungry_gold = int(get_macro_param("shop_hungry_gold_threshold", 115))
 
     ready_for_elite = (hp_pct >= elite_min_hp_pct and (deck_power >= elite_min_deck_power or good_potions >= 1))
-    is_underdocks = any(k in boss_id for k in ["WATERFALL", "FYSH", "LAGAVULIN"])
-    act_biome = "UNDERDOCKS" if is_underdocks else "OVERGROWTH"
+    if cur_act == 1:
+        is_underdocks = any(k in boss_id for k in ["WATERFALL", "FYSH"])
+        act_biome = "UNDERDOCKS" if is_underdocks else "OVERGROWTH"
+    elif cur_act == 2:
+        act_biome = "ACT2"
+    else:
+        act_biome = "ACT3"
     node_lookup = {}
     nodes = map_data.get("nodes", [])
     for nd in nodes:
@@ -544,8 +560,14 @@ def _is_rest_site_boss_ahead(state, current_floor: int) -> bool:
                     cnd = node_lookup.get((ch[0], ch[1]))
                     if cnd and str(cnd.get("type") or "").strip().lower() == "boss":
                         return True
-    act_rel_floor = ((max(1, int(current_floor or 1)) - 1) % 17) + 1
-    return act_rel_floor >= 15
+    cur_act = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
+    act_rel_floor = monster_engine.compute_act_relative_floor(current_floor, act=cur_act)
+    if cur_act == 1:
+        return act_rel_floor >= 15
+    elif cur_act == 2:
+        return act_rel_floor >= 14
+    else:
+        return act_rel_floor >= 15
 
 
 def _compute_combat_entry_hp(hp: int, max_hp: int, relic_flags: dict, boss_ahead: bool) -> int:
