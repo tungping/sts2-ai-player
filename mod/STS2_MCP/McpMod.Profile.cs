@@ -83,9 +83,16 @@ public static partial class McpMod
             ? idVal
             : 0;
 
+        bool confirmed = parsed.TryGetValue("confirm", out var confirmElem) && confirmElem.ValueKind == JsonValueKind.True;
+        if (string.Equals(action, "delete", StringComparison.OrdinalIgnoreCase) && !confirmed)
+        {
+            SendError(response, 400, "Deleting a profile requires explicit 'confirm': true");
+            return;
+        }
+
         try
         {
-            var resultTask = RunOnMainThread(() => ExecuteProfileAction(action, profileId));
+            var resultTask = RunOnMainThread(() => ExecuteProfileAction(action, profileId, confirmed));
             SendJson(response, resultTask.GetAwaiter().GetResult());
         }
         catch (TimeoutException tex)
@@ -133,7 +140,7 @@ public static partial class McpMod
         };
     }
 
-    private static Dictionary<string, object?> ExecuteProfileAction(string action, int profileId)
+    private static Dictionary<string, object?> ExecuteProfileAction(string action, int profileId, bool confirmed = false)
     {
         var sm = SaveManager.Instance;
         if (sm == null)
@@ -185,6 +192,9 @@ public static partial class McpMod
 
         if (normalizedAction == "delete")
         {
+            if (!confirmed)
+                return Error("Deleting a profile requires explicit 'confirm': true");
+
             if (profileId == sm.CurrentProfileId)
                 return Error("Cannot delete the active profile");
 

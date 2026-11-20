@@ -43,7 +43,7 @@ public static partial class McpMod
     internal static object SearchWiki(string query, string itemType = "all", int? limit = null, int offset = 0)
     {
         int effectiveLimit = string.IsNullOrWhiteSpace(query)
-            ? Math.Clamp(limit ?? 2000, 1, 2000)
+            ? Math.Clamp(limit ?? 200, 1, 500)
             : NormalizeWikiLimit(limit ?? DefaultWikiSearchLimit);
         return BuildWikiSearch(query ?? "", itemType, effectiveLimit, Math.Max(0, offset));
     }
@@ -51,8 +51,8 @@ public static partial class McpMod
     private static int ParseCatalogLimit(string? rawLimit)
     {
         if (!int.TryParse(rawLimit, out var limit))
-            return 2000;
-        return Math.Clamp(limit, 1, 2000);
+            return 200;
+        return Math.Clamp(limit, 1, 500);
     }
 
     private static Dictionary<string, object?> BuildWikiSearch(string query, string itemType, int limit, int offset = 0)
@@ -219,36 +219,50 @@ public static partial class McpMod
         };
     }
 
+    private static readonly Dictionary<string, Dictionary<string, object?>> _wikiCardTemplateCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Dictionary<string, object?>> _wikiRelicTemplateCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static Dictionary<string, object?> BuildWikiCardResult(WikiCandidate candidate, double score)
     {
-        var card = candidate.Card!;
-        var upgraded = SafeBuildUpgradedCardPreview(card);
-        var upgradedVariant = upgraded != null
-            ? BuildWikiCardVariant(upgraded, "upgraded")
-            : card.IsUpgradable
-                ? new Dictionary<string, object?>
-                {
-                    ["variant"] = "upgraded",
-                    ["description"] = SafeGetText(() => card.GetDescriptionForUpgradePreview())?.Replace("\n", " "),
-                    ["preview_available"] = false
-                }
-                : null;
-
-        var result = new Dictionary<string, object?>
+        Dictionary<string, object?> template;
+        lock (_wikiCardTemplateCache)
         {
-            ["item_type"] = "card",
-            ["id"] = candidate.Id,
-            ["name"] = candidate.Name,
-            ["score"] = Math.Round(score, 3),
-            ["rarity"] = SafeGetText(() => card.Rarity),
-            ["type"] = SafeGetText(() => card.Type),
-            ["is_upgradable"] = card.IsUpgradable,
-            ["current_upgrade_level"] = card.CurrentUpgradeLevel,
-            ["max_upgrade_level"] = card.MaxUpgradeLevel,
-            ["base"] = BuildWikiCardVariant(card, "base"),
-            ["upgraded"] = upgradedVariant
-        };
+            if (!_wikiCardTemplateCache.TryGetValue(candidate.Id, out template!))
+            {
+                var card = candidate.Card!;
+                var upgraded = SafeBuildUpgradedCardPreview(card);
+                var upgradedVariant = upgraded != null
+                    ? BuildWikiCardVariant(upgraded, "upgraded")
+                    : card.IsUpgradable
+                        ? new Dictionary<string, object?>
+                        {
+                            ["variant"] = "upgraded",
+                            ["description"] = SafeGetText(() => card.GetDescriptionForUpgradePreview())?.Replace("\n", " "),
+                            ["preview_available"] = false
+                        }
+                        : null;
 
+                template = new Dictionary<string, object?>
+                {
+                    ["item_type"] = "card",
+                    ["id"] = candidate.Id,
+                    ["name"] = candidate.Name,
+                    ["rarity"] = SafeGetText(() => card.Rarity),
+                    ["type"] = SafeGetText(() => card.Type),
+                    ["is_upgradable"] = card.IsUpgradable,
+                    ["current_upgrade_level"] = card.CurrentUpgradeLevel,
+                    ["max_upgrade_level"] = card.MaxUpgradeLevel,
+                    ["base"] = BuildWikiCardVariant(card, "base"),
+                    ["upgraded"] = upgradedVariant
+                };
+                _wikiCardTemplateCache[candidate.Id] = template;
+            }
+        }
+
+        var result = new Dictionary<string, object?>(template)
+        {
+            ["score"] = Math.Round(score, 3)
+        };
         return result;
     }
 
@@ -274,17 +288,30 @@ public static partial class McpMod
 
     private static Dictionary<string, object?> BuildWikiRelicResult(WikiCandidate candidate, double score)
     {
-        var relic = candidate.Relic!;
-        return new Dictionary<string, object?>
+        Dictionary<string, object?> template;
+        lock (_wikiRelicTemplateCache)
         {
-            ["item_type"] = "relic",
-            ["id"] = candidate.Id,
-            ["name"] = candidate.Name,
-            ["score"] = Math.Round(score, 3),
-            ["rarity"] = SafeGetText(() => relic.Rarity),
-            ["description"] = SafeGetText(() => relic.DynamicDescription),
-            ["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic)
+            if (!_wikiRelicTemplateCache.TryGetValue(candidate.Id, out template!))
+            {
+                var relic = candidate.Relic!;
+                template = new Dictionary<string, object?>
+                {
+                    ["item_type"] = "relic",
+                    ["id"] = candidate.Id,
+                    ["name"] = candidate.Name,
+                    ["rarity"] = SafeGetText(() => relic.Rarity),
+                    ["description"] = SafeGetText(() => relic.DynamicDescription),
+                    ["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic)
+                };
+                _wikiRelicTemplateCache[candidate.Id] = template;
+            }
+        }
+
+        var result = new Dictionary<string, object?>(template)
+        {
+            ["score"] = Math.Round(score, 3)
         };
+        return result;
     }
 
     private static string BuildWikiSearchText(params string?[] values)

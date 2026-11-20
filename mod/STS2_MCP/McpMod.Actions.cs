@@ -59,7 +59,9 @@ public static partial class McpMod
         if (!RunManager.Instance.IsInProgress)
             return Error("No run in progress");
 
-        var runState = RunManager.Instance.DebugOnlyGetState()!;
+        var runState = RunManager.Instance?.DebugOnlyGetState();
+        if (runState == null)
+            return Error("Run state is not available");
         var player = LocalContext.GetMe(runState);
         if (player == null)
             return Error("Could not find local player");
@@ -273,7 +275,16 @@ public static partial class McpMod
                 if (data.TryGetValue("target", out var allyTargetElem))
                 {
                     string allyId = allyTargetElem.TryGetString(out var atid) ? atid ?? "" : allyTargetElem.ToString();
-                    target = (combatState != null ? ResolveAllyTarget(combatState, player.RunState, allyId) : null) ?? player.Creature;
+                    if (!string.IsNullOrWhiteSpace(allyId))
+                    {
+                        target = combatState != null ? ResolveAllyTarget(combatState, player.RunState, allyId) : null;
+                        if (target == null)
+                            return Error($"Ally target '{allyId}' not found among alive allies/players");
+                    }
+                    else
+                    {
+                        target = player.Creature;
+                    }
                 }
                 else
                 {
@@ -315,7 +326,7 @@ public static partial class McpMod
             return Error($"No potion in slot {slot}");
 
         string potionName = SafeGetText(() => potion.Title) ?? "unknown";
-        _ = PotionCmd.Discard(potion);
+        ObserveTask(PotionCmd.Discard(potion), "PotionCmd.Discard");
 
         return new Dictionary<string, object?>
         {
@@ -472,20 +483,20 @@ public static partial class McpMod
         if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
             return Error("Missing or invalid 'index' (shop item index must be an integer)");
 
-        var allEntries = inventory.AllEntries.ToList();
-        if (index < 0 || index >= allEntries.Count)
-            return Error($"Shop item index {index} out of range ({allEntries.Count} items)");
+        var validEntries = GetValidMerchantEntries(inventory, isFakeMerchant: !isRegularMerchant);
+        if (index < 0 || index >= validEntries.Count)
+            return Error($"Shop item index {index} out of range ({validEntries.Count} items)");
 
-        var entry = allEntries[index];
+        var entry = validEntries[index];
         if (!entry.IsStocked)
             return Error("Item is sold out");
         if (!entry.EnoughGold)
             return Error($"Not enough gold (need {entry.Cost}, have {player.Gold})");
 
         if (isRegularMerchant && RunManager.Instance?.MerchantSynchronizer != null)
-            _ = RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry);
+            ObserveTask(RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry), "PurchaseLocalEntry");
         else
-            _ = entry.OnTryPurchaseUnsynchronized(inventory, false);
+            ObserveTask(entry.OnTryPurchaseUnsynchronized(inventory, false), "OnTryPurchaseUnsynchronized");
         return new Dictionary<string, object?>
         {
             ["status"] = "ok",
@@ -533,9 +544,7 @@ public static partial class McpMod
         if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
             return Error("Missing or invalid 'index' (reward index must be an integer)");
 
-        var enabledButtons = FindAll<NRewardButton>(rewardsScreen)
-            .Where(b => b.IsEnabled && b.Reward != null)
-            .ToList();
+        var enabledButtons = GetValidRewardButtons(rewardsScreen);
 
         if (index < 0 || index >= enabledButtons.Count)
             return Error($"Reward index {index} out of range (screen has {enabledButtons.Count} claimable rewards)");
@@ -846,7 +855,7 @@ public static partial class McpMod
         }
         else if (overlay is NChooseACardSelectionScreen chooseScreen)
         {
-            var holders = FindAllSortedByPosition<NGridCardHolder>(chooseScreen);
+            var holders = GetValidChooseCardHolders(chooseScreen);
             if (index < 0 || index >= holders.Count)
                 return Error($"Card index {index} out of range ({holders.Count} cards available)");
 
@@ -1417,12 +1426,11 @@ public static partial class McpMod
                 return Error($"Unknown tutorial prompt option: {option}. Use: yes, no");
             }
 
-            var popup = tutorialFtue.GetType().GetField("_verticalPopup", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(tutorialFtue);
+            var popup = GetInstanceFieldValue(tutorialFtue, "_verticalPopup") as NVerticalPopup;
             if (popup != null)
             {
                 var isYes = string.Equals(option, "yes", System.StringComparison.OrdinalIgnoreCase);
-                var btnField = isYes ? "<YesButton>k__BackingField" : "<NoButton>k__BackingField";
-                var btn = popup.GetType().GetField(btnField, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(popup);
+                var btn = isYes ? popup.YesButton : popup.NoButton;
                 if (btn is NClickableControl clickable &&
                     IsPopupButtonActionable(clickable))
                 {
@@ -1474,7 +1482,7 @@ public static partial class McpMod
                 var tutorial = FindFirst<NTimelineTutorial>(tree.Root);
                 if (tutorial != null && IsNodeVisible(tutorial))
                 {
-                    var ackBtn = tutorial.GetType().GetField("_acknowledgeButton", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(tutorial);
+                    var ackBtn = GetInstanceFieldValue(tutorial, "_acknowledgeButton");
                     if (ackBtn is NClickableControl ackClickable &&
                         ackClickable.IsEnabled &&
                         IsNodeVisible(ackClickable))
@@ -1504,7 +1512,7 @@ public static partial class McpMod
                 var inspectScreen = FindFirst<NEpochInspectScreen>(tree.Root);
                 if (inspectScreen != null && IsNodeVisible(inspectScreen))
                 {
-                    var closeBtn = inspectScreen.GetType().GetField("_closeButton", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(inspectScreen);
+                    var closeBtn = GetInstanceFieldValue(inspectScreen, "_closeButton");
                     if (closeBtn is NClickableControl closeClickable &&
                         closeClickable.IsEnabled &&
                         IsNodeVisible(closeClickable))
@@ -1537,7 +1545,7 @@ public static partial class McpMod
             else if (string.Equals(option, "back", System.StringComparison.OrdinalIgnoreCase))
             {
                 // Try NBackButton directly on NTimelineScreen
-                var backBtn = timelineScreen.GetType().GetField("_backButton", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(timelineScreen);
+                var backBtn = GetInstanceFieldValue(timelineScreen, "_backButton");
                 if (backBtn is NClickableControl backClickable)
                 {
                     if (backClickable.IsEnabled)
@@ -1547,7 +1555,7 @@ public static partial class McpMod
                     }
                 }
                 // Try the submenu stack
-                var stack = timelineScreen.GetType().GetField("_stack", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(timelineScreen);
+                var stack = GetInstanceFieldValue(timelineScreen, "_stack");
                 if (stack != null)
                 {
                     var popMethod = stack.GetType().GetMethod("Pop");
@@ -2011,13 +2019,9 @@ public static partial class McpMod
                     return Error("Seeded embark is not supported for standard singleplayer from this API. Seed was not applied and the run was not started.");
                 }
 
-                try
+                if (!TryApplySeed(charSelect.Lobby, seed))
                 {
-                    charSelect.Lobby.SetSeed(seed);
-                }
-                catch (System.Exception ex)
-                {
-                    return Error($"Seeded embark failed before starting the run: {ex.Message}");
+                    return Error("Seeded embark failed before starting the run: invalid or unavailable lobby.");
                 }
             }
 
@@ -2083,8 +2087,7 @@ public static partial class McpMod
         if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
             string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.IsNullOrWhiteSpace(seed) && cLobby != null)
-                cLobby.SetSeed(seed.Trim());
+            TryApplySeed(cLobby, seed);
             return ClickMenuButtonField(customScreen, "_confirmButton", "Embarking on custom run", "Confirm button is not available");
         }
 
@@ -2149,8 +2152,7 @@ public static partial class McpMod
         if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
             string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.IsNullOrWhiteSpace(seed) && bLobby != null)
-                bLobby.SetSeed(seed.Trim());
+            TryApplySeed(bLobby, seed);
             return ClickMenuButtonField(blitzScreen, "_embarkButton", "Embarking on blitz run", "Embark button not available — select a character first");
         }
         if (string.Equals(option, "RANDOM_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
@@ -2199,8 +2201,7 @@ public static partial class McpMod
         if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
             string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.IsNullOrWhiteSpace(seed) && dreadScreen.Lobby != null)
-                dreadScreen.Lobby.SetSeed(seed.Trim());
+            TryApplySeed(dreadScreen.Lobby, seed);
             return ClickMenuButtonField(dreadScreen, "_embarkButton", "Embarking on dread run", "Embark button not available — select a character first");
         }
         var rotatingBtn = GetInstanceFieldValue(dreadScreen, "_rotatingCharacterButton") as NCharacterSelectButton;

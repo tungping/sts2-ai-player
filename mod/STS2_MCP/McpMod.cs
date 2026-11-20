@@ -164,9 +164,19 @@ public static partial class McpMod
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_serverCts.Token);
         cts.CancelAfter(timeoutMs);
 
-        var reg = cts.Token.Register(() =>
+        CancellationTokenRegistration reg = default;
+        reg = cts.Token.Register(() =>
         {
-            tcs.TrySetException(new TimeoutException($"Operation on main thread timed out after {timeoutMs}ms."));
+            if (_serverCts.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(_serverCts.Token);
+            }
+            else
+            {
+                tcs.TrySetException(new TimeoutException($"Operation on main thread timed out after {timeoutMs}ms."));
+            }
+            reg.Dispose();
+            cts.Dispose();
         });
 
         _mainThreadQueue.Enqueue(() =>

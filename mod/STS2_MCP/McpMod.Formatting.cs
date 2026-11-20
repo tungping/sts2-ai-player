@@ -7,6 +7,26 @@ namespace STS2_MCP;
 
 public static partial class McpMod
 {
+    private static string GetStr(this Dictionary<string, object?> dict, string key, string fallback = "")
+    {
+        return dict.TryGetValue(key, out var val) && val != null ? val.ToString() ?? fallback : fallback;
+    }
+
+    private static bool GetBool(this Dictionary<string, object?> dict, string key, bool fallback = false)
+    {
+        if (dict.TryGetValue(key, out var val))
+        {
+            if (val is bool b) return b;
+            if (val is string s && bool.TryParse(s, out var pb)) return pb;
+        }
+        return fallback;
+    }
+
+    private static object? GetVal(this Dictionary<string, object?> dict, string key, object? fallback = null)
+    {
+        return dict.TryGetValue(key, out var val) ? val : fallback;
+    }
+
     private static string FormatAsMarkdown(Dictionary<string, object?> state)
     {
         var sb = new StringBuilder();
@@ -21,7 +41,7 @@ public static partial class McpMod
 
         if (state.TryGetValue("run", out var runObj) && runObj is Dictionary<string, object?> run)
         {
-            sb.AppendLine($"**Act {run["act"]}** | Floor {run["floor"]} | Ascension {run["ascension"]}");
+            sb.AppendLine($"**Act {run.GetStr("act")}** | Floor {run.GetStr("floor")} | Ascension {run.GetStr("ascension")}");
             sb.AppendLine();
         }
 
@@ -50,10 +70,10 @@ public static partial class McpMod
             sb.AppendLine("## Party");
             foreach (var p in playersList)
             {
-                string youTag = p["is_local"] is true ? " **(YOU)**" : "";
-                string aliveTag = p["is_alive"] is false ? " [DEAD]" : "";
+                string youTag = p.GetBool("is_local") ? " **(YOU)**" : "";
+                string aliveTag = p.TryGetValue("is_alive", out var alv) && alv is false ? " [DEAD]" : "";
                 string readyTag = p.TryGetValue("is_ready_to_end_turn", out var rdy) && rdy is true ? " [READY]" : "";
-                sb.AppendLine($"- **{p["character"]}**{youTag}{aliveTag}{readyTag} - HP: {p["hp"]}/{p["max_hp"]} | Gold: {p["gold"]}");
+                sb.AppendLine($"- **{p.GetStr("character")}**{youTag}{aliveTag}{readyTag} - HP: {p.GetStr("hp")}/{p.GetStr("max_hp")} | Gold: {p.GetStr("gold")}");
 
                 // Show teammate pets inline
                 if (p.TryGetValue("pets", out var tPetsObj) && tPetsObj is List<Dictionary<string, object?>> tPets)
@@ -62,9 +82,9 @@ public static partial class McpMod
                     {
                         bool petAlive = pet.TryGetValue("alive", out var pa) && pa is true;
                         string petStatus = petAlive
-                            ? $"HP: {pet["hp"]}/{pet["max_hp"]} | Block: {pet["block"]}"
+                            ? $"HP: {pet.GetStr("hp")}/{pet.GetStr("max_hp")} | Block: {pet.GetStr("block")}"
                             : "DEAD";
-                        sb.AppendLine($"  - Pet: **{pet["name"]}** - {petStatus}");
+                        sb.AppendLine($"  - Pet: **{pet.GetStr("name")}** - {petStatus}");
                     }
                 }
             }
@@ -78,13 +98,13 @@ public static partial class McpMod
         {
             sb.AppendLine("## Player (You)");
             string stars = topPlayer.TryGetValue("stars", out var s) && s != null ? $" | Stars: {s}" : "";
-            sb.AppendLine($"**{topPlayer["character"]}** - HP: {topPlayer["hp"]}/{topPlayer["max_hp"]} | Gold: {topPlayer["gold"]}{stars}");
+            sb.AppendLine($"**{topPlayer.GetStr("character")}** - HP: {topPlayer.GetStr("hp")}/{topPlayer.GetStr("max_hp")} | Gold: {topPlayer.GetStr("gold")}{stars}");
             sb.AppendLine();
 
             FormatListSection(sb, "Relics", topPlayer, "relics", r =>
             {
                 string counter = r.TryGetValue("counter", out var c) && c != null ? $" [{c}]" : "";
-                return $"- **{r["name"]}**{counter}: {r["description"]}";
+                return $"- **{r.GetStr("name")}**{counter}: {r.GetStr("description")}";
             });
             FormatPotionsSection(sb, topPlayer);
         }
@@ -347,7 +367,7 @@ public static partial class McpMod
     private static void FormatBattleMarkdown(StringBuilder sb, Dictionary<string, object?> battle, Dictionary<string, object?>? player)
     {
         string allReady = battle.TryGetValue("all_players_ready", out var ar) ? $" | All Ready: {ar}" : "";
-        sb.AppendLine($"**Round {battle["round"]}** | Turn: {battle["turn"]} | Play Phase: {battle["is_play_phase"]}{allReady}");
+        sb.AppendLine($"**Round {battle.GetStr("round")}** | Turn: {battle.GetStr("turn")} | Play Phase: {battle.GetStr("is_play_phase")}{allReady}");
         sb.AppendLine();
 
         if (player != null)
@@ -358,14 +378,14 @@ public static partial class McpMod
                 ? $" | Arrows: {arr}/{(player.TryGetValue("total_arrows", out var totArr) ? totArr : "?")}"
                 : "";
             string melodies = player.TryGetValue("melodies_this_turn", out var mel) && mel != null ? $" | Melodies: {mel}" : "";
-            sb.AppendLine($"**{player["character"]}** - HP: {player["hp"]}/{player["max_hp"]} | Block: {player["block"]} | Energy: {player["energy"]}/{player["max_energy"]}{stars}{arrows}{melodies} | Gold: {player["gold"]}");
+            sb.AppendLine($"**{player.GetStr("character")}** - HP: {player.GetStr("hp")}/{player.GetStr("max_hp")} | Block: {player.GetStr("block")} | Energy: {player.GetStr("energy")}/{player.GetStr("max_energy")}{stars}{arrows}{melodies} | Gold: {player.GetStr("gold")}");
             sb.AppendLine();
 
-            FormatListSection(sb, "Status", player, "status", p => $"- **{p["name"]}** ({FormatStatusAmount(p["amount"])}): {p["description"]}");
+            FormatListSection(sb, "Status", player, "status", p => $"- **{p.GetStr("name")}** ({FormatStatusAmount(p.GetVal("amount"))}): {p.GetStr("description")}");
             FormatListSection(sb, "Relics", player, "relics", r =>
             {
                 string counter = r.TryGetValue("counter", out var c) && c != null ? $" [{c}]" : "";
-                return $"- **{r["name"]}**{counter}: {r["description"]}";
+                return $"- **{r.GetStr("name")}**{counter}: {r.GetStr("description")}";
             });
             FormatPotionsSection(sb, player);
 
@@ -392,7 +412,7 @@ public static partial class McpMod
                 foreach (var orb in orbs)
                 {
                     string desc = orb.TryGetValue("description", out var d) && d != null ? $" - {d}" : "";
-                    sb.AppendLine($"- **{orb["name"]}** (passive: {orb["passive_val"]}, evoke: {orb["evoke_val"]}){desc}");
+                    sb.AppendLine($"- **{orb.GetStr("name")}** (passive: {orb.GetStr("passive_val")}, evoke: {orb.GetStr("evoke_val")}){desc}");
                 }
                 if (empty > 0)
                     sb.AppendLine($"- *{empty} empty slot(s)*");
@@ -407,23 +427,23 @@ public static partial class McpMod
             sb.AppendLine("## Enemies");
             foreach (var enemy in enemies)
             {
-                sb.AppendLine($"### {enemy["name"]} (`{enemy["entity_id"]}`)");
-                sb.AppendLine($"HP: {enemy["hp"]}/{enemy["max_hp"]} | Block: {enemy["block"]}");
+                sb.AppendLine($"### {enemy.GetStr("name")} (`{enemy.GetStr("entity_id")}`)");
+                sb.AppendLine($"HP: {enemy.GetStr("hp")}/{enemy.GetStr("max_hp")} | Block: {enemy.GetStr("block")}");
 
                 if (enemy.TryGetValue("intents", out var intentsObj) && intentsObj is List<Dictionary<string, object?>> intents && intents.Count > 0)
                 {
                     sb.Append("**Intent:** ");
                     sb.AppendLine(string.Join(", ", intents.Select(i =>
                     {
-                        string title = i.TryGetValue("title", out var t) && t != null ? t.ToString()! : i["type"]!.ToString()!;
-                        string typeTag = $" ({i["type"]})";
+                        string title = i.TryGetValue("title", out var t) && t != null ? t.ToString()! : i.GetStr("type");
+                        string typeTag = $" ({i.GetStr("type")})";
                         string label = i.TryGetValue("label", out var l) && l is string ls && ls.Length > 0 ? $" {ls}" : "";
                         string desc = i.TryGetValue("description", out var d) && d is string ds && ds.Length > 0 ? $" - {ds}" : "";
                         return $"{title}{typeTag}{label}{desc}";
                     })));
                 }
 
-                FormatListSection(sb, "Status", enemy, "status", p => $"  - **{p["name"]}** ({FormatStatusAmount(p["amount"])}): {p["description"]}");
+                FormatListSection(sb, "Status", enemy, "status", p => $"  - **{p.GetStr("name")}** ({FormatStatusAmount(p.GetVal("amount"))}): {p.GetStr("description")}");
                 sb.AppendLine();
             }
         }
@@ -451,15 +471,15 @@ public static partial class McpMod
         {
             bool alive = pet.TryGetValue("alive", out var a) && a is true;
             string status = alive
-                ? $"HP: {pet["hp"]}/{pet["max_hp"]} | Block: {pet["block"]}"
+                ? $"HP: {pet.GetStr("hp")}/{pet.GetStr("max_hp")} | Block: {pet.GetStr("block")}"
                 : "DEAD";
-            sb.AppendLine($"- **{pet["name"]}** (`{pet["id"]}`) - {status}");
+            sb.AppendLine($"- **{pet.GetStr("name")}** (`{pet.GetStr("id")}`) - {status}");
             if (alive && pet.TryGetValue("status", out var statusObj)
                 && statusObj is List<Dictionary<string, object?>> statusList && statusList.Count > 0)
             {
                 sb.AppendLine("  **Status**");
                 foreach (var p in statusList)
-                    sb.AppendLine($"  - **{p["name"]}** ({FormatStatusAmount(p["amount"])}): {p["description"]}");
+                    sb.AppendLine($"  - **{p.GetStr("name")}** ({FormatStatusAmount(p.GetVal("amount"))}): {p.GetStr("description")}");
             }
         }
         sb.AppendLine();
@@ -474,7 +494,7 @@ public static partial class McpMod
             foreach (var card in pile)
             {
                 string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                sb.AppendLine($"- {card["name"]} ({card["cost"]}{starCost}): {card["description"]}");
+                sb.AppendLine($"- {card.GetStr("name")} ({card.GetStr("cost")}{starCost}): {card.GetStr("description")}");
             }
         }
         else
@@ -502,13 +522,13 @@ public static partial class McpMod
             sb.AppendLine("### Options");
             foreach (var opt in options)
             {
-                bool locked = opt["is_locked"] is true;
-                bool proceed = opt["is_proceed"] is true;
-                bool chosen = opt["was_chosen"] is true;
+                bool locked = opt.GetBool("is_locked");
+                bool proceed = opt.GetBool("is_proceed");
+                bool chosen = opt.GetBool("was_chosen");
 
                 string tag = locked ? " (LOCKED)" : chosen ? " (CHOSEN)" : proceed ? " (PROCEED)" : "";
                 string relic = opt.TryGetValue("relic_name", out var rn) && rn != null ? $" [Relic: {rn}]" : "";
-                sb.AppendLine($"- [{opt["index"]}] **{opt["title"]}**{tag}{relic} - {opt["description"]}");
+                sb.AppendLine($"- [{opt.GetStr("index")}] **{opt.GetStr("title")}**{tag}{relic} - {opt.GetStr("description")}");
             }
             sb.AppendLine();
         }
@@ -526,8 +546,8 @@ public static partial class McpMod
             sb.AppendLine("## Rest Site Options");
             foreach (var opt in options)
             {
-                string enabled = opt["is_enabled"] is true ? "" : " (DISABLED)";
-                sb.AppendLine($"- [{opt["index"]}] **{opt["name"]}**{enabled} - {opt["description"]}");
+                string enabled = opt.GetBool("is_enabled", true) ? "" : " (DISABLED)";
+                sb.AppendLine($"- [{opt.GetStr("index")}] **{opt.GetStr("name")}**{enabled} - {opt.GetStr("description")}");
             }
             sb.AppendLine();
         }
@@ -552,7 +572,7 @@ public static partial class McpMod
             string? lastCategory = null;
             foreach (var item in items)
             {
-                string category = item["category"]?.ToString() ?? "";
+                string category = item.GetStr("category");
                 if (category != lastCategory)
                 {
                     string header = category switch { "card" => "Cards", "relic" => "Relics", "potion" => "Potions", "card_removal" => "Services", _ => category };
@@ -560,9 +580,9 @@ public static partial class McpMod
                     lastCategory = category;
                 }
 
-                bool stocked = item["is_stocked"] is true;
-                bool afford = item["can_afford"] is true;
-                string priceTag = stocked ? $"{item["price"]}g" : "SOLD";
+                bool stocked = item.GetBool("is_stocked");
+                bool afford = item.GetBool("can_afford");
+                string priceTag = stocked ? $"{item.GetStr("price")}g" : "SOLD";
                 string affordTag = stocked && !afford ? " (can't afford)" : "";
                 string saleTag = item.TryGetValue("on_sale", out var os) && os is true ? " **SALE**" : "";
 
@@ -577,7 +597,7 @@ public static partial class McpMod
                     "card_removal" => "**Remove a card** from your deck",
                     _ => "Unknown item"
                 };
-                sb.AppendLine($"- [{item["index"]}] {desc} - {priceTag}{saleTag}{affordTag}");
+                sb.AppendLine($"- [{item.GetStr("index")}] {desc} - {priceTag}{saleTag}{affordTag}");
             }
             sb.AppendLine();
         }
@@ -616,7 +636,7 @@ public static partial class McpMod
         if (map.TryGetValue("visited", out var visitedObj) && visitedObj is List<Dictionary<string, object?>> visited && visited.Count > 0)
         {
             sb.AppendLine("## Path Taken");
-            var parts = visited.Select((v, i) => $"{i + 1}. {v["type"]} ({v["col"]},{v["row"]})");
+            var parts = visited.Select((v, i) => $"{i + 1}. {v.GetStr("type")} ({v.GetStr("col")},{v.GetStr("row")})");
             sb.AppendLine(string.Join(" → ", parts) + " ← current");
             sb.AppendLine();
         }
@@ -626,7 +646,7 @@ public static partial class McpMod
         if (map.TryGetValue("nodes", out var nodesObj) && nodesObj is List<Dictionary<string, object?>> nodes)
         {
             foreach (var node in nodes)
-                nodeLookup[$"{node["col"]},{node["row"]}"] = node;
+                nodeLookup[$"{node.GetStr("col")},{node.GetStr("row")}"] = node;
         }
 
         // Next options with future path trees
@@ -635,7 +655,7 @@ public static partial class McpMod
             sb.AppendLine("## Choose Next Node");
             foreach (var opt in options)
             {
-                sb.AppendLine($"- [{opt["index"]}] **{opt["type"]}** ({opt["col"]},{opt["row"]})");
+                sb.AppendLine($"- [{opt.GetStr("index")}] **{opt.GetStr("type")}** ({opt.GetStr("col")},{opt.GetStr("row")})");
                 string tree = BuildFuturePathTree(opt, nodeLookup);
                 if (tree.Length > 0)
                     sb.AppendLine($"  Future paths: {tree}");
@@ -732,7 +752,7 @@ public static partial class McpMod
                     extra = $" - {pDesc}";
                 else if (item.TryGetValue("potion_name", out var pName) && pName != null)
                     extra = $" ({pName})";
-                sb.AppendLine($"- [{item["index"]}] **{item["type"]}**: {item["description"]}{extra}");
+                sb.AppendLine($"- [{item.GetStr("index")}] **{item.GetStr("type")}**: {item.GetStr("description")}{extra}");
             }
             sb.AppendLine();
         }
@@ -780,7 +800,7 @@ public static partial class McpMod
         if (relicSelect.TryGetValue("relics", out var relicsObj) && relicsObj is List<Dictionary<string, object?>> relics)
         {
             foreach (var relic in relics)
-                sb.AppendLine($"- [{relic["index"]}] **{relic["name"]}** - {relic["description"]}");
+                sb.AppendLine($"- [{relic.GetStr("index")}] **{relic.GetStr("name")}** - {relic.GetStr("description")}");
             sb.AppendLine();
         }
 
@@ -808,7 +828,7 @@ public static partial class McpMod
             foreach (var card in cards)
             {
                 string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                sb.AppendLine($"- [{card["index"]}] **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] - {card["description"]}");
+                sb.AppendLine($"- [{card.GetStr("index")}] **{card.GetStr("name")}** ({card.GetStr("cost")} energy{starCost}) [{card.GetStr("type")}] - {card.GetStr("description")}");
             }
             sb.AppendLine();
         }
@@ -817,7 +837,7 @@ public static partial class McpMod
         {
             sb.AppendLine("### Already Selected");
             foreach (var card in selected)
-                sb.AppendLine($"- {card["name"]}");
+                sb.AppendLine($"- {card.GetStr("name")}");
             sb.AppendLine();
         }
 
@@ -854,7 +874,7 @@ public static partial class McpMod
             foreach (var card in cards)
             {
                 string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                sb.AppendLine($"- [{card["index"]}] **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] {card["rarity"]} - {card["description"]}");
+                sb.AppendLine($"- [{card.GetStr("index")}] **{card.GetStr("name")}** ({card.GetStr("cost")} energy{starCost}) [{card.GetStr("type")}] {card.GetStr("rarity")} - {card.GetStr("description")}");
             }
             sb.AppendLine();
         }
@@ -872,7 +892,7 @@ public static partial class McpMod
                 foreach (var card in previewCards)
                 {
                     string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                    sb.AppendLine($"- **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] {card["rarity"]} - {card["description"]}");
+                    sb.AppendLine($"- **{card.GetStr("name")}** ({card.GetStr("cost")} energy{starCost}) [{card.GetStr("type")}] {card.GetStr("rarity")} - {card.GetStr("description")}");
                 }
                 sb.AppendLine();
             }
@@ -897,13 +917,13 @@ public static partial class McpMod
             sb.AppendLine("### Bundles");
             foreach (var bundle in bundles)
             {
-                sb.AppendLine($"- [{bundle["index"]}] Bundle with {bundle["card_count"]} card(s)");
+                sb.AppendLine($"- [{bundle.GetStr("index")}] Bundle with {bundle.GetStr("card_count")} card(s)");
                 if (bundle.TryGetValue("cards", out var cardsObj) && cardsObj is List<Dictionary<string, object?>> cards)
                 {
                     foreach (var card in cards)
                     {
                         string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                        sb.AppendLine($"  **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] {card["rarity"]} - {card["description"]}");
+                        sb.AppendLine($"  **{card.GetStr("name")}** ({card.GetStr("cost")} energy{starCost}) [{card.GetStr("type")}] {card.GetStr("rarity")} - {card.GetStr("description")}");
                     }
                 }
             }
@@ -923,7 +943,7 @@ public static partial class McpMod
                 foreach (var card in previewCards)
                 {
                     string starCost = card.TryGetValue("star_cost", out var sc) && sc != null ? $" + {sc} star" : "";
-                    sb.AppendLine($"- **{card["name"]}** ({card["cost"]} energy{starCost}) [{card["type"]}] {card["rarity"]} - {card["description"]}");
+                    sb.AppendLine($"- **{card.GetStr("name")}** ({card.GetStr("cost")} energy{starCost}) [{card.GetStr("type")}] {card.GetStr("rarity")} - {card.GetStr("description")}");
                 }
                 sb.AppendLine();
             }
@@ -956,7 +976,7 @@ public static partial class McpMod
         {
             sb.AppendLine("### Clickable Cells");
             foreach (var cell in clickableCells)
-                sb.AppendLine($"- ({cell["x"]}, {cell["y"]})");
+                sb.AppendLine($"- ({cell.GetStr("x")}, {cell.GetStr("y")})");
             sb.AppendLine();
         }
 
@@ -964,7 +984,7 @@ public static partial class McpMod
         {
             sb.AppendLine("### Revealed Items");
             foreach (var item in revealedItems)
-                sb.AppendLine($"- **{item["item_type"]}** at ({item["x"]}, {item["y"]}) size {item["width"]}x{item["height"]}");
+                sb.AppendLine($"- **{item.GetStr("item_type")}** at ({item.GetStr("x")}, {item.GetStr("y")}) size {item.GetStr("width")}x{item.GetStr("height")}");
             sb.AppendLine();
         }
 
@@ -988,7 +1008,7 @@ public static partial class McpMod
             foreach (var relic in relics)
             {
                 string rarity = relic.TryGetValue("rarity", out var r) && r != null ? $" ({r})" : "";
-                sb.AppendLine($"- [{relic["index"]}] **{relic["name"]}**{rarity} - {relic["description"]}");
+                sb.AppendLine($"- [{relic.GetStr("index")}] **{relic.GetStr("name")}**{rarity} - {relic.GetStr("description")}");
             }
             sb.AppendLine();
             sb.AppendLine("Use `claim_treasure_relic(index)` to claim a relic.");
@@ -1032,7 +1052,7 @@ public static partial class McpMod
         int max = playerDict.TryGetValue("max_potion_slots", out var ms) && ms is int msi ? msi : potions.Count;
         sb.AppendLine($"### Potions ({potions.Count}/{max})");
         foreach (var p in potions)
-            sb.AppendLine($"- [{p["slot"]}] **{p["name"]}**: {p["description"]}");
+            sb.AppendLine($"- [{p.GetStr("slot")}] **{p.GetStr("name")}**: {p.GetStr("description")}");
         sb.AppendLine();
     }
 
@@ -1044,11 +1064,11 @@ public static partial class McpMod
         sb.AppendLine("## Map Votes");
         foreach (var vote in votes)
         {
-            string youTag = vote["is_local"] is true ? " (YOU)" : "";
-            if (vote["voted"] is true)
-                sb.AppendLine($"- **{vote["player"]}**{youTag}: voted for ({vote["vote_col"]},{vote["vote_row"]})");
+            string youTag = vote.GetBool("is_local") ? " (YOU)" : "";
+            if (vote.GetBool("voted"))
+                sb.AppendLine($"- **{vote.GetStr("player")}**{youTag}: voted for ({vote.GetStr("vote_col")},{vote.GetStr("vote_row")})");
             else
-                sb.AppendLine($"- **{vote["player"]}**{youTag}: *waiting...*");
+                sb.AppendLine($"- **{vote.GetStr("player")}**{youTag}: *waiting...*");
         }
         bool allVoted = mapData.TryGetValue("all_voted", out var av) && av is true;
         if (allVoted)
@@ -1067,11 +1087,11 @@ public static partial class McpMod
         sb.AppendLine("## Event Votes (Shared Event)");
         foreach (var vote in votes)
         {
-            string youTag = vote["is_local"] is true ? " (YOU)" : "";
-            if (vote["voted"] is true)
-                sb.AppendLine($"- **{vote["player"]}**{youTag}: voted for option {vote["vote_option"]}");
+            string youTag = vote.GetBool("is_local") ? " (YOU)" : "";
+            if (vote.GetBool("voted"))
+                sb.AppendLine($"- **{vote.GetStr("player")}**{youTag}: voted for option {vote.GetStr("vote_option")}");
             else
-                sb.AppendLine($"- **{vote["player"]}**{youTag}: *waiting...*");
+                sb.AppendLine($"- **{vote.GetStr("player")}**{youTag}: *waiting...*");
         }
         bool allVoted = eventData.TryGetValue("all_voted", out var av) && av is true;
         if (allVoted)
@@ -1090,11 +1110,11 @@ public static partial class McpMod
         sb.AppendLine("## Treasure Bids");
         foreach (var bid in bids)
         {
-            string youTag = bid["is_local"] is true ? " (YOU)" : "";
-            if (bid["voted"] is true)
-                sb.AppendLine($"- **{bid["player"]}**{youTag}: bid on relic #{bid["vote_relic_index"]}");
+            string youTag = bid.GetBool("is_local") ? " (YOU)" : "";
+            if (bid.GetBool("voted"))
+                sb.AppendLine($"- **{bid.GetStr("player")}**{youTag}: bid on relic #{bid.GetStr("vote_relic_index")}");
             else
-                sb.AppendLine($"- **{bid["player"]}**{youTag}: *waiting...*");
+                sb.AppendLine($"- **{bid.GetStr("player")}**{youTag}: *waiting...*");
         }
         bool allBid = treasureData.TryGetValue("all_bid", out var ab) && ab is true;
         if (allBid)

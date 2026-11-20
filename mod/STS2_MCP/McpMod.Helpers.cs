@@ -23,6 +23,8 @@ using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
+using MegaCrit.Sts2.Core.Nodes.Rewards;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 
 namespace STS2_MCP;
 
@@ -372,9 +374,96 @@ public static partial class McpMod
             .ToList();
     }
 
-    internal static List<MerchantEntry> GetValidMerchantEntries(MerchantInventory inventory)
+    internal static List<MerchantEntry> GetValidMerchantEntries(MerchantInventory inventory, bool isFakeMerchant = false)
     {
-        return inventory.AllEntries.Where(e => e != null).ToList();
+        var list = new List<MerchantEntry>();
+        if (inventory == null)
+            return list;
+
+        if (isFakeMerchant)
+        {
+            if (inventory.RelicEntries != null)
+            {
+                foreach (var entry in inventory.RelicEntries)
+                {
+                    if (entry != null)
+                        list.Add(entry);
+                }
+            }
+            return list;
+        }
+
+        if (inventory.CardEntries != null)
+        {
+            foreach (var entry in inventory.CardEntries)
+            {
+                if (entry != null)
+                    list.Add(entry);
+            }
+        }
+        if (inventory.RelicEntries != null)
+        {
+            foreach (var entry in inventory.RelicEntries)
+            {
+                if (entry != null)
+                    list.Add(entry);
+            }
+        }
+        if (inventory.PotionEntries != null)
+        {
+            foreach (var entry in inventory.PotionEntries)
+            {
+                if (entry != null)
+                    list.Add(entry);
+            }
+        }
+        if (inventory.CardRemovalEntry != null)
+        {
+            list.Add(inventory.CardRemovalEntry);
+        }
+
+        return list;
+    }
+
+    internal static List<NGridCardHolder> GetValidChooseCardHolders(NChooseACardSelectionScreen screen)
+    {
+        return FindAllSortedByPosition<NGridCardHolder>(screen)
+            .Where(h => IsLiveNode(h) && h.CardModel != null)
+            .ToList();
+    }
+
+    internal static List<NRewardButton> GetValidRewardButtons(NRewardsScreen screen)
+    {
+        return FindAll<NRewardButton>(screen)
+            .Where(b => IsLiveNode(b) && b.IsEnabled && b.Reward != null)
+            .ToList();
+    }
+
+    internal static bool TryApplySeed(StartRunLobby? lobby, string? seed)
+    {
+        if (string.IsNullOrWhiteSpace(seed) || lobby == null)
+            return false;
+        try
+        {
+            lobby.SetSeed(seed.Trim());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"[STS2 MCP] Failed to apply seed '{seed}': {ex.Message}");
+            return false;
+        }
+    }
+
+    internal static void ObserveTask(System.Threading.Tasks.Task task, string context)
+    {
+        task.ContinueWith(t =>
+        {
+            if (t.IsFaulted && t.Exception != null)
+            {
+                GD.PrintErr($"[STS2 MCP] Async failure in {context}: {t.Exception.GetBaseException().Message}");
+            }
+        }, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
     }
 
     /// <summary>
@@ -382,19 +471,49 @@ public static partial class McpMod
     /// NGridCardHolder.OnFocus() calls MoveToFront() which scrambles child order for z-rendering.
     /// Sorting by GlobalPosition restores the correct visual order for both single-row (card rewards,
     /// choose-a-card) and multi-row (deck selection grids) layouts.
-    /// A 12f tolerance on Y prevents floating-point jitter from reversing cards on the same horizontal row.
+    /// Uses a transitive two-pass row clustering algorithm with 12f Y tolerance to avoid inconsistent
+    /// comparator exceptions while keeping cards on the same horizontal row grouped correctly.
     /// </summary>
     internal static List<T> FindAllSortedByPosition<T>(Node start) where T : Control
     {
         var list = FindAll<T>(start);
+        if (list.Count <= 1)
+            return list;
+
+        // Step 1: Strict initial sort by Y ascending, then X ascending
         list.Sort((a, b) =>
         {
-            float diffY = a.GlobalPosition.Y - b.GlobalPosition.Y;
-            if (Math.Abs(diffY) > 12f)
-                return diffY < 0 ? -1 : 1;
-            return a.GlobalPosition.X.CompareTo(b.GlobalPosition.X);
+            int cmpY = a.GlobalPosition.Y.CompareTo(b.GlobalPosition.Y);
+            return cmpY != 0 ? cmpY : a.GlobalPosition.X.CompareTo(b.GlobalPosition.X);
         });
-        return list;
+
+        // Step 2: Strict row clustering by anchor Y
+        var result = new List<T>(list.Count);
+        int i = 0;
+        while (i < list.Count)
+        {
+            float anchorY = list[i].GlobalPosition.Y;
+            int j = i + 1;
+            while (j < list.Count && Math.Abs(list[j].GlobalPosition.Y - anchorY) <= 12f)
+            {
+                j++;
+            }
+
+            int rowCount = j - i;
+            if (rowCount == 1)
+            {
+                result.Add(list[i]);
+            }
+            else
+            {
+                var row = list.GetRange(i, rowCount);
+                row.Sort((a, b) => a.GlobalPosition.X.CompareTo(b.GlobalPosition.X));
+                result.AddRange(row);
+            }
+            i = j;
+        }
+
+        return result;
     }
 
     private static void FindAllRecursive<T>(Node node, List<T> found) where T : Node

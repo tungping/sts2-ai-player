@@ -94,14 +94,205 @@ public static partial class McpMod
         {
             result["state_type"] = "menu";
 
-            // Detect which menu screen is active
+            // Detect which menu screen is active (sub-screens prioritized over parent menus)
             if (tree?.Root != null)
             {
-                if (!result.ContainsKey("menu_screen"))
+                // Sub-screens first (aligned with ExecuteMenuSelect priority)
+                // 1. Timeline screen
+                var timelineScreen = FindFirst<NTimelineScreen>(tree.Root);
+                if (timelineScreen != null && IsNodeVisible(timelineScreen))
                 {
-                // Check for singleplayer submenu (Standard / Daily / Custom)
-                var spSubmenu = FindFirst<NSingleplayerSubmenu>(tree.Root);
-                if (spSubmenu != null && IsNodeVisible(spSubmenu))
+                    result["menu_screen"] = "timeline";
+                    result["message"] = "Timeline screen.";
+                    result["options"] = new List<Dictionary<string, object?>>
+                    {
+                        new() { ["name"] = "advance", ["enabled"] = true },
+                        new() { ["name"] = "back", ["enabled"] = true }
+                    };
+
+                    // Read epochs from ProgressState (stable, not hover-dependent)
+                    try
+                    {
+                        var progress = SaveManager.Instance?.Progress;
+                        if (progress != null)
+                        {
+                            var epochList = new List<Dictionary<string, object?>>();
+                            var revealedCount = 0;
+                            var obtainedCount = 0;
+                            var lockedCount = 0;
+                            var noSlotCount = 0;
+                            foreach (var epoch in progress.Epochs)
+                            {
+                                var eraName = epoch.Id;
+                                var state = epoch.State.ToString();
+                                // Clean up ID to readable name
+                                var name = System.Text.RegularExpressions.Regex.Replace(eraName, @"(\d+)$", "");
+                                name = System.Text.RegularExpressions.Regex.Replace(name, @"(?<=[a-z])(?=[A-Z])", " ");
+
+                                switch (epoch.State)
+                                {
+                                    case EpochState.Revealed:
+                                        revealedCount++;
+                                        break;
+                                    case EpochState.Obtained:
+                                    case EpochState.ObtainedNoSlot:
+                                        obtainedCount++;
+                                        break;
+                                    case EpochState.NotObtained:
+                                        lockedCount++;
+                                        break;
+                                    case EpochState.NoSlot:
+                                        noSlotCount++;
+                                        break;
+                                }
+
+                                epochList.Add(new Dictionary<string, object?>
+                                {
+                                    ["id"] = eraName,
+                                    ["name"] = name,
+                                    ["state"] = state,
+                                    ["obtained"] = epoch.ObtainDate
+                                });
+                            }
+
+                            result["epochs"] = epochList;
+                            result["total_slots"] = epochList.Count;
+                            result["completed_count"] = revealedCount;
+                            result["revealed_count"] = revealedCount;
+                            result["obtained_unrevealed_count"] = obtainedCount;
+                            result["locked_count"] = lockedCount;
+                            result["no_slot_count"] = noSlotCount;
+                        }
+                    }
+                    catch { }
+                }
+                // 2. Custom run screen
+                else if (FindFirst<NCustomRunScreen>(tree.Root) is { } customScreen && IsNodeVisible(customScreen))
+                {
+                    result["menu_screen"] = "custom_run";
+                    result["message"] = "Custom run screen.";
+                    var cOpts = new List<Dictionary<string, object?>>();
+                    PopulateLobbyCharacterOptions(result, customScreen, cOpts);
+                    var rndBtn = GetInstanceFieldValue(customScreen, "_randomizeButton") as NClickableControl;
+                    bool canRnd = rndBtn != null && IsNodeVisible(rndBtn) && rndBtn.IsEnabled;
+                    result["random_character_unlocked"] = canRnd;
+                    if (canRnd)
+                        cOpts.Add(new Dictionary<string, object?> { ["name"] = "RANDOM_CHARACTER", ["enabled"] = true });
+                    AddMenuOptionIfVisible(cOpts, customScreen, "_confirmButton", "embark");
+                    AddMenuOptionIfVisible(cOpts, customScreen, "_confirmButton", "confirm");
+                    AddMenuOptionIfVisible(cOpts, customScreen, "_backButton", "back");
+                    if (cOpts.Count > 0) result["options"] = cOpts;
+                    try
+                    {
+                        var cLobby = customScreen.Lobby;
+                        if (cLobby != null)
+                        {
+                            result["ascension"] = cLobby.Ascension;
+                            result["max_ascension"] = cLobby.MaxAscension;
+                            result["game_mode"] = "custom";
+                        }
+                    }
+                    catch { }
+                }
+                // 3. Blitz run screen
+                else if (FindFirst<NBlitzScreen>(tree.Root) is { } blitzScreen && IsNodeVisible(blitzScreen))
+                {
+                    AddBlitzMenuState(result, blitzScreen);
+                }
+                // 4. Dread run screen
+                else if (FindFirst<NDreadScreen>(tree.Root) is { } dreadScreen && IsNodeVisible(dreadScreen))
+                {
+                    AddDreadMenuState(result, dreadScreen);
+                }
+                // 5. Daily run screen
+                else if (FindFirst<NDailyRunScreen>(tree.Root) is { } dailyScreen && IsNodeVisible(dailyScreen))
+                {
+                    result["menu_screen"] = "daily_run";
+                    result["message"] = "Daily run screen.";
+                    var dOpts = new List<Dictionary<string, object?>>();
+                    AddMenuOptionIfVisible(dOpts, dailyScreen, "_embarkButton", "embark");
+                    AddMenuOptionIfVisible(dOpts, dailyScreen, "_embarkButton", "confirm");
+                    AddMenuOptionIfVisible(dOpts, dailyScreen, "_backButton", "back");
+                    if (dOpts.Count > 0) result["options"] = dOpts;
+                }
+                // 6. Multiplayer join friend screen
+                else if (FindFirst<NJoinFriendScreen>(tree.Root) is { } joinScreen && IsNodeVisible(joinScreen))
+                {
+                    AddMultiplayerJoinMenuState(result, joinScreen);
+                }
+                // 7. Multiplayer load lobby
+                else if (FindFirst<NMultiplayerLoadGameScreen>(tree.Root) is { } loadLobby && IsNodeVisible(loadLobby))
+                {
+                    AddMultiplayerLoadLobbyMenuState(result, loadLobby);
+                }
+                // 8. Character select screen
+                else if (FindFirst<NCharacterSelectScreen>(tree.Root) is { } charSelect && IsNodeVisible(charSelect))
+                {
+                    AddCharacterSelectMenuState(result, charSelect);
+                }
+                // 9. Compendium screen
+                else if (FindFirst<NCompendiumSubmenu>(tree.Root) is { } compendiumSubmenu && IsNodeVisible(compendiumSubmenu))
+                {
+                    result["menu_screen"] = "compendium";
+                    result["message"] = "Compendium screen.";
+                    result["options"] = new List<Dictionary<string, object?>>
+                    {
+                        new() { ["name"] = "back", ["enabled"] = true }
+                    };
+                }
+                // 10. Settings screen
+                else if (FindFirst<NSettingsScreen>(tree.Root) is { } settingsScreen && IsNodeVisible(settingsScreen))
+                {
+                    result["menu_screen"] = "settings";
+                    result["message"] = "Settings screen.";
+                    result["options"] = new List<Dictionary<string, object?>>
+                    {
+                        new() { ["name"] = "back", ["enabled"] = true }
+                    };
+                }
+                // 11. Profile select screen
+                else if (FindFirst<NProfileScreen>(tree.Root) is { } profileScreen && IsNodeVisible(profileScreen))
+                {
+                    result["menu_screen"] = "profile_select";
+                    result["message"] = "Profile select screen.";
+                    result["current_profile_id"] = SaveManager.Instance?.CurrentProfileId;
+
+                    var options = new List<Dictionary<string, object?>>();
+                    var buttons = GetInstanceFieldValue(profileScreen, "_profileButtons") as System.Collections.IEnumerable;
+                    if (buttons != null)
+                    {
+                        foreach (var btn in buttons)
+                        {
+                            var btnId = GetInstanceFieldValue(btn, "_profileId");
+                            if (btnId is int id)
+                            {
+                                var enabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
+                                options.Add(new Dictionary<string, object?>
+                                {
+                                    ["name"] = $"profile_{id}",
+                                    ["enabled"] = enabled ?? true
+                                });
+                            }
+                        }
+                    }
+
+                    var backBtn = GetInstanceFieldValue(profileScreen, "_backButton")
+                        ?? FindFirst<NBackButton>(profileScreen);
+                    if (backBtn is NClickableControl backClickable && IsNodeVisible(backClickable))
+                    {
+                        options.Add(new Dictionary<string, object?>
+                        {
+                            ["name"] = "back",
+                            ["enabled"] = backClickable.IsEnabled
+                        });
+                    }
+
+                    if (options.Count > 0)
+                        result["options"] = options;
+                }
+                // General parent menus (checked only if no sub-screen is open)
+                // 12. Singleplayer submenu
+                else if (FindFirst<NSingleplayerSubmenu>(tree.Root) is { } spSubmenu && IsNodeVisible(spSubmenu))
                 {
                     result["menu_screen"] = "singleplayer";
                     result["message"] = "Select game mode.";
@@ -141,334 +332,109 @@ public static partial class McpMod
                     AddMenuOptionIfVisible(modeOptions, spSubmenu, "_backButton", "back");
                     result["options"] = modeOptions;
                 }
-                // Check for multiplayer host submenu (Standard / Daily / Custom for multiplayer)
-                else
+                // 13. Multiplayer host submenu
+                else if (FindFirst<NMultiplayerHostSubmenu>(tree.Root) is { } mpHostSubmenu && IsNodeVisible(mpHostSubmenu))
                 {
-                    var mpHostSubmenu = FindFirst<NMultiplayerHostSubmenu>(tree.Root);
-                    if (mpHostSubmenu != null && IsNodeVisible(mpHostSubmenu))
-                    {
-                        result["menu_screen"] = "multiplayer_host";
-                        result["message"] = "Multiplayer host: select game mode.";
+                    result["menu_screen"] = "multiplayer_host";
+                    result["message"] = "Multiplayer host: select game mode.";
 
-                        var modeOptions = new List<Dictionary<string, object?>>();
-                        var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_customButton", "custom") };
-                        foreach (var (fieldName, label) in modeFields)
-                        {
-                            try
-                            {
-                                var btn = GetInstanceFieldValue(mpHostSubmenu, fieldName);
-                                if (btn is Control ctrl && IsNodeVisible(ctrl))
-                                {
-                                    var isEnabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
-                                    modeOptions.Add(new Dictionary<string, object?>
-                                    {
-                                        ["name"] = label,
-                                        ["enabled"] = isEnabled ?? true
-                                    });
-                                }
-                            }
-                            catch { }
-                        }
-                        AddMenuOptionIfVisible(modeOptions, mpHostSubmenu, "_backButton", "back");
-                        result["options"] = modeOptions;
-                    }
-                    else
+                    var modeOptions = new List<Dictionary<string, object?>>();
+                    var modeFields = new[] { ("_standardButton", "standard"), ("_dailyButton", "daily"), ("_customButton", "custom") };
+                    foreach (var (fieldName, label) in modeFields)
                     {
-                        // Check for multiplayer submenu (Host / Join / Load / Abandon)
-                        var mpSubmenu = FindFirst<NMultiplayerSubmenu>(tree.Root);
-                        if (mpSubmenu != null && IsNodeVisible(mpSubmenu))
-                        {
-                            result["menu_screen"] = "multiplayer";
-                            result["message"] = "Multiplayer menu.";
-
-                            var mpOptions = new List<Dictionary<string, object?>>();
-                            var mpFields = new[] { ("_hostButton", "host"), ("_joinButton", "join"), ("_loadButton", "load"), ("_abandonButton", "abandon") };
-                            foreach (var (fieldName, label) in mpFields)
-                            {
-                                try
-                                {
-                                    var btn = GetInstanceFieldValue(mpSubmenu, fieldName);
-                                    if (btn is Control ctrl && IsNodeVisible(ctrl))
-                                    {
-                                        var isEnabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
-                                        mpOptions.Add(new Dictionary<string, object?>
-                                        {
-                                            ["name"] = label,
-                                            ["enabled"] = isEnabled ?? true
-                                        });
-                                    }
-                                }
-                                catch { }
-                            }
-                            AddMenuOptionIfVisible(mpOptions, mpSubmenu, "_backButton", "back");
-                            result["options"] = mpOptions;
-                        }
-                    }
-                }
-                // Multiplayer Join Friend screen (lives in the same submenu stack as
-                // NMultiplayerSubmenu; pushed when the user clicks "join")
-                if (result.ContainsKey("menu_screen") == false)
-                {
-                    var joinScreen = FindFirst<NJoinFriendScreen>(tree.Root);
-                    if (joinScreen != null && IsNodeVisible(joinScreen))
-                    {
-                        AddMultiplayerJoinMenuState(result, joinScreen);
-                    }
-                }
-
-                // Multiplayer Load lobby — resume saved MP run. Pushed by NMultiplayerSubmenu
-                // when "load" is clicked (host) or by JoinFlow when joining a save in progress (client).
-                if (result.ContainsKey("menu_screen") == false)
-                {
-                    var loadLobby = FindFirst<NMultiplayerLoadGameScreen>(tree.Root);
-                    if (loadLobby != null && IsNodeVisible(loadLobby))
-                    {
-                        AddMultiplayerLoadLobbyMenuState(result, loadLobby);
-                    }
-                }
-
-                // Check for character select screen
-                if (result.ContainsKey("menu_screen") == false)
-                {
-                    var charSelect = FindFirst<NCharacterSelectScreen>(tree.Root);
-                    if (charSelect != null && IsNodeVisible(charSelect))
-                    {
-                        AddCharacterSelectMenuState(result, charSelect);
-                    }
-                }
-                if (result.ContainsKey("menu_screen") == false)
-                {
-                    var dailyScreen = FindFirst<NDailyRunScreen>(tree.Root);
-                    var customScreen = FindFirst<NCustomRunScreen>(tree.Root);
-                    var blitzScreen = FindFirst<NBlitzScreen>(tree.Root);
-                    var dreadScreen = FindFirst<NDreadScreen>(tree.Root);
-                    if (dailyScreen != null && IsNodeVisible(dailyScreen))
-                    {
-                        result["menu_screen"] = "daily_run";
-                        result["message"] = "Daily run screen.";
-                        var dOpts = new List<Dictionary<string, object?>>();
-                        AddMenuOptionIfVisible(dOpts, dailyScreen, "_embarkButton", "embark");
-                        AddMenuOptionIfVisible(dOpts, dailyScreen, "_embarkButton", "confirm");
-                        AddMenuOptionIfVisible(dOpts, dailyScreen, "_backButton", "back");
-                        if (dOpts.Count > 0) result["options"] = dOpts;
-                    }
-                    else if (customScreen != null && IsNodeVisible(customScreen))
-                    {
-                        result["menu_screen"] = "custom_run";
-                        result["message"] = "Custom run screen.";
-                        var cOpts = new List<Dictionary<string, object?>>();
-                        PopulateLobbyCharacterOptions(result, customScreen, cOpts);
-                        var rndBtn = GetInstanceFieldValue(customScreen, "_randomizeButton") as NClickableControl;
-                        bool canRnd = rndBtn != null && IsNodeVisible(rndBtn) && rndBtn.IsEnabled;
-                        result["random_character_unlocked"] = canRnd;
-                        if (canRnd)
-                            cOpts.Add(new Dictionary<string, object?> { ["name"] = "RANDOM_CHARACTER", ["enabled"] = true });
-                        AddMenuOptionIfVisible(cOpts, customScreen, "_confirmButton", "embark");
-                        AddMenuOptionIfVisible(cOpts, customScreen, "_confirmButton", "confirm");
-                        AddMenuOptionIfVisible(cOpts, customScreen, "_backButton", "back");
-                        if (cOpts.Count > 0) result["options"] = cOpts;
                         try
                         {
-                            var cLobby = customScreen.Lobby;
-                            if (cLobby != null)
+                            var btn = GetInstanceFieldValue(mpHostSubmenu, fieldName);
+                            if (btn is Control ctrl && IsNodeVisible(ctrl))
                             {
-                                result["ascension"] = cLobby.Ascension;
-                                result["max_ascension"] = cLobby.MaxAscension;
-                                result["game_mode"] = "custom";
+                                var isEnabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
+                                modeOptions.Add(new Dictionary<string, object?>
+                                {
+                                    ["name"] = label,
+                                    ["enabled"] = isEnabled ?? true
+                                });
                             }
                         }
                         catch { }
                     }
-                    else if (blitzScreen != null && IsNodeVisible(blitzScreen))
-                    {
-                        AddBlitzMenuState(result, blitzScreen);
-                    }
-                    else if (dreadScreen != null && IsNodeVisible(dreadScreen))
-                    {
-                        AddDreadMenuState(result, dreadScreen);
-                    }
+                    AddMenuOptionIfVisible(modeOptions, mpHostSubmenu, "_backButton", "back");
+                    result["options"] = modeOptions;
                 }
-                if (result.ContainsKey("menu_screen") == false)
+                // 14. Multiplayer submenu
+                else if (FindFirst<NMultiplayerSubmenu>(tree.Root) is { } mpSubmenu && IsNodeVisible(mpSubmenu))
                 {
-                    var timelineScreen = FindFirst<NTimelineScreen>(tree.Root);
-                    var compendiumSubmenu = FindFirst<NCompendiumSubmenu>(tree.Root);
-                    var settingsScreen = FindFirst<NSettingsScreen>(tree.Root);
+                    result["menu_screen"] = "multiplayer";
+                    result["message"] = "Multiplayer menu.";
 
-                        if (timelineScreen != null && IsNodeVisible(timelineScreen))
+                    var mpOptions = new List<Dictionary<string, object?>>();
+                    var mpFields = new[] { ("_hostButton", "host"), ("_joinButton", "join"), ("_loadButton", "load"), ("_abandonButton", "abandon") };
+                    foreach (var (fieldName, label) in mpFields)
+                    {
+                        try
                         {
-                            result["menu_screen"] = "timeline";
-                            result["message"] = "Timeline screen.";
-                            result["options"] = new List<Dictionary<string, object?>>
+                            var btn = GetInstanceFieldValue(mpSubmenu, fieldName);
+                            if (btn is Control ctrl && IsNodeVisible(ctrl))
                             {
-                                new() { ["name"] = "advance", ["enabled"] = true },
-                                new() { ["name"] = "back", ["enabled"] = true }
-                            };
+                                var isEnabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
+                                mpOptions.Add(new Dictionary<string, object?>
+                                {
+                                    ["name"] = label,
+                                    ["enabled"] = isEnabled ?? true
+                                });
+                            }
+                        }
+                        catch { }
+                    }
+                    AddMenuOptionIfVisible(mpOptions, mpSubmenu, "_backButton", "back");
+                    result["options"] = mpOptions;
+                }
+                // 15. Main menu fallback
+                else
+                {
+                    result["menu_screen"] = "main";
+                    result["message"] = "Main menu.";
 
-                            // Read epochs from ProgressState (stable, not hover-dependent)
+                    var mainMenu = FindFirst<NMainMenu>(tree.Root);
+                    if (mainMenu != null)
+                    {
+                        var options = new List<string>();
+                        var blockedOptions = new List<Dictionary<string, object?>>();
+                        var fields = new[] { "_continueButton", "_abandonRunButton", "_singleplayerButton", "_multiplayerButton", "_compendiumButton", "_timelineButton", "_settingsButton", "_quitButton" };
+                        var labels = new[] { "continue", "abandon_run", "singleplayer", "multiplayer", "compendium", "timeline", "settings", "quit" };
+                        var unrevealedEpochs = GetProgressEpochIdsByState("Obtained", "ObtainedNoSlot");
+                        for (int i = 0; i < fields.Length; i++)
+                        {
                             try
                             {
-                                var progress = SaveManager.Instance?.Progress;
-                                if (progress != null)
+                                var btn = GetInstanceFieldValue(mainMenu, fields[i]);
+                                if (btn is NClickableControl clickable &&
+                                    clickable.IsEnabled &&
+                                    clickable.Visible &&
+                                    clickable.IsVisibleInTree())
                                 {
-                                    var epochList = new List<Dictionary<string, object?>>();
-                                    var revealedCount = 0;
-                                    var obtainedCount = 0;
-                                    var lockedCount = 0;
-                                    var noSlotCount = 0;
-                                    foreach (var epoch in progress.Epochs)
+                                    if (labels[i] == "timeline" && unrevealedEpochs.Count > 0)
                                     {
-                                        var eraName = epoch.Id;
-                                        var state = epoch.State.ToString();
-                                        // Clean up ID to readable name
-                                        var name = System.Text.RegularExpressions.Regex.Replace(eraName, @"(\d+)$", "");
-                                        name = System.Text.RegularExpressions.Regex.Replace(name, @"(?<=[a-z])(?=[A-Z])", " ");
-
-                                        switch (epoch.State)
+                                        blockedOptions.Add(new Dictionary<string, object?>
                                         {
-                                            case EpochState.Revealed:
-                                                revealedCount++;
-                                                break;
-                                            case EpochState.Obtained:
-                                            case EpochState.ObtainedNoSlot:
-                                                obtainedCount++;
-                                                break;
-                                            case EpochState.NotObtained:
-                                                lockedCount++;
-                                                break;
-                                            case EpochState.NoSlot:
-                                                noSlotCount++;
-                                                break;
-                                        }
-
-                                        epochList.Add(new Dictionary<string, object?>
-                                        {
-                                            ["id"] = eraName,
-                                            ["name"] = name,
-                                            ["state"] = state,
-                                            ["obtained"] = epoch.ObtainDate
+                                            ["name"] = "timeline",
+                                            ["enabled"] = false,
+                                            ["reason"] = "manual_epoch_reveal_required",
+                                            ["pending_epoch_ids"] = unrevealedEpochs
                                         });
+                                        continue;
                                     }
 
-                                    result["epochs"] = epochList;
-                                    result["total_slots"] = epochList.Count;
-                                    result["completed_count"] = revealedCount;
-                                    result["revealed_count"] = revealedCount;
-                                    result["obtained_unrevealed_count"] = obtainedCount;
-                                    result["locked_count"] = lockedCount;
-                                    result["no_slot_count"] = noSlotCount;
+                                    options.Add(labels[i]);
                                 }
                             }
                             catch { }
                         }
-                        else if (compendiumSubmenu != null && IsNodeVisible(compendiumSubmenu))
-                        {
-                            result["menu_screen"] = "compendium";
-                            result["message"] = "Compendium screen.";
-                            result["options"] = new List<Dictionary<string, object?>>
-                            {
-                                new() { ["name"] = "back", ["enabled"] = true }
-                            };
-                        }
-                        else if (settingsScreen != null && IsNodeVisible(settingsScreen))
-                        {
-                            result["menu_screen"] = "settings";
-                            result["message"] = "Settings screen.";
-                            result["options"] = new List<Dictionary<string, object?>>
-                            {
-                                new() { ["name"] = "back", ["enabled"] = true }
-                            };
-                        }
-                        else
-                        {
-                            var profileScreen = FindFirst<NProfileScreen>(tree.Root);
-                            if (profileScreen != null && IsNodeVisible(profileScreen))
-                            {
-                                result["menu_screen"] = "profile_select";
-                                result["message"] = "Profile select screen.";
-                                result["current_profile_id"] = SaveManager.Instance?.CurrentProfileId;
-
-                                var options = new List<Dictionary<string, object?>>();
-                                var buttons = GetInstanceFieldValue(profileScreen, "_profileButtons") as System.Collections.IEnumerable;
-                                if (buttons != null)
-                                {
-                                    foreach (var btn in buttons)
-                                    {
-                                        var btnId = GetInstanceFieldValue(btn, "_profileId");
-                                        if (btnId is int id)
-                                        {
-                                            var enabled = btn.GetType().GetProperty("IsEnabled")?.GetValue(btn) as bool?;
-                                            options.Add(new Dictionary<string, object?>
-                                            {
-                                                ["name"] = $"profile_{id}",
-                                                ["enabled"] = enabled ?? true
-                                            });
-                                        }
-                                    }
-                                }
-
-                                var backBtn = GetInstanceFieldValue(profileScreen, "_backButton")
-                                    ?? FindFirst<NBackButton>(profileScreen);
-                                if (backBtn is NClickableControl backClickable && IsNodeVisible(backClickable))
-                                {
-                                    options.Add(new Dictionary<string, object?>
-                                    {
-                                        ["name"] = "back",
-                                        ["enabled"] = backClickable.IsEnabled
-                                    });
-                                }
-
-                                if (options.Count > 0)
-                                    result["options"] = options;
-                            }
-                        }
-                        if (!result.ContainsKey("menu_screen"))
-                        {
-                            result["menu_screen"] = "main";
-                            result["message"] = "Main menu.";
-
-                        var mainMenu = FindFirst<NMainMenu>(tree.Root);
-                        if (mainMenu != null)
-                        {
-                            var options = new List<string>();
-                            var blockedOptions = new List<Dictionary<string, object?>>();
-                            var fields = new[] { "_continueButton", "_abandonRunButton", "_singleplayerButton", "_multiplayerButton", "_compendiumButton", "_timelineButton", "_settingsButton", "_quitButton" };
-                            var labels = new[] { "continue", "abandon_run", "singleplayer", "multiplayer", "compendium", "timeline", "settings", "quit" };
-                            var unrevealedEpochs = GetProgressEpochIdsByState("Obtained", "ObtainedNoSlot");
-                            for (int i = 0; i < fields.Length; i++)
-                            {
-                                try
-                                {
-                                    var btn = GetInstanceFieldValue(mainMenu, fields[i]);
-                                    if (btn is NClickableControl clickable &&
-                                        clickable.IsEnabled &&
-                                        clickable.Visible &&
-                                        clickable.IsVisibleInTree())
-                                    {
-                                        if (labels[i] == "timeline" && unrevealedEpochs.Count > 0)
-                                        {
-                                            blockedOptions.Add(new Dictionary<string, object?>
-                                            {
-                                                ["name"] = "timeline",
-                                                ["enabled"] = false,
-                                                ["reason"] = "manual_epoch_reveal_required",
-                                                ["pending_epoch_ids"] = unrevealedEpochs
-                                            });
-                                            continue;
-                                        }
-
-                                        options.Add(labels[i]);
-                                    }
-                                }
-                                catch { }
-                            }
-                            if (options.Count > 0)
-                                result["options"] = options;
-                            if (blockedOptions.Count > 0)
-                                result["blocked_options"] = blockedOptions;
-                        }
+                        if (options.Count > 0)
+                            result["options"] = options;
+                        if (blockedOptions.Count > 0)
+                            result["blocked_options"] = blockedOptions;
                     }
                 }
-            } // close if (!result.ContainsKey("menu_screen"))
             }
             else
             {
@@ -1986,14 +1952,13 @@ public static partial class McpMod
             return state;
         }
 
+        var validEntries = GetValidMerchantEntries(inventory, isFakeMerchant: true);
         var items = new List<Dictionary<string, object?>>();
-        int index = 0;
 
         // FakeMerchant only sells relics (no cards, potions, or card removal)
-        foreach (var entry in inventory.RelicEntries)
+        for (int index = 0; index < validEntries.Count; index++)
         {
-            if (entry == null)
-                continue;
+            var entry = validEntries[index];
             var item = new Dictionary<string, object?>
             {
                 ["index"] = index,
@@ -2002,7 +1967,7 @@ public static partial class McpMod
                 ["is_stocked"] = entry.IsStocked,
                 ["can_afford"] = entry.EnoughGold
             };
-            if (entry.Model is { } relic)
+            if (entry is MerchantRelicEntry relicEntry && relicEntry.Model is { } relic)
             {
                 item["relic_id"] = relic.Id.Entry;
                 item["relic_name"] = SafeGetText(() => relic.Title);
@@ -2010,7 +1975,6 @@ public static partial class McpMod
                 item["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic);
             }
             items.Add(item);
-            index++;
         }
 
         state["items"] = items;
@@ -2119,98 +2083,75 @@ public static partial class McpMod
 
     private static void PopulateShopItems(MerchantInventory inventory, Dictionary<string, object?> state)
     {
+        var validEntries = GetValidMerchantEntries(inventory, isFakeMerchant: false);
         var items = new List<Dictionary<string, object?>>();
-        int index = 0;
 
-        // Cards
-        foreach (var entry in inventory.CardEntries)
+        for (int index = 0; index < validEntries.Count; index++)
         {
+            var entry = validEntries[index];
             var item = new Dictionary<string, object?>
             {
                 ["index"] = index,
-                ["category"] = "card",
-                ["price"] = entry.Cost,
-                ["is_stocked"] = entry.IsStocked,
-                ["can_afford"] = entry.EnoughGold,
-                ["on_sale"] = entry.IsOnSale
-            };
-            if (entry.CreationResult?.Card is { } card)
-            {
-                var cardInfo = BuildCardInfo(card);
-                item["card_id"] = cardInfo["id"];
-                item["card_name"] = cardInfo["name"];
-                item["card_type"] = cardInfo["type"];
-                item["card_cost"] = cardInfo["cost"];
-                item["card_star_cost"] = cardInfo["star_cost"];
-                item["card_rarity"] = cardInfo["rarity"];
-                item["card_description"] = cardInfo["description"];
-                item["keywords"] = cardInfo["keywords"];
-                item["is_upgraded"] = cardInfo.GetValueOrDefault("is_upgraded", false);
-                item["is_upgradable"] = cardInfo.GetValueOrDefault("is_upgradable", false);
-                if (cardInfo.TryGetValue("enchantment", out var ench))
-                    item["enchantment"] = ench;
-                if (cardInfo.TryGetValue("affliction", out var affl))
-                    item["affliction"] = affl;
-            }
-            items.Add(item);
-            index++;
-        }
-
-        // Relics
-        foreach (var entry in inventory.RelicEntries)
-        {
-            var item = new Dictionary<string, object?>
-            {
-                ["index"] = index,
-                ["category"] = "relic",
                 ["price"] = entry.Cost,
                 ["is_stocked"] = entry.IsStocked,
                 ["can_afford"] = entry.EnoughGold
             };
-            if (entry.Model is { } relic)
-            {
-                item["relic_id"] = relic.Id.Entry;
-                item["relic_name"] = SafeGetText(() => relic.Title);
-                item["relic_description"] = SafeGetText(() => relic.DynamicDescription);
-                item["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic);
-            }
-            items.Add(item);
-            index++;
-        }
 
-        // Potions
-        foreach (var entry in inventory.PotionEntries)
-        {
-            var item = new Dictionary<string, object?>
+            if (entry is MerchantCardEntry cardEntry)
             {
-                ["index"] = index,
-                ["category"] = "potion",
-                ["price"] = entry.Cost,
-                ["is_stocked"] = entry.IsStocked,
-                ["can_afford"] = entry.EnoughGold
-            };
-            if (entry.Model is { } potion)
-            {
-                item["potion_id"] = potion.Id.Entry;
-                item["potion_name"] = SafeGetText(() => potion.Title);
-                item["potion_description"] = SafeGetText(() => potion.DynamicDescription);
-                item["keywords"] = BuildHoverTips(potion.ExtraHoverTips);
+                item["category"] = "card";
+                item["on_sale"] = cardEntry.IsOnSale;
+                if (cardEntry.CreationResult?.Card is { } card)
+                {
+                    var cardInfo = BuildCardInfo(card);
+                    item["card_id"] = cardInfo["id"];
+                    item["card_name"] = cardInfo["name"];
+                    item["card_type"] = cardInfo["type"];
+                    item["card_cost"] = cardInfo["cost"];
+                    item["card_star_cost"] = cardInfo["star_cost"];
+                    item["card_rarity"] = cardInfo["rarity"];
+                    item["card_description"] = cardInfo["description"];
+                    item["keywords"] = cardInfo["keywords"];
+                    item["is_upgraded"] = cardInfo.GetValueOrDefault("is_upgraded", false);
+                    item["is_upgradable"] = cardInfo.GetValueOrDefault("is_upgradable", false);
+                    if (cardInfo.TryGetValue("enchantment", out var ench))
+                        item["enchantment"] = ench;
+                    if (cardInfo.TryGetValue("affliction", out var affl))
+                        item["affliction"] = affl;
+                }
             }
-            items.Add(item);
-            index++;
-        }
-
-        // Card removal
-        if (inventory.CardRemovalEntry is { } removal)
-        {
-            items.Add(new Dictionary<string, object?>
+            else if (entry is MerchantRelicEntry relicEntry)
             {
-                ["index"] = index,
-                ["category"] = "card_removal",
-                ["price"] = removal.Cost,
-                ["is_stocked"] = removal.IsStocked,
-                ["can_afford"] = removal.EnoughGold
-            });
+                item["category"] = "relic";
+                if (relicEntry.Model is { } relic)
+                {
+                    item["relic_id"] = relic.Id.Entry;
+                    item["relic_name"] = SafeGetText(() => relic.Title);
+                    item["relic_description"] = SafeGetText(() => relic.DynamicDescription);
+                    item["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic);
+                }
+            }
+            else if (entry is MerchantPotionEntry potionEntry)
+            {
+                item["category"] = "potion";
+                if (potionEntry.Model is { } potion)
+                {
+                    item["potion_id"] = potion.Id.Entry;
+                    item["potion_name"] = SafeGetText(() => potion.Title);
+                    item["potion_description"] = SafeGetText(() => potion.DynamicDescription);
+                    item["keywords"] = BuildHoverTips(potion.ExtraHoverTips);
+                }
+            }
+            else if (entry is MerchantCardRemovalEntry)
+            {
+                item["category"] = "card_removal";
+            }
+            else
+            {
+                item["category"] = "unknown";
+            }
+
+            items.Add(item);
         }
 
         state["items"] = items;
@@ -2390,13 +2331,12 @@ public static partial class McpMod
         var state = new Dictionary<string, object?>();
 
         // Reward items
-        var rewardButtons = FindAll<NRewardButton>(rewardsScreen);
+        var rewardButtons = GetValidRewardButtons(rewardsScreen);
         var items = new List<Dictionary<string, object?>>();
-        int index = 0;
-        foreach (var button in rewardButtons)
+        for (int index = 0; index < rewardButtons.Count; index++)
         {
-            if (button.Reward == null || !button.IsEnabled) continue;
-            var reward = button.Reward;
+            var button = rewardButtons[index];
+            var reward = button.Reward!;
 
             var item = new Dictionary<string, object?>
             {
@@ -2422,7 +2362,6 @@ public static partial class McpMod
             }
 
             items.Add(item);
-            index++;
         }
         state["items"] = items;
 
@@ -2688,18 +2627,14 @@ public static partial class McpMod
 
         state["prompt"] = "Choose a card.";
 
-        var cardHolders = FindAllSortedByPosition<NGridCardHolder>(screen);
+        var cardHolders = GetValidChooseCardHolders(screen);
         var cards = new List<Dictionary<string, object?>>();
-        int index = 0;
-        foreach (var holder in cardHolders)
+        for (int index = 0; index < cardHolders.Count; index++)
         {
-            var card = holder.CardModel;
-            if (card == null) continue;
-
-            var cardInfo = BuildCardInfo(card);
+            var holder = cardHolders[index];
+            var cardInfo = BuildCardInfo(holder.CardModel!);
             cardInfo["index"] = index;
             cards.Add(cardInfo);
-            index++;
         }
         state["cards"] = cards;
 

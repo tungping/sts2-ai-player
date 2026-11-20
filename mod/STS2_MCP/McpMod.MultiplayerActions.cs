@@ -22,7 +22,9 @@ public static partial class McpMod
         if (!RunManager.Instance.NetService.Type.IsMultiplayer())
             return Error("Not in a multiplayer run. Use /api/v1/singleplayer instead.");
 
-        var runState = RunManager.Instance.DebugOnlyGetState()!;
+        var runState = RunManager.Instance?.DebugOnlyGetState();
+        if (runState == null)
+            return Error("Run state is not available");
         var player = LocalContext.GetMe(runState);
         if (player == null)
             return Error("Could not find local player");
