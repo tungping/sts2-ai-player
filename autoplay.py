@@ -149,6 +149,12 @@ PERSISTENT_RUN_STATE_KEYS = (
     "target_character",
     "autonomy_mode",
     "seen_architect",
+    "last_alive_hp",
+    "_turn_plan_acted_round",
+    "game_version",
+    "pending_combat_free_select",
+    "_fruit_juice_failed_floor",
+    "_frond_ooc_failed_floor",
 )
 
 ANCIENT_STARTING_RELIC_IDS = {
@@ -505,6 +511,12 @@ def restore_run_history_from_cache(session_cache: Optional[SessionCache]) -> boo
     for k in PERSISTENT_RUN_STATE_KEYS:
         if k in snap:
             val = snap[k]
+            cur_val = run_history.get(k)
+            if cur_val not in (None, "", False, [], {}, -1) and k in (
+                "model_version", "autonomy_mode", "combat_mode", "game_mode",
+                "target_game_mode", "target_character", "target_ascension", "setup_confirmed"
+            ):
+                continue
             if isinstance(val, list):
                 run_history[k] = list(val)
             elif isinstance(val, dict):
@@ -554,10 +566,12 @@ def sync_run_history_from_state(
 
     if raw_seed and session_cache is not None:
         prev_cache_seed = session_cache.run_seed
+        run_hist_seed = run_history.get("seed", "")
         if prev_cache_seed and prev_cache_seed != raw_seed:
-            reset_run_history()
+            if run_hist_seed and run_hist_seed != raw_seed:
+                reset_run_history(preserve_config=True)
+                _cleanup_act_handoff_file(session_cache)
             session_cache.sync_seed(raw_seed)
-            _cleanup_act_handoff_file(session_cache)
         else:
             session_cache.sync_seed(raw_seed)
 
@@ -1253,9 +1267,9 @@ def build_act_handoff_summary(
         lines.append(f"ActNote: {act_note}")
     journal = list(run_history.get("decision_journal") or [])
     cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
-    recent_j = journal[cursor:] if 0 <= cursor < len(journal) else []
+    recent_j = (journal[cursor:] if 0 <= cursor < len(journal) else journal)[-5:]
     if recent_j:
-        lines.append("Recent: " + " ; ".join(recent_j[-5:]))
+        lines.append("Recent: " + " ; ".join(recent_j))
     lines.append(f"Resume: python3 autoplay.py step --mode {autonomy} --combat-mode {combat_mode}")
     return "\n".join(lines)
 
@@ -1397,10 +1411,10 @@ def start_new_run(
             time.sleep(1.5)
         return
 
-    reset_run_history()
+    reset_run_history(preserve_config=True)
     if clear_cache is not None:
         if hasattr(clear_cache, "clear_run_state"):
-            clear_cache.clear_run_state()
+            clear_cache.clear_run_state(clear_seed=True)
         if hasattr(clear_cache, "clear_combat_potion_decisions"):
             clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
     run_history["game_mode"] = preserved_game_mode
@@ -1500,7 +1514,7 @@ def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
     digests = run_history.setdefault("act_digests", [])
     existing = next((d for d in digests if d.get("act") == act_num), None)
     if existing is not None:
-        return dict(existing)
+        return existing
     player = state.get("player") or {}
     deck = get_current_deck(state)
     char = player.get("character", run_history.get("character", ""))
@@ -1508,7 +1522,6 @@ def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
     journal = list(run_history.get("decision_journal") or [])
     cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
     highlights = journal[cursor:] if 0 <= cursor <= len(journal) else journal[-8:]
-    run_history["_journal_digest_cursor"] = len(journal)
     digest_entry = {
         "act": act_num,
         "end_hp": int(player.get("hp") or 0),
@@ -1519,7 +1532,7 @@ def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
         "highlights": highlights,
     }
     digests.append(digest_entry)
-    return dict(digest_entry)
+    return digest_entry
 
 
 def _resolve_game_over_victory(state: Dict[str, Any], run_hist: Optional[Dict[str, Any]] = None) -> Tuple[bool, int]:
@@ -1732,6 +1745,7 @@ def dispatch_state(
                     inj_act = cand
         if no_act_yield or (not yield_for_agent) or eff_autonomy == "combat_only":
             run_history["last_acknowledged_act"] = cur_act
+            run_history["_journal_digest_cursor"] = len(run_history.get("decision_journal") or [])
         elif inj_act is not None:
             dec = str(inj_act.get("decision") or inj_act.get("action") or "ack").strip().lower() if isinstance(inj_act, dict) else str(inj_act).strip().lower()
             if dec in ("ack", "acknowledge", "continue", "continue_act", "ok", "proceed", ""):
@@ -1739,6 +1753,7 @@ def dispatch_state(
                 if note:
                     digest_entry["agent_note"] = note
                 run_history["last_acknowledged_act"] = cur_act
+                run_history["_journal_digest_cursor"] = len(run_history.get("decision_journal") or [])
         else:
             player = state.get("player") or {}
             deck_profile = compile_deck_profile(
@@ -1759,7 +1774,7 @@ def dispatch_state(
             )
             full_journal = list(run_history.get("decision_journal") or [])
             cursor = int(run_history.get("_journal_digest_cursor", 0) or 0)
-            recent_journal = full_journal[cursor:] if 0 <= cursor < len(full_journal) else full_journal[-12:]
+            recent_journal = (full_journal[cursor:] if 0 <= cursor < len(full_journal) else full_journal)[-12:]
             if not recent_journal and full_journal:
                 recent_journal = full_journal[-8:]
             act_payload = {
@@ -2179,6 +2194,7 @@ def step_autopilot(
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     if cli_or_env_model:
         _set_run_model_version(cli_or_env_model)
+    save_run_history_to_cache(cache)
 
     is_mock = (api_post_fn is not None or api_get_fn is not None)
     if need_setup_prompt:
@@ -2545,10 +2561,10 @@ def step_autopilot(
                 except Exception as exc:
                     log(f"GAME_OVER main_menu return skipped: {exc}")
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
-            cache.clear_run_state()
+            cache.clear_run_state(clear_seed=True)
             cache.clear_last_yield()
             _cleanup_act_handoff_file(cache, is_mock=is_mock)
-            reset_run_history()
+            reset_run_history(preserve_config=True)
             return res_summary
 
         if kind == "MENU":
@@ -2777,6 +2793,7 @@ def normalize_and_apply_injection(
             else:
                 digests[-1]["agent_note"] = act_note
 
+        run_history["_journal_digest_cursor"] = len(run_history.get("decision_journal") or [])
         save_run_history_to_cache(session_cache)
         if to_act_int is not None:
             for _act_key in (f"to_{to_act_int}", "pending_ack", "active"):
@@ -2793,7 +2810,7 @@ def normalize_and_apply_injection(
         handoff_path = _write_act_handoff_file(
             handoff_sum,
             session_cache=session_cache,
-            is_mock=(not bool(write_handoff)) if write_handoff is not None else _is_default_cache_path(session_cache),
+            is_mock=(not bool(write_handoff)) if write_handoff is not None else False,
         )
         session_cache.clear_last_yield()
         applied_act: Dict[str, Any] = {
@@ -2957,16 +2974,25 @@ def normalize_and_apply_injection(
             "decision": ooc_res_dec or "resume",
         }
 
+    is_explicit_ooc_context = (
+        target_yield_type == "OUT_OF_COMBAT_DECISION"
+        or target_screen in (OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "menu", "rest_site", "shop", "fake_merchant", "event", "map", "rewards", "treasure"})
+    )
+
     # 1. Potion Stop-Loss Decision
     is_potion_payload = False
-    if isinstance(data, dict):
-        pot_dec = str(data.get("decision") or data.get("action") or "").lower()
-        if target_yield_type == "POTION_STOP_LOSS" or pot_dec in ("use_potion", "hold_potions") or (
-            pot_dec in ("use", "hold") and ("slot" in data or target_yield_type == "POTION_STOP_LOSS")
-        ):
+    if not is_explicit_ooc_context or target_yield_type == "POTION_STOP_LOSS":
+        if isinstance(data, dict):
+            pot_dec = str(data.get("decision") or data.get("action") or "").lower()
+            if target_yield_type == "POTION_STOP_LOSS" or (
+                not is_explicit_ooc_context and (
+                    pot_dec in ("use_potion", "hold_potions")
+                    or (pot_dec in ("use", "hold") and ("slot" in data or target_yield_type == "POTION_STOP_LOSS"))
+                )
+            ):
+                is_potion_payload = True
+        elif target_yield_type == "POTION_STOP_LOSS" and isinstance(data, str):
             is_potion_payload = True
-    elif target_yield_type == "POTION_STOP_LOSS" and isinstance(data, str):
-        is_potion_payload = True
 
     if is_potion_payload:
         session_cache.set_combat_decision("potion", "active", data)
@@ -2976,11 +3002,17 @@ def normalize_and_apply_injection(
     # 2. Combat JIT Scalar Pricing
     is_jit_payload = False
     if isinstance(data, dict):
-        has_jit_envelope_keys = any(
-            k in data for k in ("card_scalars", "cards", "unknown_cards", "enemy_scalars", "enemy_statuses", "unknown_enemy_statuses", "scalars", "card_id")
-        )
         has_direct_scalar_keys = any(k in data for k in COMBAT_JIT_SCALAR_KEYS | ENEMY_JIT_SCALAR_KEYS)
-        if target_yield_type == "COMBAT_JIT_PRICING" or has_jit_envelope_keys or has_direct_scalar_keys:
+        has_pure_jit_envelope = any(k in data for k in ("card_scalars", "enemy_scalars", "unknown_cards", "unknown_enemy_statuses"))
+        if target_yield_type == "COMBAT_JIT_PRICING":
+            is_jit_payload = True
+        elif not is_explicit_ooc_context:
+            has_jit_envelope_keys = any(
+                k in data for k in ("card_scalars", "cards", "unknown_cards", "enemy_scalars", "enemy_statuses", "unknown_enemy_statuses", "scalars", "card_id")
+            )
+            if has_jit_envelope_keys or has_direct_scalar_keys:
+                is_jit_payload = True
+        elif has_pure_jit_envelope or has_direct_scalar_keys:
             is_jit_payload = True
 
     if is_jit_payload and isinstance(data, dict):

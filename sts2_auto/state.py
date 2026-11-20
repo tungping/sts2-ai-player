@@ -263,56 +263,69 @@ def get_wiki_card(cid, cname=""):
         return None
 
 
-def reset_run_history():
-    run_history["start_time"] = ""
-    run_history["character"] = ""
-    run_history["seed"] = ""
-    run_history["act"] = 1
-    run_history["floor"] = 1
-    run_history["picked_cards"] = []
-    run_history["events"] = []
-    run_history["ancient_choice"] = ""
-    run_history["last_enemy"] = "未知敌人"
-    run_history["death_cause"] = ""
-    run_history["tracked_deck"] = []
-    run_history["tracked_relics"] = []
-    run_history["skipped_card_on_floor"] = -1
-    run_history["skipped_card_rewards_count"] = 0
-    run_history["skipped_card_rewards_floor"] = -1
-    run_history["last_claimed_card_items_count"] = None
-    run_history["rerolled_pack_sigs"] = []
-    run_history["sacrificed_pack_sigs"] = []
-    run_history["next_node_forced_elite"] = False
-    run_history["route_context"] = {"has_shop_ahead": False, "has_rest_ahead": False, "shop_distance": 99, "rest_distance": 99}
-    run_history["next_node_is_boss"] = False
-    run_history["last_combat_state"] = {}
-    run_history["act_boss"] = ""
-    run_history["pending_enchant_type"] = None
-    run_history["shop_cards_bought_on_floor"] = {}
-    run_history["skipped_special_card_floor"] = -1
-    run_history["skipped_potion_on_floor"] = -1
-    run_history["decision_journal"] = []
-    run_history["combat_entry_snapshot"] = None
-    run_history["shop_session_summary"] = None
-    run_history["act_digests"] = []
-    run_history["last_acknowledged_act"] = 0
-    run_history["loss_recap_pending"] = False
-    run_history["_journal_digest_cursor"] = 0
-    run_history["model_version"] = ""
-    run_history["ascension"] = None
-    run_history["_pending_map_transition"] = None
-    run_history["_embark_in_flight"] = None
-    run_history["combat_mode"] = ""
-    run_history["seen_architect"] = False
-    run_history["_empty_enemies_play_polls"] = 0
-    run_history["_turn_plan_acted_round"] = 0
-    run_history["autonomy_mode"] = ""
-    run_history["game_mode"] = ""
-    run_history["setup_confirmed"] = False
-    run_history["target_ascension"] = None
-    run_history["target_game_mode"] = ""
-    run_history["target_character"] = ""
-    run_history["game_version"] = ""
+def reset_run_history(preserve_config: bool = False):
+    saved_model = run_history.get("model_version", "")
+    saved_autonomy = run_history.get("autonomy_mode", "")
+    saved_combat_mode = run_history.get("combat_mode", "")
+    saved_game_version = run_history.get("game_version", "")
+
+    run_history.clear()
+
+    run_history.update({
+        "start_time": "",
+        "character": "",
+        "seed": "",
+        "act": 1,
+        "floor": 1,
+        "picked_cards": [],
+        "events": [],
+        "ancient_choice": "",
+        "last_enemy": "未知敌人",
+        "death_cause": "",
+        "tracked_deck": [],
+        "tracked_relics": [],
+        "skipped_card_on_floor": -1,
+        "skipped_card_rewards_count": 0,
+        "skipped_card_rewards_floor": -1,
+        "last_claimed_card_items_count": None,
+        "rerolled_pack_sigs": [],
+        "sacrificed_pack_sigs": [],
+        "next_node_forced_elite": False,
+        "route_context": {"has_shop_ahead": False, "has_rest_ahead": False, "shop_distance": 99, "rest_distance": 99},
+        "next_node_is_boss": False,
+        "last_combat_state": {},
+        "act_boss": "",
+        "pending_enchant_type": None,
+        "shop_cards_bought_on_floor": {},
+        "skipped_special_card_floor": -1,
+        "skipped_potion_on_floor": -1,
+        "decision_journal": [],
+        "combat_entry_snapshot": None,
+        "shop_session_summary": None,
+        "act_digests": [],
+        "last_acknowledged_act": 0,
+        "loss_recap_pending": False,
+        "_journal_digest_cursor": 0,
+        "model_version": saved_model if preserve_config else "",
+        "ascension": None,
+        "_pending_map_transition": None,
+        "_embark_in_flight": None,
+        "combat_mode": saved_combat_mode if preserve_config else "",
+        "seen_architect": False,
+        "_empty_enemies_play_polls": 0,
+        "_turn_plan_acted_round": 0,
+        "autonomy_mode": saved_autonomy if preserve_config else "",
+        "game_mode": "",
+        "setup_confirmed": False,
+        "target_ascension": None,
+        "target_game_mode": "",
+        "target_character": "",
+        "game_version": saved_game_version if preserve_config else "",
+        "last_alive_hp": None,
+        "pending_combat_free_select": None,
+        "_fruit_juice_failed_floor": -1,
+        "_frond_ooc_failed_floor": -1,
+    })
 
 def init_tracked_deck(character):
     c = character.lower()

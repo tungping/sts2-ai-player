@@ -265,13 +265,19 @@ def load_shared_knowledge(force_reload=False):
         _CACHED_SHARED_MTIME = mtime
         return _CACHED_SHARED
     except Exception:
-        return {}
+        if _CACHED_SHARED is not None:
+            return _CACHED_SHARED
+        fallback = copy.deepcopy(initial_template)
+        fallback["_unwritable"] = True
+        return fallback
 
 
 def save_shared_knowledge(data=None):
     global _CACHED_SHARED, _CACHED_SHARED_MTIME
     if data is None:
         data = _CACHED_SHARED or {}
+    if data.get("_unwritable"):
+        return
     # Rule B.2.3 & v2.1: Strictly forbid observed_card_effects, micro EMA dicts, and static signature tables
     data.pop("observed_card_effects", None)
     for deprecated_k in [

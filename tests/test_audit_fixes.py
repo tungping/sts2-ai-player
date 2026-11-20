@@ -734,5 +734,128 @@ class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
         self.assertGreater(score, 0, f"Star card must NOT be blocked at -500 when deck has REGENT_STAR_GEN (got {score})")
 
 
+class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
+    def test_injection_routing_anti_hijacking_out_of_combat(self):
+        import tempfile
+        from sts2_auto.core.session_cache import SessionCache
+        import autoplay
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cpath = os.path.join(tmpdir, "cache.json")
+            cache = SessionCache(cpath)
+
+            # Scenario 1: Fake merchant out-of-combat yield
+            last_yield_merchant = {
+                "yield_type": "OUT_OF_COMBAT_DECISION",
+                "screen_type": "fake_merchant",
+                "state_context": {"screen_type": "fake_merchant"},
+            }
+            # Injecting use_potion for merchant must NOT be hijacked to POTION_STOP_LOSS
+            res1 = autoplay.normalize_and_apply_injection(
+                {"action": "use_potion", "slot": 0},
+                session_cache=cache,
+                last_yield=last_yield_merchant,
+            )
+            self.assertEqual(res1["applied_type"], "OUT_OF_COMBAT_DECISION")
+            self.assertEqual(res1["decision_key"], "fake_merchant")
+            # Must NOT write to potion::active
+            self.assertIsNone(cache.get_combat_decision("potion", "active"))
+            # Must be retrievable via get_combat_decision("fake_merchant", "active")
+            self.assertIsNotNone(cache.get_combat_decision("fake_merchant", "active"))
+
+            # Scenario 2: Rest site campfire smithing
+            last_yield_rest = {
+                "yield_type": "OUT_OF_COMBAT_DECISION",
+                "screen_type": "rest_site",
+                "state_context": {"screen_type": "rest_site"},
+            }
+            # Injecting smith with card_id must NOT be hijacked to COMBAT_JIT_PRICING
+            res2 = autoplay.normalize_and_apply_injection(
+                {"decision": "smith", "card_id": "BASH"},
+                session_cache=cache,
+                last_yield=last_yield_rest,
+            )
+            self.assertEqual(res2["applied_type"], "OUT_OF_COMBAT_DECISION")
+            self.assertEqual(res2["decision_key"], "rest_site")
+
+    def test_scalar_shadowing_prevention(self):
+        import tempfile
+        from sts2_auto.core.session_cache import SessionCache
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cpath = os.path.join(tmpdir, "cache.json")
+            cache = SessionCache(cpath)
+
+            # First set static scalar for STRIKE
+            cache.set_combat_scalar("STRIKE", "Deal 6 damage.", {"scale": 1.0}, context_sensitive=False)
+            val1 = cache.get_combat_scalar("STRIKE", "Deal 6 damage.")
+            self.assertEqual(val1, {"scale": 1.0})
+
+            # Now set context-sensitive scalar for STRIKE in LETHAL bucket
+            # It must clear the conflicting static scalar so it isn't shadowed!
+            cache.set_combat_scalar("STRIKE", "Deal 6 damage.", {"scale": 2.5}, context_sensitive=True, state_bucket="LETHAL")
+            val_ctx = cache.get_combat_scalar("STRIKE", "Deal 6 damage.", state_bucket="LETHAL")
+            self.assertEqual(val_ctx, {"scale": 2.5})
+            # Without state bucket, the old static scalar is gone (returns None)
+            val_none = cache.get_combat_scalar("STRIKE", "Deal 6 damage.", state_bucket=None)
+            self.assertIsNone(val_none)
+
+    def test_act_transition_real_object_and_recent_journal(self):
+        import tempfile
+        from sts2_auto.state import reset_run_history, run_history
+        from sts2_auto.core.session_cache import SessionCache
+        import autoplay
+
+        reset_run_history()
+        run_history["decision_journal"] = [f"Decision {i}" for i in range(10)]
+        run_history["act"] = 2
+        run_history["last_acknowledged_act"] = 1
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cpath = os.path.join(tmpdir, "cache.json")
+            cache = SessionCache(cpath)
+            state = {
+                "state_type": "map",
+                "run": {"act": 2, "floor": 18, "seed": "TRANS_SEED"},
+                "player": {"character": "IRONCLAD", "hp": 65, "max_hp": 80, "gold": 120},
+            }
+            # Archive digest
+            d = autoplay._archive_act_digest(1, state)
+            self.assertIn(d, run_history["act_digests"])
+
+            # Injected ack with act_note
+            cache.set_combat_decision("act_transition", "to_2", {"decision": "ack", "act_note": "Save gold for shop"})
+            outcome = autoplay.dispatch_state(
+                state,
+                session_cache=cache,
+                yield_for_agent=True,
+            )
+            # Must update the real object in run_history["act_digests"]
+            matched = next(x for x in run_history["act_digests"] if x.get("act") == 1)
+            self.assertEqual(matched.get("agent_note"), "Save gold for shop")
+
+            # Check that build_act_handoff_summary includes Recent:
+            summary = autoplay.build_act_handoff_summary(state=state, session_cache=cache, to_act=2)
+            self.assertIn("Recent:", summary)
+
+    def test_load_shared_knowledge_corrupt_file_protection(self):
+        import tempfile
+        from sts2_auto import adaptive
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_file = os.path.join(tmpdir, "shared_knowledge.json")
+            with open(bad_file, "w", encoding="utf-8") as fp:
+                fp.write("CORRUPTED_NOT_JSON {{{")
+
+            with patch("sts2_auto.adaptive.SHARED_KNOWLEDGE_PATH", bad_file):
+                data = adaptive.load_shared_knowledge(force_reload=True)
+                self.assertTrue(data.get("_unwritable"))
+                # save_shared_knowledge must refuse to overwrite the bad file with empty content
+                adaptive.save_shared_knowledge(data)
+                with open(bad_file, "r", encoding="utf-8") as fp:
+                    content = fp.read()
+                self.assertIn("CORRUPTED_NOT_JSON", content)
+
+
 if __name__ == "__main__":
     unittest.main()

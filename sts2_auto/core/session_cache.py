@@ -200,7 +200,8 @@ class SessionCache:
 
     def _save(self) -> None:
         try:
-            os.makedirs(os.path.dirname(os.path.abspath(self.cache_path)), exist_ok=True)
+            cache_dir = os.path.dirname(os.path.abspath(self.cache_path))
+            os.makedirs(cache_dir, exist_ok=True)
             payload = {
                 "run_seed": self.run_seed,
                 "static_scalars": self.static_scalars,
@@ -209,8 +210,10 @@ class SessionCache:
                 "last_yield": self.last_yield,
                 "run_state": self.run_state,
             }
-            with open(self.cache_path, "w", encoding="utf-8") as fp:
+            tmp_path = f"{self.cache_path}.tmp.{os.getpid()}"
+            with open(tmp_path, "w", encoding="utf-8") as fp:
                 json.dump(payload, fp, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, self.cache_path)
         except Exception:
             pass
 
@@ -223,12 +226,14 @@ class SessionCache:
         if not seed_str:
             return
         if self.run_seed != seed_str:
+            had_old_seed = bool(self.run_seed)
             self.run_seed = seed_str
-            self.static_scalars.clear()
-            self.context_scalars.clear()
-            self.transient_combat_decisions.clear()
-            self.last_yield = None
-            self.run_state.clear()
+            if had_old_seed:
+                self.static_scalars.clear()
+                self.context_scalars.clear()
+                self.transient_combat_decisions.clear()
+                self.last_yield = None
+                self.run_state.clear()
             self._save()
 
     def save_run_state(self, snapshot: Dict[str, Any]) -> None:
@@ -240,11 +245,14 @@ class SessionCache:
         """Returns persisted run_state dictionary (empty dict if none)."""
         return dict(self.run_state or {})
 
-    def clear_run_state(self) -> None:
-        """Clears persisted run_state snapshot on game over / new run."""
-        if self.run_state:
-            self.run_state.clear()
-            self._save()
+    def clear_run_state(self, clear_seed: bool = False) -> None:
+        """Clears persisted run_state snapshot and transient decisions on game over / new run."""
+        self.run_state.clear()
+        self.transient_combat_decisions.clear()
+        self.last_yield = None
+        if clear_seed:
+            self.run_seed = ""
+        self._save()
 
     def set_last_yield(self, yield_payload: Optional[Dict[str, Any]]) -> None:
         """Persists the most recent YIELD_FOR_AGENT metadata for CLI inject resolution."""
@@ -266,12 +274,14 @@ class SessionCache:
         keep_active: bool = False,
         clear_all_combat_transient: bool = False,
         preserve_run_yields: bool = False,
+        clear_ooc: bool = False,
     ) -> int:
         """
         Clears stale in-combat transient decisions (especially `potion::{round}::{bucket}` holds)
         so previous-floor decisions cannot bleed across encounters.
         When `clear_all_combat_transient=True` and `preserve_run_yields=False`, also purges
         cross-act (`act_transition::`) and end-of-run (`loss_recap::`) transient markers.
+        When `clear_ooc=True`, purges out-of-combat bindings and transient screen decisions.
         """
         prefixes = ["potion::"]
         if clear_all_combat_transient:
@@ -288,6 +298,22 @@ class SessionCache:
                     "act_transition::",
                     "loss_recap::",
                 ])
+        if clear_ooc:
+            prefixes.extend([
+                "ooc_binding::",
+                "ooc_state::",
+                "shop::",
+                "rest_site::",
+                "card_reward::",
+                "event::",
+                "map::",
+                "card_select::",
+                "treasure::",
+                "rewards::",
+                "bundle_select::",
+                "relic_select::",
+                "menu::",
+            ])
         removed = 0
         for k in list(self.transient_combat_decisions.keys()):
             if keep_active and k == "potion::active":
@@ -378,8 +404,11 @@ class SessionCache:
         cid = str(card_id or "").upper().strip()
         thash = self._hash_text(residual_text)
 
+        static_key = f"{cid}::{thash}"
         if not context_sensitive:
-            static_key = f"{cid}::{thash}"
+            to_remove = [k for k in self.context_scalars if k.startswith(f"{static_key}::")]
+            for k in to_remove:
+                self.context_scalars.pop(k, None)
             self.static_scalars[static_key] = {
                 "card_id": cid,
                 "text_hash": thash,
@@ -387,6 +416,7 @@ class SessionCache:
                 "context_sensitive": False,
             }
         else:
+            self.static_scalars.pop(static_key, None)
             b_key = str(state_bucket or "DEFAULT")
             ctx_key = f"{cid}::{thash}::{b_key}"
             self.context_scalars[ctx_key] = {
