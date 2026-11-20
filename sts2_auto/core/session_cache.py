@@ -56,8 +56,10 @@ def compute_combat_state_bucket(
     alive_enemies = alive_enemies or []
 
     # 1. HP Tier
-    hp = int(player.get("hp", 0))
-    max_hp = max(1, int(player.get("max_hp", 80)))
+    raw_hp = player.get("hp")
+    hp = int(raw_hp) if raw_hp is not None else 0
+    raw_max_hp = player.get("max_hp")
+    max_hp = max(1, int(raw_max_hp) if raw_max_hp is not None else 80)
     hp_pct = hp / max_hp
     if hp_pct <= 0.30:
         hp_tier = "HP_CRITICAL"
@@ -100,7 +102,8 @@ def compute_combat_state_bucket(
         threat_tier = "THREAT_FATAL"
 
     # 3. Energy Bucket
-    energy = int(player.get("energy", 3))
+    raw_energy = player.get("energy")
+    energy = int(raw_energy) if raw_energy is not None else 3
     if energy <= 1:
         energy_bucket = "E_LOW"
     elif energy <= 3:

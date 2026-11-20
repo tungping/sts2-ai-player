@@ -477,7 +477,7 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
     route outlook/context, actuarial risk advisory, and categorized inventory.
     """
     player = state.get("player", {}) or {}
-    shop_data = state.get("shop", {}) or state.get("fake_merchant", {}).get("shop", {}) or {}
+    shop_data = (state.get("shop") or {}) or ((state.get("fake_merchant") or {}).get("shop") or {}) or {}
     raw_items = shop_data.get("items") or shop_data.get("entries") or []
 
     hp = int(player.get("hp", 50) or 0)

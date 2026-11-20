@@ -26,7 +26,8 @@ _DEFAULT_PROFILE = CharacterProfile()
 def get_profile(character: Optional[str] = None) -> CharacterProfile:
     if not character:
         return _DEFAULT_PROFILE
-    key = str(character).upper().strip()
+    from ..adaptive import normalize_char_key
+    key = normalize_char_key(character)
     return _PROFILES.get(key, _DEFAULT_PROFILE)
 
 

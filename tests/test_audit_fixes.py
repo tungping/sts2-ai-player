@@ -423,5 +423,61 @@ class TestAuditFixesPhaseA(unittest.TestCase):
         )
 
 
+class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
+    def test_typing_hints_no_name_error(self):
+        import typing
+        from sts2_auto.core import combat_engine, event_engine
+        hints_combat = typing.get_type_hints(combat_engine._parse_attack_intent_label)
+        self.assertIn("return", hints_combat)
+        hints_event = typing.get_type_hints(event_engine._slim_ooc_cards)
+        self.assertIn("return", hints_event)
+
+    def test_fool_profile_normalized_and_max_hp(self):
+        from sts2_auto.profiles import get_profile, FoolProfile
+        prof1 = get_profile("The Fool")
+        self.assertIsInstance(prof1, FoolProfile)
+        self.assertEqual(prof1.max_hp, 77)
+
+        prof2 = get_profile("愚者")
+        self.assertIsInstance(prof2, FoolProfile)
+        self.assertEqual(prof2.max_hp, 77)
+
+        prof3 = get_profile("CHARACTER.FOOL")
+        self.assertIsInstance(prof3, FoolProfile)
+
+        prof_ironclad = get_profile("The Ironclad")
+        self.assertEqual(prof_ironclad.name, "IRONCLAD")
+
+    def test_session_cache_none_values_safety(self):
+        from sts2_auto.core.session_cache import compute_combat_state_bucket
+        # Test explicit None for hp, max_hp, energy
+        player = {"hp": None, "max_hp": None, "energy": None, "draw_pile": None}
+        bucket = compute_combat_state_bucket(player=player, alive_enemies=[])
+        self.assertIsInstance(bucket, str)
+
+    def test_adaptive_advisory_empty_act_safety(self):
+        from sts2_auto.adaptive import get_actuarial_advisory
+        adv1 = get_actuarial_advisory({"act": ""})
+        self.assertEqual(adv1["act"], 1)
+        adv2 = get_actuarial_advisory({"act": "Act 2"})
+        self.assertEqual(adv2["act"], 2)
+
+    def test_context_compiler_fake_merchant_none_safety(self):
+        from sts2_auto.core.context_compiler import compile_shop_manifest
+        manifest = compile_shop_manifest({"fake_merchant": None, "shop": None})
+        self.assertIn("gold", manifest)
+
+    def test_state_run_recap_empty_or_none_players(self):
+        from sts2_auto.state import _extract_telemetry_from_run_file
+        run_file_data = {
+            "players": [],
+            "map_point_history": [[{"player_stats": [], "rooms": []}]],
+            "killed_by_event": None,
+            "killed_by_encounter": None,
+        }
+        res = _extract_telemetry_from_run_file(run_file_data)
+        self.assertIn("seed", res)
+
+
 if __name__ == "__main__":
     unittest.main()

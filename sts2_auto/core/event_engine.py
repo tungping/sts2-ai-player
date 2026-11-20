@@ -1,6 +1,7 @@
 import os
 import re
 import time
+from typing import Any, Dict, List, Optional, Tuple, Set
 from ..config import STATUS_AND_CURSE_IDS
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
 from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent, player_has_relic

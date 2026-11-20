@@ -1,7 +1,7 @@
 import re
 import math
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple, Set
 from ..state import log, api_post as _default_api_post, run_history
 from ..config import STATUS_AND_CURSE_IDS
 from ..cards import (

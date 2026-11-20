@@ -484,10 +484,12 @@ def _extract_telemetry_from_run_file(run_file_data):
         if start_ts
         else (run_history["start_time"] or time.strftime("%Y-%m-%d %H:%M"))
     )
-    raw_char = run_file_data.get("players", [{}])[0].get("character", "")
+    players_list = run_file_data.get("players") or []
+    first_player = players_list[0] if players_list and isinstance(players_list[0], dict) else {}
+    raw_char = first_player.get("character", "")
     character = char_map.get(raw_char, run_history["character"] or "未知职业")
     all_acts = run_file_data.get("map_point_history", [[]])
-    floors = [pt for act_pts in all_acts for pt in act_pts] if all_acts else []
+    floors = [pt for act_pts in all_acts for pt in (act_pts or [])] if all_acts else []
     total_floor = len(floors) if floors else run_history["floor"]
 
     damage_events = []
@@ -498,22 +500,25 @@ def _extract_telemetry_from_run_file(run_file_data):
     ancient_relic = ""
 
     for idx, pt in enumerate(floors, 1):
-        pstats = pt.get("player_stats", [{}])[0]
-        dmg = pstats.get("damage_taken", 0)
-        anc = [a.get("TextKey", "") for a in pstats.get("ancient_choice", []) if a.get("was_chosen")]
+        if not isinstance(pt, dict):
+            continue
+        pstats_list = pt.get("player_stats") or []
+        pstats = pstats_list[0] if pstats_list and isinstance(pstats_list[0], dict) else {}
+        dmg = pstats.get("damage_taken", 0) or 0
+        anc = [a.get("TextKey", "") for a in (pstats.get("ancient_choice") or []) if isinstance(a, dict) and a.get("was_chosen")]
         if anc and not ancient_relic:
             ancient_relic = anc[0]
-        gained_raw = [c.get("id", "").replace("CARD.", "") for c in pstats.get("cards_gained", [])]
+        gained_raw = [str(c.get("id", "")).replace("CARD.", "") for c in (pstats.get("cards_gained") or []) if isinstance(c, dict)]
         gained_clean = []
         for c in gained_raw:
             if c not in STARTER_CARD_IDS:
                 cname = c.replace("_", " ").title()
                 picked_cards.append(cname)
                 gained_clean.append(c)
-        rooms = pt.get("rooms", [{}])
-        enc_id = rooms[0].get("model_id") if rooms else pt.get("map_point_type")
+        rooms = pt.get("rooms") or []
+        enc_id = rooms[0].get("model_id") if rooms and isinstance(rooms[0], dict) else pt.get("map_point_type")
         enc_name = (
-            enc_id.replace("ENCOUNTER.", "")
+            str(enc_id).replace("ENCOUNTER.", "")
             .replace("EVENT.", "")
             .replace("_NORMAL", "")
             .replace("_WEAK", "")
@@ -532,9 +537,9 @@ def _extract_telemetry_from_run_file(run_file_data):
             "cards_gained": gained_clean,
             "encounter": enc_name,
         })
-        ev_choices = pstats.get("event_choices", [])
+        ev_choices = pstats.get("event_choices", []) or []
         if ev_choices and idx > 1:
-            raw_title_obj = ev_choices[-1].get("title", "")
+            raw_title_obj = ev_choices[-1].get("title", "") if isinstance(ev_choices[-1], dict) else ""
             if isinstance(raw_title_obj, dict):
                 raw_title_str = str(raw_title_obj.get("key", ""))
             else:
@@ -548,10 +553,11 @@ def _extract_telemetry_from_run_file(run_file_data):
         if dmg >= 10 and idx < total_floor:
             damage_events.append((dmg, f"第{idx}层【{enc_name}】(-{dmg}血)"))
 
-    final_pt = floors[-1] if floors else {}
-    final_pstats = final_pt.get("player_stats", [{}])[0]
-    final_dmg = final_pstats.get("damage_taken", 0)
-    final_rooms = final_pt.get("rooms", [{}])
+    final_pt = floors[-1] if floors and isinstance(floors[-1], dict) else {}
+    final_pstats_list = final_pt.get("player_stats") or []
+    final_pstats = final_pstats_list[0] if final_pstats_list and isinstance(final_pstats_list[0], dict) else {}
+    final_dmg = final_pstats.get("damage_taken", 0) or 0
+    final_rooms = final_pt.get("rooms") or []
     killed_event = run_file_data.get("killed_by_event")
     killed_enc = run_file_data.get("killed_by_encounter")
     if killed_event and killed_event != "NONE.NONE":
@@ -559,9 +565,10 @@ def _extract_telemetry_from_run_file(run_file_data):
     elif killed_enc and killed_enc != "NONE.NONE":
         killer_raw = killed_enc
     else:
-        killer_raw = final_rooms[0].get("model_id") if final_rooms else run_history["last_enemy"]
+        killer_raw = (final_rooms[0].get("model_id") if final_rooms and isinstance(final_rooms[0], dict) else None) or run_history.get("last_enemy", "")
     killer_name = (
-        killer_raw.replace("ENCOUNTER.", "")
+        str(killer_raw or "")
+        .replace("ENCOUNTER.", "")
         .replace("EVENT.", "")
         .replace("_NORMAL", "")
         .replace("_WEAK", "")
@@ -572,7 +579,7 @@ def _extract_telemetry_from_run_file(run_file_data):
     ancient_name = ancient_relic.replace("_", " ").title() if ancient_relic else run_history.get("ancient_choice", "")
     relics_obtained = [
         str(r.get("id", "")).replace("RELIC.", "")
-        for r in run_file_data.get("players", [{}])[0].get("relics", [])
+        for r in first_player.get("relics", [])
         if isinstance(r, dict) and r.get("id")
     ]
     game_version = str(run_file_data.get("build_id") or "").strip()

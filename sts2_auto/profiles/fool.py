@@ -9,7 +9,7 @@ from .base_profile import CharacterProfile
 
 class FoolProfile(CharacterProfile):
     name: str = "FOOL"
-    max_hp: int = 75
+    max_hp: int = 77
     default_macro_params: Dict[str, Any] = {
         **CharacterProfile.default_macro_params,
         "rest_hp_threshold": 0.45,

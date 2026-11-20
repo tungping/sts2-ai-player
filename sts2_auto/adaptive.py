@@ -395,7 +395,11 @@ def get_actuarial_advisory(state=None):
         raw_act = run_info.get("act")
     if raw_act is None:
         raw_act = player.get("act")
-    act = int(1 if raw_act is None else raw_act)
+    try:
+        act = int(raw_act) if raw_act is not None and str(raw_act).strip() != "" else 1
+    except (ValueError, TypeError):
+        digits = re.findall(r"\d+", str(raw_act or ""))
+        act = int(digits[0]) if digits else 1
     deck = state.get("deck") or player.get("deck") or []
     deck_size = len(deck)
 
