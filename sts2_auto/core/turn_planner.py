@@ -96,6 +96,18 @@ def _card_has_exhaust(card: Dict[str, Any]) -> bool:
     return False
 
 
+def _extract_target_id(enemy_obj: Any) -> Optional[str]:
+    if not isinstance(enemy_obj, dict):
+        return str(enemy_obj) if enemy_obj is not None else None
+    if enemy_obj.get("combat_id") is not None:
+        return str(enemy_obj["combat_id"])
+    if enemy_obj.get("entity_id") is not None:
+        return str(enemy_obj["entity_id"])
+    if enemy_obj.get("id") is not None:
+        return str(enemy_obj["id"])
+    return None
+
+
 def _card_sig(card: Dict[str, Any]) -> str:
     cid = _norm_card_id(card.get("id"))
     upg = 1 if bool(card.get("is_upgraded", False)) else 0
@@ -312,7 +324,8 @@ def build_combat_turn_plan_yield(
         },
         "enemies": [
             {
-                "id": e.get("entity_id") or e.get("id"),
+                "id": _extract_target_id(e) or e.get("name", "Enemy"),
+                "combat_id": str(e["combat_id"]) if e.get("combat_id") is not None else None,
                 "entity_id": e.get("entity_id") or e.get("id"),
                 "name": e.get("name", "Enemy"),
                 "hp": int(e.get("hp") or 0),
@@ -497,7 +510,7 @@ class CombatSequenceExecutor:
                 session_cache.consume_combat_decision("combat_turn_plan", "active")
                 return None
 
-            cur_alive_ids = {str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies}
+            cur_alive_ids = {str(_extract_target_id(e)) for e in alive_enemies if _extract_target_id(e) is not None}
             prev_alive_ids = {str(eid) for eid in (snap.get("alive_enemy_ids") or [])}
             if cur_alive_ids - prev_alive_ids:
                 return self._clear_and_yield(
@@ -586,7 +599,7 @@ class CombatSequenceExecutor:
                 if chosen_pot is None:
                     try:
                         s_idx = int(req_slot)
-                        if 0 <= s_idx < len(potions) and _is_potion_usable(potions[s_idx]):
+                        if 0 <= s_idx < len(potions) and _is_potion_usable(potions[s_idx]) and potions[s_idx].get("slot") is None:
                             chosen_pot = potions[s_idx]
                     except Exception:
                         chosen_pot = None
@@ -624,15 +637,13 @@ class CombatSequenceExecutor:
             if is_non_enemy_potion or (req_is_self_placeholder and not needs_target):
                 bound_tid = None
             elif req_tid is not None:
+                req_tid_str = str(req_tid).strip()
                 t_en = next(
                     (
                         e for e in alive_enemies
-                        if e.get("combat_id") == req_tid
-                        or e.get("entity_id") == req_tid
-                        or e.get("id") == req_tid
-                        or str(e.get("combat_id")) == str(req_tid)
-                        or str(e.get("entity_id")) == str(req_tid)
-                        or str(e.get("id")) == str(req_tid)
+                        if (e.get("combat_id") is not None and str(e["combat_id"]).strip() == req_tid_str)
+                        or (e.get("entity_id") is not None and str(e["entity_id"]).strip() == req_tid_str)
+                        or (e.get("id") is not None and str(e["id"]).strip() == req_tid_str)
                     ),
                     None,
                 )
@@ -643,10 +654,10 @@ class CombatSequenceExecutor:
                         combat_mode,
                         interrupt_reason="TARGET_ALREADY_DEAD",
                     )
-                bound_tid = t_en.get("combat_id") or t_en.get("entity_id") or t_en.get("id")
+                bound_tid = _extract_target_id(t_en)
             elif needs_target:
                 if len(alive_enemies) == 1:
-                    bound_tid = alive_enemies[0].get("entity_id") or alive_enemies[0].get("id")
+                    bound_tid = _extract_target_id(alive_enemies[0])
                 else:
                     return self._clear_and_yield(
                         state,
@@ -662,7 +673,7 @@ class CombatSequenceExecutor:
                 "floor": cur_floor,
                 "round": round_num,
                 "enc_sig": enc_sig,
-                "alive_enemy_ids": sorted(str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies),
+                "alive_enemy_ids": sorted(str(_extract_target_id(e)) for e in alive_enemies if _extract_target_id(e) is not None),
                 "draw_pile_len": _get_draw_pile_len(player),
                 "expected_hand_counts": _hand_sig_counts(hand),
                 "allow_shiv_add": 0,
@@ -672,7 +683,7 @@ class CombatSequenceExecutor:
 
             post_payload: Dict[str, Any] = {"action": "use_potion", "slot": chosen_pot.get("slot", req_slot)}
             if bound_tid is not None:
-                post_payload["target"] = bound_tid
+                post_payload["target"] = str(bound_tid)
             res = api_post(post_payload)
             if not isinstance(res, dict) or res.get("status") != "ok":
                 return self._clear_and_yield(
@@ -819,15 +830,13 @@ class CombatSequenceExecutor:
             if resolved_card.get("target_type") == "AnyEnemy":
                 req_tid = step.get("target_id") or step.get("target")
                 if req_tid is not None:
+                    req_tid_str = str(req_tid).strip()
                     target_enemy_obj = next(
                         (
                             e for e in alive_enemies
-                            if e.get("combat_id") == req_tid
-                            or e.get("entity_id") == req_tid
-                            or e.get("id") == req_tid
-                            or str(e.get("combat_id")) == str(req_tid)
-                            or str(e.get("entity_id")) == str(req_tid)
-                            or str(e.get("id")) == str(req_tid)
+                            if (e.get("combat_id") is not None and str(e["combat_id"]).strip() == req_tid_str)
+                            or (e.get("entity_id") is not None and str(e["entity_id"]).strip() == req_tid_str)
+                            or (e.get("id") is not None and str(e["id"]).strip() == req_tid_str)
                         ),
                         None,
                     )
@@ -838,11 +847,11 @@ class CombatSequenceExecutor:
                             combat_mode,
                             interrupt_reason="TARGET_ALREADY_DEAD",
                         )
-                    bound_target_id = target_enemy_obj.get("combat_id") or target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
+                    bound_target_id = _extract_target_id(target_enemy_obj)
                 else:
                     if len(alive_enemies) == 1:
                         target_enemy_obj = alive_enemies[0]
-                        bound_target_id = target_enemy_obj.get("combat_id") or target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
+                        bound_target_id = _extract_target_id(target_enemy_obj)
                     else:
                         return self._clear_and_yield(
                             state,
@@ -1088,7 +1097,7 @@ class CombatSequenceExecutor:
                 "floor": cur_floor,
                 "round": round_num,
                 "enc_sig": enc_sig,
-                "alive_enemy_ids": sorted(str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies),
+                "alive_enemy_ids": sorted(str(_extract_target_id(e)) for e in alive_enemies if _extract_target_id(e) is not None),
                 "draw_pile_len": _get_draw_pile_len(player),
                 "expected_hand_counts": exp_counts,
                 "allow_shiv_add": allow_shiv_add,
@@ -1100,7 +1109,7 @@ class CombatSequenceExecutor:
 
             post_payload = {"action": "play_card", "card_index": resolved_card["index"]}
             if bound_target_id is not None:
-                post_payload["target"] = bound_target_id
+                post_payload["target"] = str(bound_target_id)
             res = api_post(post_payload)
             if not isinstance(res, dict) or res.get("status") != "ok":
                 return self._clear_and_yield(

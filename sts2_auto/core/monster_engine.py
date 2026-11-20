@@ -134,7 +134,7 @@ def does_enemy_respawn_on_death(enemy: Dict[str, Any]) -> bool:
         return True
     if get_enemy_status_amount(enemy, "STEAM_ERUPTION") > 0:
         return True
-    eid = _norm(enemy.get("id") or enemy.get("name") or "")
+    eid = _norm(enemy)
     if "TEST_SUBJECT" in eid or "TESTSUBJECT" in eid:
         return True
     return False

@@ -381,15 +381,17 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             for m in re.finditer(r"[\(\[]\s*(?:deal\s+)?\d+\s+damage\s*[\)\]]", rem, re.I):
                 rem = _erase_span(rem, m.start(), m.end())
 
-        # AOE check & enemy lose HP / enemy buff
+        # AOE check & enemy lose HP (record in damage, hits=1, is_aoe=True)
         for m in re.finditer(r"\ball\s+enemies\s+lose\s+(\d+)\s+hp\b", rem, re.I):
             atomic["is_aoe"] = True
+            atomic["damage"] = int(m.group(1))
+            atomic["hits"] = max(1, atomic["hits"])
+            had_damage_in_clause = True
             rem = _erase_span(rem, m.start(), m.end())
 
-        for m in re.finditer(r"\ball\s+enemies\s+gain\s+(\d+)\s+([a-z_]+)\b", rem, re.I):
-            rem = _erase_span(rem, m.start(), m.end())
+        # Note: 'all enemies gain ...' is an enemy buff clause; do not erase so it remains in residual_clauses
 
-        for m in re.finditer(r"\b(?:to\s+)?all\s+enemies\b", rem, re.I):
+        for m in re.finditer(r"\b(?:to\s+)?all\s+enemies(?!\s+gain)\b", rem, re.I):
             atomic["is_aoe"] = True
             rem = _erase_span(rem, m.start(), m.end())
 
@@ -418,7 +420,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             rem = _erase_span(rem, m.start(), m.end())
 
         if had_damage_in_clause:
-            for m in re.finditer(r"\bdeal[s]?\b.*?\btwice\b|\btwice\b(?=.*?damage)", rem, re.I):
+            for m in re.finditer(r"\btwice\b", rem, re.I):
                 atomic["hits"] = 2
                 rem = _erase_span(rem, m.start(), m.end())
                 had_hits_modifier = True
@@ -538,7 +540,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
         # 8. Regular status & attributes
         buff_pat = re.compile(
-            r"\bgain\s+(\d+\s+(?:strength|dexterity|vigor|plating|stretch)"
+            r"(?<!enemies\s)\bgain\s+(\d+\s+(?:strength|dexterity|vigor|plating|stretch)"
             r"(?:\s*(?:,|and)\s*\d+\s+(?:strength|dexterity|vigor|plating|stretch))*)\b",
             re.I,
         )
