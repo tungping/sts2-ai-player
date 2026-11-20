@@ -1840,6 +1840,7 @@ def solve_lethal_knapsack(
         return False, None, 0, 0, 0
 
     already_vuln = enemy_has_status(enemy, "VULNERABLE")
+    init_artifact_knap = get_enemy_status_amount(enemy, "ARTIFACT")
 
     pen_nib_r_knap = get_player_relic(player, "PEN_NIB")
     pen_nib_init_knap = int(pen_nib_r_knap.get("counter", 0)) if pen_nib_r_knap else -1
@@ -1918,8 +1919,10 @@ def solve_lethal_knapsack(
         c_cost = get_card_energy_cost(c, energy)
         s_cost = get_card_star_cost(c)
         if c_cost <= energy and s_cost <= stars:
+            c_applies_v = applies_vulnerable(c) and (cid_s != "UPROOT" or init_impaled > 0)
+            eff_v_single = already_vuln or (c_applies_v and init_artifact_knap == 0)
             b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d, _, _, _ = simulate_single_card(
-                c, energy, already_vuln, False, base_poison, base_accel, base_doom, 0, cur_orbs=init_orbs, stars_gained_this_turn=0,
+                c, energy, eff_v_single, False, base_poison, base_accel, base_doom, 0, cur_orbs=init_orbs, stars_gained_this_turn=0,
                 cur_pen_nib=pen_nib_init_knap, pen_nib_consumed=False, cur_kusa=kusa_init_knap, cur_arrows=init_arrows,
                 cur_flutter=init_flutter,
             )
@@ -2037,6 +2040,7 @@ def solve_lethal_knapsack(
         rem_plays_cap=None, melodies_set=frozenset(), new_melodies_cnt=0,
         curl_up_rem=curl_up_blk, extra_blk=0, cur_flutter=init_flutter,
         vc_ready=init_vc_ready_knap, crab_rage_rem=target_has_crab_rage, ally_aoe_dmg=0,
+        cur_artifact=0,
     ):
         nonlocal best_dmg, best_first, best_tuple, best_spent_e, best_atk_hits
         if first_card is not None:
@@ -2120,7 +2124,17 @@ def solve_lethal_knapsack(
                 tot_evoke_tgt = min(tot_evoke_tgt, hard_to_kill_cap)
             b_dmg += tot_evoke_tgt
             vuln_from_card = applies_vulnerable(c) and (cid != "UPROOT" or cur_impaled > 0)
-            next_vuln = cur_vuln or vuln_from_card
+            next_artifact = cur_artifact
+            if vuln_from_card:
+                if next_artifact > 0:
+                    next_artifact -= 1
+                    next_vuln = cur_vuln
+                else:
+                    next_vuln = True
+            else:
+                next_vuln = cur_vuln
+                if next_artifact > 0 and (applies_weak_or_str_down(c) or n_pois > cur_poison or n_doom > cur_doom):
+                    next_artifact -= 1
             next_atk_played = atk_played or (c.get("type") == "Attack" and b_dmg > 0)
             base_next_e = 0 if str(c.get("cost", "")).upper() == "X" else (rem_e - c_cost)
             next_e = base_next_e + _card_energy_gain_now(c, base_next_e) + tot_orb_e
@@ -2241,6 +2255,7 @@ def solve_lethal_knapsack(
                 next_plays_cap, next_melodies_set, next_new_melodies_cnt,
                 next_curl_up_rem, next_extra_blk, next_flutter,
                 next_vc_ready, next_crab_rage_rem, next_ally_aoe_dmg,
+                next_artifact,
             )
 
         dfs(
@@ -2253,9 +2268,10 @@ def solve_lethal_knapsack(
             rem_plays_cap, melodies_set, new_melodies_cnt,
             curl_up_rem, extra_blk, cur_flutter,
             vc_ready, crab_rage_rem, ally_aoe_dmg,
+            cur_artifact,
         )
 
-    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0)
+    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0, init_artifact_knap)
     return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
 def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
@@ -3302,6 +3318,7 @@ def beam_search_best_turn_action(
     round_num=1,
     is_dps_race=False,
     is_nob=False,
+    has_enrage=False,
     acceptable_chip=2,
     begone_skip=False,
     has_fogmog_alive=False,
@@ -3339,6 +3356,7 @@ def beam_search_best_turn_action(
 
     beam_width = int(get_macro_param("beam_search_width", 24))
     max_depth = int(get_macro_param("beam_search_max_depth", 6))
+    has_enrage_active = is_nob or has_enrage or any(enemy_has_status(e, "ENRAGE") for e in (alive_enemies or []))
 
     if max_cards_to_play is None:
         max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand)
@@ -3490,6 +3508,7 @@ def beam_search_best_turn_action(
             "eot_dmg": eot_dmg,
             "vuln": get_enemy_status_amount(e, "VULNERABLE"),
             "weak": get_enemy_status_amount(e, "WEAK"),
+            "artifact": get_enemy_status_amount(e, "ARTIFACT"),
             "poison": get_enemy_status_amount(e, "POISON"),
             "doom": get_enemy_status_amount(e, "DOOM"),
             "demise": get_enemy_status_amount(e, "DEMISE"),
@@ -3940,6 +3959,7 @@ def beam_search_best_turn_action(
                 bool(en.get("crab_rage", False)),
                 en.get("str_up", 0),
                 en.get("curl_up", 0),
+                en.get("artifact", 0),
             )
             for en in sim["enemies"]
         )
@@ -4336,13 +4356,13 @@ def beam_search_best_turn_action(
                     new_osty = sim["osty_bonus"]
                     new_sic = sim["sic_em"]
                     new_accel = sim["bonus_accel"]
-                    new_nob = sim["nob_enrage"] + (2 * replay_mult if (is_nob and ctype == "Skill") else 0)
+                    new_nob = sim["nob_enrage"] + (2 * replay_mult if (has_enrage_active and ctype == "Skill") else 0)
                     new_self_hp = sim["self_hp_loss"]
                     new_self_dmg_unblk = int(sim.get("self_dmg_unblk", 0))
                     new_thorns = sim["thorns_taken"]
                     new_dazed_added = int(sim.get("dazed_added", 0))
                     new_str_down = dict(sim["str_down"])
-                    _has_skill_enrage_enemy = is_nob or any(
+                    _has_skill_enrage_enemy = has_enrage_active or any(
                         float(hen.get("skill_enrage_dmg", 0.0) or 0.0) > 0.0
                         for hen in sim["enemies"]
                     )
@@ -4917,29 +4937,38 @@ def beam_search_best_turn_action(
                     # Vulnerable / Weak / Strength-Down / Poison / Doom applications
                     if applies_vulnerable(card) and (cid != "UPROOT" or (t_en and t_en.get("impaled", 0) > 0)):
                         for hen in hit_targets:
-                            hen["vuln"] += 2 * replay_mult
+                            if hen.get("artifact", 0) > 0:
+                                hen["artifact"] -= 1
+                            else:
+                                hen["vuln"] += 2 * replay_mult
                     if applies_weak_or_str_down(card):
                         is_x_cost_debuff = str(card.get("cost", "")).upper() == "X"
                         x_debuff_val = _card_effective_x_yield(card, sim["energy"], player) if is_x_cost_debuff else 0
                         m_str_loss = re.search(r"lose[s]?\s+(\d+)\s+strength", desc_low)
                         for hen in hit_targets:
-                            if m_str_loss:
-                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1)) * replay_mult
-                            elif is_x_cost_debuff and ("lose x" in desc_low or "lose x+1" in desc_low or "lose x + 1" in desc_low):
-                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + x_debuff_val * replay_mult
-                            if is_x_cost_debuff and ("apply x" in desc_low or "apply x+1" in desc_low or "apply x + 1" in desc_low):
-                                hen["weak"] += x_debuff_val * replay_mult
-                            elif not m_str_loss and "lose x" not in desc_low and "lose x+1" not in desc_low:
-                                hen["weak"] += 2 * replay_mult
+                            if hen.get("artifact", 0) > 0:
+                                hen["artifact"] -= 1
+                            else:
+                                if m_str_loss:
+                                    new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1)) * replay_mult
+                                elif is_x_cost_debuff and ("lose x" in desc_low or "lose x+1" in desc_low or "lose x + 1" in desc_low):
+                                    new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + x_debuff_val * replay_mult
+                                if is_x_cost_debuff and ("apply x" in desc_low or "apply x+1" in desc_low or "apply x + 1" in desc_low):
+                                    hen["weak"] += x_debuff_val * replay_mult
+                                elif not m_str_loss and "lose x" not in desc_low and "lose x+1" not in desc_low:
+                                    hen["weak"] += 2 * replay_mult
 
                     p_add, acc_add, p_now = estimate_card_poison(
                         card, enemy=t_en["raw_ref"], player=player, alive_enemy_count=len(new_enemies)
                     )
                     if p_add > 0:
                         for hen in hit_targets:
-                            hen["poison"] += p_add
-                            if p_now:
-                                _apply_sim_damage_to_enemy(hen, hen["poison"], hits=1, blockable=False, count_hit=False)
+                            if hen.get("artifact", 0) > 0:
+                                hen["artifact"] -= 1
+                            else:
+                                hen["poison"] += p_add
+                                if p_now:
+                                    _apply_sim_damage_to_enemy(hen, hen["poison"], hits=1, blockable=False, count_hit=False)
                     if acc_add > 0:
                         new_accel += acc_add
 
@@ -4948,9 +4977,12 @@ def beam_search_best_turn_action(
                     )
                     if d_add > 0:
                         for hen in hit_targets:
-                            hen["doom"] += d_add
-                            if imm_doom and hen["hp"] <= hen["doom"]:
-                                hen["hp"] = 0
+                            if hen.get("artifact", 0) > 0:
+                                hen["artifact"] -= 1
+                            else:
+                                hen["doom"] += d_add
+                                if imm_doom and hen["hp"] <= hen["doom"]:
+                                    hen["hp"] = 0
 
                     new_maul_bonus = sim.get("maul_bonus", 0)
                     if cid == "MAUL":
@@ -5616,8 +5648,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     run_history["_harvest_encounter_sig"] = _enc_sig
 
     enemy_threats = {}
-    is_dps_race = stype in ["elite", "boss"]
-    is_nob = False
+    is_nob = any(enemy_has_status(e, "ENRAGE") for e in alive_enemies)
+    is_dps_race = (stype in ["elite", "boss"]) or is_nob
 
     for e in alive_enemies:
         name = e.get("name", "").lower()
@@ -5628,9 +5660,6 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             "fog", "chosen", "effigy", "gardener", "eel", "colony", "parasite",
             "jaxfruit", "strangler", "shrinker", "raider", "slug", "inklet", "kin_"
         ]):
-            is_dps_race = True
-        if "nob" in name or "nob" in eid:
-            is_nob = True
             is_dps_race = True
 
         dmg = 0
@@ -6957,8 +6986,8 @@ def build_combat_advisor(
     max_cards_to_play, card_limit_reasons = get_remaining_card_play_limit(player, hand=hand, battle=battle)
 
     enemy_threats: Dict[Any, int] = {}
-    is_dps_race = stype in ["elite", "boss"]
-    is_nob = False
+    is_nob = any(enemy_has_status(e, "ENRAGE") for e in alive_enemies)
+    is_dps_race = (stype in ["elite", "boss"]) or is_nob
     for e in alive_enemies:
         ename_l = str(e.get("name") or "").lower()
         eid_l = str(e.get("entity_id") or e.get("id") or "").lower()
@@ -6967,9 +6996,6 @@ def build_combat_advisor(
             "fog", "chosen", "effigy", "gardener", "eel", "colony", "parasite",
             "jaxfruit", "strangler", "shrinker", "raider", "slug", "inklet", "kin_",
         ]):
-            is_dps_race = True
-        if "nob" in ename_l or "nob" in eid_l:
-            is_nob = True
             is_dps_race = True
         dmg = 0
         for intent in (e.get("intents") or []):

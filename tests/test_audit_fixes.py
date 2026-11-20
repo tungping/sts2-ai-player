@@ -1963,5 +1963,502 @@ class TestFix07MultiEnemyAndFormulaPrecision(unittest.TestCase):
         self.assertEqual(len(used_potions), 0, "Entropic Brew (q=90) must not be blown on Round 1 of normal hallway combat")
 
 
+class TestFix08CombatSequenceAndSievePrecision(unittest.TestCase):
+    """Regression tests for FIX-08: turn planner guards, sieve precision, monster norm and artifact/enrage."""
+
+    def test_multi_enemy_kill_retains_turn_plan_steps(self):
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.turn_planner import execute_turn_plan_step
+
+        session_cache = SessionCache()
+        # Initial snapshot expected e1 and e2
+        queue_obj = {
+            "steps": [
+                {"action": "play_card", "card_id": "STRIKE", "target_id": "e2"},
+                {"action": "end_turn"},
+            ],
+            "source": "advisor",
+            "round": 1,
+            "expected_snapshot": {
+                "act": 1,
+                "floor": 1,
+                "round": 1,
+                "enc_sig": "e1:0|e2:15",
+                "alive_enemy_ids": ["e1", "e2"],
+                "draw_pile_len": 10,
+                "expected_hand_counts": {"STRIKE|0|": 1},
+                "attacks_played_this_turn": 0,
+            },
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_obj)
+
+        # State where e1 is already dead; only e2 remains alive
+        state = {
+            "run": {"act": 1, "floor": 1},
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [
+                    {"combat_id": "e1", "entity_id": "e1", "id": "e1", "hp": 0, "is_dead": True},
+                    {"combat_id": "e2", "entity_id": "e2", "id": "e2", "hp": 15, "max_hp": 20, "block": 0},
+                ],
+            },
+            "player": {
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "stars": 0,
+                "hand": [
+                    {"id": "STRIKE", "name": "Strike", "type": "Attack", "cost": "1", "can_play": True, "index": 0, "target_type": "AnyEnemy"}
+                ],
+                "draw_pile": [{} for _ in range(10)],
+            },
+        }
+
+        api_calls = []
+        def mock_api_post(payload):
+            api_calls.append(payload)
+            return {"status": "ok"}
+
+        step_res = execute_turn_plan_step(state, api_post_fn=mock_api_post, session_cache=session_cache)
+        self.assertEqual(step_res, {"kind": "STEP"})
+        self.assertEqual(len(api_calls), 1)
+        self.assertEqual(api_calls[0].get("action"), "play_card")
+        self.assertEqual(api_calls[0].get("target"), "e2")
+
+        # Verify next active plan in cache has 1 remaining step (end_turn)
+        remaining = session_cache.get_combat_decision("combat_turn_plan", "active")
+        self.assertIsNotNone(remaining)
+        self.assertEqual(len(remaining.get("steps", [])), 1)
+        self.assertEqual(remaining["steps"][0].get("action"), "end_turn")
+
+    def test_turn_planner_x_cost_and_cost_mismatch(self):
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.turn_planner import execute_turn_plan_step
+
+        session_cache = SessionCache()
+        # 1. Matching X cost card
+        queue_x = {
+            "steps": [
+                {"action": "play_card", "card_id": "WHIRLWIND", "current_cost": "X"},
+            ],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_x)
+
+        state_x = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 20, "max_hp": 20, "block": 0}],
+            },
+            "player": {
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 2,
+                "stars": 0,
+                "hand": [
+                    {"id": "WHIRLWIND", "name": "Whirlwind", "type": "Attack", "cost": "X", "can_play": True, "index": 0}
+                ],
+            },
+        }
+        api_calls = []
+        def mock_api_post(payload):
+            api_calls.append(payload)
+            return {"status": "ok"}
+
+        res_x = execute_turn_plan_step(state_x, api_post_fn=mock_api_post, session_cache=session_cache)
+        self.assertEqual(res_x, {"kind": "STEP"})
+        self.assertEqual(len(api_calls), 1)
+        self.assertEqual(api_calls[0].get("action"), "play_card")
+
+        # 2. Cost mismatch: step expects cost 2, but hand has cost 1
+        queue_mismatch = {
+            "steps": [
+                {"action": "play_card", "card_id": "STRIKE", "current_cost": 2},
+            ],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_mismatch)
+        state_mismatch = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 20, "max_hp": 20, "block": 0}],
+            },
+            "player": {
+                "hp": 70,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "stars": 0,
+                "hand": [
+                    {"id": "STRIKE", "name": "Strike", "type": "Attack", "cost": "1", "can_play": True, "index": 0}
+                ],
+            },
+        }
+        res_mismatch = execute_turn_plan_step(state_mismatch, api_post_fn=mock_api_post, session_cache=session_cache)
+        self.assertIsInstance(res_mismatch, dict)
+        self.assertEqual(res_mismatch.get("status"), "YIELD_FOR_AGENT")
+        self.assertEqual(res_mismatch.get("interrupt_reason"), "ACTION_OR_RESOURCE_MISMATCH")
+
+    def test_turn_planner_guardrails(self):
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.turn_planner import CombatSequenceExecutor, execute_turn_plan_step
+
+        executor = CombatSequenceExecutor()
+        player = {"hp": 50, "max_hp": 80, "relics": [{"id": "CHEMICAL_X"}], "hand": [{}, {}, {}, {}, {}]}
+
+        # 1. Finisher hits
+        finisher = {"id": "FINISHER", "description": "Deal 6 damage. (hits 3 times)"}
+        hits_fin = executor._compute_card_hits(finisher, energy=2, player=player, attacks_played_this_turn=2)
+        self.assertEqual(hits_fin, 3, "Finisher should use max(3, 2) = 3 without double-counting")
+
+        # 2. Fiend Fire hits
+        fiend_fire = {"id": "FIEND_FIRE", "description": "Exhaust your hand. Deal 7 damage for each."}
+        hits_ff = executor._compute_card_hits(fiend_fire, energy=2, player=player)
+        self.assertEqual(hits_ff, 4, "Fiend Fire hits should equal len(hand) - 1 = 4")
+
+        # 3. Chemical X hits
+        skewer = {"id": "SKEWER", "cost": "X", "description": "Deal 7 damage X times."}
+        hits_chem = executor._compute_card_hits(skewer, energy=2, player=player)
+        self.assertEqual(hits_chem, 4, "Chemical X should add +2 hits to X-cost attack (2 + 2 = 4)")
+
+        # 4. Fisticuffs thorns guardrail (instant_blk = 0)
+        session_cache = SessionCache()
+        fisticuffs_card = {
+            "id": "FISTICUFFS",
+            "name": "Fisticuffs",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 4 damage 4 times. Gain Block equal to unblocked damage dealt.",
+            "can_play": True,
+            "index": 0,
+            "target_type": "AnyEnemy",
+        }
+        queue_fist = {
+            "steps": [{"action": "play_card", "card_id": "FISTICUFFS", "target_id": "e1"}],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_fist)
+        # Enemy with 2 Thorns; 4 hits = 8 thorns dmg. Player HP is 5.
+        state_fist = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [
+                    {"entity_id": "e1", "id": "e1", "hp": 50, "max_hp": 50, "block": 0, "powers": [{"id": "THORNS", "amount": 2}]}
+                ],
+            },
+            "player": {
+                "hp": 5,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 2,
+                "stars": 0,
+                "hand": [fisticuffs_card],
+            },
+        }
+        res_fist = execute_turn_plan_step(state_fist, api_post_fn=lambda p: {"status": "ok"}, session_cache=session_cache)
+        self.assertIsInstance(res_fist, dict)
+        self.assertEqual(res_fist.get("status"), "YIELD_FOR_AGENT")
+        self.assertIn("FATAL_SELF_OR_THORNS_INTERCEPTED", str(res_fist.get("guardrail_warning")))
+
+        # 5. Foul potion suicide guardrail (HP <= 12)
+        queue_pot = {
+            "steps": [{"action": "use_potion", "slot": "0", "target_id": "e1"}],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_pot)
+        state_pot = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 30, "max_hp": 30, "block": 0}],
+            },
+            "player": {
+                "hp": 10,
+                "max_hp": 80,
+                "potions": [
+                    {"id": "FOUL_POTION", "name": "Foul Potion", "slot": 0, "can_use_in_combat": True, "target_type": "AnyEnemy"}
+                ],
+            },
+        }
+        res_pot = execute_turn_plan_step(state_pot, api_post_fn=lambda p: {"status": "ok"}, session_cache=session_cache)
+        self.assertIsInstance(res_pot, dict)
+        self.assertEqual(res_pot.get("interrupt_reason"), "FATAL_SELF_HARM")
+
+        # 6. Bounce does NOT set returns_self_to_hand (because of 'next turn')
+        bounce_card = {
+            "id": "BOUNCE",
+            "name": "Bounce",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 9 damage. Next turn, return this card to your hand.",
+            "can_play": True,
+            "index": 0,
+            "target_type": "AnyEnemy",
+        }
+        queue_bounce = {
+            "steps": [{"action": "play_card", "card_id": "BOUNCE", "target_id": "e1"}],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_bounce)
+        state_bounce = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 30, "max_hp": 30, "block": 0}],
+            },
+            "player": {
+                "hp": 50,
+                "max_hp": 80,
+                "energy": 2,
+                "stars": 0,
+                "hand": [bounce_card],
+            },
+        }
+        execute_turn_plan_step(state_bounce, api_post_fn=lambda p: {"status": "ok"}, session_cache=session_cache)
+        bounce_snap = session_cache.get_combat_decision("combat_turn_plan", "active")
+        exp_h = bounce_snap.get("expected_snapshot", {}).get("expected_hand_counts", {})
+        self.assertEqual(exp_h.get("BOUNCE|0|", 0), 0, "Bounce should be exhausted/discarded this turn, not retained in expected hand")
+
+        # 7. Apotheosis does not upgrade curses/statuses
+        apoth_card = {
+            "id": "APOTHEOSIS",
+            "name": "Apotheosis",
+            "type": "Skill",
+            "cost": "2",
+            "description": "Upgrade all your cards for the rest of combat.",
+            "can_play": True,
+            "index": 0,
+        }
+        wound_card = {"id": "WOUND", "name": "Wound", "type": "Status", "cost": "-2", "can_play": False, "index": 1}
+        strike_card = {"id": "STRIKE", "name": "Strike", "type": "Attack", "cost": "1", "can_play": True, "index": 2}
+        queue_apoth = {
+            "steps": [{"action": "play_card", "card_id": "APOTHEOSIS"}],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_apoth)
+        state_apoth = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 30, "max_hp": 30, "block": 0}],
+            },
+            "player": {
+                "hp": 50,
+                "max_hp": 80,
+                "energy": 3,
+                "stars": 0,
+                "hand": [apoth_card, wound_card, strike_card],
+            },
+        }
+        execute_turn_plan_step(state_apoth, api_post_fn=lambda p: {"status": "ok"}, session_cache=session_cache)
+        apoth_snap = session_cache.get_combat_decision("combat_turn_plan", "active")
+        exp_h_apoth = apoth_snap.get("expected_snapshot", {}).get("expected_hand_counts", {})
+        self.assertEqual(exp_h_apoth.get("WOUND|0|"), 1, "Status/Curse card must not be upgraded by Apotheosis")
+        self.assertEqual(exp_h_apoth.get("STRIKE|1|"), 1, "Playable card must be upgraded to |1| by Apotheosis")
+
+        # 8. Hidden Daggers allow_shiv_add
+        daggers_card = {
+            "id": "HIDDEN_DAGGERS",
+            "name": "Hidden Daggers",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Add 2 Shivs to your hand.",
+            "can_play": True,
+            "is_upgraded": True,
+            "index": 0,
+        }
+        queue_daggers = {
+            "steps": [{"action": "play_card", "card_id": "HIDDEN_DAGGERS"}],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_daggers)
+        state_daggers = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 30, "max_hp": 30, "block": 0}],
+            },
+            "player": {
+                "hp": 50,
+                "max_hp": 80,
+                "energy": 2,
+                "stars": 0,
+                "hand": [daggers_card],
+            },
+        }
+        execute_turn_plan_step(state_daggers, api_post_fn=lambda p: {"status": "ok"}, session_cache=session_cache)
+        daggers_snap = session_cache.get_combat_decision("combat_turn_plan", "active")
+        self.assertEqual(daggers_snap.get("expected_snapshot", {}).get("allow_shiv_add"), 2)
+
+        # 9. End turn API error preserves plan
+        queue_end = {
+            "steps": [{"action": "end_turn"}],
+            "source": "advisor",
+            "round": 1,
+        }
+        session_cache.set_combat_decision("combat_turn_plan", "active", queue_end)
+        state_end = {
+            "battle": {
+                "is_play_phase": True,
+                "in_card_play": False,
+                "round": 1,
+                "enemies": [{"entity_id": "e1", "id": "e1", "hp": 30, "max_hp": 30, "block": 0}],
+            },
+            "player": {
+                "hp": 50,
+                "max_hp": 80,
+                "energy": 0,
+                "stars": 0,
+                "hand": [],
+            },
+        }
+        res_end = execute_turn_plan_step(state_end, api_post_fn=lambda p: {"status": "error"}, session_cache=session_cache)
+        self.assertEqual(res_end.get("status"), "YIELD_FOR_AGENT")
+        self.assertEqual(res_end.get("interrupt_reason"), "ACTION_REJECTED")
+
+    def test_semantic_sieve_precision(self):
+        from sts2_auto.core.semantic_sieve import sieve_card_text, diff_card_upgrade, CONDITIONAL_PATTERNS
+
+        # 1. Bracket block takes priority and does not double-count
+        card_blk = {"id": "DEFEND", "description": "Gain 5 Block. (Gain 8 Block)"}
+        sieve_blk = sieve_card_text(card_blk, in_combat=True)
+        self.assertEqual(sieve_blk["atomic"]["block"], 8)
+
+        # 2. ALL enemies lose HP is not self HP loss
+        card_aoe_loss = {"id": "CLEANSE", "description": "ALL enemies lose 10 HP."}
+        sieve_aoe = sieve_card_text(card_aoe_loss, in_combat=True)
+        self.assertEqual(sieve_aoe["atomic"]["self_hp_loss"], 0)
+
+        # 3. CONDITIONAL_PATTERNS word boundaries
+        self.assertIsNone(CONDITIONAL_PATTERNS.search("motif played this combat"))
+        self.assertIsNone(CONDITIONAL_PATTERNS.search("reaper scythe strikes"))
+        self.assertIsNotNone(CONDITIONAL_PATTERNS.search("if the enemy is vulnerable"))
+
+        # 4. diff_card_upgrade with stretch, evoke_all, and non-numeric X cost
+        base_c = {"id": "TEST", "cost": "X", "description": "Gain 2 Stretch. Evoke your next Orb."}
+        upg_c = {"id": "TEST", "cost": "X", "description": "Gain 4 Stretch. Evoke all Orbs."}
+        diff = diff_card_upgrade(base_c, base_c, upg_c)
+        self.assertEqual(diff["atomic_diffs"]["stretch"], 2)
+        self.assertTrue(diff["has_semantic_leap"])
+        self.assertIn("Evokes ALL orbs", diff["leap_summary"])
+        self.assertEqual(diff["cost_diff"], 0)
+
+    def test_monster_engine_norm_and_enrage_artifact(self):
+        from sts2_auto.core import monster_engine
+        from sts2_auto.core.combat_engine import solve_lethal_knapsack
+
+        # 1. _norm and monster detectors
+        hopper = {"entity_id": "thieving_hopper_1"}
+        self.assertEqual(monster_engine._norm(hopper), "THIEVING_HOPPER_1")
+        self.assertTrue(monster_engine.is_thieving_hopper(hopper))
+
+        fog = {"id": "LIVING_FOG"}
+        self.assertEqual(monster_engine._norm(fog), "LIVING_FOG")
+        self.assertTrue(monster_engine.is_living_fog(fog))
+
+        self.assertTrue(monster_engine.is_gas_bomb("gas-bomb-2"))
+
+        # 2. Knowledge Demon boss draft bonus
+        bonus = monster_engine.get_boss_draft_bonus({"description": "Apply 2 Weak."}, "Knowledge Demon", cur_floor=6)
+        self.assertGreaterEqual(bonus, 12.0)
+
+        # 3. Idempotent adjust_fog_and_gas_bombs
+        fog_e = {"id": "LIVING_FOG", "hp": 30, "max_hp": 30, "is_dead": False}
+        bomb_e = {"id": "GAS_BOMB", "hp": 20, "max_hp": 20, "is_dead": False, "threat": 0, "is_minion": True}
+        monsters = [fog_e, bomb_e]
+        monster_engine.adjust_fog_and_gas_bombs(monsters, can_kill_fog_this_turn=False)
+        self.assertEqual(bomb_e["threat"], 20)
+        self.assertFalse(bomb_e["is_minion"])
+        self.assertEqual(bomb_e["focus_priority_bonus"], 350.0)
+        # Calling second time should be idempotent
+        monster_engine.adjust_fog_and_gas_bombs(monsters, can_kill_fog_this_turn=False)
+        self.assertEqual(bomb_e["focus_priority_bonus"], 350.0)
+
+        # 4. is_known_enemy_status exact and token boundaries
+        self.assertTrue(monster_engine.is_known_enemy_status("ARTIFACT"))
+        self.assertTrue(monster_engine.is_known_enemy_status("VULNERABLE"))
+        self.assertFalse(monster_engine.is_known_enemy_status("UNKNOWN_SPECIAL_STATUS"))
+
+        # 5. ARTIFACT absorbs first debuff in solve_lethal_knapsack
+        bash = {
+            "id": "BASH",
+            "name": "Bash",
+            "type": "Attack",
+            "cost": "2",
+            "description": "Deal 8 damage. Apply 2 Vulnerable.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        strike = {
+            "id": "STRIKE",
+            "name": "Strike",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 6 damage.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        player = {"hp": 50, "max_hp": 80, "block": 0, "powers": [], "relics": []}
+
+        # Case A: Enemy has ARTIFACT = 1 and 15 HP
+        # Bash deals 8, Artifact negates Vulnerable. Strike deals 6 (total 14 < 15 HP). NOT lethal.
+        enemy_with_art = {
+            "id": "e1",
+            "name": "Enemy",
+            "hp": 15,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [{"id": "ARTIFACT", "amount": 1}],
+        }
+        is_lethal_art, _, tot_dmg_art, _, _ = solve_lethal_knapsack(
+            hand=[bash, strike],
+            energy=3,
+            stars=0,
+            enemy=enemy_with_art,
+            player=player,
+        )
+        self.assertFalse(is_lethal_art, "Artifact absorbs Vulnerable; total damage 14 cannot kill 15 HP enemy")
+
+        # Case B: Enemy has ARTIFACT = 0 and 15 HP
+        # Bash deals 8, applies Vulnerable. Strike deals 6 * 1.5 = 9 (total 17 >= 15 HP). Lethal!
+        enemy_no_art = {
+            "id": "e1",
+            "name": "Enemy",
+            "hp": 15,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [],
+        }
+        is_lethal_no_art, _, tot_dmg_no_art, _, _ = solve_lethal_knapsack(
+            hand=[bash, strike],
+            energy=3,
+            stars=0,
+            enemy=enemy_no_art,
+            player=player,
+        )
+        self.assertTrue(is_lethal_no_art, "Without Artifact, Vulnerable applies and total damage 17 is lethal")
+
+
 if __name__ == "__main__":
     unittest.main()

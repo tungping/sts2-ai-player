@@ -13,6 +13,8 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..config import is_status_or_curse_id
+
 from ..cards import (
     get_card_energy_cost,
     get_card_replay_count,
@@ -296,6 +298,11 @@ def build_combat_turn_plan_yield(
             "stars": int(player.get("stars") or 0),
             "orbs": list(player.get("orbs") or []),
             "osty": osty_info,
+            "arrows": int(player.get("arrows") or 0),
+            "total_arrows": int(player.get("total_arrows") or 0),
+            "melodies_this_turn": int(player.get("melodies_this_turn") or 0),
+            "melodies_played_this_turn": list(player.get("melodies_played_this_turn") or []),
+            "facing": str(player.get("facing") or player.get("direction") or (state.get("player") or {}).get("facing") or "right"),
             "statuses": _slim_status_list(player.get("status") or player.get("statuses") or player.get("powers")),
             "relics": [
                 (r.get("id") or r.get("name")) if isinstance(r, dict) else r
@@ -400,10 +407,14 @@ class CombatSequenceExecutor:
             return 2 if is_upg else 1
         if cid in ("HIDDEN_DAGGERS", "SHIV"):
             return 1
+        if "FIEND_FIRE" in cid or "exhaust your hand" in desc_low:
+            cur_hand = list(player.get("hand") or [])
+            return max(1, len(cur_hand) - 1)
         if cid == "BARRAGE":
             return max(1, len(player.get("orbs") or []))
         if _is_finisher_card(cid, desc_low):
-            return max(1, (int(m_dyn_hits.group(1)) if m_dyn_hits else 0) + int(attacks_played_this_turn or 0))
+            dyn_h = int(m_dyn_hits.group(1)) if m_dyn_hits else 0
+            return max(1, max(dyn_h, int(attacks_played_this_turn or 0)))
         if m_dyn_hits:
             return max(1, int(m_dyn_hits.group(1)))
         if "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
@@ -411,7 +422,8 @@ class CombatSequenceExecutor:
         if "thrice" in desc_low or "three times" in desc_low:
             return 3
         if str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
-            return max(0, energy)
+            x_val = energy + (2 if player_has_relic(player, "CHEMICAL_X") else 0)
+            return max(0, x_val)
         m_times = re.search(r"(\d+)\s+times", desc_low)
         if m_times and "evoke" not in desc_low:
             return max(1, int(m_times.group(1)))
@@ -496,14 +508,16 @@ class CombatSequenceExecutor:
                 )
 
             if snap.get("enc_sig") != enc_sig:
-                session_cache.consume_combat_decision("combat_turn_plan", "active")
-                return None
+                if not (cur_alive_ids and cur_alive_ids <= prev_alive_ids):
+                    session_cache.consume_combat_decision("combat_turn_plan", "active")
+                    return None
 
             cur_draw_len = _get_draw_pile_len(player)
+            draw_pile_prev = snap.get("draw_pile_len")
             draw_changed = (
-                snap.get("draw_pile_len") is not None
+                draw_pile_prev is not None
                 and cur_draw_len is not None
-                and cur_draw_len != snap.get("draw_pile_len")
+                and cur_draw_len < draw_pile_prev
             )
             cur_counts = _hand_sig_counts(hand)
             exp_counts = snap.get("expected_hand_counts") or {}
@@ -562,14 +576,17 @@ class CombatSequenceExecutor:
             req_slot = step.get("slot")
             chosen_pot = None
             if req_slot is not None:
+                req_slot_str = str(req_slot).strip()
                 for p in potions:
-                    if isinstance(p, dict) and p.get("slot") == req_slot and _is_potion_usable(p):
-                        chosen_pot = p
-                        break
+                    if isinstance(p, dict) and _is_potion_usable(p):
+                        p_slot = p.get("slot")
+                        if p_slot is not None and str(p_slot).strip() == req_slot_str:
+                            chosen_pot = p
+                            break
                 if chosen_pot is None:
                     try:
                         s_idx = int(req_slot)
-                        if 0 <= s_idx < len(potions) and _is_potion_usable(potions[s_idx]) and "slot" not in potions[s_idx]:
+                        if 0 <= s_idx < len(potions) and _is_potion_usable(potions[s_idx]):
                             chosen_pot = potions[s_idx]
                     except Exception:
                         chosen_pot = None
@@ -581,6 +598,17 @@ class CombatSequenceExecutor:
                     combat_mode,
                     interrupt_reason="ACTION_OR_RESOURCE_MISMATCH",
                 )
+
+            pot_id_u = str(chosen_pot.get("id") or chosen_pot.get("potion_id") or "").upper()
+            pot_name_l = str(chosen_pot.get("name") or "").lower()
+            if "FOUL_POTION" in pot_id_u or "foul potion" in pot_name_l:
+                if int(player.get("hp") or 0) <= 12:
+                    return self._clear_and_yield(
+                        state,
+                        session_cache,
+                        combat_mode,
+                        interrupt_reason="FATAL_SELF_HARM",
+                    )
 
             req_tid = step.get("target_id") or step.get("target")
             pot_ttype = str(chosen_pot.get("target_type") or "").strip().lower()
@@ -597,7 +625,15 @@ class CombatSequenceExecutor:
                 bound_tid = None
             elif req_tid is not None:
                 t_en = next(
-                    (e for e in alive_enemies if e.get("entity_id") == req_tid or e.get("id") == req_tid),
+                    (
+                        e for e in alive_enemies
+                        if e.get("combat_id") == req_tid
+                        or e.get("entity_id") == req_tid
+                        or e.get("id") == req_tid
+                        or str(e.get("combat_id")) == str(req_tid)
+                        or str(e.get("entity_id")) == str(req_tid)
+                        or str(e.get("id")) == str(req_tid)
+                    ),
                     None,
                 )
                 if t_en is None:
@@ -607,7 +643,7 @@ class CombatSequenceExecutor:
                         combat_mode,
                         interrupt_reason="TARGET_ALREADY_DEAD",
                     )
-                bound_tid = t_en.get("entity_id") or t_en.get("id")
+                bound_tid = t_en.get("combat_id") or t_en.get("entity_id") or t_en.get("id")
             elif needs_target:
                 if len(alive_enemies) == 1:
                     bound_tid = alive_enemies[0].get("entity_id") or alive_enemies[0].get("id")
@@ -738,10 +774,32 @@ class CombatSequenceExecutor:
             stars = int(player.get("stars") or 0)
             req_cost = step.get("current_cost")
 
-            def _rank_match(c: Dict[str, Any]) -> Tuple[int, int, int]:
+            def _matches_expected_cost(c: Dict[str, Any]) -> bool:
+                if req_cost is None:
+                    return True
+                c_raw = str(c.get("cost", "")).strip().upper()
+                req_cost_str = str(req_cost).strip().upper()
+                if req_cost_str == "X":
+                    return c_raw == "X"
+                if req_cost_str.isdigit():
+                    c_e = get_card_energy_cost(c, energy)
+                    return c_e == int(req_cost_str)
+                return True
+
+            cost_matching_cards = [c for c in matches if _matches_expected_cost(c)]
+            if req_cost is not None and not cost_matching_cards:
+                return self._clear_and_yield(
+                    state,
+                    session_cache,
+                    combat_mode,
+                    interrupt_reason="ACTION_OR_RESOURCE_MISMATCH",
+                )
+            if cost_matching_cards:
+                matches = cost_matching_cards
+
+            def _rank_match(c: Dict[str, Any]) -> Tuple[int, int]:
                 c_e = get_card_energy_cost(c, energy)
-                cost_miss = 0 if (req_cost is not None and c_e == int(req_cost)) else 1
-                return (cost_miss, c_e, int(c.get("index") or 0))
+                return (c_e, int(c.get("index") or 0))
 
             matches.sort(key=_rank_match)
             resolved_card = matches[0]
@@ -762,7 +820,15 @@ class CombatSequenceExecutor:
                 req_tid = step.get("target_id") or step.get("target")
                 if req_tid is not None:
                     target_enemy_obj = next(
-                        (e for e in alive_enemies if e.get("entity_id") == req_tid or e.get("id") == req_tid),
+                        (
+                            e for e in alive_enemies
+                            if e.get("combat_id") == req_tid
+                            or e.get("entity_id") == req_tid
+                            or e.get("id") == req_tid
+                            or str(e.get("combat_id")) == str(req_tid)
+                            or str(e.get("entity_id")) == str(req_tid)
+                            or str(e.get("id")) == str(req_tid)
+                        ),
                         None,
                     )
                     if target_enemy_obj is None:
@@ -772,11 +838,11 @@ class CombatSequenceExecutor:
                             combat_mode,
                             interrupt_reason="TARGET_ALREADY_DEAD",
                         )
-                    bound_target_id = target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
+                    bound_target_id = target_enemy_obj.get("combat_id") or target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
                 else:
                     if len(alive_enemies) == 1:
                         target_enemy_obj = alive_enemies[0]
-                        bound_target_id = target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
+                        bound_target_id = target_enemy_obj.get("combat_id") or target_enemy_obj.get("entity_id") or target_enemy_obj.get("id")
                     else:
                         return self._clear_and_yield(
                             state,
@@ -833,6 +899,8 @@ class CombatSequenceExecutor:
                     if is_block_card(resolved_card)
                     else 0
                 )
+                if norm_cid == "FISTICUFFS" or "gain block equal to" in desc_low:
+                    instant_blk = 0
                 unblocked_thorns = max(0, thorns_dmg + self_take_dmg - (player_block + instant_blk))
 
             total_fatal_risk = self_hp_loss + unblocked_thorns
@@ -893,7 +961,10 @@ class CombatSequenceExecutor:
                 target_enemy_obj is None or get_enemy_status_amount(target_enemy_obj, "IMPALED") <= 0
             ):
                 draws_cards = False
-            returns_self_to_hand = (norm_cid == "TRICK_SHOT") or ("return this card to your hand" in desc_low)
+            returns_self_to_hand = (
+                norm_cid == "TRICK_SHOT"
+                or ("return this card to your hand" in desc_low and "next turn" not in desc_low)
+            ) and norm_cid != "BOUNCE"
             if norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low:
                 mel_cnt_now = player.get("melodies_this_turn")
                 if "(draw 0 cards)" in desc_low or (mel_cnt_now is not None and int(mel_cnt_now or 0) <= 0):
@@ -909,8 +980,10 @@ class CombatSequenceExecutor:
                 allow_shiv_add = (2 if is_upg else 1) * replay_mult
             elif norm_cid == "BLADE_DANCE":
                 allow_shiv_add = (4 if is_upg else 3) * replay_mult
+            elif norm_cid == "HIDDEN_DAGGERS":
+                allow_shiv_add = (2 if is_upg else 1) * replay_mult
 
-            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE"):
+            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS"):
                 fetches_or_creates_random = False
             else:
                 fetches_or_creates_random = bool(sv.get("creates_random_card")) or any(
@@ -981,7 +1054,11 @@ class CombatSequenceExecutor:
                 for esig, ecnt in exp_counts.items():
                     parts = esig.split("|", 2)
                     if len(parts) == 3:
-                        new_sig = f"{parts[0]}|1|{parts[2]}"
+                        card_id_part = parts[0]
+                        if is_status_or_curse_id(card_id_part):
+                            new_sig = esig
+                        else:
+                            new_sig = f"{parts[0]}|1|{parts[2]}"
                     else:
                         new_sig = esig
                     new_exp[new_sig] = new_exp.get(new_sig, 0) + ecnt
@@ -1084,12 +1161,6 @@ class CombatSequenceExecutor:
                         guardrail_warning=warn,
                     )
 
-            run_history.pop("pending_combat_free_select", None)
-            session_cache.consume_combat_decision("combat_turn_plan", "active")
-            h_ctx = _check_harvest_lock_context(hand, player, alive_enemies)
-            if h_ctx.get("active") and run_history.get("_harvest_last_stall_round", 0) != round_num:
-                run_history["harvest_stall_turns"] = int(run_history.get("harvest_stall_turns", 0) or 0) + 1
-                run_history["_harvest_last_stall_round"] = round_num
             res = api_post({"action": "end_turn"})
             if isinstance(res, dict) and "status" in res and res.get("status") != "ok":
                 advisor = build_combat_advisor(state, session_cache=session_cache)
@@ -1100,6 +1171,12 @@ class CombatSequenceExecutor:
                     trigger_reasons=["ACTION_REJECTED"],
                     interrupt_reason="ACTION_REJECTED",
                 )
+            run_history.pop("pending_combat_free_select", None)
+            session_cache.consume_combat_decision("combat_turn_plan", "active")
+            h_ctx = _check_harvest_lock_context(hand, player, alive_enemies)
+            if h_ctx.get("active") and run_history.get("_harvest_last_stall_round", 0) != round_num:
+                run_history["harvest_stall_turns"] = int(run_history.get("harvest_stall_turns", 0) or 0) + 1
+                run_history["_harvest_last_stall_round"] = round_num
             log(f"[TurnPlan] Ending turn -> {res.get('status') if isinstance(res, dict) else 'ok'}")
             if _should_sleep:
                 time.sleep(0.8)

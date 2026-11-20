@@ -12,20 +12,25 @@ Performs:
 import re
 from typing import Any, Dict, List, Optional
 
+CONDITIONAL_PATTERNS = re.compile(
+    r"\b(?:if|when|whenever|the first time|each turn|next turn|per|for each|equal to|draw pile|discard pile|exhaust pile|hand)\b",
+    re.I,
+)
+
 CONDITIONAL_TOKENS = (
-    "if ",
-    "when ",
-    "whenever ",
+    "if",
+    "when",
+    "whenever",
     "the first time",
     "each turn",
     "next turn",
-    "per ",
+    "per",
     "for each",
     "equal to",
     "draw pile",
     "discard pile",
     "exhaust pile",
-    "hand ",
+    "hand",
 )
 
 # Cards/mechanics in STS2 known to generate/discover random cards
@@ -35,7 +40,6 @@ RANDOM_GENERATION_PATTERNS = (
     r"\bcreate\s+a\s+random\b",
     r"\bdiscovery\b",
     r"\bwhite\s*noise\b",
-    r"\bchaos\b",
     r"\bsplash\b",
     r"\btoolbox\b",
 )
@@ -186,6 +190,8 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         "doom": 0,
         "channel": [],
         "evoke": False,
+        "evoke_count": 0,
+        "evoke_all": False,
         "focus": 0,
         "forge": 0,
         "strength": 0,
@@ -219,8 +225,8 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     # 1. Bracket Live Combat Truth Value Extraction (Highest priority)
     bracket_dmg: Optional[int] = None
     m_bdmg = (
-        re.search(r"\(Deal\s+(\d+)\s+damage\)", desc, re.IGNORECASE)
-        or re.search(r"\((\d+)\s+damage\)", desc, re.IGNORECASE)
+        re.search(r"\((?:deal\s+)?(\d+)\s+damage\)", desc, re.IGNORECASE)
+        or re.search(r"\[(?:deal\s+)?(\d+)\s+damage\]", desc, re.IGNORECASE)
         or re.search(r"\bdeals?\s+(?:\d+|!\w+!)\s*\((\d+)\)\s+damage\b", desc, re.IGNORECASE)
     )
     if m_bdmg:
@@ -228,8 +234,8 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
     bracket_blk: Optional[int] = None
     m_bblk = (
-        re.search(r"\[?\(?Gain\s+(\d+)\s+Block\)?\]?", desc, re.IGNORECASE)
-        or re.search(r"\((\d+)\s+Block\)", desc, re.IGNORECASE)
+        re.search(r"\((?:gain\s+)?(\d+)\s+block\)", desc, re.IGNORECASE)
+        or re.search(r"\[(?:gain\s+)?(\d+)\s+block\]", desc, re.IGNORECASE)
         or re.search(r"\bgain\s+(?:\d+|!\w+!)\s*\((\d+)\)\s+block\b", desc, re.IGNORECASE)
     )
     if m_bblk:
@@ -237,9 +243,9 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
     bracket_hits: Optional[int] = None
     m_bhits = (
-        re.search(r"\(Hits\s+(\d+)\s+times?\)", desc, re.IGNORECASE)
-        or re.search(r"\((\d+)\s+times?\)", desc, re.IGNORECASE)
-        or re.search(r"\bhits\s+(\d+)\s+times?\b", desc, re.IGNORECASE)
+        re.search(r"\((?:hits\s+)?(\d+)\s+times?\)", desc, re.IGNORECASE)
+        or re.search(r"\[(?:hits\s+)?(\d+)\s+times?\]", desc, re.IGNORECASE)
+        or re.search(r"\bhits\s+(?:\d+|!\w+!)\s*\((\d+)\)\s+times?\b", desc, re.IGNORECASE)
     )
     if m_bhits:
         bracket_hits = int(m_bhits.group(1))
@@ -251,7 +257,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     ]
     for kw in kw_names:
         for base_kw in CARD_KEYWORDS_SET:
-            if base_kw in kw:
+            if re.search(rf"\b{base_kw}\b", kw):
                 atomic[base_kw] = True
     atomic["replay"] = max(atomic["replay"], _extract_replay_from_keywords(kw_list))
 
@@ -303,7 +309,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             ("turn_cost_delta", re.compile(rf"cards\s+cost\s+an\s+additional\s+(?:(\d+)(?:\s+energy\b|\s*{ENERGY_ICON_RE})|({ENERGY_ICON_RE}(?:\s*{ENERGY_ICON_RE})*))\s+this\s+turn", re.I)),
             ("no_draw", re.compile(r"cannot\s+draw\s+(?:additional\s+)?cards\s+this\s+turn", re.I)),
             ("free_hand", re.compile(r"all\s+cards\s+in\s+your\s+hand\s+are\s+free\s+to\s+play\s+this\s+turn", re.I)),
-            ("osty_dies", re.compile(r"\b(?:osty\s+dies|he\s+dies)\b", re.I)),
+            ("osty_dies", re.compile(r"(?<!\bif\s)(?<!\bwhen\s)(?<!\bwhenever\s)\b(?:osty\s+dies|he\s+dies)\b", re.I)),
             ("strangle", re.compile(r"whenever\s+you\s+play\s+a\s+card\s+this\s+turn[,\s]+the\s+enemy\s+loses\s+(\d+)\s+hp", re.I)),
             ("rage", re.compile(r"whenever\s+you\s+play\s+an\s+attack\s+this\s+turn[,\s]+gain\s+(\d+)\s+block", re.I)),
             ("bounce_return", re.compile(r"next\s+turn[,\s]+return\s+this\s+card\s+to\s+your\s+hand", re.I)),
@@ -337,7 +343,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
         # Check for conditional infection tokens on the remaining unconsumed text
         rem_low = rem.lower()
-        if any(tok in rem_low for tok in CONDITIONAL_TOKENS):
+        if CONDITIONAL_PATTERNS.search(rem_low):
             residual_clauses.append(rem_clean_pre)
             if any(
                 t in rem_low
@@ -345,7 +351,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
                     "draw pile",
                     "discard pile",
                     "exhaust pile",
-                    "hand ",
+                    "hand",
                     "per ",
                     "for each",
                     "equal to",
@@ -366,12 +372,23 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             val = bracket_dmg if bracket_dmg is not None else (dyn_val if dyn_val is not None else base_val)
             if bracket_dmg is not None and atomic["damage"] == 0:
                 atomic["damage"] = val
-            else:
+            elif bracket_dmg is None:
                 atomic["damage"] += val
             rem = _erase_span(rem, m.start(), m.end())
             had_damage_in_clause = True
 
-        # AOE check
+        if bracket_dmg is not None:
+            for m in re.finditer(r"[\(\[]\s*(?:deal\s+)?\d+\s+damage\s*[\)\]]", rem, re.I):
+                rem = _erase_span(rem, m.start(), m.end())
+
+        # AOE check & enemy lose HP / enemy buff
+        for m in re.finditer(r"\ball\s+enemies\s+lose\s+(\d+)\s+hp\b", rem, re.I):
+            atomic["is_aoe"] = True
+            rem = _erase_span(rem, m.start(), m.end())
+
+        for m in re.finditer(r"\ball\s+enemies\s+gain\s+(\d+)\s+([a-z_]+)\b", rem, re.I):
+            rem = _erase_span(rem, m.start(), m.end())
+
         for m in re.finditer(r"\b(?:to\s+)?all\s+enemies\b", rem, re.I):
             atomic["is_aoe"] = True
             rem = _erase_span(rem, m.start(), m.end())
@@ -389,12 +406,19 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             had_hits_modifier = True
 
         # Evoke (consume before 'twice' so 'Evoke your next Orb twice' doesn't mis-set damage hits)
-        for m in re.finditer(r"\bevoke(?:\s+(?:your\s+(?:next\s+)?orb|all\s+orbs|an\s+orb))?(?:\s+twice)?\b", rem, re.I):
+        for m in re.finditer(r"\bevoke\s+all\s+orbs\b", rem, re.I):
             atomic["evoke"] = True
+            atomic["evoke_all"] = True
+            rem = _erase_span(rem, m.start(), m.end())
+
+        for m in re.finditer(r"\bevoke(?:\s+(?:your\s+(?:next\s+)?orb|an\s+orb))?(?:\s+(\d+)\s+times?|\s+twice)?\b", rem, re.I):
+            atomic["evoke"] = True
+            cnt = int(m.group(1)) if m.group(1) else (2 if "twice" in m.group(0).lower() else 1)
+            atomic["evoke_count"] = max(atomic["evoke_count"], cnt)
             rem = _erase_span(rem, m.start(), m.end())
 
         if had_damage_in_clause:
-            for m in re.finditer(r"\btwice\b", rem, re.I):
+            for m in re.finditer(r"\bdeal[s]?\b.*?\btwice\b|\btwice\b(?=.*?damage)", rem, re.I):
                 atomic["hits"] = 2
                 rem = _erase_span(rem, m.start(), m.end())
                 had_hits_modifier = True
@@ -423,7 +447,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             matched_blk = True
             if bracket_blk is not None and atomic["block"] == 0:
                 atomic["block"] = bracket_blk
-            else:
+            elif bracket_blk is None:
                 for grp in reversed(m.groups()):
                     if grp and grp.isdigit():
                         atomic["block"] += int(grp)
@@ -434,8 +458,11 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             for m in re.finditer(r"\[?\(?gain\s+(\d+)\s+block\)?\]?", rem, re.I):
                 if bracket_blk is not None and atomic["block"] == 0:
                     atomic["block"] = bracket_blk
-                else:
+                elif bracket_blk is None:
                     atomic["block"] += int(m.group(1))
+                rem = _erase_span(rem, m.start(), m.end())
+        if bracket_blk is not None:
+            for m in re.finditer(r"[\(\[]\s*(?:gain\s+)?\d+\s+block\s*[\)\]]", rem, re.I):
                 rem = _erase_span(rem, m.start(), m.end())
 
         # 3. Draw
@@ -530,7 +557,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
                 atomic[deb_name.lower()] += int(val_s)
             rem = _erase_span(rem, m.start(), m.end())
 
-        for m in re.finditer(r"\blose\s+(\d+)\s+hp\b", rem, re.I):
+        for m in re.finditer(r"(?<!all enemies\s)(?<!enemy\s)(?<!target\s)\blose\s+(\d+)\s+hp\b", rem, re.I):
             atomic["self_hp_loss"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
@@ -589,11 +616,18 @@ def diff_card_upgrade(
     upg_wiki = upg_wiki or card
 
     # Cost differences
+    leap_notes: List[str] = []
     b_cost_raw = base_wiki.get("cost") if base_wiki.get("cost") is not None else card.get("cost")
     u_cost_raw = upg_wiki.get("cost") if upg_wiki.get("cost") is not None else card.get("cost")
-    b_cost = int(b_cost_raw) if str(b_cost_raw or "").isdigit() else 0
-    u_cost = int(u_cost_raw) if str(u_cost_raw or "").isdigit() else 0
-    cost_diff = u_cost - b_cost
+    b_cost_s = str(b_cost_raw or "").strip().upper()
+    u_cost_s = str(u_cost_raw or "").strip().upper()
+    if b_cost_s.isdigit() and u_cost_s.isdigit():
+        cost_diff = int(u_cost_s) - int(b_cost_s)
+    elif b_cost_s != u_cost_s:
+        cost_diff = 0
+        leap_notes.append(f"Cost changed from {b_cost_s} to {u_cost_s}")
+    else:
+        cost_diff = 0
 
     b_star_raw = base_wiki.get("star_cost") if base_wiki.get("star_cost") is not None else card.get("star_cost")
     u_star_raw = upg_wiki.get("star_cost") if upg_wiki.get("star_cost") is not None else card.get("star_cost")
@@ -622,6 +656,7 @@ def diff_card_upgrade(
         "dexterity",
         "vigor",
         "plating",
+        "stretch",
         "vulnerable",
         "weak",
         "poison",
@@ -629,6 +664,7 @@ def diff_card_upgrade(
         "turn_cost_delta",
         "strangle",
         "rage",
+        "evoke_count",
     ]
     for field in numeric_fields:
         delta = upg_sieve["atomic"].get(field, 0) - base_sieve["atomic"].get(field, 0)
@@ -656,23 +692,29 @@ def diff_card_upgrade(
     b_desc = str(base_wiki.get("description") or "").lower()
     u_desc = str(upg_wiki.get("description") or "").lower()
 
-    leap_notes: List[str] = []
-
-    # 1. Gains Innate
+    # 1. Gains/Removes Innate
     if upg_sieve["atomic"]["innate"] and not base_sieve["atomic"]["innate"]:
         leap_notes.append("Gains Innate")
+    elif base_sieve["atomic"]["innate"] and not upg_sieve["atomic"]["innate"]:
+        leap_notes.append("Removes Innate")
 
-    # 2. Gains Retain
+    # 2. Gains/Removes Retain
     if upg_sieve["atomic"]["retain"] and not base_sieve["atomic"]["retain"]:
         leap_notes.append("Gains Retain")
+    elif base_sieve["atomic"]["retain"] and not upg_sieve["atomic"]["retain"]:
+        leap_notes.append("Removes Retain")
 
-    # 3. Removes Exhaust
+    # 3. Removes/Gains Exhaust
     if base_sieve["atomic"]["exhaust"] and not upg_sieve["atomic"]["exhaust"]:
         leap_notes.append("Removes Exhaust")
+    elif not base_sieve["atomic"]["exhaust"] and upg_sieve["atomic"]["exhaust"]:
+        leap_notes.append("Gains Exhaust")
 
-    # 4. Removes Ethereal
+    # 4. Removes/Gains Ethereal
     if base_sieve["atomic"]["ethereal"] and not upg_sieve["atomic"]["ethereal"]:
         leap_notes.append("Removes Ethereal")
+    elif not base_sieve["atomic"]["ethereal"] and upg_sieve["atomic"]["ethereal"]:
+        leap_notes.append("Gains Ethereal")
 
     # 5. Targeted instead of random selection (e.g. True Grit: "random card" -> "a card")
     if "random card" in b_desc and ("a card" in u_desc or "random card" not in u_desc):
@@ -689,6 +731,8 @@ def diff_card_upgrade(
     # 8. Non-scalar atomic capability shifts (Evoke, new Orb species, X-times, Replay, Sly, Rule operators)
     if not base_sieve["atomic"]["evoke"] and upg_sieve["atomic"]["evoke"]:
         leap_notes.append("Gains Evoke")
+    if upg_sieve["atomic"].get("evoke_all") and not base_sieve["atomic"].get("evoke_all"):
+        leap_notes.append("Evokes ALL orbs instead of single orb")
 
     new_orbs = sorted(set(upg_sieve["atomic"]["channel"]) - set(base_sieve["atomic"]["channel"]))
     if new_orbs:

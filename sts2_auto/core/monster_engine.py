@@ -9,7 +9,12 @@ import re
 
 
 def _norm(s: Any) -> str:
-    return str(s or "").upper().replace("MONSTER.", "").replace("ENCOUNTER.", "").strip()
+    if isinstance(s, dict):
+        raw = s.get("entity_id") or s.get("id") or s.get("name") or ""
+    else:
+        raw = str(s or "")
+    raw = raw.upper().replace("MONSTER.", "").replace("ENCOUNTER.", "").strip()
+    return re.sub(r"[\s\-]+", "_", raw)
 
 
 def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
@@ -36,7 +41,7 @@ def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
 
 # === 1. THIEVING HOPPER (Act 2 Hive) ===
 def is_thieving_hopper(enemy: Dict[str, Any]) -> bool:
-    eid = _norm(enemy.get("id") or enemy.get("name"))
+    eid = _norm(enemy)
     return "THIEVING_HOPPER" in eid
 
 
@@ -52,12 +57,12 @@ def get_hopper_combat_focus(enemy: Dict[str, Any], turn_num: int) -> float:
 
 # === 2. LIVING FOG & GAS BOMB (Act 1 Underdocks) ===
 def is_living_fog(enemy: Dict[str, Any]) -> bool:
-    eid = _norm(enemy.get("id") or enemy.get("name"))
+    eid = _norm(enemy)
     return "LIVING_FOG" in eid
 
 
 def is_gas_bomb(enemy: Dict[str, Any]) -> bool:
-    eid = _norm(enemy.get("id") or enemy.get("name"))
+    eid = _norm(enemy)
     return "GAS_BOMB" in eid
 
 
@@ -68,7 +73,7 @@ def adjust_fog_and_gas_bombs(enemies: List[Dict[str, Any]], can_kill_fog_this_tu
     2. Otherwise, for any alive Gas Bomb:
        - Set synthetic threat >= 20 (prevent ignoring bomb due to non-attack intent).
        - Disarm minion low-priority flag.
-       - Inject +350.0 focus priority.
+       - Inject +350.0 focus priority (idempotent).
     """
     fog = next((e for e in enemies if is_living_fog(e) and not e.get("is_dead") and int(e.get("hp", 0)) > 0), None)
     bombs = [e for e in enemies if is_gas_bomb(e) and not e.get("is_dead") and int(e.get("hp", 0)) > 0]
@@ -78,16 +83,20 @@ def adjust_fog_and_gas_bombs(enemies: List[Dict[str, Any]], can_kill_fog_this_tu
 
     if can_kill_fog_this_turn:
         # Prioritize killing Fog directly
-        fog["focus_priority_bonus"] = float(fog.get("focus_priority_bonus", 0.0)) + 150.0
+        if not fog.get("_fog_adjusted"):
+            fog["focus_priority_bonus"] = float(fog.get("focus_priority_bonus", 0.0)) + 150.0
+            fog["_fog_adjusted"] = True
         return
 
     for b in bombs:
         # Elevate bomb threat and focus priority
-        cur_threat = int(b.get("threat") or 0)
-        if cur_threat < 20:
-            b["threat"] = 20
-        b["is_minion"] = False
-        b["focus_priority_bonus"] = float(b.get("focus_priority_bonus", 0.0)) + 350.0
+        if not b.get("_gas_bomb_adjusted"):
+            cur_threat = int(b.get("threat") or 0)
+            if cur_threat < 20:
+                b["threat"] = 20
+            b["is_minion"] = False
+            b["focus_priority_bonus"] = float(b.get("focus_priority_bonus", 0.0)) + 350.0
+            b["_gas_bomb_adjusted"] = True
 
 
 # === 3. GREMLIN MERC (Act 1 Underdocks) ===
@@ -100,7 +109,7 @@ def does_enemy_split_on_death(enemy: Dict[str, Any]) -> bool:
         return False
     if get_enemy_status_amount(enemy, "SURPRISE") > 0:
         return True
-    eid = _norm(enemy.get("id") or enemy.get("name") or "")
+    eid = _norm(enemy)
     return "GREMLIN_MERC" in eid or "GREMLINMERC" in eid
 
 
@@ -146,7 +155,7 @@ def get_split_kill_reward(rem_energy: int, hp_pct: float, has_unplayed_zero_cost
 
 # === 4. SLUMBERING BEETLE (Act 2 Hive) ===
 def is_slumbering_beetle(enemy: Dict[str, Any]) -> bool:
-    eid = _norm(enemy.get("id") or enemy.get("name"))
+    eid = _norm(enemy)
     return "SLUMBERING_BEETLE" in eid or get_enemy_status_amount(enemy, "SLUMBER") > 0
 
 
@@ -783,7 +792,10 @@ def is_known_enemy_status(norm_sid: str) -> bool:
         return True
     if norm_sid in KNOWN_ENEMY_STATUS_IDS:
         return True
-    return any(tok in norm_sid for tok in KNOWN_ENEMY_STATUS_IDS)
+    return any(
+        norm_sid.startswith(tok + "_") or norm_sid.endswith("_" + tok)
+        for tok in KNOWN_ENEMY_STATUS_IDS
+    )
 
 
 def find_unknown_enemy_statuses(alive_enemies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
