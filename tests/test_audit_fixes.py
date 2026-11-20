@@ -2994,6 +2994,230 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
         enemy_cn = {"entity_id": "TEST_SUBJECT", "name": "实验对象"}
         self.assertTrue(does_enemy_respawn_on_death(enemy_cn), "does_enemy_respawn_on_death must recognize Test Subject via entity_id even with Chinese name")
 
+    def test_dark_orb_glacier_survival_not_pruned(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+        player = {
+            "hp": 10,
+            "max_hp": 70,
+            "block": 0,
+            "energy": 2,
+            "stars": 0,
+            "character": "Defect",
+            "orb_slots": 3,
+            "orbs": [
+                {"id": "DARK", "name": "Dark", "passive_val": 6, "evoke_val": 16},
+                {"id": "FROST", "name": "Frost", "passive_val": 2, "evoke_val": 5},
+                {"id": "FROST", "name": "Frost", "passive_val": 2, "evoke_val": 5},
+            ],
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "entity_id": "e_boss",
+            "name": "Soul Fysh",
+            "hp": 30,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "14"}],
+        }
+        glacier = {
+            "id": "GLACIER",
+            "name": "Glacier",
+            "cost": 2,
+            "type": "Skill",
+            "target_type": "Self",
+            "can_play": True,
+            "index": 0,
+            "description": "Gain 7 Block. Channel 2 Frost.",
+        }
+        out_details = {}
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[glacier],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e_boss": 14},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=4,
+            hand_status_dmg=0,
+            orbs=player["orbs"],
+            orb_empty_slots=0,
+            _out_details=out_details,
+        )
+        self.assertIsNotNone(best_card, "Glacier must NOT be hard pruned when incoming threat is lethal")
+        self.assertEqual(best_card.get("id"), "GLACIER")
+        self.assertLess(unblk, 10, "Playing Glacier must survive incoming attack (unblk < 10)")
+
+    def test_dark_orb_zap_ball_lightning_lethal_combo(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+        player = {
+            "hp": 50,
+            "max_hp": 70,
+            "block": 0,
+            "energy": 2,
+            "stars": 0,
+            "character": "Defect",
+            "orb_slots": 3,
+            "orbs": [
+                {"id": "DARK", "name": "Dark", "passive_val": 6, "evoke_val": 16},
+                {"id": "FROST", "name": "Frost", "passive_val": 2, "evoke_val": 5},
+                {"id": "FROST", "name": "Frost", "passive_val": 2, "evoke_val": 5},
+            ],
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "entity_id": "e_target",
+            "name": "Target Monster",
+            "hp": 20,
+            "max_hp": 40,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "5"}],
+        }
+        zap = {
+            "id": "ZAP",
+            "name": "Zap",
+            "cost": 0,
+            "type": "Skill",
+            "target_type": "Self",
+            "can_play": True,
+            "index": 0,
+            "description": "Channel 1 Lightning.",
+        }
+        ball = {
+            "id": "BALL_LIGHTNING",
+            "name": "Ball Lightning",
+            "cost": 1,
+            "type": "Attack",
+            "target_type": "AnyEnemy",
+            "can_play": True,
+            "index": 1,
+            "description": "Deal 7 damage. Channel 1 Lightning.",
+        }
+        out_details = {}
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[zap, ball],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e_target": 5},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=4,
+            hand_status_dmg=0,
+            orbs=player["orbs"],
+            orb_empty_slots=0,
+            _out_details=out_details,
+        )
+        self.assertTrue(out_details.get("has_guaranteed_lethal", False), "Zap + Ball Lightning squeezing out Dark 16 must achieve lethal")
+        plan_ids = [s.get("card_id") for s in out_details.get("best_plan_steps", [])]
+        self.assertEqual(set(plan_ids), {"ZAP", "BALL_LIGHTNING"})
+
+    def test_slippery_aoe_multihit_recalc_strip(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+        player = {
+            "hp": 15,
+            "max_hp": 80,
+            "block": 0,
+            "energy": 1,
+            "stars": 0,
+            "powers": [],
+            "relics": [],
+        }
+        e_vuln = {
+            "entity_id": "e_vuln",
+            "name": "Vuln Enemy",
+            "hp": 20,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [{"id": "VULNERABLE", "amount": 2}],
+            "intents": [{"type": "Attack", "label": "5"}],
+        }
+        e_slip1 = {
+            "entity_id": "e_slip1",
+            "name": "Slippery Enemy",
+            "hp": 7,
+            "max_hp": 20,
+            "block": 0,
+            "powers": [{"id": "SLIPPERY", "amount": 1}],
+            "intents": [{"type": "Attack", "label": "20"}],
+        }
+        twin_sweep = {
+            "id": "TWIN_SWEEP",
+            "name": "Twin Sweep",
+            "cost": 1,
+            "type": "Attack",
+            "target_type": "AllEnemies",
+            "can_play": True,
+            "index": 0,
+            "description": "Deal 6 damage to ALL enemies twice.",
+        }
+        defend = {
+            "id": "DEFEND",
+            "name": "Defend",
+            "cost": 1,
+            "type": "Skill",
+            "target_type": "Self",
+            "can_play": True,
+            "index": 1,
+            "description": "Gain 5 Block.",
+        }
+        out_details = {}
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[twin_sweep, defend],
+            energy=1,
+            stars=0,
+            player=player,
+            alive_enemies=[e_vuln, e_slip1],
+            enemy_threats={"e_vuln": 5, "e_slip1": 20},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            _out_details=out_details,
+        )
+        self.assertEqual(best_card.get("id"), "TWIN_SWEEP", "Twin Sweep must kill 7 HP Slippery 1 enemy (1 + 6 = 7 damage) to eliminate 20 incoming threat")
+        self.assertLess(unblk, 15, f"Killing e_slip1 must prevent 20 lethal damage, unblk={unblk}")
+
+    def test_turn_planner_target_id_zero_not_falsy_swallowed(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.turn_planner import execute_turn_plan_step
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            queue = {
+                "steps": [{"action": "play_card", "card_id": "STRIKE", "target_id": 0}],
+                "source": "advisor",
+                "round": 1,
+            }
+            session_cache.set_combat_decision("combat_turn_plan", "active", queue)
+            state = {
+                "battle": {
+                    "is_play_phase": True,
+                    "in_card_play": False,
+                    "round": 1,
+                    "enemies": [{"combat_id": 0, "id": "e0", "hp": 20}],
+                },
+                "player": {
+                    "hp": 50,
+                    "max_hp": 80,
+                    "energy": 2,
+                    "stars": 0,
+                    "hand": [{"id": "STRIKE", "name": "Strike", "type": "Attack", "cost": "1", "can_play": True, "index": 0, "target_type": "AnyEnemy"}],
+                },
+            }
+            api_calls = []
+            execute_turn_plan_step(state, api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}), session_cache=session_cache)
+            self.assertEqual(len(api_calls), 1)
+            self.assertEqual(api_calls[0].get("target"), "0", "target_id=0 must not be swallowed as falsy None")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -623,7 +623,7 @@ class CombatSequenceExecutor:
                         interrupt_reason="FATAL_SELF_HARM",
                     )
 
-            req_tid = step.get("target_id") or step.get("target")
+            req_tid = step.get("target_id") if step.get("target_id") is not None else step.get("target")
             pot_ttype = str(chosen_pot.get("target_type") or "").strip().lower()
             is_non_enemy_potion = pot_ttype in ("anyplayer", "self", "none", "allplayers", "allenemies")
             req_is_self_placeholder = (
@@ -828,7 +828,7 @@ class CombatSequenceExecutor:
             bound_target_id = None
             target_enemy_obj = None
             if resolved_card.get("target_type") == "AnyEnemy":
-                req_tid = step.get("target_id") or step.get("target")
+                req_tid = step.get("target_id") if step.get("target_id") is not None else step.get("target")
                 if req_tid is not None:
                     req_tid_str = str(req_tid).strip()
                     target_enemy_obj = next(

@@ -4354,17 +4354,6 @@ def beam_search_best_turn_action(
                 if ctype in ["Status", "Curse"] and norm_cid_pre not in ["BECKON", "TOXIC"]:
                     if "take " in desc_low or "lose " in desc_low:
                         continue
-                if (
-                    ("channel" in desc_low or cid == "ZAP")
-                    and (sim["orb_slots"] - len(sim["orbs"])) <= 0
-                    and sim["orbs"]
-                    and _orb_kind(sim["orbs"][0]) == "dark"
-                    and int(sim["orbs"][0].get("evoke_val") or sim["orbs"][0].get("evoke_amount") or sim["orbs"][0].get("amount") or 0) >= 12
-                ):
-                    dark_ev_val = int(sim["orbs"][0].get("evoke_val") or sim["orbs"][0].get("evoke_amount") or sim["orbs"][0].get("amount") or 0)
-                    min_alive_ehp = min((hen["hp"] + hen["block"] for hen in sim["enemies"] if hen.get("hp", 0) > 0), default=9999)
-                    if dark_ev_val < min_alive_ehp:
-                        continue
 
                 # Determine target indices to branch on
                 is_targeted = card.get("target_type") == "AnyEnemy"
@@ -4735,6 +4724,17 @@ def beam_search_best_turn_action(
 
                     # Defect Orb queue progression
                     new_orbs = sim["orbs"]
+                    _dark_squeezed_val = 0
+                    if (
+                        ("channel" in desc_low or cid == "ZAP")
+                        and len(new_orbs) >= sim["orb_slots"]
+                        and new_orbs
+                        and _orb_kind(new_orbs[0]) == "dark"
+                    ):
+                        _dark_squeezed_val = int(new_orbs[0].get("evoke_val") or new_orbs[0].get("evoke_amount") or new_orbs[0].get("amount") or 0)
+                    _prev_min_alive_ehp = min((hen["hp"] + hen["block"] for hen in new_enemies if hen.get("hp", 0) > 0), default=9999)
+                    _prev_alive_cnt = sum(1 for hen in new_enemies if hen.get("hp", 0) > 0)
+
                     sim_alive_refs = [hen["raw_ref"] for hen in new_enemies if hen.get("hp", 0) > 0]
                     if not sim_alive_refs:
                         sim_alive_refs = [t_en["raw_ref"]]
@@ -4754,6 +4754,11 @@ def beam_search_best_turn_action(
                             for hen in new_enemies:
                                 if hen["id"] != t_en["id"]:
                                     _apply_sim_damage_to_enemy(hen, orb_aoe_dmg, hits=1, blockable=True)
+
+                    if _dark_squeezed_val >= 12:
+                        _post_alive_cnt = sum(1 for hen in new_enemies if hen.get("hp", 0) > 0)
+                        if _post_alive_cnt >= _prev_alive_cnt and _dark_squeezed_val < _prev_min_alive_ehp:
+                            util -= _dark_squeezed_val * 4.5
 
                     # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
                     new_stretch = int(sim.get("stretch", 0))
@@ -4972,7 +4977,7 @@ def beam_search_best_turn_action(
                                     eff_d += hen_str_add
                                 if jit_dmg_delta != 0:
                                     eff_d = max(0, eff_d + jit_dmg_delta)
-                                if hen.get("intangible", 0) > 0 or hen.get("slippery", 0) > 0:
+                                if hen.get("intangible", 0) > 0:
                                     eff_d = min(eff_d, max(1, card_hits * replay_mult))
                             total_hits_atk = max(1, card_hits * replay_mult)
                             pre_hen_stun = bool(hen.get("stunned", False))
