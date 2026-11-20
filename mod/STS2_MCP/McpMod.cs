@@ -25,6 +25,7 @@ public static partial class McpMod
 
     private static HttpListener? _listener;
     private static Thread? _serverThread;
+    private static readonly CancellationTokenSource _serverCts = new();
     private static readonly ConcurrentQueue<Action> _mainThreadQueue = new();
     internal static readonly JsonSerializerOptions _jsonOptions = new()
     {
@@ -88,6 +89,11 @@ public static partial class McpMod
             // Connect to main thread process frame for action execution
             var tree = (SceneTree)Engine.GetMainLoop();
             tree.Connect(SceneTree.SignalName.ProcessFrame, Callable.From(ProcessMainThreadQueue));
+            if (tree.Root != null)
+            {
+                tree.Root.Connect(Node.SignalName.TreeExiting, Callable.From(Shutdown));
+            }
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => Shutdown();
 
             int port = LoadPort();
 
@@ -109,6 +115,20 @@ public static partial class McpMod
         {
             GD.PrintErr($"[STS2 MCP] Failed to start: {ex}");
         }
+    }
+
+    private static void Shutdown()
+    {
+        try
+        {
+            _serverCts.Cancel();
+            if (_listener?.IsListening == true)
+            {
+                _listener.Stop();
+                _listener.Close();
+            }
+        }
+        catch { }
     }
 
     private static void TryApplyHarmonyPatches()
@@ -135,26 +155,53 @@ public static partial class McpMod
         }
     }
 
-    internal static Task<T> RunOnMainThread<T>(Func<T> func)
+    internal static Task<T> RunOnMainThread<T>(Func<T> func, int timeoutMs = 8000)
     {
-        var tcs = new TaskCompletionSource<T>();
+        if (_serverCts.IsCancellationRequested)
+            return Task.FromCanceled<T>(_serverCts.Token);
+
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_serverCts.Token);
+        cts.CancelAfter(timeoutMs);
+
+        var reg = cts.Token.Register(() =>
+        {
+            tcs.TrySetException(new TimeoutException($"Operation on main thread timed out after {timeoutMs}ms."));
+        });
+
         _mainThreadQueue.Enqueue(() =>
         {
-            try { tcs.SetResult(func()); }
-            catch (Exception ex) { tcs.SetException(ex); }
+            if (tcs.Task.IsCompleted)
+            {
+                reg.Dispose();
+                cts.Dispose();
+                return;
+            }
+            try
+            {
+                tcs.TrySetResult(func());
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+            finally
+            {
+                reg.Dispose();
+                cts.Dispose();
+            }
         });
+
         return tcs.Task;
     }
 
-    internal static Task RunOnMainThread(Action action)
+    internal static async Task RunOnMainThread(Action action, int timeoutMs = 8000)
     {
-        var tcs = new TaskCompletionSource<bool>();
-        _mainThreadQueue.Enqueue(() =>
+        await RunOnMainThread<bool>(() =>
         {
-            try { action(); tcs.SetResult(true); }
-            catch (Exception ex) { tcs.SetException(ex); }
-        });
-        return tcs.Task;
+            action();
+            return true;
+        }, timeoutMs).ConfigureAwait(false);
     }
 
     private static void ServerLoop()
@@ -174,13 +221,33 @@ public static partial class McpMod
 
     private static void HandleRequest(HttpListenerContext context)
     {
+        var request = context.Request;
+        var response = context.Response;
         try
         {
-            var request = context.Request;
-            var response = context.Response;
-            response.Headers.Add("Access-Control-Allow-Origin", "*");
-            response.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            response.Headers.Add("Access-Control-Allow-Headers", "Content-Type");
+            string? origin = request.Headers["Origin"];
+            if (!string.IsNullOrEmpty(origin))
+            {
+                if (Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+                    (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)))
+                {
+                    response.Headers.Add("Access-Control-Allow-Origin", origin);
+                    response.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+                    response.Headers.Add("Access-Control-Allow-Headers", "Content-Type");
+                }
+                else
+                {
+                    // Block cross-origin requests from untrusted origins
+                    if (request.HttpMethod == "OPTIONS")
+                    {
+                        response.StatusCode = 403;
+                        response.Close();
+                        return;
+                    }
+                    SendError(response, 403, "Cross-origin requests from untrusted origins are prohibited.");
+                    return;
+                }
+            }
 
             if (request.HttpMethod == "OPTIONS")
             {
@@ -269,7 +336,7 @@ public static partial class McpMod
         {
             try
             {
-                SendError(context.Response, 500, $"Internal error: {ex.Message}");
+                SendError(response, 500, $"Internal error: {ex.Message}");
             }
             catch { /* response may already be closed */ }
         }
@@ -299,13 +366,34 @@ public static partial class McpMod
 
             if (format == "markdown")
             {
-                string md = FormatAsMarkdown(state);
-                SendText(response, md, "text/markdown");
+                string? md = null;
+                try
+                {
+                    md = FormatAsMarkdown(state);
+                }
+                catch (Exception ex)
+                {
+                    GD.PrintErr($"[STS2 MCP] FormatAsMarkdown failed, returning JSON: {ex}");
+                }
+
+                if (md != null)
+                {
+                    SendText(response, md, "text/markdown");
+                }
+                else
+                {
+                    SendJson(response, state);
+                }
             }
             else
             {
                 SendJson(response, state);
             }
+        }
+        catch (TimeoutException tex)
+        {
+            GD.PrintErr($"[STS2 MCP] HandleGetMultiplayerState timed out: {tex}");
+            SendError(response, 504, "Main thread request timed out");
         }
         catch (Exception ex)
         {
@@ -326,9 +414,8 @@ public static partial class McpMod
 
     private static void HandlePostMultiplayerAction(HttpListenerRequest request, HttpListenerResponse response)
     {
-        string body;
-        using (var reader = new StreamReader(request.InputStream, request.ContentEncoding))
-            body = reader.ReadToEnd();
+        if (!TryReadRequestBody(request, response, out var body))
+            return;
 
         Dictionary<string, JsonElement>? parsed;
         try
@@ -347,7 +434,11 @@ public static partial class McpMod
             return;
         }
 
-        string action = actionElem.GetString() ?? "";
+        if (!actionElem.TryGetString(out var action) || string.IsNullOrEmpty(action))
+        {
+            SendError(response, 400, "'action' must be a non-empty string");
+            return;
+        }
 
         // Menu actions (FTUE/popup dismissal, game-over, character select, etc.) are
         // scene-tree-driven and equally valid in MP. Route them to the shared handler
@@ -357,12 +448,16 @@ public static partial class McpMod
         {
             try
             {
-                var option = parsed.TryGetValue("option", out var optElem) ? optElem.GetString() ?? "" : "";
-                var seed = parsed.TryGetValue("seed", out var seedElem) ? seedElem.GetString() : null;
-                int? asc = parsed.TryGetValue("ascension", out var ascElem) && ascElem.ValueKind == JsonValueKind.Number && ascElem.TryGetInt32(out var ascVal) ? ascVal : null;
+                string option = parsed.TryGetValue("option", out var optElem) && optElem.TryGetString(out var optVal) ? optVal ?? "" : "";
+                string? seed = parsed.TryGetValue("seed", out var seedElem) && seedElem.TryGetString(out var seedVal) ? seedVal : null;
+                int? asc = parsed.TryGetValue("ascension", out var ascElem) && ascElem.TryGetInt32Safe(out var ascVal) ? ascVal : null;
                 var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed, asc));
                 var result = resultTask.GetAwaiter().GetResult();
                 SendJson(response, result);
+            }
+            catch (TimeoutException tex)
+            {
+                SendError(response, 504, $"Menu action timed out: {tex.Message}");
             }
             catch (Exception ex)
             {
@@ -376,6 +471,10 @@ public static partial class McpMod
             var resultTask = RunOnMainThread(() => ExecuteMultiplayerAction(action, parsed));
             var result = resultTask.GetAwaiter().GetResult();
             SendJson(response, result);
+        }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Multiplayer action timed out: {tex.Message}");
         }
         catch (Exception ex)
         {
@@ -394,13 +493,22 @@ public static partial class McpMod
 
             if (format == "markdown")
             {
+                string? md = null;
                 try
                 {
-                    SendText(response, FormatAsMarkdown(state), "text/markdown");
+                    md = FormatAsMarkdown(state);
                 }
                 catch (Exception ex)
                 {
                     GD.PrintErr($"[STS2 MCP] FormatAsMarkdown failed, returning JSON: {ex}");
+                }
+
+                if (md != null)
+                {
+                    SendText(response, md, "text/markdown");
+                }
+                else
+                {
                     SendJson(response, state);
                 }
             }
@@ -408,6 +516,11 @@ public static partial class McpMod
             {
                 SendJson(response, state);
             }
+        }
+        catch (TimeoutException tex)
+        {
+            GD.PrintErr($"[STS2 MCP] HandleGetState timed out: {tex}");
+            SendError(response, 504, "Main thread request timed out");
         }
         catch (Exception ex)
         {
@@ -428,9 +541,8 @@ public static partial class McpMod
 
     private static void HandlePostAction(HttpListenerRequest request, HttpListenerResponse response)
     {
-        string body;
-        using (var reader = new StreamReader(request.InputStream, request.ContentEncoding))
-            body = reader.ReadToEnd();
+        if (!TryReadRequestBody(request, response, out var body))
+            return;
 
         Dictionary<string, JsonElement>? parsed;
         try
@@ -449,19 +561,27 @@ public static partial class McpMod
             return;
         }
 
-        string action = actionElem.GetString() ?? "";
+        if (!actionElem.TryGetString(out var action) || string.IsNullOrEmpty(action))
+        {
+            SendError(response, 400, "'action' must be a non-empty string");
+            return;
+        }
 
         // Handle menu actions separately (no run required)
         if (action == "menu_select")
         {
             try
             {
-                var option = parsed.TryGetValue("option", out var optElem) ? optElem.GetString() ?? "" : "";
-                var seed = parsed.TryGetValue("seed", out var seedElem) ? seedElem.GetString() : null;
-                int? asc = parsed.TryGetValue("ascension", out var ascElem) && ascElem.ValueKind == JsonValueKind.Number && ascElem.TryGetInt32(out var ascVal) ? ascVal : null;
+                string option = parsed.TryGetValue("option", out var optElem) && optElem.TryGetString(out var optVal) ? optVal ?? "" : "";
+                string? seed = parsed.TryGetValue("seed", out var seedElem) && seedElem.TryGetString(out var seedVal) ? seedVal : null;
+                int? asc = parsed.TryGetValue("ascension", out var ascElem) && ascElem.TryGetInt32Safe(out var ascVal) ? ascVal : null;
                 var resultTask = RunOnMainThread(() => ExecuteMenuSelect(option, seed, asc));
                 var result = resultTask.GetAwaiter().GetResult();
                 SendJson(response, result);
+            }
+            catch (TimeoutException tex)
+            {
+                SendError(response, 504, $"Menu action timed out: {tex.Message}");
             }
             catch (Exception ex)
             {
@@ -475,6 +595,10 @@ public static partial class McpMod
             var resultTask = RunOnMainThread(() => ExecuteAction(action, parsed));
             var result = resultTask.GetAwaiter().GetResult();
             SendJson(response, result);
+        }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Action timed out: {tex.Message}");
         }
         catch (Exception ex)
         {

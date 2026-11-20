@@ -30,6 +30,10 @@ public static partial class McpMod
             var dataTask = RunOnMainThread(() => BuildWikiSearch(query, itemType, limit, offset));
             SendJson(response, dataTask.GetAwaiter().GetResult());
         }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Wiki search timed out: {tex.Message}");
+        }
         catch (Exception ex)
         {
             SendError(response, 500, $"Failed to search wiki: {ex.Message}");
@@ -225,7 +229,7 @@ public static partial class McpMod
                 ? new Dictionary<string, object?>
                 {
                     ["variant"] = "upgraded",
-                    ["description"] = SafeGetCardUpgradePreviewDescription(card),
+                    ["description"] = SafeGetText(() => card.GetDescriptionForUpgradePreview())?.Replace("\n", " "),
                     ["preview_available"] = false
                 }
                 : null;
@@ -259,7 +263,7 @@ public static partial class McpMod
             ["rarity"] = SafeGetText(() => card.Rarity),
             ["cost"] = GetCostDisplay(card),
             ["star_cost"] = GetStarCostDisplay(card),
-            ["description"] = SafeGetCardDescription(card),
+            ["description"] = SafeGetCardDescription(card, PileType.None),
             ["is_upgraded"] = card.IsUpgraded,
             ["is_upgradable"] = card.IsUpgradable,
             ["current_upgrade_level"] = card.CurrentUpgradeLevel,

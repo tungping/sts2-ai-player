@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -98,29 +99,50 @@ public static partial class McpMod
         catch { return null; }
     }
 
-    internal static string StripRichTextTags(string text)
+    internal static string StripRichTextTags(string? text)
     {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
         // Remove BBCode-style tags like [color=red], [/color], etc.
-        // Special case: [img]res://path/to/file.png[/img] → [file.png]
-        var sb = new StringBuilder();
+        // Special case: [img]res://path/to/file.png[/img] or [img=res://path/to/file.png] → [file.png]
+        var sb = new StringBuilder(text.Length);
         int i = 0;
         while (i < text.Length)
         {
             if (text[i] == '[')
             {
-                // Check for [img]...[/img] pattern
-                if (text.AsSpan(i).StartsWith("[img]"))
+                // Check for [img...] pattern
+                if (text.AsSpan(i).StartsWith("[img", StringComparison.OrdinalIgnoreCase))
                 {
-                    int contentStart = i + 5; // length of "[img]"
-                    int closeTag = text.IndexOf("[/img]", contentStart, StringComparison.Ordinal);
-                    if (closeTag >= 0)
+                    int tagEnd = text.IndexOf(']', i);
+                    if (tagEnd > i)
                     {
-                        string path = text[contentStart..closeTag];
-                        int lastSlash = path.LastIndexOf('/');
-                        string filename = lastSlash >= 0 ? path[(lastSlash + 1)..] : path;
-                        sb.Append('[').Append(filename).Append(']');
-                        i = closeTag + 6; // length of "[/img]"
-                        continue;
+                        // Check if there is a closing [/img]
+                        int closeTag = text.IndexOf("[/img]", tagEnd + 1, StringComparison.OrdinalIgnoreCase);
+                        if (closeTag >= 0)
+                        {
+                            string path = text[(tagEnd + 1)..closeTag];
+                            int lastSlash = path.LastIndexOf('/');
+                            string filename = lastSlash >= 0 ? path[(lastSlash + 1)..] : path;
+                            sb.Append('[').Append(filename).Append(']');
+                            i = closeTag + 6; // length of "[/img]"
+                            continue;
+                        }
+                        else
+                        {
+                            // Self-contained tag like [img=res://path/to/file.png]
+                            string tagContent = text[(i + 4)..tagEnd];
+                            if (tagContent.StartsWith("="))
+                            {
+                                string path = tagContent[1..];
+                                int lastSlash = path.LastIndexOf('/');
+                                string filename = lastSlash >= 0 ? path[(lastSlash + 1)..] : path;
+                                sb.Append('[').Append(filename).Append(']');
+                            }
+                            i = tagEnd + 1;
+                            continue;
+                        }
                     }
                 }
 
@@ -133,23 +155,97 @@ public static partial class McpMod
         return sb.ToString();
     }
 
+    private const int MaxRequestBodyBytes = 1024 * 1024; // 1 MB limit
+
+    internal static bool TryReadRequestBody(HttpListenerRequest request, HttpListenerResponse response, out string body)
+    {
+        body = string.Empty;
+        if (request.ContentLength64 > MaxRequestBodyBytes)
+        {
+            SendError(response, 413, "Request body exceeds 1 MB limit");
+            return false;
+        }
+
+        try
+        {
+            using var ms = new MemoryStream();
+            var buffer = new byte[8192];
+            int totalRead = 0;
+            int bytesRead;
+            while ((bytesRead = request.InputStream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalRead += bytesRead;
+                if (totalRead > MaxRequestBodyBytes)
+                {
+                    SendError(response, 413, "Request body exceeds 1 MB limit");
+                    return false;
+                }
+                ms.Write(buffer, 0, bytesRead);
+            }
+            body = (request.ContentEncoding ?? Encoding.UTF8).GetString(ms.ToArray());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SendError(response, 400, $"Failed to read request body: {ex.Message}");
+            return false;
+        }
+    }
+
+    internal static bool TryGetString(this JsonElement elem, out string? value)
+    {
+        value = null;
+        if (elem.ValueKind == JsonValueKind.String)
+        {
+            value = elem.GetString();
+            return true;
+        }
+        return false;
+    }
+
+    internal static bool TryGetInt32Safe(this JsonElement elem, out int value)
+    {
+        value = 0;
+        if (elem.ValueKind == JsonValueKind.Number)
+        {
+            return elem.TryGetInt32(out value);
+        }
+        if (elem.ValueKind == JsonValueKind.String && int.TryParse(elem.GetString(), out value))
+        {
+            return true;
+        }
+        return false;
+    }
+
     internal static void SendJson(HttpListenerResponse response, object data)
     {
-        string json = JsonSerializer.Serialize(data, _jsonOptions);
-        byte[] buffer = Encoding.UTF8.GetBytes(json);
-        response.ContentType = "application/json; charset=utf-8";
-        response.ContentLength64 = buffer.Length;
-        response.OutputStream.Write(buffer, 0, buffer.Length);
-        response.Close();
+        try
+        {
+            string json = JsonSerializer.Serialize(data, _jsonOptions);
+            byte[] buffer = Encoding.UTF8.GetBytes(json);
+            response.ContentType = "application/json; charset=utf-8";
+            response.ContentLength64 = buffer.Length;
+            response.OutputStream.Write(buffer, 0, buffer.Length);
+        }
+        finally
+        {
+            try { response.Close(); } catch { }
+        }
     }
 
     internal static void SendText(HttpListenerResponse response, string text, string contentType = "text/plain")
     {
-        byte[] buffer = Encoding.UTF8.GetBytes(text);
-        response.ContentType = $"{contentType}; charset=utf-8";
-        response.ContentLength64 = buffer.Length;
-        response.OutputStream.Write(buffer, 0, buffer.Length);
-        response.Close();
+        try
+        {
+            byte[] buffer = Encoding.UTF8.GetBytes(text);
+            response.ContentType = $"{contentType}; charset=utf-8";
+            response.ContentLength64 = buffer.Length;
+            response.OutputStream.Write(buffer, 0, buffer.Length);
+        }
+        finally
+        {
+            try { response.Close(); } catch { }
+        }
     }
 
     internal static void SendError(HttpListenerResponse response, int statusCode, string message)

@@ -51,6 +51,9 @@ public static partial class McpMod
 {
     private static Dictionary<string, object?> ExecuteAction(string action, Dictionary<string, JsonElement> data)
     {
+        if (IsMultiplayerRun())
+            return Error("Multiplayer run is active. Use /api/v1/multiplayer instead.");
+
         if (!RunManager.Instance.IsInProgress)
             return Error("No run in progress");
 
@@ -114,10 +117,9 @@ public static partial class McpMod
             return Error("No combat state");
 
         // Get card by index in hand
-        if (!data.TryGetValue("card_index", out var indexElem))
-            return Error("Missing 'card_index'");
+        if (!data.TryGetValue("card_index", out var indexElem) || !indexElem.TryGetInt32Safe(out int cardIndex))
+            return Error("Missing or invalid 'card_index': must be an integer");
 
-        int cardIndex = indexElem.GetInt32();
         var hand = player.PlayerCombatState?.Hand;
         if (hand == null)
             return Error("No hand available");
@@ -137,7 +139,7 @@ public static partial class McpMod
             if (!data.TryGetValue("target", out var targetElem))
                 return Error("Card requires a target. Provide 'target' with an entity_id.");
 
-            string targetId = targetElem.GetString() ?? "";
+            string targetId = targetElem.TryGetString(out var tid) ? tid ?? "" : targetElem.ToString();
             target = ResolveTarget(combatState, targetId);
             if (target == null)
                 return Error($"Target '{targetId}' not found among alive enemies");
@@ -178,10 +180,9 @@ public static partial class McpMod
 
     private static Dictionary<string, object?> ExecuteUsePotion(Player player, Dictionary<string, JsonElement> data)
     {
-        if (!data.TryGetValue("slot", out var slotElem))
-            return Error("Missing 'slot' (potion slot index)");
+        if (!data.TryGetValue("slot", out var slotElem) || !slotElem.TryGetInt32Safe(out int slot))
+            return Error("Missing or invalid 'slot' (potion slot index must be an integer)");
 
-        int slot = slotElem.GetInt32();
         if (slot < 0 || slot >= player.PotionSlots.Count)
             return Error($"Potion slot {slot} out of range (player has {player.PotionSlots.Count} slots)");
 
@@ -241,7 +242,7 @@ public static partial class McpMod
             case TargetType.AnyEnemy:
                 if (!data.TryGetValue("target", out var targetElem))
                     return Error("Potion requires a target enemy. Provide 'target' with an entity_id.");
-                string targetId = targetElem.GetString() ?? "";
+                string targetId = targetElem.TryGetString(out var tid) ? tid ?? "" : targetElem.ToString();
                 if (combatState == null)
                     return Error("No combat state for target resolution");
                 target = ResolveTarget(combatState, targetId);
@@ -276,10 +277,9 @@ public static partial class McpMod
 
     private static Dictionary<string, object?> ExecuteDiscardPotion(Player player, Dictionary<string, JsonElement> data)
     {
-        if (!data.TryGetValue("slot", out var slotElem))
-            return Error("Missing 'slot' (potion slot index)");
+        if (!data.TryGetValue("slot", out var slotElem) || !slotElem.TryGetInt32Safe(out int slot))
+            return Error("Missing or invalid 'slot' (potion slot index must be an integer)");
 
-        int slot = slotElem.GetInt32();
         if (slot < 0 || slot >= player.PotionSlots.Count)
             return Error($"Potion slot {slot} out of range (player has {player.PotionSlots.Count} slots)");
 
@@ -303,10 +303,8 @@ public static partial class McpMod
         if (uiRoom == null)
             return Error("Event room is not open");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (event option index)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (event option index must be an integer)");
 
         var buttons = FindAll<NEventOptionButton>(uiRoom);
 
@@ -353,10 +351,8 @@ public static partial class McpMod
 
     private static Dictionary<string, object?> ExecuteChooseRestOption(Dictionary<string, JsonElement> data)
     {
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (rest site option index)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (rest site option index must be an integer)");
 
         var restRoom = NRestSiteRoom.Instance;
         if (restRoom == null)
@@ -446,10 +442,8 @@ public static partial class McpMod
         if (inventory == null)
             return Error("Shop inventory not ready yet; wait a moment and retry");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (shop item index)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (shop item index must be an integer)");
 
         var allEntries = inventory.AllEntries.ToList();
         if (index < 0 || index >= allEntries.Count)
@@ -478,10 +472,8 @@ public static partial class McpMod
         if (mapScreen == null || (!mapScreen.IsOpen && !IsNodeVisible(mapScreen)))
             return Error("Map screen is not open");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (map node index from next_options)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (map node index must be an integer)");
 
         var travelable = FindAll<NMapPoint>(mapScreen)
             .Where(mp => mp.State == MapPointState.Travelable && mp.Point != null)
@@ -510,10 +502,8 @@ public static partial class McpMod
         if (overlay is not NRewardsScreen rewardsScreen)
             return Error("Rewards screen is not open");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (reward index)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (reward index must be an integer)");
 
         var enabledButtons = FindAll<NRewardButton>(rewardsScreen)
             .Where(b => b.IsEnabled && b.Reward != null)
@@ -547,10 +537,8 @@ public static partial class McpMod
         if (overlay is not NCardRewardSelectionScreen cardScreen)
             return Error("Card reward selection screen is not open");
 
-        if (!data.TryGetValue("card_index", out var indexElem))
-            return Error("Missing 'card_index'");
-
-        int cardIndex = indexElem.GetInt32();
+        if (!data.TryGetValue("card_index", out var indexElem) || !indexElem.TryGetInt32Safe(out int cardIndex))
+            return Error("Missing or invalid 'card_index': must be an integer");
 
         var cardHolders = FindAllSortedByPosition<NCardHolder>(cardScreen);
         if (cardIndex < 0 || cardIndex >= cardHolders.Count)
@@ -586,10 +574,10 @@ public static partial class McpMod
         string? targetOption = defaultOption;
         if (data != null)
         {
-            if (data.TryGetValue("option", out var optElem) && optElem.ValueKind == JsonValueKind.String)
-                targetOption = optElem.GetString();
-            else if (data.TryGetValue("index", out var idxElem) && idxElem.ValueKind == JsonValueKind.Number)
-                targetIdx = idxElem.GetInt32();
+            if (data.TryGetValue("option", out var optElem) && optElem.TryGetString(out var optStr))
+                targetOption = optStr;
+            else if (data.TryGetValue("index", out var idxElem) && idxElem.TryGetInt32Safe(out var idxVal))
+                targetIdx = idxVal;
         }
 
         if (!string.IsNullOrWhiteSpace(targetOption) && extraOptions != null)
@@ -766,10 +754,8 @@ public static partial class McpMod
     {
         var overlay = NOverlayStack.Instance?.Peek();
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (card index in the grid)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (card index must be an integer)");
 
         if (overlay is NCardGridSelectionScreen gridScreen)
         {
@@ -953,10 +939,9 @@ public static partial class McpMod
         if (overlay is not NChooseABundleSelectionScreen screen)
             return Error("No bundle selection screen is open");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (bundle index)");
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (bundle index must be an integer)");
 
-        int index = indexElem.GetInt32();
         var previewContainer = screen.GetNodeOrNull<Godot.Control>("%BundlePreviewContainer");
         if (previewContainer?.Visible == true)
         {
@@ -1034,10 +1019,9 @@ public static partial class McpMod
                 return ExecuteCombatConfirmSelection();
         }
 
-        if (!data.TryGetValue("card_index", out var indexElem))
-            return Error("Missing 'card_index' (index of the card in hand)");
+        if (!data.TryGetValue("card_index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'card_index' (index of the card in hand must be an integer)");
 
-        int index = indexElem.GetInt32();
         var holders = hand.ActiveHolders;
         if (index < 0 || index >= holders.Count)
             return Error($"Card index {index} out of range ({holders.Count} selectable cards)");
@@ -1080,10 +1064,8 @@ public static partial class McpMod
         if (overlay is not NChooseARelicSelection screen)
             return Error("No relic selection screen is open");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (relic index)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (relic index must be an integer)");
 
         var holders = FindAll<NRelicBasicHolder>(screen);
         if (index < 0 || index >= holders.Count)
@@ -1130,10 +1112,8 @@ public static partial class McpMod
         if (relicCollection?.Visible != true)
             return Error("Relic collection is not visible - chest may not be opened yet");
 
-        if (!data.TryGetValue("index", out var indexElem))
-            return Error("Missing 'index' (relic index)");
-
-        int index = indexElem.GetInt32();
+        if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
+            return Error("Missing or invalid 'index' (relic index must be an integer)");
 
         var holders = FindAll<NTreasureRoomRelicHolder>(relicCollection)
             .Where(h => h.IsEnabled && h.Visible)
@@ -1159,10 +1139,9 @@ public static partial class McpMod
         if (overlay is not NCrystalSphereScreen screen)
             return Error("Crystal Sphere screen is not open");
 
-        if (!data.TryGetValue("tool", out var toolElem))
-            return Error("Missing 'tool' (expected 'big' or 'small')");
+        if (!data.TryGetValue("tool", out var toolElem) || !toolElem.TryGetString(out var tool) || string.IsNullOrEmpty(tool))
+            return Error("Missing or invalid 'tool' (expected 'big' or 'small')");
 
-        string tool = toolElem.GetString() ?? "";
         var button = tool switch
         {
             "big" => screen.GetNodeOrNull<NClickableControl>("%BigDivinationButton"),
@@ -1189,13 +1168,10 @@ public static partial class McpMod
         if (overlay is not NCrystalSphereScreen screen)
             return Error("Crystal Sphere screen is not open");
 
-        if (!data.TryGetValue("x", out var xElem))
-            return Error("Missing 'x' (cell x-coordinate)");
-        if (!data.TryGetValue("y", out var yElem))
-            return Error("Missing 'y' (cell y-coordinate)");
-
-        int x = xElem.GetInt32();
-        int y = yElem.GetInt32();
+        if (!data.TryGetValue("x", out var xElem) || !xElem.TryGetInt32Safe(out int x))
+            return Error("Missing or invalid 'x' (cell x-coordinate must be an integer)");
+        if (!data.TryGetValue("y", out var yElem) || !yElem.TryGetInt32Safe(out int y))
+            return Error("Missing or invalid 'y' (cell y-coordinate must be an integer)");
 
         var cell = FindAll<NCrystalSphereCell>(screen)
             .FirstOrDefault(c => c.Entity.X == x && c.Entity.Y == y);

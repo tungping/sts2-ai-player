@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using Godot;
 using MegaCrit.Sts2.Core.Platform.Steam;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -26,6 +27,10 @@ public static partial class McpMod
             var snapshotTask = RunOnMainThread(BuildCompendiumSnapshot);
             var snapshot = snapshotTask.GetAwaiter().GetResult();
             SendJson(response, BuildCompendiumResponse(snapshot));
+        }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Compendium request timed out: {tex.Message}");
         }
         catch (Exception ex)
         {
@@ -86,6 +91,7 @@ public static partial class McpMod
             EncounterStats = BuildEncounterStats(progress),
             EnemyStats = BuildEnemyStats(progress),
             RunHistoryProgressMembers = BuildRunHistoryProgressMembers(progress),
+            ActiveSteamId = GetActiveSteamId(),
             GlobalStats = new Dictionary<string, object?>
             {
                 ["total_playtime"] = progress.TotalPlaytime,
@@ -179,6 +185,7 @@ public static partial class McpMod
         public List<Dictionary<string, object?>> EncounterStats { get; init; } = new();
         public List<Dictionary<string, object?>> EnemyStats { get; init; } = new();
         public Dictionary<string, object?> RunHistoryProgressMembers { get; init; } = new();
+        public string? ActiveSteamId { get; init; }
         public Dictionary<string, object?> GlobalStats { get; init; } = new();
     }
 
@@ -265,12 +272,21 @@ public static partial class McpMod
     {
         var values = snapshot.RunHistoryProgressMembers;
         var historyDirectory = FindRunHistoryDirectory(snapshot);
-        if (historyDirectory != null)
+        if (historyDirectory != null && Directory.Exists(historyDirectory))
         {
-            var files = Directory.GetFiles(historyDirectory, "*.run")
-                .Select(path => new FileInfo(path))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .ToList();
+            List<FileInfo> files;
+            try
+            {
+                files = Directory.GetFiles(historyDirectory, "*.run")
+                    .Select(path => new FileInfo(path))
+                    .OrderByDescending(file => file.LastWriteTimeUtc)
+                    .ToList();
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[STS2 MCP] Failed to read run history files: {ex.Message}");
+                files = new List<FileInfo>();
+            }
 
             return new Dictionary<string, object?>
             {
@@ -454,7 +470,7 @@ public static partial class McpMod
                 return historyPath;
         }
 
-        foreach (var saveRoot in EnumerateSaveRoots())
+        foreach (var saveRoot in EnumerateSaveRoots(snapshot.ActiveSteamId))
         {
             var historyPath = Path.Combine(saveRoot, snapshot.ProfileRoot, "saves", "history");
             if (Directory.Exists(historyPath))
@@ -491,12 +507,11 @@ public static partial class McpMod
             : "vanilla";
     }
 
-    private static IEnumerable<string> EnumerateSaveRoots()
+    private static IEnumerable<string> EnumerateSaveRoots(string? activeSteamId = null)
     {
         var yielded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var steamRoots = EnumerateSteamDataRoots().ToList();
 
-        var activeSteamId = GetActiveSteamId();
         if (!string.IsNullOrWhiteSpace(activeSteamId))
         {
             foreach (var steamRoot in steamRoots)
@@ -512,7 +527,21 @@ public static partial class McpMod
 
         foreach (var steamRoot in steamRoots)
         {
-            foreach (var accountRoot in Directory.GetDirectories(steamRoot))
+            if (!Directory.Exists(steamRoot))
+                continue;
+
+            string[] dirs;
+            try
+            {
+                dirs = Directory.GetDirectories(steamRoot);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[STS2 MCP] Failed to enumerate steam directory {steamRoot}: {ex.Message}");
+                continue;
+            }
+
+            foreach (var accountRoot in dirs)
             {
                 if (yielded.Add(accountRoot))
                     yield return accountRoot;
@@ -524,11 +553,11 @@ public static partial class McpMod
     {
         var candidates = new List<string?>();
 
-        candidates.Add(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
-        candidates.Add(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-        candidates.Add(Environment.GetEnvironmentVariable("XDG_DATA_HOME"));
+        candidates.Add(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData));
+        candidates.Add(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData));
+        candidates.Add(System.Environment.GetEnvironmentVariable("XDG_DATA_HOME"));
 
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrWhiteSpace(home))
             candidates.Add(Path.Combine(home, ".local", "share"));
 
@@ -628,9 +657,13 @@ public static partial class McpMod
         if (value is Enum) return value.ToString();
 
         var type = value.GetType();
-        var entryProperty = type.GetProperty("Entry", BindingFlags.Instance | BindingFlags.Public);
-        if (entryProperty?.GetValue(value) is string entry)
-            return entry;
+        try
+        {
+            var entryProperty = type.GetProperty("Entry", BindingFlags.Instance | BindingFlags.Public);
+            if (entryProperty?.GetValue(value) is string entry)
+                return entry;
+        }
+        catch { }
 
         if (value is IDictionary dictionary)
         {

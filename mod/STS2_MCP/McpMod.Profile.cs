@@ -24,6 +24,10 @@ public static partial class McpMod
             var dataTask = RunOnMainThread(BuildProfile);
             SendJson(response, dataTask.GetAwaiter().GetResult());
         }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Profile request timed out: {tex.Message}");
+        }
         catch (Exception ex)
         {
             SendError(response, 500, $"Failed to build profile: {ex.Message}");
@@ -37,6 +41,10 @@ public static partial class McpMod
             var dataTask = RunOnMainThread(BuildProfilesSummary);
             SendJson(response, dataTask.GetAwaiter().GetResult());
         }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Profiles request timed out: {tex.Message}");
+        }
         catch (Exception ex)
         {
             SendError(response, 500, $"Failed to get profiles: {ex.Message}");
@@ -45,9 +53,8 @@ public static partial class McpMod
 
     private static void HandlePostProfiles(HttpListenerRequest request, HttpListenerResponse response)
     {
-        string body;
-        using (var reader = new StreamReader(request.InputStream, request.ContentEncoding))
-            body = reader.ReadToEnd();
+        if (!TryReadRequestBody(request, response, out var body))
+            return;
 
         Dictionary<string, JsonElement>? parsed;
         try
@@ -66,15 +73,24 @@ public static partial class McpMod
             return;
         }
 
-        string action = actionElem.GetString() ?? "";
-        int profileId = parsed.TryGetValue("profile_id", out var idElem) && idElem.ValueKind == JsonValueKind.Number
-            ? idElem.GetInt32()
+        if (!actionElem.TryGetString(out var action) || string.IsNullOrEmpty(action))
+        {
+            SendError(response, 400, "'action' must be a non-empty string. Use: switch, delete");
+            return;
+        }
+
+        int profileId = parsed.TryGetValue("profile_id", out var idElem) && idElem.TryGetInt32Safe(out var idVal)
+            ? idVal
             : 0;
 
         try
         {
             var resultTask = RunOnMainThread(() => ExecuteProfileAction(action, profileId));
             SendJson(response, resultTask.GetAwaiter().GetResult());
+        }
+        catch (TimeoutException tex)
+        {
+            SendError(response, 504, $"Profile action timed out: {tex.Message}");
         }
         catch (Exception ex)
         {
@@ -99,11 +115,8 @@ public static partial class McpMod
 
             try
             {
-                var path = ProgressSaveManager.GetProgressPathForProfile(i);
                 var resolvedPath = ResolveProfileProgressPath(i);
                 profileData["has_data"] = resolvedPath != null && File.Exists(resolvedPath);
-                profileData["path"] = path;
-                profileData["resolved_path"] = resolvedPath;
             }
             catch
             {

@@ -71,6 +71,15 @@ public static partial class McpMod
 {
     private static Dictionary<string, object?> BuildGameState()
     {
+        if (IsMultiplayerRun())
+        {
+            return new Dictionary<string, object?>
+            {
+                ["state_type"] = "error",
+                ["error"] = "Multiplayer run is active. Use /api/v1/multiplayer instead."
+            };
+        }
+
         var result = new Dictionary<string, object?>();
         var tree = (Godot.Engine.GetMainLoop()) as SceneTree;
 

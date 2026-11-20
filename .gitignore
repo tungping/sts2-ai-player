@@ -30,3 +30,5 @@ handover.md
 mod/**/bin/
 mod/**/obj/
 mod/**/*.dll
+.local/
+
