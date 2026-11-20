@@ -274,7 +274,6 @@ def reset_run_history(preserve_config: bool = False):
     saved_target_game_mode = run_history.get("target_game_mode", "")
     saved_target_char = run_history.get("target_character", "")
     saved_target_asc = run_history.get("target_ascension", None)
-    saved_last_alive_hp = run_history.get("last_alive_hp", None)
 
     run_history.clear()
 
@@ -328,7 +327,7 @@ def reset_run_history(preserve_config: bool = False):
         "target_game_mode": saved_target_game_mode if preserve_config else "",
         "target_character": saved_target_char if preserve_config else "",
         "game_version": saved_game_version if preserve_config else "",
-        "last_alive_hp": saved_last_alive_hp if preserve_config else None,
+        "last_alive_hp": None,
         "pending_combat_free_select": None,
         "_fruit_juice_failed_floor": -1,
         "_frond_ooc_failed_floor": -1,

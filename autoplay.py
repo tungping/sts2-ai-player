@@ -567,7 +567,11 @@ def sync_run_history_from_state(
     if raw_seed and session_cache is not None:
         prev_cache_seed = session_cache.run_seed
         run_hist_seed = run_history.get("seed", "")
-        if (prev_cache_seed and prev_cache_seed != raw_seed) or (run_hist_seed and run_hist_seed != raw_seed):
+        if (run_hist_seed and run_hist_seed != raw_seed) or (
+            prev_cache_seed
+            and prev_cache_seed != raw_seed
+            and not (run_history.get("character") and run_history.get("last_alive_hp"))
+        ):
             reset_run_history(preserve_config=True)
             _cleanup_act_handoff_file(session_cache)
             session_cache.sync_seed(raw_seed)
@@ -2810,7 +2814,7 @@ def normalize_and_apply_injection(
         handoff_path = _write_act_handoff_file(
             handoff_sum,
             session_cache=session_cache,
-            is_mock=(not bool(write_handoff)) if write_handoff is not None else (is_test_env or _is_default_cache_path(session_cache)),
+            is_mock=(not bool(write_handoff)) if write_handoff is not None else is_test_env,
         )
         session_cache.clear_last_yield()
         applied_act: Dict[str, Any] = {

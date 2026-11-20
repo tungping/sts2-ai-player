@@ -48,7 +48,7 @@ class TestAuditFixesPhaseA(unittest.TestCase):
                 "type": "Attack",
                 "cost": "1",
                 "can_play": True,
-                "description": "Deal 12 damage.",
+                "description": "Deal 6 damage.",
             }
         ]
         player = {
@@ -373,7 +373,7 @@ class TestAuditFixesPhaseA(unittest.TestCase):
             "type": "Attack",
             "cost": "1",
             "can_play": True,
-            "description": "Deal 12 damage.",
+            "description": "Deal 6 damage.",
         }
         strike_2 = {
             "id": "STRIKE_B",
@@ -381,7 +381,7 @@ class TestAuditFixesPhaseA(unittest.TestCase):
             "type": "Attack",
             "cost": "1",
             "can_play": True,
-            "description": "Deal 12 damage.",
+            "description": "Deal 6 damage.",
         }
         player = {
             "hp": 50,
@@ -633,7 +633,7 @@ class TestFix02TestIsolationAndTelemetry(unittest.TestCase):
                  patch("sts2_auto.state.LOG_DIR", log_dir), \
                  patch("sts2_auto.state._DEFAULT_LOG_DIR", ""), \
                  patch("sts2_auto.state.evolve_macro_strategy_on_batch_complete", return_value=(True, "Evolution applied")):
-                write_run_recap(is_win=True, recap_dir=recap_dir, allow_adaptive_save=True)
+                write_run_recap(is_win=True, recap_dir=recap_dir, allow_adaptive_save=True, sleep_delay=0.0)
 
             batch_1_log = os.path.join(log_dir, "log_batch_1.log")
             self.assertTrue(os.path.exists(batch_1_log), "log_batch_1.log should exist")
@@ -1017,6 +1017,13 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
             summary = autoplay.build_act_handoff_summary(state=state, session_cache=cache, to_act=2)
             self.assertIn("Recent:", summary)
 
+            # Act handoff file write guards: production (is_mock=False) writes default cache,
+            # while test environment (is_mock=True) guards default cache but allows isolated temp cache.
+            default_cache = SessionCache()
+            self.assertTrue(autoplay._should_write_handoff_file(default_cache, is_mock=False))
+            self.assertFalse(autoplay._should_write_handoff_file(default_cache, is_mock=True))
+            self.assertTrue(autoplay._should_write_handoff_file(cache, is_mock=True))
+
     def test_seed_switch_preserves_config(self):
         import tempfile
         from sts2_auto.state import reset_run_history, run_history
@@ -1034,6 +1041,7 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
         run_history["setup_confirmed"] = True
         run_history["seed"] = "OLD_SEED_1"
         run_history["picked_cards"] = [{"id": "STRIKE"}]
+        run_history["last_alive_hp"] = 45
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cpath = os.path.join(tmpdir, "cache.json")
@@ -1060,8 +1068,13 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
             self.assertEqual(run_history["target_ascension"], 10)
             self.assertTrue(run_history["setup_confirmed"])
 
-            # Assert run-specific cards cleared
+            # Assert run-specific cards cleared and old run last_alive_hp (45) replaced by new state (77)
             self.assertEqual(len(run_history["picked_cards"]), 0)
+            self.assertEqual(run_history.get("last_alive_hp"), 77)
+
+            # Assert reset_run_history(preserve_config=True) completely wipes last_alive_hp
+            reset_run_history(preserve_config=True)
+            self.assertIsNone(run_history.get("last_alive_hp"))
 
     def test_cold_cli_args_not_overwritten_by_stale_cache(self):
         import tempfile
