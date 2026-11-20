@@ -567,10 +567,9 @@ def sync_run_history_from_state(
     if raw_seed and session_cache is not None:
         prev_cache_seed = session_cache.run_seed
         run_hist_seed = run_history.get("seed", "")
-        if prev_cache_seed and prev_cache_seed != raw_seed:
-            if run_hist_seed and run_hist_seed != raw_seed:
-                reset_run_history(preserve_config=True)
-                _cleanup_act_handoff_file(session_cache)
+        if (prev_cache_seed and prev_cache_seed != raw_seed) or (run_hist_seed and run_hist_seed != raw_seed):
+            reset_run_history(preserve_config=True)
+            _cleanup_act_handoff_file(session_cache)
             session_cache.sync_seed(raw_seed)
         else:
             session_cache.sync_seed(raw_seed)
@@ -1416,7 +1415,7 @@ def start_new_run(
         if hasattr(clear_cache, "clear_run_state"):
             clear_cache.clear_run_state(clear_seed=True)
         if hasattr(clear_cache, "clear_combat_potion_decisions"):
-            clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+            clear_cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
     run_history["game_mode"] = preserved_game_mode
     run_history["target_game_mode"] = preserved_game_mode
     run_history["target_character"] = preserved_char_target
@@ -2560,7 +2559,7 @@ def step_autopilot(
                     res_summary["game_over_actions"] = list(adv_res.get("actions") or [])
                 except Exception as exc:
                     log(f"GAME_OVER main_menu return skipped: {exc}")
-            cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+            cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
             cache.clear_run_state(clear_seed=True)
             cache.clear_last_yield()
             _cleanup_act_handoff_file(cache, is_mock=is_mock)
@@ -2793,8 +2792,6 @@ def normalize_and_apply_injection(
             else:
                 digests[-1]["agent_note"] = act_note
 
-        run_history["_journal_digest_cursor"] = len(run_history.get("decision_journal") or [])
-        save_run_history_to_cache(session_cache)
         if to_act_int is not None:
             for _act_key in (f"to_{to_act_int}", "pending_ack", "active"):
                 session_cache.consume_combat_decision("act_transition", _act_key)
@@ -2807,10 +2804,13 @@ def normalize_and_apply_injection(
             act_note=act_note,
             to_act=to_act_int or run_history.get("last_acknowledged_act"),
         )
+        run_history["_journal_digest_cursor"] = len(run_history.get("decision_journal") or [])
+        save_run_history_to_cache(session_cache)
+        is_test_env = ("unittest" in sys.modules or "pytest" in sys.modules)
         handoff_path = _write_act_handoff_file(
             handoff_sum,
             session_cache=session_cache,
-            is_mock=(not bool(write_handoff)) if write_handoff is not None else False,
+            is_mock=(not bool(write_handoff)) if write_handoff is not None else (is_test_env or _is_default_cache_path(session_cache)),
         )
         session_cache.clear_last_yield()
         applied_act: Dict[str, Any] = {
@@ -3374,7 +3374,7 @@ def run_continuous(target_runs: int = 1) -> None:
                 )
             except Exception as exc:
                 log(f"GAME_OVER main_menu return skipped: {exc}")
-            cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+            cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
             reset_run_history()
             run_history["autonomy_mode"] = "full_auto"
             run_history["combat_mode"] = "heuristic"
@@ -3495,7 +3495,7 @@ def watch_combat_only(
                         )
                     runs_completed += 1
                     log(f"[watch] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
-                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
                     cache.clear_run_state()
                     cache.clear_last_yield()
                     reset_run_history()
@@ -3703,7 +3703,7 @@ def watch_ooc_only(
                         )
                     runs_completed += 1
                     log(f"[watch-ooc] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
-                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True)
+                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
                     cache.clear_run_state()
                     cache.clear_last_yield()
                     reset_run_history()

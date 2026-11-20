@@ -130,7 +130,7 @@ def get_active_batch_info(recap_dir=None, force_reload=False):
     return batch_num, current_count
 
 
-def log(msg):
+def log(msg, batch_num=None):
     t = time.strftime("%H:%M:%S")
     line = f"[{t}] {msg}"
     target_stream = _LOG_STREAM if _LOG_STREAM is not None else sys.stdout
@@ -145,7 +145,8 @@ def log(msg):
     ):
         return
     try:
-        batch_num, _ = get_active_batch_info()
+        if batch_num is None:
+            batch_num, _ = get_active_batch_info()
         os.makedirs(LOG_DIR, exist_ok=True)
         log_path = os.path.join(LOG_DIR, f"log_batch_{batch_num}.log")
         with open(log_path, "a", encoding="utf-8") as fp:
@@ -245,12 +246,12 @@ def get_wiki_card(cid, cname=""):
         for item in (data.get("results") or []):
             if not isinstance(item, dict):
                 continue
-            if item.get("id", "").upper() == cid_clean.upper() or item.get("name", "").lower() == cname_clean.lower():
+            if (cid_clean and item.get("id", "").upper() == cid_clean.upper()) or (cname_clean and item.get("name", "").lower() == cname_clean.lower()):
                 WIKI_CARD_CACHE[key] = item
                 return item
         if data.get("results"):
             first_res = data["results"][0]
-            if isinstance(first_res, dict):
+            if isinstance(first_res, dict) and (first_res.get("id") or first_res.get("name")):
                 WIKI_CARD_CACHE[key] = first_res
                 return first_res
         WIKI_CARD_CACHE[key] = None
@@ -268,6 +269,12 @@ def reset_run_history(preserve_config: bool = False):
     saved_autonomy = run_history.get("autonomy_mode", "")
     saved_combat_mode = run_history.get("combat_mode", "")
     saved_game_version = run_history.get("game_version", "")
+    saved_setup_confirmed = run_history.get("setup_confirmed", False)
+    saved_game_mode = run_history.get("game_mode", "")
+    saved_target_game_mode = run_history.get("target_game_mode", "")
+    saved_target_char = run_history.get("target_character", "")
+    saved_target_asc = run_history.get("target_ascension", None)
+    saved_last_alive_hp = run_history.get("last_alive_hp", None)
 
     run_history.clear()
 
@@ -315,13 +322,13 @@ def reset_run_history(preserve_config: bool = False):
         "_empty_enemies_play_polls": 0,
         "_turn_plan_acted_round": 0,
         "autonomy_mode": saved_autonomy if preserve_config else "",
-        "game_mode": "",
-        "setup_confirmed": False,
-        "target_ascension": None,
-        "target_game_mode": "",
-        "target_character": "",
+        "game_mode": saved_game_mode if preserve_config else "",
+        "setup_confirmed": saved_setup_confirmed if preserve_config else False,
+        "target_ascension": saved_target_asc if preserve_config else None,
+        "target_game_mode": saved_target_game_mode if preserve_config else "",
+        "target_character": saved_target_char if preserve_config else "",
         "game_version": saved_game_version if preserve_config else "",
-        "last_alive_hp": None,
+        "last_alive_hp": saved_last_alive_hp if preserve_config else None,
         "pending_combat_free_select": None,
         "_fruit_juice_failed_floor": -1,
         "_frond_ooc_failed_floor": -1,
@@ -668,6 +675,7 @@ def write_run_recap(
     game_mode=None,
     combat_mode=None,
     ascension=None,
+    allow_adaptive_save=None,
 ):
     """
     Writes run telemetry and recap markdown for all completed runs (both victories and defeats).
@@ -676,7 +684,8 @@ def write_run_recap(
     """
     target_dir = recap_dir or RECAP_DIR
     is_custom_recap = (recap_dir is not None and os.path.abspath(recap_dir) != os.path.abspath(RECAP_DIR))
-    allow_adaptive_save = not is_custom_recap and not (("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_PARAM_MUTATION"))
+    if allow_adaptive_save is None:
+        allow_adaptive_save = not is_custom_recap and not (("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_PARAM_MUTATION"))
     os.makedirs(target_dir, exist_ok=True)
     delay = (0.0 if not _LOG_WRITE_FILES else 1.2) if sleep_delay is None else max(0.0, float(sleep_delay))
     if delay > 0.0:
@@ -835,12 +844,12 @@ def write_run_recap(
             f.write(f"# Slay the Spire 2 对局记录 (批次 {batch_num})\n\n")
     with open(filepath, "a", encoding="utf-8") as f:
         f.write(entry)
-    log(f"[{clean_game_ver}] [Model: {model_str}] [RunMode: {clean_run_mode} | InGameMode: {ingame_mode_str} | Ascension: {asc_str}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
+    log(f"[{clean_game_ver}] [Model: {model_str}] [RunMode: {clean_run_mode} | InGameMode: {ingame_mode_str} | Ascension: {asc_str}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.", batch_num=batch_num)
 
     if current_count + 1 >= 10:
         if allow_adaptive_save:
             _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)
-            log(f"[Adaptive AI] Batch {batch_num} (10 runs) macro evolution completed: {note}")
+            log(f"[Adaptive AI] Batch {batch_num} (10 runs) macro evolution completed: {note}", batch_num=batch_num)
     get_active_batch_info(recap_dir=target_dir, force_reload=True)
 
 

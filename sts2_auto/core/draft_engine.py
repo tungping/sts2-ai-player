@@ -492,6 +492,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     synergies = arch["synergies"]
     desc = (c.get("description") or "").lower()
 
+    # === ZERO-LATENCY DYNAMIC SEMANTIC SCORING ===
+    expected_role = STATIC_EXPECTED_ROLES.get(cid or cname_key)
+    is_reworked = check_and_handle_card_rework(c, expected_static_role=expected_role)
+
     # === GLOBAL CROSS-CLASS EXCLUSIVE MECHANIC HARD GATE ===
     char_norm = normalize_char_key(character)
     if char_norm != "DEFAULT":
@@ -504,47 +508,46 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 or "[star]" in desc
                 or bool(re.search(r"\bspend\b.*\bstars?\b", desc))
                 or "sovereign blade" in desc
-                or cid in {
+                or (not is_reworked and cid in {
                     "REFLECT", "PARTICLE_WALL", "GUIDING_STAR", "ASTRAL_PULSE",
                     "CLOAK_OF_STARS", "QUASAR", "GAMMA_BLAST", "STARDUST",
                     "FALLING_STAR", "BLACK_HOLE", "CHILD_OF_THE_STARS", "RADIATE",
                     "REFINE_BLADE", "CONQUEROR", "SOVEREIGN_BLADE", "PARRY",
                     "SUMMON_FORTH", "CRESCENT_SPEAR", "THE_SEALED_THRONE", "ALIGNMENT",
                     "ROYAL_GAMBLE", "SOLAR_STRIKE", "VENERATE", "GLOW", "HIDDEN_CACHE", "CONVERGENCE"
-                }
+                })
             ):
                 return -500.0
 
-        if char_norm != "NECROBINDER" and "NECRO_MINION" not in synergies:
-            if (
+        if char_norm != "NECROBINDER":
+            if (not is_reworked and cid in {"SOUL_STORM", "HAUNT"}) or ("for each soul" in desc):
+                if "NECRO_SOUL" not in synergies and "NECRO_MINION" not in synergies:
+                    return -500.0
+            if "NECRO_MINION" not in synergies and (
                 is_osty_attack(c)
                 or "if osty is alive" in desc
-                or "for each soul" in desc
                 or ("osty" in desc and "summon" not in desc)
-                or cid in {
+                or (not is_reworked and cid in {
                     "TIMES_UP", "BONE_SHARDS", "SACRIFICE", "POKE", "SNAP", "SIC_EM",
                     "HIGH_FIVE", "FETCH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY",
-                    "UNLEASH", "SOUL_STORM", "HAUNT", "DIRGE", "AFTERLIFE", "DEATH_MARCH", "BURY"
-                }
+                    "UNLEASH", "DIRGE", "AFTERLIFE", "DEATH_MARCH", "BURY"
+                })
             ):
                 return -500.0
 
         if char_norm != "DEFECT" and "DEFECT_ORBS" not in synergies:
             if (
-                cid in {
+                (not is_reworked and cid in {
                     "DUALCAST", "MULTI_CAST", "QUADCAST", "BARRAGE", "SYNCHRONIZE",
                     "SHATTER", "TESLA_COIL", "HAILSTORM", "DEFRAGMENT", "CAPACITOR",
                     "LOOP", "COMPILE_DRIVER", "BIASED_COGNITION", "VOLTAIC"
-                }
+                })
                 or ("evoke" in desc and "channel" not in desc)
                 or ("gain " in desc and "focus" in desc)
                 or ("focus" in desc and "channel" not in desc)
             ):
                 return -500.0
 
-    # === ZERO-LATENCY DYNAMIC SEMANTIC SCORING ===
-    expected_role = STATIC_EXPECTED_ROLES.get(cid or cname_key)
-    is_reworked = check_and_handle_card_rework(c, expected_static_role=expected_role)
     score = evaluate_card_dynamic_semantics(c, arch=arch, character=character)
 
     if cid == "APOTHEOSIS":
@@ -610,11 +613,16 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
 
     if "necro" not in char_low:
         if "NECRO_MINION" not in synergies and (
-            (not is_reworked and cid in ["UNLEASH", "SIC_EM", "HIGH_FIVE", "FETCH", "SNAP", "CALCIFY", "RATTLE", "POKE", "FLATTEN", "SQUEEZE"])
+            (not is_reworked and cid in ["UNLEASH", "SIC_EM", "HIGH_FIVE", "FETCH", "SNAP", "CALCIFY", "RATTLE", "POKE", "FLATTEN", "SQUEEZE", "TIMES_UP", "BONE_SHARDS", "SACRIFICE", "DIRGE", "AFTERLIFE", "DEATH_MARCH", "BURY"])
             or ("osty" in desc and "summon" not in desc)
+            or is_osty_attack(c)
+            or "if osty is alive" in desc
         ):
             return -500
-        if "NECRO_SOUL" not in synergies and not is_reworked and cid in ["SOUL_STORM", "HAUNT"]:
+        if "NECRO_SOUL" not in synergies and "NECRO_MINION" not in synergies and (
+            (not is_reworked and cid in ["SOUL_STORM", "HAUNT"])
+            or ("for each soul" in desc)
+        ):
             return -500
 
     # === THE_GAMBIT Retention Synergy ===

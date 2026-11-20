@@ -950,7 +950,7 @@ def compute_sim_eot_auto_block(sim, player):
         auto_blk += rem_cnt
 
     live_blk = int(sim.get("block", 0))
-    if live_blk == 0 and auto_blk == 0 and sim.get("orichalcum_active", False):
+    if live_blk == 0 and auto_blk == 0:
         if player_has_relic(player, "ORICHALCUM") and not player_has_relic(player, "FAKE_ORICHALCUM"):
             auto_blk += 6
         elif player_has_relic(player, "FAKE_ORICHALCUM"):
@@ -5048,11 +5048,15 @@ def beam_search_best_turn_action(
                             new_bad_statuses_tuple = ()
                             new_exhausted += exh_cnt
                             if cid == "SECOND_WIND":
-                                new_blk += exh_cnt * (7 if is_upg else 5) * replay_mult
-                                new_orichalcum = False
+                                blk_gain = exh_cnt * (7 if is_upg else 5) * replay_mult
+                                new_blk += blk_gain
+                                if blk_gain > 0:
+                                    new_orichalcum = False
                             if fnp_amt > 0:
-                                new_blk += exh_cnt * fnp_amt
-                                new_orichalcum = False
+                                blk_fnp = exh_cnt * fnp_amt
+                                new_blk += blk_fnp
+                                if blk_fnp > 0:
+                                    new_orichalcum = False
                             if has_ashes and exh_cnt > 0:
                                 for hen in new_enemies:
                                     for _ in range(exh_cnt):
@@ -5066,8 +5070,10 @@ def beam_search_best_turn_action(
                             new_exhausted += exh_cnt
                             ff_dmg = (10 if is_upg else 7) * exh_cnt * replay_mult
                             if fnp_amt > 0:
-                                new_blk += exh_cnt * fnp_amt
-                                new_orichalcum = False
+                                blk_fnp = exh_cnt * fnp_amt
+                                new_blk += blk_fnp
+                                if blk_fnp > 0:
+                                    new_orichalcum = False
                             if has_ashes and exh_cnt > 0:
                                 for hen in new_enemies:
                                     for _ in range(exh_cnt):
@@ -5281,7 +5287,7 @@ def beam_search_best_turn_action(
             best_overall["trace"],
             best_overall_unblk,
         )
-    return None, None, None, [], 0
+    return None, None, None, [], int(init_unblk)
 
 
 def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=False, allow_proactive_potions=True):
@@ -5603,7 +5609,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     if target_thorns > 0:
         if not is_lethal_primary:
             # 未达斩杀线时保守：仅在能坦住反伤时才攻击反伤怪
-            if (effective_block - incoming_damage) >= (target_thorns * 2) and hp >= 35:
+            live_block = player.get("block", 0)
+            if (live_block - incoming_damage) >= (target_thorns * 2) and hp >= 35:
                 can_attack = True
             else:
                 log(f"Holding back attacks against {attack_target.get('name')} due to {target_thorns} Thorns/Spikes (Anti-Self-Harm)")

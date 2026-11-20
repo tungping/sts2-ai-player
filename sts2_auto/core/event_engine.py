@@ -9,9 +9,7 @@ def _is_turn_transform_prompt(prompt: str) -> bool:
     if not prompt:
         return False
     p = str(prompt).lower()
-    if "return " in p or "this turn" in p or "end of turn" in p or "next turn" in p or "start of turn" in p:
-        return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b.*\binto\b", p))
-    return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b", p))
+    return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b.*\binto\b", p))
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
 from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent, player_has_relic
 from . import monster_engine
@@ -2134,7 +2132,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         log(f"Selected card to exhaust: {target_card.get('name')} (exhaust priority {ex_score:.1f})")
         if _should_sleep:
             time.sleep(0.4)
-    elif any(w in prompt for w in ["remove", "purge", "transform", "replace", "sacrifice", "combine"]) or _is_turn_transform_prompt(prompt) or screen_type in ["transform", "remove", "purge", "combine"]:
+    elif not is_in_combat and (any(w in prompt for w in ["remove", "purge", "transform", "replace", "sacrifice", "combine"]) or _is_turn_transform_prompt(prompt) or screen_type in ["transform", "remove", "purge", "combine"]):
         is_transform = ("transform" in prompt or "maul" in prompt or _is_turn_transform_prompt(prompt) or screen_type == "transform")
         if "maul" in prompt:
             def _maul_transform_key(c):
@@ -2154,14 +2152,15 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         ret_score = evaluate_deck_card_retention(target_card, deck=deck, character=character, is_transform=is_transform)
         api_post({"action": "select_card", "index": target_card["index"]})
         log(f"Selected card to {'transform' if is_transform else 'remove'}: {target_card.get('name')} (retention score {ret_score})")
-        # Sync removal with tracked_deck (C.3)
-        t_deck = run_history.get("tracked_deck", [])
-        tgt_cid = str(target_card.get("id", "")).upper()
-        tgt_name = target_card.get("name", "")
-        for idx_d, dc in enumerate(t_deck):
-            if str(dc.get("id", "")).upper() == tgt_cid or dc.get("name") == tgt_name:
-                t_deck.pop(idx_d)
-                break
+        if not is_in_combat:
+            # Sync removal with tracked_deck (C.3)
+            t_deck = run_history.get("tracked_deck", [])
+            tgt_cid = str(target_card.get("id", "")).upper()
+            tgt_name = target_card.get("name", "")
+            for idx_d, dc in enumerate(t_deck):
+                if str(dc.get("id", "")).upper() == tgt_cid or dc.get("name") == tgt_name:
+                    t_deck.pop(idx_d)
+                    break
         if _should_sleep:
             time.sleep(0.4)
     elif "enchant" in prompt or "spiral" in prompt or "steady" in prompt or "instinct" in prompt or "goopy" in prompt or "vigorous" in prompt or screen_type == "enchant" or run_history.get("pending_enchant_type"):

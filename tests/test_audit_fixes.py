@@ -48,7 +48,7 @@ class TestAuditFixesPhaseA(unittest.TestCase):
                 "type": "Attack",
                 "cost": "1",
                 "can_play": True,
-                "description": "Deal 6 damage.",
+                "description": "Deal 12 damage.",
             }
         ]
         player = {
@@ -62,8 +62,8 @@ class TestAuditFixesPhaseA(unittest.TestCase):
         }
         enemy = {
             "entity_id": "enemy_1",
-            "id": "CULTIST",
-            "name": "Cultist",
+            "id": "LOUSE_PROGENITOR",
+            "name": "Louse Progenitor",
             "hp": 60,
             "max_hp": 60,
             "block": 0,
@@ -373,7 +373,7 @@ class TestAuditFixesPhaseA(unittest.TestCase):
             "type": "Attack",
             "cost": "1",
             "can_play": True,
-            "description": "Deal 6 damage.",
+            "description": "Deal 12 damage.",
         }
         strike_2 = {
             "id": "STRIKE_B",
@@ -381,7 +381,7 @@ class TestAuditFixesPhaseA(unittest.TestCase):
             "type": "Attack",
             "cost": "1",
             "can_play": True,
-            "description": "Deal 6 damage.",
+            "description": "Deal 12 damage.",
         }
         player = {
             "hp": 50,
@@ -432,6 +432,62 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
         self.assertIn("return", hints_combat)
         hints_event = typing.get_type_hints(event_engine._slim_ooc_cards)
         self.assertIn("return", hints_event)
+
+    def test_full_codebase_ast_typing_scanner(self):
+        import ast
+        import os
+        from sts2_auto.config import PROJECT_DIR, PACKAGE_DIR
+
+        typing_symbols = {"Tuple", "List", "Dict", "Optional", "Union", "Set", "Callable", "Any"}
+        py_files = []
+        for root, _, files in os.walk(PACKAGE_DIR):
+            for f in files:
+                if f.endswith(".py"):
+                    py_files.append(os.path.join(root, f))
+        py_files.append(os.path.join(PROJECT_DIR, "autoplay.py"))
+
+        for fpath in py_files:
+            with open(fpath, "r", encoding="utf-8") as fp:
+                code = fp.read()
+            tree = ast.parse(code, filename=fpath)
+
+            imported = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "typing":
+                    for alias in node.names:
+                        imported.add(alias.name)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "typing":
+                            imported.add("typing")
+
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for a in node.args.args + node.args.kwonlyargs:
+                        if a.annotation:
+                            for sub in ast.walk(a.annotation):
+                                if isinstance(sub, ast.Name) and sub.id in typing_symbols:
+                                    self.assertIn(
+                                        sub.id,
+                                        imported,
+                                        f"{fpath}:{node.lineno} arg {a.arg} uses {sub.id} without importing from typing",
+                                    )
+                    if node.returns:
+                        for sub in ast.walk(node.returns):
+                            if isinstance(sub, ast.Name) and sub.id in typing_symbols:
+                                self.assertIn(
+                                    sub.id,
+                                    imported,
+                                    f"{fpath}:{node.lineno} return annotation uses {sub.id} without importing from typing",
+                                )
+                elif isinstance(node, ast.AnnAssign) and node.annotation:
+                    for sub in ast.walk(node.annotation):
+                        if isinstance(sub, ast.Name) and sub.id in typing_symbols:
+                            self.assertIn(
+                                sub.id,
+                                imported,
+                                f"{fpath}:{node.lineno} variable annotation uses {sub.id} without importing from typing",
+                            )
 
     def test_fool_profile_normalized_and_max_hp(self):
         from sts2_auto.profiles import get_profile, FoolProfile
@@ -527,6 +583,64 @@ class TestFix02TestIsolationAndTelemetry(unittest.TestCase):
                 )
             log_out = buf.getvalue()
             self.assertIn("[Model: Claude Sonnet 4.6]", log_out)
+
+    def test_get_wiki_card_empty_cname_and_cid_does_not_false_match(self):
+        import json
+        from sts2_auto.state import get_wiki_card, WIKI_CARD_CACHE
+        from unittest.mock import MagicMock
+        WIKI_CARD_CACHE.pop("CARD_ID_ONLY", None)
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps({
+            "results": [
+                {"id": "OTHER_CARD", "name": "", "description": "No name card"},
+                {"id": "CARD_ID_ONLY", "name": "Card Id Only", "description": "Correct card"},
+            ]
+        }).encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        with patch.dict(os.environ, {"STS2_ALLOW_HTTP": "1"}), \
+             patch("urllib.request.urlopen", return_value=mock_resp):
+            res = get_wiki_card("CARD_ID_ONLY", cname="")
+            self.assertIsNotNone(res)
+            self.assertEqual(res.get("id"), "CARD_ID_ONLY")
+
+    def test_tenth_run_closeout_and_evolution_logs_land_in_batch_log(self):
+        import tempfile
+        from unittest.mock import patch
+        from sts2_auto.state import write_run_recap, run_history, reset_run_history
+
+        reset_run_history()
+        run_history["character"] = "FOOL"
+        run_history["seed"] = "TEST_BATCH_10TH"
+        run_history["act"] = 3
+        run_history["floor"] = 45
+        run_history["model_version"] = "TestModel-v1"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recap_dir = os.path.join(tmpdir, "recap")
+            log_dir = os.path.join(tmpdir, "logs")
+            os.makedirs(recap_dir, exist_ok=True)
+            os.makedirs(log_dir, exist_ok=True)
+
+            # Pre-populate recap_dir with 9 runs for batch 1
+            recap_file = os.path.join(recap_dir, "recap_batch_1.md")
+            with open(recap_file, "w", encoding="utf-8") as f:
+                f.write("# Recap\n\n")
+                for i in range(1, 10):
+                    f.write(f"### 对局 {i} (FOOL / SEED_{i})\n- **对局模式**：STANDARD\n- **对局结果**：胜利\n---\n")
+
+            with patch.dict(os.environ, {"STS2_ALLOW_TEST_LOG_FILES": "1"}), \
+                 patch("sts2_auto.state.RECAP_DIR", recap_dir), \
+                 patch("sts2_auto.state.LOG_DIR", log_dir), \
+                 patch("sts2_auto.state._DEFAULT_LOG_DIR", ""), \
+                 patch("sts2_auto.state.evolve_macro_strategy_on_batch_complete", return_value=(True, "Evolution applied")):
+                write_run_recap(is_win=True, recap_dir=recap_dir, allow_adaptive_save=True)
+
+            batch_1_log = os.path.join(log_dir, "log_batch_1.log")
+            self.assertTrue(os.path.exists(batch_1_log), "log_batch_1.log should exist")
+            with open(batch_1_log, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("Victory recap written to", content)
+            self.assertIn("macro evolution completed: Evolution applied", content)
 
 
 class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
@@ -654,6 +768,70 @@ class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
         posted = []
         handle_event(state, api_post_fn=lambda p: posted.append(p), yield_for_agent=False)
         self.assertTrue(len(posted) > 0, "Event choice should have been posted")
+        self.assertEqual(posted[0].get("option_index", posted[0].get("index")), 1, "Should choose Turn Back (index 1), not Overcome")
+
+    def test_combat_card_select_does_not_modify_tracked_deck(self):
+        from sts2_auto.core.event_engine import handle_card_select
+        from sts2_auto.state import run_history, reset_run_history
+
+        reset_run_history()
+        run_history["tracked_deck"] = [
+            {"id": "STRIKE_IRONCLAD", "name": "Strike"},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend"},
+            {"id": "BASH", "name": "Bash"},
+        ]
+        deck_len_before = len(run_history["tracked_deck"])
+        state = {
+            "screen_type": "card_select",
+            "in_combat": True,
+            "combat_state": {"round": 2},
+            "card_select": {
+                "prompt": "Choose a card from your discard pile to return to your hand.",
+                "cards": [
+                    {"index": 0, "id": "STRIKE_IRONCLAD", "name": "Strike", "cost": 1},
+                ],
+                "can_confirm": True,
+                "is_up_to": True,
+                "selected_indices": [],
+            },
+            "player": {"character": "IRONCLAD", "hp": 50, "max_hp": 80},
+        }
+        posted = []
+        handle_card_select(state, api_post_fn=lambda p: posted.append(p))
+        self.assertEqual(len(run_history["tracked_deck"]), deck_len_before, "In-combat card return must not remove card from tracked_deck")
+
+    def test_enchantment_bonus_not_double_counted(self):
+        from sts2_auto.core.draft_engine import evaluate_card
+        base_card = {
+            "id": "IRON_WAVE",
+            "name": "Iron Wave",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 5 damage. Gain 5 Block.",
+        }
+        ench_card = dict(base_card)
+        ench_card["enchantment"] = "SLITHER"
+        sc_base = evaluate_card(base_card, character="IRONCLAD")
+        sc_ench = evaluate_card(ench_card, character="IRONCLAD")
+        # SLITHER enchantment adds exactly 14.0 bonus once, not twice (+28.0)
+        self.assertAlmostEqual(sc_ench - sc_base, 14.0, delta=1.0)
+
+    def test_necro_soul_synergy_cross_class_unlock(self):
+        from sts2_auto.core.draft_engine import evaluate_card
+        soul_card = {
+            "id": "SOUL_STORM",
+            "name": "Soul Storm",
+            "type": "Skill",
+            "cost": "1",
+            "description": "For each Soul, deal 5 damage.",
+        }
+        # Without NECRO_SOUL or NECRO_MINION synergy: hard gated to -500.0
+        sc_no_syn = evaluate_card(soul_card, character="IRONCLAD", deck=[])
+        self.assertEqual(sc_no_syn, -500.0)
+
+        # With NECRO_SOUL synergy present in deck/relics: unlocked (not -500.0)
+        sc_with_syn = evaluate_card(soul_card, character="IRONCLAD", deck=[{"id": "SOUL_VESSEL", "name": "Soul Vessel", "description": "Gain 1 Soul."}])
+        self.assertGreater(sc_with_syn, 0.0)
 
     def test_damage_formula_single_hit_aoe_and_osty(self):
         from sts2_auto.core.draft_engine import evaluate_card_dynamic_semantics
@@ -829,6 +1007,7 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
                 state,
                 session_cache=cache,
                 yield_for_agent=True,
+                api_post_fn=lambda p: None,
             )
             # Must update the real object in run_history["act_digests"]
             matched = next(x for x in run_history["act_digests"] if x.get("act") == 1)
@@ -837,6 +1016,80 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
             # Check that build_act_handoff_summary includes Recent:
             summary = autoplay.build_act_handoff_summary(state=state, session_cache=cache, to_act=2)
             self.assertIn("Recent:", summary)
+
+    def test_seed_switch_preserves_config(self):
+        import tempfile
+        from sts2_auto.state import reset_run_history, run_history
+        from sts2_auto.core.session_cache import SessionCache
+        import autoplay
+
+        reset_run_history()
+        run_history["model_version"] = "Gemini 3.8 Flash"
+        run_history["autonomy_mode"] = "full_auto"
+        run_history["combat_mode"] = "smart"
+        run_history["game_mode"] = "standard"
+        run_history["target_game_mode"] = "standard"
+        run_history["target_character"] = "FOOL"
+        run_history["target_ascension"] = 10
+        run_history["setup_confirmed"] = True
+        run_history["seed"] = "OLD_SEED_1"
+        run_history["picked_cards"] = [{"id": "STRIKE"}]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cpath = os.path.join(tmpdir, "cache.json")
+            cache = SessionCache(cpath, seed="OLD_SEED_1")
+
+            new_state = {
+                "state_type": "event",
+                "run": {"seed": "NEW_SEED_2", "act": 1, "floor": 1, "ascension": 10},
+                "player": {"character": "FOOL", "hp": 77, "max_hp": 77},
+            }
+            autoplay.sync_run_history_from_state(new_state, session_cache=cache)
+
+            # Assert new seed synced
+            self.assertEqual(run_history["seed"], "NEW_SEED_2")
+            self.assertEqual(cache.run_seed, "NEW_SEED_2")
+
+            # Assert configs preserved
+            self.assertEqual(run_history["model_version"], "Gemini 3.8 Flash")
+            self.assertEqual(run_history["autonomy_mode"], "full_auto")
+            self.assertEqual(run_history["combat_mode"], "smart")
+            self.assertEqual(run_history["game_mode"], "standard")
+            self.assertEqual(run_history["target_game_mode"], "standard")
+            self.assertEqual(run_history["target_character"], "FOOL")
+            self.assertEqual(run_history["target_ascension"], 10)
+            self.assertTrue(run_history["setup_confirmed"])
+
+            # Assert run-specific cards cleared
+            self.assertEqual(len(run_history["picked_cards"]), 0)
+
+    def test_cold_cli_args_not_overwritten_by_stale_cache(self):
+        import tempfile
+        from sts2_auto.state import reset_run_history, run_history
+        from sts2_auto.core.session_cache import SessionCache
+        import autoplay
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cpath = os.path.join(tmpdir, "cache.json")
+            cache = SessionCache(cpath, seed="SEED_STALE")
+            cache.save_run_state({
+                "model_version": "stale-model-v0",
+                "game_mode": "seeded",
+                "autonomy_mode": "coach",
+                "setup_confirmed": False,
+            })
+
+            # Cold process initializes CLI args
+            reset_run_history()
+            run_history["model_version"] = "cli-model-v2"
+            run_history["game_mode"] = "standard"
+            run_history["setup_confirmed"] = True
+
+            autoplay._restore_if_cold_process(cache)
+
+            self.assertEqual(run_history["model_version"], "cli-model-v2", "CLI model must not be overwritten by stale cache")
+            self.assertEqual(run_history["game_mode"], "standard", "CLI game mode must not be overwritten by stale cache")
+            self.assertTrue(run_history["setup_confirmed"])
 
     def test_load_shared_knowledge_corrupt_file_protection(self):
         import tempfile
@@ -883,8 +1136,8 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             "relics": [],
         }
         enemy = {
-            "id": "spike_slime",
-            "name": "Spike Slime",
+            "id": "twig_slime",
+            "name": "Twig Slime",
             "hp": 25,
             "max_hp": 25,
             "block": 0,
@@ -905,7 +1158,7 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"spike_slime": 5},
+            enemy_threats={"twig_slime": 5},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=6, # includes plating
@@ -913,7 +1166,7 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
         )
         # Bludgeon attacks Thorns 6 with 0 live block -> 6 unblocked damage -> 6 HP - 6 = 0 (Lethal!)
         # The branch must be pruned, so best_card cannot be Bludgeon (or trace must be empty / not suicidal)
-        self.assertNotEqual(trace, ["Bludgeon->Spike Slime"], "Suicidal Bludgeon into Thorns 6 was not pruned despite 0 live block!")
+        self.assertNotEqual(trace, ["Bludgeon->Twig Slime"], "Suicidal Bludgeon into Thorns 6 was not pruned despite 0 live block!")
 
     def test_defend_before_bludgeon_vs_thorns(self):
         """With 6 HP and 0 block against Thorns 6, player MUST play Defend first to survive."""
@@ -927,8 +1180,8 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             "relics": [],
         }
         enemy = {
-            "id": "spike_slime",
-            "name": "Spike Slime",
+            "id": "twig_slime",
+            "name": "Twig Slime",
             "hp": 25,
             "max_hp": 25,
             "block": 0,
@@ -957,7 +1210,7 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"spike_slime": 0},
+            enemy_threats={"twig_slime": 0},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=0,
@@ -986,9 +1239,9 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
         self.assertEqual(estimate_card_block(entrench, current_player_block=0), 0)
         self.assertEqual(estimate_card_block(entrench, current_player_block=8), 8)
 
-        # Beam search test: 8 live block + 6 plating vs 20 incoming threat.
+        # Beam search test: 8 live block + 6 plating vs 25 incoming threat.
         # Entrench doubles 8 to 16 live block. + 6 plating at EOT = 22 total.
-        # Unblocked damage is max(0, 20 - 22) = 0.
+        # Unblocked damage is max(0, 25 - 22) = 3 (proves plating was not doubled to 12).
         player = {
             "hp": 60,
             "max_hp": 80,
@@ -997,13 +1250,13 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             "relics": [],
         }
         enemy = {
-            "id": "cultist",
-            "name": "Cultist",
+            "id": "louse_progenitor",
+            "name": "Louse Progenitor",
             "hp": 50,
             "max_hp": 50,
             "block": 0,
             "powers": [],
-            "intents": [{"type": "SingleAttack", "damage": 20, "label": "20"}],
+            "intents": [{"type": "SingleAttack", "damage": 25, "label": "25"}],
         }
         best_card, target, score, trace, unblk = beam_search_best_turn_action(
             hand=[entrench],
@@ -1011,14 +1264,45 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"cultist": 20},
+            enemy_threats={"louse_progenitor": 25},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=14,
             hand_status_dmg=0,
         )
         self.assertEqual(trace, ["Entrench"])
-        self.assertEqual(unblk, 0, f"Expected 0 unblocked with 8 live block doubled to 16 + 6 plating, got {unblk}")
+        self.assertEqual(unblk, 3, f"Expected 3 unblocked with 8 live block doubled to 16 + 6 plating vs 25 threat, got {unblk}")
+
+        # Sub-case: 0 live block + 6 plating vs 10 incoming threat -> unblk == 4 (10 - 6 = 4)
+        player_0 = {
+            "hp": 60,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [{"id": "PLATING", "amount": 6}],
+            "relics": [],
+        }
+        enemy_0 = {
+            "id": "louse_progenitor",
+            "name": "Louse Progenitor",
+            "hp": 50,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "SingleAttack", "damage": 10, "label": "10"}],
+        }
+        _, _, _, _, unblk_0 = beam_search_best_turn_action(
+            hand=[entrench],
+            energy=1,
+            stars=0,
+            player=player_0,
+            alive_enemies=[enemy_0],
+            enemy_threats={"louse_progenitor": 10},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=6,
+            hand_status_dmg=0,
+        )
+        self.assertEqual(unblk_0, 4, f"Expected 4 unblocked with 0 live block doubled to 0 + 6 plating vs 10 threat, got {unblk_0}")
 
     def test_orichalcum_and_ornamental_fan_do_not_double_count(self):
         """Triggering Ornamental Fan (+4 block) disables Orichalcum (does not yield 4+6=10)."""
@@ -1037,22 +1321,23 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
         sim_fan = {"block": 4, "orichalcum_active": False, "remaining": (), "orbs": []}
         self.assertEqual(compute_sim_eot_auto_block(sim_fan, player), 0)
 
-        # Beam search check: with threat 3, 3 strikes trigger Fan (+4 block), fully blocking 3 threat.
+        # Beam search check: with threat 8, 3 strikes trigger Fan (+4 block).
+        # Orichalcum is disabled because live block > 0, so unblocked = 8 - 4 = 4.
         enemy = {
-            "id": "cultist",
-            "name": "Cultist",
+            "id": "tunneler",
+            "name": "Tunneler",
             "hp": 50,
             "max_hp": 50,
             "block": 0,
             "powers": [],
-            "intents": [{"type": "SingleAttack", "damage": 3, "label": "3"}],
+            "intents": [{"type": "SingleAttack", "damage": 8, "label": "8"}],
         }
         strike = {
             "id": "STRIKE_IRONCLAD",
             "name": "Strike",
             "type": "Attack",
             "cost": "1",
-            "description": "Deal 6 damage.",
+            "description": "Deal 12 damage.",
             "can_play": True,
         }
         best_card, target, score, trace, unblk = beam_search_best_turn_action(
@@ -1061,14 +1346,59 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"cultist": 3},
+            enemy_threats={"tunneler": 8},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=6,
             hand_status_dmg=0,
         )
         self.assertEqual(len(trace), 3)
-        self.assertEqual(unblk, 0)
+        self.assertEqual(unblk, 4, f"Expected 4 unblocked with 4 fan block vs 8 threat (Orichalcum disabled), got {unblk}")
+
+    def test_galvanic_lethal_pruning_with_plating(self):
+        """0 live block + 6 Plating at 6 HP against Galvanic 6 self-damage must be pruned as lethal."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        player = {
+            "hp": 6,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [{"id": "PLATING", "amount": 6}],
+            "relics": [],
+        }
+        enemy = {
+            "id": "fogmog",
+            "name": "Fogmog",
+            "hp": 10,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [{"id": "GALVANIC", "amount": 6}],
+            "intents": [{"type": "SingleAttack", "damage": 0, "label": "Buff"}],
+        }
+        power_card = {
+            "id": "INFLAME",
+            "name": "Inflame",
+            "type": "Power",
+            "cost": "1",
+            "description": "Gain 2 Strength.",
+            "can_play": True,
+        }
+        # Hand has only Inflame: playing Inflame against Galvanic 6 enemy takes 6 unblocked damage immediately!
+        # With 6 HP and 0 live block (Plating only triggers at EOT), player dies on card play.
+        # Beam search must prune Inflame and return None (or not play it).
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[power_card],
+            energy=1,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"fogmog": 0},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=6,
+            hand_status_dmg=0,
+        )
+        self.assertIsNone(best_card, "Suicidal Galvanic power play at 6 HP with 0 live block must be pruned")
 
     def test_hemokinesis_allowed_at_14_hp(self):
         """Player at 14 HP can play Hemokinesis (loses 2 HP -> 12 HP) to lethal the enemy."""
@@ -1082,8 +1412,8 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             "relics": [],
         }
         enemy = {
-            "id": "jaw_worm",
-            "name": "Jaw Worm",
+            "id": "fogmog",
+            "name": "Fogmog",
             "hp": 15,
             "max_hp": 40,
             "block": 0,
@@ -1104,14 +1434,14 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"jaw_worm": 12},
+            enemy_threats={"fogmog": 12},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=0,
             hand_status_dmg=0,
         )
         # In old code: 14 - 2 <= 12 -> Hemokinesis was pruned!
-        # In fixed code: 14 - 2 = 12 > 0 -> Hemokinesis is played and kills Jaw Worm, eliminating 12 incoming threat!
+        # In fixed code: 14 - 2 = 12 > 0 -> Hemokinesis is played and kills enemy, eliminating 12 incoming threat!
         self.assertEqual(best_card.get("id"), "HEMOKINESIS", f"Hemokinesis should be played at 14 HP, got {best_card}")
         self.assertTrue(trace[0].startswith("Hemokinesis"))
 

@@ -303,6 +303,7 @@ class SessionCache:
                 "ooc_binding::",
                 "ooc_state::",
                 "shop::",
+                "fake_merchant::",
                 "rest_site::",
                 "card_reward::",
                 "event::",

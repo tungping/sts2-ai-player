@@ -29,7 +29,7 @@ def is_production_param_path(path: str) -> bool:
 def is_test_isolation_active(target_path: str = None) -> bool:
     if os.environ.get("STS2_TEST_ISOLATION") == "1":
         return True
-    if ("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_PARAM_MUTATION"):
+    if ("unittest" in sys.modules or "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ) and not os.environ.get("STS2_ALLOW_PARAM_MUTATION"):
         if target_path:
             return is_production_param_path(target_path)
         return True
@@ -615,7 +615,7 @@ def update_from_run_telemetry(
     """
     Online EMA / Bandit self-calibration from a completed run (.run file or run_history).
     """
-    if not allow_save or is_test_isolation_active(STRATEGY_PARAMS_PATH):
+    if not allow_save or is_test_isolation_active(STRATEGY_PARAMS_PATH) or is_test_isolation_active(SHARED_KNOWLEDGE_PATH):
         return None
     char_key = normalize_char_key(character)
     seed_str = str(seed or "").strip()
