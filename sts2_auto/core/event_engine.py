@@ -2,7 +2,16 @@ import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple, Set
-from ..config import STATUS_AND_CURSE_IDS
+from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
+
+
+def _is_turn_transform_prompt(prompt: str) -> bool:
+    if not prompt:
+        return False
+    p = str(prompt).lower()
+    if "return " in p or "this turn" in p or "end of turn" in p or "next turn" in p or "start of turn" in p:
+        return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b.*\binto\b", p))
+    return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b", p))
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
 from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent, player_has_relic
 from . import monster_engine
@@ -1038,10 +1047,15 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 if "overcome" in utitle or ("lose" in udesc.lower() and "hp" not in udesc.lower()):
                     udesc_low = udesc.lower()
                     matched_c = None
-                    for dc in (deck or []):
+                    sorted_deck = sorted(
+                        (deck or []),
+                        key=lambda c: len((c.get("name") or "").replace("+", "").strip()),
+                        reverse=True
+                    )
+                    for dc in sorted_deck:
                         dc_name = (dc.get("name") or "").strip()
                         dc_clean = dc_name.replace("+", "").strip()
-                        if dc_clean and dc_clean.lower() in udesc_low:
+                        if dc_clean and re.search(r"\b" + re.escape(dc_clean.lower()) + r"\b", udesc_low):
                             matched_c = dc
                             break
                     if matched_c is not None:
@@ -1554,7 +1568,7 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
         )
         if kd_eval.get("is_curse_of_knowledge"):
             return float((kd_eval.get("scores") or {}).get(cid, -50.0))
-    if ctype in ["Status", "Curse", "Quest"] or any(w in cid for w in STATUS_AND_CURSE_IDS) or "SPOILS_MAP" in cid:
+    if ctype == "Quest" or is_status_or_curse_id(cid, ctype) or "SPOILS_MAP" in cid:
         return -2000
     if is_to_draw_pile:
         if (cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike") and replay_mult == 1:
@@ -1807,7 +1821,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     is_remove_screen = (any(w in prompt for w in ("remove", "purge")) or screen_type in ("remove", "purge"))
     is_remove_like = (
         is_remove_screen
-        or any(w in prompt for w in ("transform", "turn ", "replace", "sacrifice", "combine"))
+        or any(w in prompt for w in ("transform", "replace", "sacrifice", "combine"))
+        or _is_turn_transform_prompt(prompt)
         or screen_type in ("transform", "remove", "purge", "combine")
     )
 
@@ -2018,8 +2033,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     if can_confirm and is_up_to and len(selected_indices) >= 1:
         if any(w in prompt for w in ["exhaust", "remove", "purge"]) or screen_type in ["exhaust", "remove", "purge"]:
             worth_removing = any(
-                c.get("type") in ["Status", "Curse"]
-                or str(c.get("id", "")).upper() in STATUS_AND_CURSE_IDS
+                is_status_or_curse_id(c)
                 or str(c.get("id", "")).upper().startswith("STRIKE_")
                 or str(c.get("id", "")).upper().startswith("DEFEND_")
                 for c in unselected
@@ -2031,7 +2045,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 if _should_sleep:
                     time.sleep(0.8)
                 return
-        elif any(w in prompt for w in ["transform", "turn ", "maul"]) or screen_type == "transform":
+        elif any(w in prompt for w in ["transform", "maul"]) or _is_turn_transform_prompt(prompt) or screen_type == "transform":
             worth_transforming = any(
                 evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=True) < 42.0
                 for c in unselected
@@ -2056,7 +2070,9 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 if _should_sleep:
                     time.sleep(0.8)
                 return
-    elif is_in_combat and can_confirm and is_up_to and len(selected_indices) >= 1 and not any(w in prompt for w in ["exhaust", "remove", "purge", "transform", "turn ", "maul"]):
+    elif is_in_combat and can_confirm and is_up_to and len(selected_indices) >= 1 and not (
+        any(w in prompt for w in ["exhaust", "remove", "purge", "transform", "maul"]) or _is_turn_transform_prompt(prompt)
+    ):
         if unselected:
             best_c = max(
                 unselected,
@@ -2100,7 +2116,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             ctype = c.get("type", "")
             cid = c.get("id", "").upper().replace("CARD.", "").strip()
             cname = c.get("name", "").replace("+", "").strip()
-            if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+            if is_status_or_curse_id(cid, ctype):
                 return -2000
             if ctype == "Quest" or "SPOILS_MAP" in cid:
                 return -1500
@@ -2118,8 +2134,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         log(f"Selected card to exhaust: {target_card.get('name')} (exhaust priority {ex_score:.1f})")
         if _should_sleep:
             time.sleep(0.4)
-    elif any(w in prompt for w in ["remove", "purge", "transform", "turn ", "replace", "sacrifice", "combine"]) or screen_type in ["transform", "remove", "purge", "combine"]:
-        is_transform = ("transform" in prompt or "turn " in prompt or "maul" in prompt or screen_type == "transform")
+    elif any(w in prompt for w in ["remove", "purge", "transform", "replace", "sacrifice", "combine"]) or _is_turn_transform_prompt(prompt) or screen_type in ["transform", "remove", "purge", "combine"]:
+        is_transform = ("transform" in prompt or "maul" in prompt or _is_turn_transform_prompt(prompt) or screen_type == "transform")
         if "maul" in prompt:
             def _maul_transform_key(c):
                 ret = evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=True)
@@ -2317,7 +2333,8 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 "is_multi_select": True,
             }
         _is_simple_purge = (
-            any(w in prompt for w in ["discard", "exhaust", "recycle", "transform", "turn ", "replace"])
+            any(w in prompt for w in ["discard", "exhaust", "recycle", "transform", "replace"])
+            or _is_turn_transform_prompt(prompt)
             or "transform" in mode
             or mode == "upgrade_select"
             or "upgrade" in prompt
@@ -2328,8 +2345,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
         if _is_hold_or_top:
             _func_cands = [
                 c for c in cards
-                if c.get("type") not in ["Status", "Curse"]
-                and str(c.get("id", "")).upper() not in STATUS_AND_CURSE_IDS
+                if not is_status_or_curse_id(c)
                 and not str(c.get("id", "")).upper().startswith("STRIKE_")
                 and not str(c.get("id", "")).upper().startswith("DEFEND_")
                 and c.get("name", "").replace("+", "").strip() not in ("Strike", "Defend")
@@ -2355,7 +2371,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             unupgraded = [c for c in cards if is_card_upgradable(c)]
             pool = unupgraded if unupgraded else cards
             target = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
-        elif any(w in prompt for w in ["exhaust", "discard", "recycle", "put", "transform", "turn ", "replace"]) or "transform" in mode:
+        elif any(w in prompt for w in ["exhaust", "discard", "recycle", "put", "transform", "replace"]) or _is_turn_transform_prompt(prompt) or "transform" in mode:
             is_discard = ("discard" in prompt) or ("replace" in prompt)
 
             battle = state.get("battle", {})
@@ -2402,7 +2418,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
 
                 # BEGONE! / transform 保护：优先变形自残/诅咒/状态牌，其次未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡或附魔/Replay卡
                 if "transform" in prompt or "transform" in mode:
-                    if ctype in ["Status", "Curse"] or cid in ["BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER", "SHAME", "PARASITE", "PAIN", "NORMALITY"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+                    if is_status_or_curse_id(cid, ctype):
                         return -5000
                     ec = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
                     if ec >= 70 or replay_cnt > 0:
@@ -2432,7 +2448,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 #    Conversely, when EXHAUSTING (not is_discard), gladly exhaust them first!
                 if "ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"]):
                     return 500 if is_discard else -1500
-                if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+                if is_status_or_curse_id(cid, ctype):
                     return -1000
                 if ctype == "Quest" or "SPOILS_MAP" in cid:
                     return -600

@@ -1,6 +1,6 @@
 import time
 import re
-from ..config import STATUS_AND_CURSE_IDS
+from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
 from .draft_engine import is_card_upgradable
@@ -572,7 +572,7 @@ def _deck_has_cook_junk(deck, character=""):
             continue
         ctype = str(c.get("type") or "")
         cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
-        if ctype in ("Curse", "Status") or any(w in cid for w in STATUS_AND_CURSE_IDS):
+        if is_status_or_curse_id(cid, ctype):
             junk_cnt += 1
             continue
         if evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) < 40.0:

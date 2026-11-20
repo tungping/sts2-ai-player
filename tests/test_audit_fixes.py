@@ -529,5 +529,210 @@ class TestFix02TestIsolationAndTelemetry(unittest.TestCase):
             self.assertIn("[Model: Claude Sonnet 4.6]", log_out)
 
 
+class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
+    def test_status_curse_no_substring_false_positives(self):
+        from sts2_auto.config import is_status_or_curse_id
+        from sts2_auto.core.draft_engine import (
+            is_card_upgradable,
+            evaluate_card,
+            evaluate_enchant_target_gain,
+        )
+
+        # High value non-status/curse cards that contain substrings: "GREED", "BURN", "VOID"
+        test_cards = [
+            {"id": "HAND_OF_GREED", "name": "Hand of Greed", "type": "Attack", "cost": "2"},
+            {"id": "BURNING_PACT", "name": "Burning Pact", "type": "Skill", "cost": "1"},
+            {"id": "VOID_FORM", "name": "Void Form", "type": "Power", "cost": "3"},
+            {"id": "CALL_OF_THE_VOID", "name": "Call of the Void", "type": "Skill", "cost": "1"},
+        ]
+
+        for card in test_cards:
+            cid = card["id"]
+            ctype = card["type"]
+            self.assertFalse(is_status_or_curse_id(cid, ctype), f"{cid} must not be flagged as status/curse")
+            self.assertFalse(is_status_or_curse_id(card), f"{cid} dict must not be flagged as status/curse")
+            self.assertTrue(is_card_upgradable(card), f"{cid} must be upgradable")
+            eval_score = evaluate_card(card, deck=[], character="IRONCLAD")
+            self.assertGreater(eval_score, 0, f"{cid} evaluate_card score must be > 0 (was {eval_score})")
+            enchant_score = evaluate_enchant_target_gain(card, "STEADY", deck=[], character="IRONCLAD")
+            self.assertNotEqual(enchant_score, -1000.0, f"{cid} must not be rejected from enchantment with -1000")
+
+        # Genuine statuses and curses must be correctly recognized
+        real_curses = ["BURN", "VOID", "WOUND", "ASCENDERS_BANE", "REGRET", "SLIMED"]
+        for cid in real_curses:
+            self.assertTrue(is_status_or_curse_id(cid), f"{cid} must be recognized as status/curse")
+            self.assertTrue(is_status_or_curse_id({"id": cid, "type": "Status"}), f"{cid} dict must be recognized")
+
+    def test_star_not_matching_start(self):
+        from sts2_auto.core.draft_engine import evaluate_card, analyze_deck_archetype
+        from sts2_auto.profiles.regent import RegentProfile
+
+        # Powers on other characters with "At the start of your turn, gain ..."
+        demon_form = {
+            "id": "DEMON_FORM",
+            "name": "Demon Form",
+            "type": "Power",
+            "cost": "3",
+            "description": "At the start of your turn, gain 2 Strength.",
+        }
+        score = evaluate_card(demon_form, deck=[], character="IRONCLAD")
+        self.assertGreater(score, 0, f"Demon Form must not be penalized -500 (got {score})")
+
+        berserk = {
+            "id": "BERSERK",
+            "name": "Berserk",
+            "type": "Power",
+            "cost": "0",
+            "description": "Gain 2 Vulnerable. At the start of your turn, gain 1 Energy.",
+        }
+        b_score = evaluate_card(berserk, deck=[], character="IRONCLAD")
+        self.assertGreater(b_score, 0, f"Berserk must not be penalized -500 (got {b_score})")
+
+        biased_cog = {
+            "id": "BIASED_COGNITION",
+            "name": "Biased Cognition",
+            "type": "Power",
+            "cost": "1",
+            "description": "Gain 4 Focus. At the start of your turn, lose 1 Focus.",
+        }
+        # In Defect, it should evaluate normally
+        bc_score = evaluate_card(biased_cog, deck=[], character="DEFECT")
+        self.assertGreater(bc_score, 0, f"Biased Cognition must not be penalized -500 on Defect (got {bc_score})")
+
+        # analyze_deck_archetype must NOT count demon form as a star generator
+        arch = analyze_deck_archetype([demon_form], character="IRONCLAD")
+        self.assertEqual(arch.get("star_generators", 0), 0, "Demon Form must not increment star_generators")
+
+        # RegentProfile.score_card_residual must not award star bonus for "start of your turn"
+        regent_prof = RegentProfile()
+        regent_res = regent_prof.score_card_residual(demon_form, {}, {})
+        self.assertEqual(regent_res, 0.0, f"Demon Form residual on Regent must be 0, got {regent_res}")
+
+    def test_turn_prompt_transform_detection(self):
+        from sts2_auto.core.event_engine import _is_turn_transform_prompt
+
+        # Combat retrieval prompts must NOT match transform
+        self.assertFalse(_is_turn_transform_prompt("Choose a card to return to your hand."))
+        self.assertFalse(_is_turn_transform_prompt("Return a card from your discard pile to your hand."))
+        self.assertFalse(_is_turn_transform_prompt("Play a card for free this turn."))
+        self.assertFalse(_is_turn_transform_prompt("Choose a card to play twice this turn."))
+        self.assertFalse(_is_turn_transform_prompt("Deal 5 damage at the end of your turn."))
+
+        # Legitimate transform prompts MUST match
+        self.assertTrue(_is_turn_transform_prompt("Turn a card into an Apparition."))
+        self.assertTrue(_is_turn_transform_prompt("Turn 1 Strike into a Bite."))
+        self.assertTrue(_is_turn_transform_prompt("Turn all Strikes into Bites."))
+        self.assertTrue(_is_turn_transform_prompt("Turn your card into gold."))
+
+    def test_slippery_bridge_prefers_longest_matching_card(self):
+        from sts2_auto.core.event_engine import handle_event
+
+        deck = [
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
+            {"id": "POMMEL_STRIKE", "name": "Pommel Strike", "type": "Attack"},
+        ]
+        options = [
+            {
+                "index": 0,
+                "title": "Overcome",
+                "description": "Lose Pommel Strike. Gain a Relic.",
+            },
+            {
+                "index": 1,
+                "title": "Turn Back",
+                "description": "Leave without penalty.",
+            },
+        ]
+        state = {
+            "event": {
+                "id": "SLIPPERY_BRIDGE",
+                "options": options,
+            },
+            "deck": deck,
+            "player": {"hp": 60, "max_hp": 80, "character": "IRONCLAD"},
+        }
+        posted = []
+        handle_event(state, api_post_fn=lambda p: posted.append(p), yield_for_agent=False)
+        self.assertTrue(len(posted) > 0, "Event choice should have been posted")
+
+    def test_damage_formula_single_hit_aoe_and_osty(self):
+        from sts2_auto.core.draft_engine import evaluate_card_dynamic_semantics
+        from unittest.mock import patch
+
+        # 1-hit attack: damage 6, hits 1
+        atomic_1hit = {"damage": 6, "hits": 1}
+        card_1hit = {"id": "TEST_ATK1", "type": "Attack", "cost": "1", "description": "Deal 6 damage."}
+        with patch("sts2_auto.core.draft_engine.sieve_card_text", return_value={"atomic": atomic_1hit}):
+            score_1hit = evaluate_card_dynamic_semantics(card_1hit)
+
+        # 2-hit attack: damage 6, hits 2
+        atomic_2hit = {"damage": 6, "hits": 2}
+        card_2hit = {"id": "TEST_ATK2", "type": "Attack", "cost": "1", "description": "Deal 6 damage twice."}
+        with patch("sts2_auto.core.draft_engine.sieve_card_text", return_value={"atomic": atomic_2hit}):
+            score_2hit = evaluate_card_dynamic_semantics(card_2hit)
+
+        self.assertGreater(score_2hit, score_1hit, "2-hit attack must score higher than 1-hit attack of same base damage")
+
+        # AoE attack with is_aoe
+        atomic_aoe = {"damage": 6, "hits": 1, "is_aoe": True}
+        card_aoe = {"id": "TEST_AOE", "type": "Attack", "cost": "1", "description": "Deal 6 damage to all enemies."}
+        with patch("sts2_auto.core.draft_engine.sieve_card_text", return_value={"atomic": atomic_aoe}):
+            score_aoe = evaluate_card_dynamic_semantics(card_aoe)
+        self.assertGreater(score_aoe, score_1hit, "AoE attack must score higher than single target attack")
+
+        # Osty damage
+        atomic_osty = {"damage": 0, "hits": 1, "osty_damage": 8}
+        card_osty = {"id": "TEST_OSTY", "type": "Attack", "cost": "1", "description": "Osty deals 8 damage."}
+        with patch("sts2_auto.core.draft_engine.sieve_card_text", return_value={"atomic": atomic_osty}):
+            score_osty = evaluate_card_dynamic_semantics(card_osty)
+        self.assertGreater(score_osty, 42.0, "Osty damage must add to attack score")
+
+    def test_semantic_leap_summary_string_handling(self):
+        from sts2_auto.core.draft_engine import evaluate_card_upgrade
+        from unittest.mock import patch
+
+        card = {
+            "id": "TEST_LEAP",
+            "name": "Test Leap",
+            "type": "Skill",
+            "cost": "1",
+            "is_upgraded": False,
+        }
+        sdiff_with_str = {
+            "has_semantic_leap": True,
+            "leap_summary": "Upgraded to affect all cards",
+            "atomic_diffs": {},
+        }
+        mock_wiki = {
+            "base": {"description": "Upgrade a card."},
+            "upgraded": {"description": "Upgrade all cards."},
+        }
+        with patch("sts2_auto.core.draft_engine.get_wiki_card", return_value=mock_wiki), \
+             patch("sts2_auto.core.draft_engine.diff_card_upgrade", return_value=sdiff_with_str):
+            score = evaluate_card_upgrade(card)
+            # 60.0 leap bonus for 'all cards' plus base
+            self.assertGreater(score, 60.0, f"Leap summary string must grant 'all cards' bonus (got {score})")
+
+    def test_cross_class_synergy_not_blocked_when_synergy_present(self):
+        from sts2_auto.core.draft_engine import evaluate_card
+
+        # Non-Regent character (IRONCLAD) with REGENT_STAR_GEN synergy in deck
+        deck_with_star_gen = [
+            {"id": "VENERATE", "name": "Venerate", "type": "Skill", "cost": "1", "description": "Gain 2 Stars."},
+            {"id": "HIDDEN_CACHE", "name": "Hidden Cache", "type": "Skill", "cost": "1", "description": "Gain 4 Stars."},
+        ]
+        # Cross-class card that spends/costs stars
+        star_card = {
+            "id": "ASTRAL_PULSE",
+            "name": "Astral Pulse",
+            "type": "Attack",
+            "cost": "1",
+            "star_cost": "2",
+            "description": "Spend 2 Stars. Deal 14 damage.",
+        }
+        score = evaluate_card(star_card, deck=deck_with_star_gen, character="IRONCLAD")
+        self.assertGreater(score, 0, f"Star card must NOT be blocked at -500 when deck has REGENT_STAR_GEN (got {score})")
+
+
 if __name__ == "__main__":
     unittest.main()

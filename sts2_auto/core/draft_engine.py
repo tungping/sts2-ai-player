@@ -1,5 +1,5 @@
 import re
-from ..config import STATUS_AND_CURSE_IDS
+from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from ..state import run_history, get_current_deck, get_wiki_card
 from ..adaptive import (
     get_adaptive_card_adjustment,
@@ -246,10 +246,12 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     atk_blk_eff_cost = 0.72 if is_pure_zero_filler else eff_cost
 
     dmg = int(atomic.get("damage") or 0)
-    if dmg > 0:
+    osty_dmg = int(atomic.get("osty_damage") or 0)
+    if dmg > 0 or osty_dmg > 0:
         hits = max(1, int(atomic.get("hits") or 1))
-        total_dmg = dmg * (max(2, hits) if not atomic.get("x_times") else 3)
-        if atomic.get("aoe_damage"):
+        effective_hits = hits if not atomic.get("x_times") else 3
+        total_dmg = dmg * effective_hits + osty_dmg
+        if atomic.get("is_aoe") or atomic.get("aoe_damage"):
             total_dmg *= 1.45
         score += (total_dmg / atk_blk_eff_cost) * 2.2
 
@@ -287,7 +289,6 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         score -= 10.0
     if cost >= 3 and "energy" not in desc:
         score -= 8.0
-    score += get_card_enchantment_bonus(c)
     return round(max(15.0, min(115.0, score)), 1)
 
 
@@ -412,7 +413,7 @@ def analyze_deck_archetype(deck, character=""):
             analysis["synergies"].add("SILENT_SHIV")
 
         TRUE_STAR_GEN_IDS = {"VENERATE", "GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "SHINING_STRIKE", "THE_SEALED_THRONE", "KNOCKOUT_BLOW"}
-        if ("gain" in desc and ("star" in desc or "[star" in desc) and card_id != "ROYAL_GAMBLE") or (not desc and card_id in TRUE_STAR_GEN_IDS):
+        if ("gain" in desc and ("[star" in desc or bool(re.search(r"\bstars?\b", desc))) and card_id != "ROYAL_GAMBLE") or (not desc and card_id in TRUE_STAR_GEN_IDS):
             analysis["star_generators"] += 1
             if card_id != "VENERATE":
                 analysis["non_starter_star_gen"] += 1
@@ -471,7 +472,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     cname = c.get("name", "")
     cname_key = cname.upper().replace(" ", "_").strip()
     ctype = c.get("type", "")
-    if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+    if is_status_or_curse_id(cid, ctype):
         return -1000
 
     if deck is None:
@@ -494,14 +495,14 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     # === GLOBAL CROSS-CLASS EXCLUSIVE MECHANIC HARD GATE ===
     char_norm = normalize_char_key(character)
     if char_norm != "DEFAULT":
-        if char_norm != "REGENT":
+        if char_norm != "REGENT" and "REGENT_STAR_GEN" not in synergies:
             star_cost_val = get_card_star_cost(c)
-            is_star_gen = ("gain " in desc and ("star" in desc or "[star" in desc))
+            is_star_gen = ("gain " in desc and ("[star" in desc or bool(re.search(r"\bstars?\b", desc))))
             if (
                 star_cost_val > 0
                 or is_star_gen
                 or "[star]" in desc
-                or ("spend" in desc and "star" in desc)
+                or bool(re.search(r"\bspend\b.*\bstars?\b", desc))
                 or "sovereign blade" in desc
                 or cid in {
                     "REFLECT", "PARTICLE_WALL", "GUIDING_STAR", "ASTRAL_PULSE",
@@ -514,7 +515,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             ):
                 return -500.0
 
-        if char_norm != "NECROBINDER":
+        if char_norm != "NECROBINDER" and "NECRO_MINION" not in synergies:
             if (
                 is_osty_attack(c)
                 or "if osty is alive" in desc
@@ -528,7 +529,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             ):
                 return -500.0
 
-        if char_norm != "DEFECT":
+        if char_norm != "DEFECT" and "DEFECT_ORBS" not in synergies:
             if (
                 cid in {
                     "DUALCAST", "MULTI_CAST", "QUADCAST", "BARRAGE", "SYNCHRONIZE",
@@ -591,7 +592,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 "ROYAL_GAMBLE"
             ])
             or "sovereign blade" in desc
-            or ("spend" in desc and "star" in desc)
+            or bool(re.search(r"\bspend\b.*\bstars?\b", desc))
         ):
             return -500
 
@@ -1021,7 +1022,7 @@ def is_card_upgradable(c):
         return False
     cid = str(c.get("id") or "").upper().replace("CARD.", "").strip()
     ctype = str(c.get("type") or "").strip()
-    if ctype in ("Status", "Curse", "Quest") or any(w in cid for w in STATUS_AND_CURSE_IDS):
+    if ctype == "Quest" or is_status_or_curse_id(cid, ctype):
         return False
     if c.get("is_upgradable") is not None:
         return bool(c.get("is_upgradable"))
@@ -1049,7 +1050,7 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     cid = c.get("id", "").upper().replace("CARD.", "").strip()
     cname = c.get("name", "")
     ctype = c.get("type", "")
-    if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+    if is_status_or_curse_id(cid, ctype):
         return -1000
     replay_cnt = get_card_replay_count(c)
     if "STRIKE_" in cid or cname == "Strike":
@@ -1112,7 +1113,11 @@ def evaluate_card_upgrade(c, deck=None, character=""):
             delta_score += 25
 
         if sdiff.get("has_semantic_leap"):
-            leap_txt = " ".join(sdiff.get("leap_summary") or []).lower()
+            leap_val = sdiff.get("leap_summary") or ""
+            if isinstance(leap_val, (list, tuple)):
+                leap_txt = " ".join(str(item) for item in leap_val).lower()
+            else:
+                leap_txt = str(leap_val).lower()
             if "all cards" in leap_txt and cid != "ARMAMENTS":
                 delta_score += 60.0
             elif "targeted" in leap_txt and cid != "TRUE_GRIT":
@@ -1195,7 +1200,7 @@ def evaluate_retain_target(c, deck=None, character="", state=None):
         ctype in ["Status", "Curse", "Quest"]
         or crarity == "Quest"
         or "quest" in kw_names
-        or any(w in cid for w in STATUS_AND_CURSE_IDS)
+        or is_status_or_curse_id(cid, ctype)
         or any(q in cid for q in ["SPOILS_MAP", "DOWSING", "BYRDONIS_EGG", "LANTERN_KEY"])
     ):
         return -2000
@@ -1284,7 +1289,7 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
     if c.get("enchantment") or c.get("is_enchanted"):
         return -1000.0
     # Statuses / Curses cannot be enchanted
-    if ctype in ["Status", "Curse"] or any(w in cid for w in STATUS_AND_CURSE_IDS):
+    if is_status_or_curse_id(cid, ctype):
         return -1000.0
 
     # 1. SLITHER (Wood Carvings: Snake): Cost becomes random 0..3 (expected 1.5) when drawn

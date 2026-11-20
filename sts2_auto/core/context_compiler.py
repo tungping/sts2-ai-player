@@ -9,7 +9,7 @@ Zero external LLM APIs; offline, fast, and strictly STS2-native.
 
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from ..config import STATUS_AND_CURSE_IDS
+from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from ..state import get_current_deck, get_wiki_card, run_history
 from ..adaptive import get_actuarial_advisory
 from .semantic_sieve import sieve_card_text, diff_card_upgrade
@@ -67,7 +67,7 @@ def compile_deck_profile(
         ctype = str(c.get("type") or "Skill").strip()
         base_name = cname.replace("+", "").strip()
 
-        if ctype in ("Status", "Curse") or any(w in cid for w in STATUS_AND_CURSE_IDS):
+        if is_status_or_curse_id(cid, ctype):
             status_curse_count += 1
         else:
             raw_cost = str(c.get("cost", "")).strip().upper()
@@ -124,7 +124,7 @@ def compile_deck_profile(
         if is_dfn and not has_enc:
             unenchanted_starter_defends += 1
 
-        if not is_stk and not is_dfn and ctype not in ("Status", "Curse") and cid not in STATUS_AND_CURSE_IDS:
+        if not is_stk and not is_dfn and not is_status_or_curse_id(cid, ctype):
             display_name = base_name or cid
             non_starter_freq[display_name] = non_starter_freq.get(display_name, 0) + 1
 

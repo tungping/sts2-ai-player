@@ -3,7 +3,7 @@ import math
 import time
 from typing import Any, Dict, List, Optional, Tuple, Set
 from ..state import log, api_post as _default_api_post, run_history
-from ..config import STATUS_AND_CURSE_IDS
+from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from ..cards import (
     get_card_energy_cost,
     get_card_star_cost,
@@ -2164,9 +2164,7 @@ def _is_status_or_curse_card(card: Dict[str, Any]) -> bool:
     if ctype in ("status", "curse", "quest"):
         return True
     cid = _norm_card_id(card.get("id"))
-    if cid in STATUS_AND_CURSE_IDS:
-        return True
-    return any(tok in cid for tok in STATUS_AND_CURSE_IDS)
+    return is_status_or_curse_id(cid, ctype)
 
 
 def _is_malignant_status_or_curse(card: Dict[str, Any]) -> bool:

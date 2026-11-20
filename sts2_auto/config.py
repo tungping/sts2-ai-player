@@ -44,3 +44,21 @@ STATUS_AND_CURSE_IDS = {
     "INFECTION", "MIND_ROT", "SLIMED", "SLOTH", "SOOT", "TOXIC", "VOID",
     "WASTE_AWAY", "WITHER", "WOUND"
 }
+
+
+def is_status_or_curse_id(cid_or_card, ctype=None) -> bool:
+    if isinstance(cid_or_card, dict):
+        cid = cid_or_card.get("id") or cid_or_card.get("card_id") or ""
+        ctype = ctype or cid_or_card.get("type")
+    else:
+        cid = cid_or_card
+
+    if ctype and str(ctype).strip().title() in ("Status", "Curse"):
+        return True
+    if not cid:
+        return False
+    norm = str(cid).upper().replace("CARD.", "").strip()
+    if norm in STATUS_AND_CURSE_IDS:
+        return True
+    norm_base = norm.rstrip("+")
+    return norm_base in STATUS_AND_CURSE_IDS

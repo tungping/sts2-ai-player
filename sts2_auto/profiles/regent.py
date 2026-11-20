@@ -3,6 +3,7 @@ Regent Character Profile for STS2.
 75 Base HP, Star bank & gen/spend balance, Radiate burst, Forge + Sovereign Blade.
 """
 
+import re
 from typing import Dict, Any
 from .base_profile import CharacterProfile
 
@@ -33,7 +34,7 @@ class RegentProfile(CharacterProfile):
             bonus += 10.0
 
         # Star bank / Sovereign blade synergies
-        if "star" in desc or "[star]" in desc:
+        if "[star" in desc or bool(re.search(r"\bstars?\b", desc)):
             bonus += 10.0
         if "forge" in desc or "sovereign blade" in desc:
             bonus += 8.0
