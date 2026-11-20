@@ -857,5 +857,264 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
                 self.assertIn("CORRUPTED_NOT_JSON", content)
 
 
+class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
+    """
+    FIX-05 Regression Tests:
+    1. Separation of live_block and dynamic EOT auto-block (Plating/Frost/Cloak Clasp/Orichalcum).
+    2. Mid-turn instant resolution of Thorns and Galvanic against live_block + lethal pruning.
+    3. Entrench doubles only live_block, not future EOT auto-block.
+    4. Relic block (Ornamental Fan) disables Orichalcum without double counting.
+    5. Removal of hardcoded <= 12 HP self-damage pruning (Offering/Hemokinesis allowed at 14 HP).
+    """
+
+    def setUp(self):
+        from sts2_auto.state import reset_run_history
+        reset_run_history()
+
+    def test_plating_cannot_absorb_midturn_thorns_lethal(self):
+        """0 live block + 6 Plating at 6 HP must not treat Thorns 6 as survivable."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        player = {
+            "hp": 6,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [{"id": "PLATING", "amount": 6}],
+            "relics": [],
+        }
+        enemy = {
+            "id": "spike_slime",
+            "name": "Spike Slime",
+            "hp": 25,
+            "max_hp": 25,
+            "block": 0,
+            "powers": [{"id": "THORNS", "amount": 6}],
+            "intents": [{"type": "SingleAttack", "damage": 5, "label": "5"}],
+        }
+        bludgeon = {
+            "id": "BLUDGEON",
+            "name": "Bludgeon",
+            "type": "Attack",
+            "cost": "3",
+            "description": "Deal 32 damage.",
+            "can_play": True,
+        }
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[bludgeon],
+            energy=3,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"spike_slime": 5},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=6, # includes plating
+            hand_status_dmg=0,
+        )
+        # Bludgeon attacks Thorns 6 with 0 live block -> 6 unblocked damage -> 6 HP - 6 = 0 (Lethal!)
+        # The branch must be pruned, so best_card cannot be Bludgeon (or trace must be empty / not suicidal)
+        self.assertNotEqual(trace, ["Bludgeon->Spike Slime"], "Suicidal Bludgeon into Thorns 6 was not pruned despite 0 live block!")
+
+    def test_defend_before_bludgeon_vs_thorns(self):
+        """With 6 HP and 0 block against Thorns 6, player MUST play Defend first to survive."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        player = {
+            "hp": 6,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "id": "spike_slime",
+            "name": "Spike Slime",
+            "hp": 25,
+            "max_hp": 25,
+            "block": 0,
+            "powers": [{"id": "THORNS", "amount": 6}],
+            "intents": [{"type": "SingleAttack", "damage": 0, "label": "Buff"}],
+        }
+        defend = {
+            "id": "DEFEND_IRONCLAD",
+            "name": "Defend",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Gain 5 Block.",
+            "can_play": True,
+        }
+        bludgeon = {
+            "id": "BLUDGEON",
+            "name": "Bludgeon",
+            "type": "Attack",
+            "cost": "3",
+            "description": "Deal 32 damage.",
+            "can_play": True,
+        }
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[bludgeon, defend],
+            energy=4,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"spike_slime": 0},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        # Sequence [Bludgeon, Defend] dies on Bludgeon (6 HP - 6 thorns = 0 HP)
+        # Sequence [Defend, Bludgeon] survives: Defend gives 5 block, Bludgeon takes 6 thorns -> 1 HP loss -> 5 HP remain.
+        self.assertEqual(best_card.get("id"), "DEFEND_IRONCLAD", f"Expected Defend first, got {best_card.get('id')}")
+        self.assertEqual(len(trace), 2)
+        self.assertEqual(trace[0], "Defend")
+        self.assertTrue(trace[1].startswith("Bludgeon"))
+
+    def test_entrench_doubles_only_live_block_not_future_plating(self):
+        """Entrench must double only real live block, not future EOT Plating."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action, estimate_card_block
+
+        entrench = {
+            "id": "ENTRENCH",
+            "name": "Entrench",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Double your Block.",
+            "can_play": True,
+        }
+        # Direct formula test: 0 live block -> 0 gain. 8 live block -> 8 gain.
+        self.assertEqual(estimate_card_block(entrench, current_player_block=0), 0)
+        self.assertEqual(estimate_card_block(entrench, current_player_block=8), 8)
+
+        # Beam search test: 8 live block + 6 plating vs 20 incoming threat.
+        # Entrench doubles 8 to 16 live block. + 6 plating at EOT = 22 total.
+        # Unblocked damage is max(0, 20 - 22) = 0.
+        player = {
+            "hp": 60,
+            "max_hp": 80,
+            "block": 8,
+            "powers": [{"id": "PLATING", "amount": 6}],
+            "relics": [],
+        }
+        enemy = {
+            "id": "cultist",
+            "name": "Cultist",
+            "hp": 50,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "SingleAttack", "damage": 20, "label": "20"}],
+        }
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[entrench],
+            energy=1,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"cultist": 20},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=14,
+            hand_status_dmg=0,
+        )
+        self.assertEqual(trace, ["Entrench"])
+        self.assertEqual(unblk, 0, f"Expected 0 unblocked with 8 live block doubled to 16 + 6 plating, got {unblk}")
+
+    def test_orichalcum_and_ornamental_fan_do_not_double_count(self):
+        """Triggering Ornamental Fan (+4 block) disables Orichalcum (does not yield 4+6=10)."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action, compute_sim_eot_auto_block
+
+        player = {
+            "hp": 50,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [],
+            "relics": [{"id": "ORICHALCUM"}, {"id": "ORNAMENTAL_FAN"}],
+        }
+        # Unit check on EOT helper:
+        sim_idle = {"block": 0, "orichalcum_active": True, "remaining": (), "orbs": []}
+        self.assertEqual(compute_sim_eot_auto_block(sim_idle, player), 6)
+        sim_fan = {"block": 4, "orichalcum_active": False, "remaining": (), "orbs": []}
+        self.assertEqual(compute_sim_eot_auto_block(sim_fan, player), 0)
+
+        # Beam search check: with threat 3, 3 strikes trigger Fan (+4 block), fully blocking 3 threat.
+        enemy = {
+            "id": "cultist",
+            "name": "Cultist",
+            "hp": 50,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "SingleAttack", "damage": 3, "label": "3"}],
+        }
+        strike = {
+            "id": "STRIKE_IRONCLAD",
+            "name": "Strike",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 6 damage.",
+            "can_play": True,
+        }
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[strike, dict(strike), dict(strike)],
+            energy=3,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"cultist": 3},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=6,
+            hand_status_dmg=0,
+        )
+        self.assertEqual(len(trace), 3)
+        self.assertEqual(unblk, 0)
+
+    def test_hemokinesis_allowed_at_14_hp(self):
+        """Player at 14 HP can play Hemokinesis (loses 2 HP -> 12 HP) to lethal the enemy."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        player = {
+            "hp": 14,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "id": "jaw_worm",
+            "name": "Jaw Worm",
+            "hp": 15,
+            "max_hp": 40,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "SingleAttack", "damage": 12, "label": "12"}],
+        }
+        hemo = {
+            "id": "HEMOKINESIS",
+            "name": "Hemokinesis",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Lose 2 HP. Deal 15 damage.",
+            "can_play": True,
+        }
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[hemo],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"jaw_worm": 12},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        # In old code: 14 - 2 <= 12 -> Hemokinesis was pruned!
+        # In fixed code: 14 - 2 = 12 > 0 -> Hemokinesis is played and kills Jaw Worm, eliminating 12 incoming threat!
+        self.assertEqual(best_card.get("id"), "HEMOKINESIS", f"Hemokinesis should be played at 14 HP, got {best_card}")
+        self.assertTrue(trace[0].startswith("Hemokinesis"))
+
+
 if __name__ == "__main__":
     unittest.main()

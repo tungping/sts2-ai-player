@@ -884,7 +884,7 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
     return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
 
 
-def compute_eot_auto_block(player, orbs=None, hand=None):
+def compute_eot_auto_block(player, orbs=None, hand=None, current_block=None):
     """
     Computes guaranteed automatic Block gained at the end of the player's turn:
     - Frost Orbs passive (`passive_val`, twice on `orbs[0]` with `GOLD_PLATED_CABLES`, plus `CONSUMING_SHADOW` Frost evoke).
@@ -911,8 +911,46 @@ def compute_eot_auto_block(player, orbs=None, hand=None):
     if player_has_relic(player, "CLOAK_CLASP") and hand is not None:
         auto_blk += len(hand)
 
-    cur_blk = int(player.get("block") or 0)
+    cur_blk = current_block if current_block is not None else int(player.get("block") or 0)
     if cur_blk == 0 and auto_blk == 0:
+        if player_has_relic(player, "ORICHALCUM") and not player_has_relic(player, "FAKE_ORICHALCUM"):
+            auto_blk += 6
+        elif player_has_relic(player, "FAKE_ORICHALCUM"):
+            auto_blk += 3
+    return auto_blk
+
+
+def compute_sim_eot_auto_block(sim, player):
+    """
+    Computes guaranteed automatic Block gained at the end of the turn for a beam search sim node:
+    - Frost Orbs passive (using dynamic sim["orbs"] and sim["focus"])
+    - Plating Power
+    - Cloak Clasp relic (dynamic count of remaining hand cards in sim)
+    - Orichalcum / Fake Orichalcum (only if live block is 0 and no other EOT auto block and orichalcum_active is True)
+    """
+    if not player or not sim:
+        return 0
+    auto_blk = 0
+    has_cables = player_has_relic(player, "GOLD_PLATED_CABLES")
+    f_delta = int(sim.get("focus", 0))
+    for idx, orb in enumerate(sim.get("orbs") or []):
+        if _orb_kind(orb) == "frost":
+            pval = max(0, int(orb.get("passive_val") or 0) + f_delta)
+            triggers = 2 if (idx == 0 and has_cables) else 1
+            auto_blk += pval * triggers
+    consuming_cnt = get_player_status_amount(player, "CONSUMING_SHADOW")
+    if consuming_cnt > 0 and sim.get("orbs"):
+        for orb in sim["orbs"][-consuming_cnt:]:
+            if _orb_kind(orb) == "frost":
+                auto_blk += max(0, int(orb.get("evoke_val") or 0) + f_delta)
+
+    auto_blk += get_player_status_amount(player, "PLATING")
+    if player_has_relic(player, "CLOAK_CLASP"):
+        rem_cnt = len(sim.get("remaining", ())) + int(sim.get("unplayable_all_cnt", 0))
+        auto_blk += rem_cnt
+
+    live_blk = int(sim.get("block", 0))
+    if live_blk == 0 and auto_blk == 0 and sim.get("orichalcum_active", False):
         if player_has_relic(player, "ORICHALCUM") and not player_has_relic(player, "FAKE_ORICHALCUM"):
             auto_blk += 6
         elif player_has_relic(player, "FAKE_ORICHALCUM"):
@@ -2627,7 +2665,7 @@ def _sanitize_jit_enemy_scalars(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]
 
 
 def _sim_current_unblocked_threat(sim: Dict[str, Any], player: Dict[str, Any]) -> int:
-    total_inc = int(sim.get("thorns_taken", 0))
+    total_inc = 0
     accel_amt = get_player_status_amount(player, "ACCELERANT")
     cur_accel = accel_amt + int(sim.get("bonus_accel", 0))
     has_krane = player_has_relic(player, "PAPER_KRANE")
@@ -2640,7 +2678,8 @@ def _sim_current_unblocked_threat(sim: Dict[str, Any], player: Dict[str, Any]) -
         total_inc += _compute_sim_enemy_threat(en, sim, player, weak_mult)
     osty_pool = int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0
     inc_after_osty = max(0, total_inc - osty_pool)
-    return max(0, inc_after_osty - int(sim.get("block", 0))) + int(sim.get("self_dmg_unblk", 0))
+    eot_auto_blk = compute_sim_eot_auto_block(sim, player)
+    return max(0, inc_after_osty - (int(sim.get("block", 0)) + eot_auto_blk)) + int(sim.get("self_dmg_unblk", 0))
 
 
 def _score_live_pile_card(
@@ -3221,14 +3260,8 @@ def beam_search_best_turn_action(
     init_facing = _get_initial_facing(player)
     init_stretch = get_player_status_amount(player, "STRETCH")
     init_vambrace = _get_vambrace_active(player)
-    orichalcum_init = 0
-    if init_raw_block == 0 and compute_eot_auto_block(player, orbs=orbs, hand=hand) > 0:
-        if player_has_relic(player, "ORICHALCUM") and not player_has_relic(player, "FAKE_ORICHALCUM"):
-            if not any(_orb_kind(o) == "frost" for o in (orbs or [])) and get_player_status_amount(player, "PLATING") == 0 and not player_has_relic(player, "CLOAK_CLASP"):
-                orichalcum_init = 6
-        elif player_has_relic(player, "FAKE_ORICHALCUM"):
-            if not any(_orb_kind(o) == "frost" for o in (orbs or [])) and get_player_status_amount(player, "PLATING") == 0 and not player_has_relic(player, "CLOAK_CLASP"):
-                orichalcum_init = 3
+    has_orichalcum = player_has_relic(player, "ORICHALCUM") or player_has_relic(player, "FAKE_ORICHALCUM")
+    init_orichalcum_active = (init_raw_block == 0 and has_orichalcum)
     init_enemies = []
     for e in alive_enemies:
         eid = e.get("entity_id") or e.get("id")
@@ -3432,7 +3465,7 @@ def beam_search_best_turn_action(
         return (rem - en["demise"]) <= en["doom"] and (en["doom"] > 0 or en["demise"] > 0)
     def evaluate_sim_node(sim):
         cur_accel = accel_amt + sim["bonus_accel"]
-        total_inc = sim["thorns_taken"]
+        total_inc = 0
         kills_pre = 0
         kills_post_doom = 0
         minion_kills = 0
@@ -3491,7 +3524,7 @@ def beam_search_best_turn_action(
                         dmg_score += eff_hp_lost * minion_dmg_w
         # End-of-turn status cards damage / HP loss
         all_enemies_dead = all(
-            is_enemy_dead_pre_attack(en, cur_accel) or (is_enemy_doomed_post_attack(en, cur_accel) and total_inc <= sim["block"])
+            is_enemy_dead_pre_attack(en, cur_accel) or (is_enemy_doomed_post_attack(en, cur_accel) and total_inc <= (sim["block"] + compute_sim_eot_auto_block(sim, player)))
             for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
         )
         if all_enemies_dead:
@@ -3581,7 +3614,8 @@ def beam_search_best_turn_action(
         # Incoming damage is absorbed first by Osty (meat shield), then by player block
         osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
         inc_after_osty = max(0, total_inc - osty_pool)
-        combat_unblk = max(0, inc_after_osty - sim["block"]) + int(sim.get("self_dmg_unblk", 0))
+        eot_auto_blk = compute_sim_eot_auto_block(sim, player)
+        combat_unblk = max(0, inc_after_osty - (sim["block"] + eot_auto_blk)) + int(sim.get("self_dmg_unblk", 0))
         unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
 
         # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
@@ -3788,8 +3822,8 @@ def beam_search_best_turn_action(
     init_sim = {
         "energy": int(energy),
         "stars": int(stars),
-        "block": int(max(0, int(effective_block) - int(osty_hp))),
-        "orichalcum_active": orichalcum_init > 0,
+        "block": init_raw_block,
+        "orichalcum_active": init_orichalcum_active,
         "unmovable_ready": get_player_status_amount(player, "UNMOVABLE") > 0,
         "colossus": get_player_status_amount(player, "COLOSSUS") > 0,
         "str": 0,
@@ -4148,12 +4182,14 @@ def beam_search_best_turn_action(
                     )
                     if (m_self and ctype != "Power" and not is_eot_hand_hazard) or norm_cid in ["BLOODLETTING", "OFFERING", "HEMOKINESIS"]:
                         loss_val = (int(m_self.group(1)) if m_self else (6 if norm_cid == "OFFERING" else (3 if norm_cid == "BLOODLETTING" else 2))) * replay_mult
-                        if hp - (new_self_hp + loss_val) <= 12:
+                        rem_hp_after_self = hp - (new_self_hp + new_self_dmg_unblk + loss_val)
+                        if rem_hp_after_self <= 0:
                             continue
                         new_self_hp += loss_val
                     jit_hp_loss = max(0, int(round(float(jit.get("self_hp_loss", 0.0))))) * replay_mult
                     if jit_hp_loss > 0:
-                        if hp - (new_self_hp + jit_hp_loss) <= 12:
+                        rem_hp_after_self = hp - (new_self_hp + new_self_dmg_unblk + jit_hp_loss)
+                        if rem_hp_after_self <= 0:
                             continue
                         new_self_hp += jit_hp_loss
 
@@ -4233,6 +4269,7 @@ def beam_search_best_turn_action(
                     cur_danse_amt = int(sim.get("danse_macabre") or 0)
                     if cur_danse_amt > 0 and c_cost >= 2:
                         new_blk += cur_danse_amt * replay_mult
+                        new_orichalcum = False
                     new_danse = cur_danse_amt
                     if cid == "DANSE_MACABRE":
                         m_dm = re.search(r"gain\s+(\d+)\s+block", desc_low)
@@ -4345,6 +4382,8 @@ def beam_search_best_turn_action(
                             alive_enemies=alive_enemies, player=player, focus_delta=new_focus, current_energy=sim["energy"]
                         )
                         new_blk += orb_blk
+                        if orb_blk > 0:
+                            new_orichalcum = False
                         rem_e += orb_e
                         if orb_tgt_dmg > 0:
                             _apply_sim_damage_to_enemy(t_en, orb_tgt_dmg, hits=1, blockable=True)
@@ -4374,9 +4413,7 @@ def beam_search_best_turn_action(
                             if new_vambrace_active:
                                 blk_gain *= 2
                                 new_vambrace_active = False
-                            if new_orichalcum:
-                                new_blk -= orichalcum_init
-                                new_orichalcum = False
+                            new_orichalcum = False
                             new_blk += blk_gain
                     stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
                     if stretch_gain_bs > 0:
@@ -4384,15 +4421,13 @@ def beam_search_best_turn_action(
 
                     jit_blk_delta = int(round(float(jit.get("blk_delta", 0.0)))) * replay_mult
                     if jit_blk_delta != 0:
-                        if jit_blk_delta > 0 and new_orichalcum:
-                            new_blk -= orichalcum_init
+                        if jit_blk_delta > 0:
                             new_orichalcum = False
                         new_blk = max(0, new_blk + jit_blk_delta)
 
                     if ctype == "Attack" and sim.get("post_attack_blk_proc", 0.0) > 0:
                         proc_b = int(round(float(sim["post_attack_blk_proc"]))) * replay_mult
-                        if proc_b > 0 and new_orichalcum:
-                            new_blk -= orichalcum_init
+                        if proc_b > 0:
                             new_orichalcum = False
                         new_blk += proc_b
                         new_jit_proc_ticks += 1
@@ -4476,6 +4511,7 @@ def beam_search_best_turn_action(
                             new_vigor_used = True
                             if new_rage > 0:
                                 new_blk += new_rage
+                                new_orichalcum = False
                             if new_str > 0:
                                 v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                                 w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
@@ -4496,6 +4532,7 @@ def beam_search_best_turn_action(
                                     util += 9.0
                                 if player_has_relic(player, "ORNAMENTAL_FAN"):
                                     new_blk += 4
+                                    new_orichalcum = False
                             if new_kusa_cnt >= 0:
                                 if new_kusa_cnt == 2:
                                     if t_en:
@@ -4518,6 +4555,7 @@ def beam_search_best_turn_action(
                     pre_target_intangible = bool(t_en and enemy_has_status(t_en["raw_ref"], "INTANGIBLE"))
                     is_powered_atk_bs = (ctype == "Attack") or ("BLADE_DANCE" in cid) or ("CLOAK_AND_DAGGER" in cid)
 
+                    _thorns_pruned = False
                     if dmg_dealt > 0:
                         for hen in hit_targets:
                             if is_enemy_dead_pre_attack(hen, cur_accel):
@@ -4574,9 +4612,20 @@ def beam_search_best_turn_action(
                             if not pre_hen_stun and hen.get("stunned", False) and hen["hp"] > 0:
                                 util += 6.0
                             if ctype == "Attack" and hen["thorns"] > 0:
-                                new_thorns += hen["thorns"] * total_hits_atk
+                                card_thorns = hen["thorns"] * total_hits_atk
+                                new_thorns += card_thorns
+                                blk_absorbed = min(new_blk, card_thorns)
+                                new_blk -= blk_absorbed
+                                unblk_thorns = card_thorns - blk_absorbed
+                                if unblk_thorns > 0:
+                                    if hp - (new_self_hp + new_self_dmg_unblk + unblk_thorns) <= 0:
+                                        _thorns_pruned = True
+                                        break
+                                    new_self_dmg_unblk += unblk_thorns
                             if ctype == "Attack" and hen.get("personal_hive", 0) > 0:
                                 new_dazed_added += int(hen["personal_hive"]) * total_hits_atk
+                        if _thorns_pruned:
+                            continue
                         if norm_cid == "RAIN_SHOT" and t_en:
                             rain_splash = max(0, _pre_t_hp_rain - t_en["hp"])
                             if rain_splash > 0:
@@ -4965,9 +5014,7 @@ def beam_search_best_turn_action(
 
                         slope_blk = int(round(rem_non_atk_cnt * jit_blk_slope * replay_mult))
                         if slope_blk > 0:
-                            if new_orichalcum:
-                                new_blk -= orichalcum_init
-                                new_orichalcum = False
+                            new_orichalcum = False
                             new_blk += slope_blk
 
                         slope_dmg = int(round(rem_all_cnt * jit_dmg_slope * replay_mult))
@@ -4982,6 +5029,7 @@ def beam_search_best_turn_action(
                             new_exhausted += rem_all_cnt
                             if fnp_amt > 0:
                                 new_blk += rem_all_cnt * fnp_amt
+                                new_orichalcum = False
                             if has_ashes:
                                 for hen in new_enemies:
                                     for _ in range(rem_all_cnt):
@@ -5001,8 +5049,10 @@ def beam_search_best_turn_action(
                             new_exhausted += exh_cnt
                             if cid == "SECOND_WIND":
                                 new_blk += exh_cnt * (7 if is_upg else 5) * replay_mult
+                                new_orichalcum = False
                             if fnp_amt > 0:
                                 new_blk += exh_cnt * fnp_amt
+                                new_orichalcum = False
                             if has_ashes and exh_cnt > 0:
                                 for hen in new_enemies:
                                     for _ in range(exh_cnt):
@@ -5017,6 +5067,7 @@ def beam_search_best_turn_action(
                             ff_dmg = (10 if is_upg else 7) * exh_cnt * replay_mult
                             if fnp_amt > 0:
                                 new_blk += exh_cnt * fnp_amt
+                                new_orichalcum = False
                             if has_ashes and exh_cnt > 0:
                                 for hen in new_enemies:
                                     for _ in range(exh_cnt):
@@ -5074,7 +5125,7 @@ def beam_search_best_turn_action(
                         "energy": rem_e,
                         "stars": rem_s,
                         "block": new_blk,
-                        "orichalcum_active": new_orichalcum,
+                        "orichalcum_active": bool(new_orichalcum and (new_blk == 0)),
                         "unmovable_ready": new_unmovable,
                         "colossus": new_colossus,
                         "str": new_str,
