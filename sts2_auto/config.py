@@ -6,7 +6,19 @@ PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(PACKAGE_DIR)
 RECAP_DIR = os.path.join(PROJECT_DIR, "STS2 Recap")
 LOG_DIR = os.path.join(PROJECT_DIR, "logs")
-STEAM_HISTORY_BASE = "/Users/tenan/Library/Application Support/SlayTheSpire2/steam/76561198323890826"
+def _get_steam_history_base():
+    env_path = os.environ.get("STS2_STEAM_PATH")
+    if env_path and os.path.exists(env_path):
+        return env_path
+    mac_base = os.path.expanduser("~/Library/Application Support/SlayTheSpire2/steam")
+    win_base = os.path.expandvars(r"%LOCALAPPDATA%\SlayTheSpire2\steam")
+    linux_base = os.path.expanduser("~/.local/share/SlayTheSpire2/steam")
+    for b in [mac_base, win_base, linux_base]:
+        if os.path.exists(b):
+            return b
+    return mac_base
+
+STEAM_HISTORY_BASE = _get_steam_history_base()
 
 STARTER_CARD_IDS = {
     "STRIKE", "DEFEND", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD",

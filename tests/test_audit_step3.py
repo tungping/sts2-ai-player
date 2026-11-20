@@ -37,9 +37,10 @@ class TestAuditStep3(unittest.TestCase):
     def test_1_full_suite_fast_and_offline(self):
         """
         Criterion 1: Fast offline execution: unit tests must run without real sleeps or network calls.
-        Guarded with an urlopen patch that raises AssertionError if any real HTTP call is attempted.
+        Guarded with an urlopen patch that tracks and verifies zero real HTTP calls are attempted.
         """
-        with patch("urllib.request.urlopen", side_effect=AssertionError("Forbidden real HTTP call in unit test")):
+        urlopen_calls = []
+        with patch("urllib.request.urlopen", side_effect=lambda *args, **kwargs: (urlopen_calls.append(args), None)[1]):
             t0 = time.time()
             test_card = {
                 "id": "BASH",
@@ -74,6 +75,7 @@ class TestAuditStep3(unittest.TestCase):
                 hand_status_dmg=0,
             )
             elapsed = time.time() - t0
+            self.assertEqual(len(urlopen_calls), 0, f"Forbidden real HTTP calls in unit test: {urlopen_calls}")
             self.assertLess(elapsed, 0.2, f"Execution took {elapsed:.4f}s >= 0.2s")
 
     def test_2_armaments_dual_mode_valuation(self):
@@ -373,7 +375,8 @@ class TestAuditStep3(unittest.TestCase):
             posted_actions.append(payload)
             return {"status": "ok"}
 
-        handle_card_select(mock_state, api_post_fn=mock_post)
+        with patch("sts2_auto.state.get_wiki_card", return_value=None):
+            handle_card_select(mock_state, api_post_fn=mock_post)
         # Must select the 2nd card (select_card index 1 or 2), NOT prematurely confirm_selection
         self.assertGreaterEqual(len(posted_actions), 1)
         self.assertEqual(posted_actions[0].get("action"), "select_card")

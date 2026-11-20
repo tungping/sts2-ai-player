@@ -634,8 +634,9 @@ def sync_run_history_from_state(
         cm_disp = ("manual (ooc_only)" if rm_disp == "ooc_only" else (run_history.get("combat_mode") or "smart"))
         asc_disp = run_history.get("ascension")
         asc_txt = str(asc_disp) if asc_disp is not None else str(run_history.get("target_ascension") if run_history.get("target_ascension") is not None else "unknown")
+        model_disp = run_history.get("model_version") or "unknown"
         log(
-            f"[Game Version: {gv or 'unknown'}] [RunMode: {rm_disp} | InGameMode: {gm_disp} / 战斗:{cm_disp} | Ascension: {asc_txt}] "
+            f"[Game Version: {gv or 'unknown'}] [Model: {model_disp}] [RunMode: {rm_disp} | InGameMode: {gm_disp} / 战斗:{cm_disp} | Ascension: {asc_txt}] "
             f"Run Identified: Character = {char_name}, Floor = {run_history['floor']}, "
             f"Ancient = {run_history.get('ancient_choice', 'None')}, Cards = {len(run_history['picked_cards'])}"
         )

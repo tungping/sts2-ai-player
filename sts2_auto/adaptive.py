@@ -3,13 +3,37 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from .config import PACKAGE_DIR, PROJECT_DIR, RECAP_DIR, STARTER_CARD_IDS
 from .profiles import get_profile
 
-STRATEGY_PARAMS_PATH = os.path.join(PROJECT_DIR, "strategy_params.json")
-PARAMS_DIR = os.path.join(PACKAGE_DIR, "params")
-SHARED_KNOWLEDGE_PATH = os.path.join(PARAMS_DIR, "shared_knowledge.json")
+_DEFAULT_STRATEGY_PARAMS_PATH = os.path.join(PROJECT_DIR, "strategy_params.json")
+_DEFAULT_PARAMS_DIR = os.path.join(PACKAGE_DIR, "params")
+_DEFAULT_SHARED_KNOWLEDGE_PATH = os.path.join(_DEFAULT_PARAMS_DIR, "shared_knowledge.json")
+
+STRATEGY_PARAMS_PATH = os.environ.get("STS2_STRATEGY_PARAMS_PATH") or _DEFAULT_STRATEGY_PARAMS_PATH
+PARAMS_DIR = os.environ.get("STS2_PARAMS_DIR") or _DEFAULT_PARAMS_DIR
+SHARED_KNOWLEDGE_PATH = os.environ.get("STS2_SHARED_KNOWLEDGE_PATH") or os.path.join(PARAMS_DIR, "shared_knowledge.json")
+
+
+def is_production_param_path(path: str) -> bool:
+    if not path:
+        return False
+    real_p = os.path.realpath(os.path.abspath(path))
+    real_strat = os.path.realpath(os.path.abspath(_DEFAULT_STRATEGY_PARAMS_PATH))
+    real_params = os.path.realpath(os.path.abspath(_DEFAULT_PARAMS_DIR))
+    return real_p == real_strat or real_p == real_params or real_p.startswith(real_params + os.sep)
+
+
+def is_test_isolation_active(target_path: str = None) -> bool:
+    if os.environ.get("STS2_TEST_ISOLATION") == "1":
+        return True
+    if ("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_PARAM_MUTATION"):
+        if target_path:
+            return is_production_param_path(target_path)
+        return True
+    return False
 
 # Safe guardrails (min, max) for macro parameters so automatic tuning never drifts into suicidal extremes
 MACRO_BOUNDS = {
@@ -160,11 +184,16 @@ def save_char_params(character, params_data):
     if ck == "DEFAULT":
         ck = "IRONCLAD"
     fpath = get_char_params_path(ck)
-    os.makedirs(os.path.dirname(fpath), exist_ok=True)
     params_data["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(fpath, "w", encoding="utf-8") as fp:
-        json.dump(params_data, fp, indent=2, ensure_ascii=False)
     _CACHED_CHAR_PARAMS[ck] = params_data
+    if is_test_isolation_active(fpath):
+        _CACHED_CHAR_MTIME[ck] = time.time()
+        return
+    os.makedirs(os.path.dirname(fpath), exist_ok=True)
+    tmp_path = f"{fpath}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as fp:
+        json.dump(params_data, fp, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, fpath)
     _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
 
 
@@ -252,10 +281,15 @@ def save_shared_knowledge(data=None):
     ]:
         data.pop(deprecated_k, None)
     data["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
-    with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
-        json.dump(data, fp, indent=2, ensure_ascii=False)
     _CACHED_SHARED = data
+    if is_test_isolation_active(SHARED_KNOWLEDGE_PATH):
+        _CACHED_SHARED_MTIME = time.time()
+        return
+    os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
+    tmp_path = f"{SHARED_KNOWLEDGE_PATH}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as fp:
+        json.dump(data, fp, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, SHARED_KNOWLEDGE_PATH)
     _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
 
 
@@ -352,9 +386,15 @@ def save_strategy_params(params=None):
     for deprecated_k in ("card_signatures", "reworked_cards"):
         params.pop(deprecated_k, None)
     params["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(STRATEGY_PARAMS_PATH, "w", encoding="utf-8") as fp:
-        json.dump(params, fp, indent=2, ensure_ascii=False)
     _CACHED_PARAMS = params
+    if is_test_isolation_active(STRATEGY_PARAMS_PATH):
+        _CACHED_MTIME = time.time()
+        return
+    os.makedirs(os.path.dirname(STRATEGY_PARAMS_PATH), exist_ok=True)
+    tmp_path = f"{STRATEGY_PARAMS_PATH}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as fp:
+        json.dump(params, fp, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, STRATEGY_PARAMS_PATH)
     _CACHED_MTIME = os.path.getmtime(STRATEGY_PARAMS_PATH)
 
 
@@ -564,10 +604,13 @@ def update_from_run_telemetry(
     killer_dmg=0,
     floor_records=None,
     relics_obtained=None,
+    allow_save=True,
 ):
     """
     Online EMA / Bandit self-calibration from a completed run (.run file or run_history).
     """
+    if not allow_save or is_test_isolation_active(STRATEGY_PARAMS_PATH):
+        return None
     char_key = normalize_char_key(character)
     seed_str = str(seed or "").strip()
 

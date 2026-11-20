@@ -97,9 +97,17 @@ def append_decision_journal(entry, max_entries=30):
         run_history["_journal_digest_cursor"] = max(0, cursor - overflow)
 
 
-def get_active_batch_info(recap_dir=None):
+_ACTIVE_BATCH_CACHE = None
+
+
+def get_active_batch_info(recap_dir=None, force_reload=False):
     """Returns (batch_num, current_count_in_batch) based on recap_batch_*.md files (10 runs per batch)."""
+    global _ACTIVE_BATCH_CACHE
     target_dir = recap_dir or RECAP_DIR
+    is_prod_dir = (recap_dir is None or os.path.abspath(recap_dir) == os.path.abspath(RECAP_DIR))
+    if not force_reload and is_prod_dir and _ACTIVE_BATCH_CACHE is not None:
+        return _ACTIVE_BATCH_CACHE
+
     os.makedirs(target_dir, exist_ok=True)
     existing_files = sorted(
         [f for f in os.listdir(target_dir) if f.startswith("recap_batch_") and f.endswith(".md")],
@@ -117,6 +125,8 @@ def get_active_batch_info(recap_dir=None):
         if current_count >= 10:
             batch_num += 1
             current_count = 0
+    if is_prod_dir:
+        _ACTIVE_BATCH_CACHE = (batch_num, current_count)
     return batch_num, current_count
 
 
@@ -217,26 +227,40 @@ def api_get_profile(profile_url=None):
 
 
 def get_wiki_card(cid, cname=""):
-    key = (cid or cname).upper()
+    cid_clean = str(cid or "").strip()
+    cname_clean = str(cname or "").strip()
+    if not cid_clean and not cname_clean:
+        return None
+    key = (cid_clean or cname_clean).upper()
     if key in WIKI_CARD_CACHE:
         return WIKI_CARD_CACHE[key]
-    q = urllib.parse.quote(cname or cid.replace("_", " "))
+    if ("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_HTTP"):
+        return None
+    q = urllib.parse.quote(cname_clean or cid_clean.replace("_", " "))
     url = f"{WIKI_URL}?query={q}&item_type=card&limit=3"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "STS2-AutoPlayer"})
         with urllib.request.urlopen(req, timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        for item in data.get("results", []):
-            if item.get("id", "").upper() == cid.upper() or item.get("name", "").lower() == cname.lower():
+        for item in (data.get("results") or []):
+            if not isinstance(item, dict):
+                continue
+            if item.get("id", "").upper() == cid_clean.upper() or item.get("name", "").lower() == cname_clean.lower():
                 WIKI_CARD_CACHE[key] = item
                 return item
         if data.get("results"):
-            WIKI_CARD_CACHE[key] = data["results"][0]
-            return data["results"][0]
-    except Exception:
-        pass
-    WIKI_CARD_CACHE[key] = None
-    return None
+            first_res = data["results"][0]
+            if isinstance(first_res, dict):
+                WIKI_CARD_CACHE[key] = first_res
+                return first_res
+        WIKI_CARD_CACHE[key] = None
+        return None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        # Network / server offline error: do NOT write permanent None to cache
+        return None
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+        WIKI_CARD_CACHE[key] = None
+        return None
 
 
 def reset_run_history():
@@ -399,36 +423,48 @@ def get_current_deck(state=None):
 
 
 def get_latest_run_data(expected_seed=None):
+    if ("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_STEAM_DISK"):
+        return None
+
     all_runs = []
     base_dirs = [STEAM_HISTORY_BASE, os.path.expanduser("~/Library/Application Support/SlayTheSpire2/steam")]
     seen_roots = set()
     for b_dir in base_dirs:
-        if os.path.exists(b_dir) and b_dir not in seen_roots:
-            seen_roots.add(b_dir)
-            for root, _, files in os.walk(b_dir):
-                if "history" in root:
-                    for f in files:
-                        if f.endswith(".run"):
-                            all_runs.append(os.path.join(root, f))
+        if not b_dir or not os.path.exists(b_dir):
+            continue
+        rp = os.path.realpath(b_dir)
+        if any(rp == sr or rp.startswith(sr + os.sep) for sr in seen_roots):
+            continue
+        seen_roots = {sr for sr in seen_roots if not sr.startswith(rp + os.sep)}
+        seen_roots.add(rp)
+
+    for root_dir in seen_roots:
+        for root, _, files in os.walk(root_dir):
+            if "history" in root:
+                for f in files:
+                    if f.endswith(".run"):
+                        all_runs.append(os.path.join(root, f))
     if not all_runs:
         return None
 
     all_runs.sort(key=os.path.getmtime, reverse=True)
-    target_seed = expected_seed or run_history.get("seed")
+    target_seed = str(expected_seed or run_history.get("seed") or "").strip()
 
-    if target_seed:
-        for rf in all_runs[:10]:
+    if target_seed and target_seed != "UNKNOWN":
+        for rf in all_runs[:15]:
             try:
                 with open(rf, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
-                    if str(data.get("seed")) == str(target_seed):
+                    if str(data.get("seed")) == target_seed:
                         return data
             except Exception:
                 continue
+        # If target_seed was specified and not found, never return an unrelated run file!
+        return None
 
     latest = all_runs[0]
-    if target_seed and (time.time() - os.path.getmtime(latest) > 180):
-        log(f"Latest run file {latest} is stale (>180s) and does not match expected seed {target_seed}; falling back to memory telemetry")
+    if time.time() - os.path.getmtime(latest) > 180:
+        log(f"Latest run file {latest} is stale (>180s); falling back to memory telemetry")
         return None
 
     try:
@@ -626,6 +662,8 @@ def write_run_recap(
     and ascension level.
     """
     target_dir = recap_dir or RECAP_DIR
+    is_custom_recap = (recap_dir is not None and os.path.abspath(recap_dir) != os.path.abspath(RECAP_DIR))
+    allow_adaptive_save = not is_custom_recap and not (("unittest" in sys.modules or "pytest" in sys.modules) and not os.environ.get("STS2_ALLOW_PARAM_MUTATION"))
     os.makedirs(target_dir, exist_ok=True)
     delay = (0.0 if not _LOG_WRITE_FILES else 1.2) if sleep_delay is None else max(0.0, float(sleep_delay))
     if delay > 0.0:
@@ -677,6 +715,7 @@ def write_run_recap(
             killer_dmg=final_dmg,
             floor_records=t["floor_records"],
             relics_obtained=t.get("relics_obtained", []),
+            allow_save=allow_adaptive_save,
         )
         if is_win:
             log(f"[Adaptive AI] Calibrated victory telemetry for seed {seed} ({character}, Floor {total_floor}).")
@@ -702,9 +741,10 @@ def write_run_recap(
             picked_cards=run_history.get("picked_cards", []),
             ancient_relic=ancient_pick,
             killer_name=last_enemy,
+            allow_save=allow_adaptive_save,
         )
 
-    batch_num, current_count = get_active_batch_info(recap_dir=target_dir)
+    batch_num, current_count = get_active_batch_info(recap_dir=target_dir, force_reload=True)
     filename = f"recap_batch_{batch_num}.md"
     filepath = os.path.join(target_dir, filename)
 
@@ -782,11 +822,13 @@ def write_run_recap(
             f.write(f"# Slay the Spire 2 对局记录 (批次 {batch_num})\n\n")
     with open(filepath, "a", encoding="utf-8") as f:
         f.write(entry)
-    log(f"[{clean_game_ver}] [RunMode: {clean_run_mode} | InGameMode: {ingame_mode_str} | Ascension: {asc_str}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
+    log(f"[{clean_game_ver}] [Model: {model_str}] [RunMode: {clean_run_mode} | InGameMode: {ingame_mode_str} | Ascension: {asc_str}] {'Victory' if is_win else 'Loss'} recap written to {filepath} successfully.")
 
     if current_count + 1 >= 10:
-        _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)
-        log(f"[Adaptive AI] Batch {batch_num} (10 runs) macro evolution completed: {note}")
+        if allow_adaptive_save:
+            _, note = evolve_macro_strategy_on_batch_complete(batch_num, filepath)
+            log(f"[Adaptive AI] Batch {batch_num} (10 runs) macro evolution completed: {note}")
+    get_active_batch_info(recap_dir=target_dir, force_reload=True)
 
 
 def write_loss_recap():

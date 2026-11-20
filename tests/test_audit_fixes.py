@@ -9,6 +9,7 @@ Ensures zero STS1 contamination and verifies the 6 required audit regression tes
 6. Nunchaku cross-turn counter simulation in Beam Search.
 """
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -477,6 +478,55 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
         }
         res = _extract_telemetry_from_run_file(run_file_data)
         self.assertIn("seed", res)
+
+
+class TestFix02TestIsolationAndTelemetry(unittest.TestCase):
+    def test_get_wiki_card_network_error_no_permanent_none_cache(self):
+        import urllib.error
+        from sts2_auto.state import get_wiki_card, WIKI_CARD_CACHE
+        # Clear cache for this key
+        WIKI_CARD_CACHE.pop("NET_ERR_CARD", None)
+        with patch.dict(os.environ, {"STS2_ALLOW_HTTP": "1"}), \
+             patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Connection refused")):
+            res = get_wiki_card("NET_ERR_CARD")
+            self.assertIsNone(res)
+            # Must NOT write permanent None to cache on network error
+            self.assertNotIn("NET_ERR_CARD", WIKI_CARD_CACHE)
+
+    def test_get_latest_run_data_strict_seed_matching(self):
+        import json, tempfile
+        from sts2_auto.state import get_latest_run_data
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hist_dir = os.path.join(tmpdir, "history")
+            os.makedirs(hist_dir)
+            f1 = os.path.join(hist_dir, "run1.run")
+            with open(f1, "w", encoding="utf-8") as fp:
+                json.dump({"seed": "SEED_A", "build_id": "v0.113.1"}, fp)
+
+            with patch("sts2_auto.state.STEAM_HISTORY_BASE", tmpdir), \
+                 patch.dict(os.environ, {"STS2_ALLOW_STEAM_DISK": "1"}):
+                # When looking for SEED_B, it must return None rather than falling back to SEED_A
+                match_none = get_latest_run_data(expected_seed="SEED_B")
+                self.assertIsNone(match_none)
+                # When looking for SEED_A, it returns SEED_A
+                match_a = get_latest_run_data(expected_seed="SEED_A")
+                self.assertIsNotNone(match_a)
+                self.assertEqual(match_a.get("seed"), "SEED_A")
+
+    def test_recap_and_run_identified_include_model_version(self):
+        from sts2_auto.state import write_run_recap, run_history
+        import tempfile, io
+        with tempfile.TemporaryDirectory() as tmpdir:
+            buf = io.StringIO()
+            with patch("sts2_auto.state._LOG_STREAM", buf):
+                write_run_recap(
+                    is_win=True,
+                    recap_dir=tmpdir,
+                    model_version="Claude Sonnet 4.6",
+                    sleep_delay=0.0,
+                )
+            log_out = buf.getvalue()
+            self.assertIn("[Model: Claude Sonnet 4.6]", log_out)
 
 
 if __name__ == "__main__":
