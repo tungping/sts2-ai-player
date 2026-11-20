@@ -1459,5 +1459,219 @@ class TestFix05LiveBlockEotAutoBlockAndSelfDamagePruning(unittest.TestCase):
         self.assertTrue(trace[0].startswith("Hemokinesis"))
 
 
+class TestFix06CombatEngineLethalAndEotPrecision(unittest.TestCase):
+    def test_dynamic_orb_eot_damage_after_dualcast(self):
+        """1 Lightning orb + Dualcast against 19 HP enemy: no ghost passive damage after evoke."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        player = {
+            "hp": 50,
+            "max_hp": 80,
+            "block": 0,
+            "orbs": [{"id": "Lightning", "name": "Lightning", "passive_val": 3, "evoke_val": 8}],
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "id": "cultist",
+            "name": "Cultist",
+            "hp": 19,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "SingleAttack", "damage": 10, "label": "10"}],
+        }
+        dualcast = {
+            "id": "DUALCAST",
+            "name": "Dualcast",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Evoke your rightmost Orb twice.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        # Dualcast deals 16 damage (8 * 2). Enemy has 3 HP left.
+        # With dynamic EOT damage, orbs are empty -> 0 passive damage dealt.
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[dualcast],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"cultist": 10},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            orbs=player["orbs"],
+        )
+        # Enemy is NOT dead pre-attack because 19 - 16 = 3 > 0, so incoming threat (10) remains unblocked!
+        self.assertEqual(unblk, 10, f"Enemy should survive with 3 HP and deal 10 unblocked dmg, got unblk={unblk}")
+
+    def test_player_eot_hazard_sequencing_prevents_suicide_win(self):
+        """Player at 5 HP holding Beckon (lose 6 HP at EOT) dies before enemy 20 Doom triggers."""
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        player = {
+            "hp": 5,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "id": "gremlin",
+            "name": "Gremlin",
+            "hp": 10,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [{"id": "DOOM", "amount": 20}],
+            "intents": [{"type": "SingleAttack", "damage": 0, "label": "0"}],
+        }
+        beckon = {
+            "id": "BECKON",
+            "name": "Beckon",
+            "type": "Curse",
+            "cost": "Unplayable",
+            "description": "At the end of your turn, lose 6 HP.",
+            "can_play": False,
+        }
+        defend = {
+            "id": "DEFEND",
+            "name": "Defend",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Gain 5 Block.",
+            "can_play": True,
+        }
+        out_details = {}
+        best_card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[defend, beckon],
+            energy=3,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"gremlin": 0},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=6,
+            _out_details=out_details,
+        )
+        # Player has 5 HP and takes 6 HP loss at player EOT before enemy Doom executes.
+        # unblk must be >= 6 (fatal), and has_guaranteed_lethal must be False.
+        self.assertGreaterEqual(unblk, 6)
+        self.assertFalse(out_details.get("has_guaranteed_lethal", False))
+
+    def test_test_subject_boss_respawn_does_not_flag_guaranteed_lethal(self):
+        """Test Subject has ADAPTABLE: does_enemy_respawn_on_death returns True, no instant win."""
+        from sts2_auto.core import monster_engine
+
+        test_subject = {
+            "id": "TEST_SUBJECT",
+            "name": "Test Subject",
+            "hp": 10,
+            "powers": [{"id": "ADAPTABLE", "amount": 1}],
+        }
+        self.assertTrue(monster_engine.does_enemy_respawn_on_death(test_subject))
+
+    def test_knapsack_hemokinesis_suicide_pruned(self):
+        """Knapsack lethal solver skips Hemokinesis when player HP <= 2."""
+        from sts2_auto.core.combat_engine import solve_lethal_knapsack
+
+        player = {
+            "hp": 2,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "id": "cultist",
+            "name": "Cultist",
+            "hp": 10,
+            "block": 0,
+            "powers": [],
+        }
+        hemo = {
+            "id": "HEMOKINESIS",
+            "name": "Hemokinesis",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Lose 2 HP. Deal 15 damage.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        is_lethal, first_card, tot_dmg, spent_e, atk_hits = solve_lethal_knapsack(
+            hand=[hemo],
+            energy=2,
+            stars=0,
+            enemy=enemy,
+            player=player,
+        )
+        self.assertFalse(is_lethal, "Suicidal Hemokinesis (2 HP loss at 2 HP) must not be flagged as lethal")
+
+    def test_knapsack_end_of_days_non_sticky_doom(self):
+        """End of Days non-sticky doom: [End of Days, Bludgeon] on 60 HP / 30 Doom is not lethal, reverse is."""
+        from sts2_auto.core.combat_engine import solve_lethal_knapsack
+
+        player = {
+            "hp": 50,
+            "max_hp": 80,
+            "block": 0,
+            "powers": [],
+            "relics": [],
+        }
+        enemy = {
+            "id": "giant_head",
+            "name": "Giant Head",
+            "hp": 60,
+            "block": 0,
+            "powers": [{"id": "DOOM", "amount": 30}],
+        }
+        eod = {
+            "id": "END_OF_DAYS",
+            "name": "End of Days",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Trigger Doom immediately.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        bludgeon = {
+            "id": "BLUDGEON",
+            "name": "Bludgeon",
+            "type": "Attack",
+            "cost": "3",
+            "description": "Deal 32 damage.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        # With 4 energy:
+        # If order is Bludgeon (deals 32, enemy HP 28 <= 30 Doom) -> End of Days (triggers Doom immediately) -> lethal!
+        is_lethal_rev, first_card_rev, _, _, _ = solve_lethal_knapsack(
+            hand=[bludgeon, eod],
+            energy=4,
+            stars=0,
+            enemy=enemy,
+            player=player,
+            allow_post_attack_doom=False,
+        )
+        self.assertTrue(is_lethal_rev, "Bludgeon followed by End of Days should be lethal")
+        self.assertEqual(first_card_rev.get("id"), "BLUDGEON")
+
+        # If candidates only contain [eod, bludgeon] with 3 energy (can only play one):
+        # Neither can kill alone!
+        is_lethal_single, _, _, _, _ = solve_lethal_knapsack(
+            hand=[eod, bludgeon],
+            energy=3,
+            stars=0,
+            enemy=enemy,
+            player=player,
+            allow_post_attack_doom=False,
+        )
+        self.assertFalse(is_lethal_single, "Neither alone can kill 60 HP enemy")
+
+
 if __name__ == "__main__":
     unittest.main()

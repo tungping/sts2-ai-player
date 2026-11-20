@@ -96,9 +96,11 @@ def does_enemy_split_on_death(enemy: Dict[str, Any]) -> bool:
     Gremlin Merc splits into Sneaky Gremlin & Fat Gremlin upon reaching 0 HP.
     Identified by the SURPRISE passive or gremlin_merc id.
     """
+    if not isinstance(enemy, dict):
+        return False
     if get_enemy_status_amount(enemy, "SURPRISE") > 0:
         return True
-    eid = _norm(enemy.get("id") or enemy.get("name"))
+    eid = _norm(enemy.get("id") or enemy.get("name") or "")
     return "GREMLIN_MERC" in eid or "GREMLINMERC" in eid
 
 
@@ -108,10 +110,25 @@ def get_enemy_stock_amount(enemy: Dict[str, Any]) -> int:
 
 def does_enemy_respawn_on_death(enemy: Dict[str, Any]) -> bool:
     """
-    Enemies with STOCK_POWER (e.g. Axebot) summon a replacement enemy in their place when killed,
-    so killing them does NOT end combat.
+    Enemies with STOCK_POWER, ADAPTABLE (Test Subject), REATTACH, LIFE_LINK, STEAM_ERUPTION, etc.
+    revive, summon, or transition phases upon reaching 0 HP, so killing them does NOT end combat.
     """
-    return get_enemy_stock_amount(enemy) > 0
+    if not isinstance(enemy, dict):
+        return False
+    if get_enemy_stock_amount(enemy) > 0:
+        return True
+    if get_enemy_status_amount(enemy, "ADAPTABLE") > 0:
+        return True
+    if get_enemy_status_amount(enemy, "REATTACH") > 0:
+        return True
+    if get_enemy_status_amount(enemy, "LIFE_LINK") > 0:
+        return True
+    if get_enemy_status_amount(enemy, "STEAM_ERUPTION") > 0:
+        return True
+    eid = _norm(enemy.get("id") or enemy.get("name") or "")
+    if "TEST_SUBJECT" in eid or "TESTSUBJECT" in eid:
+        return True
+    return False
 
 
 def get_split_kill_reward(rem_energy: int, hp_pct: float, has_unplayed_zero_cost: bool = False) -> float:
