@@ -50,7 +50,7 @@ class TestGate3(unittest.TestCase):
         with patch("sts2_auto.events.api_post") as mock_ev_post:
             mock_ev_post.return_value = {"status": "ok"}
             handle_card_reward({"card_reward": {"cards": []}})
-            mock_ev_post.assert_called_once_with({"action": "skip_card_reward"})
+            mock_ev_post.assert_called_once_with({"action": "skip_card_reward", "option": "Skip"})
 
     def test_2_five_character_priors_and_10_run_rolling_window(self):
         """

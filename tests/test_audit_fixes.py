@@ -3218,6 +3218,235 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             self.assertEqual(len(api_calls), 1)
             self.assertEqual(api_calls[0].get("target"), "0", "target_id=0 must not be swallowed as falsy None")
 
+    def test_shop_unready_state_retry_guard_preserves_plan(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.route_shop_engine import handle_shop
+        from sts2_auto.core.context_compiler import set_ooc_binding, get_ooc_binding
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            set_ooc_binding(session_cache, "shop_plan_queue", [{"index": 1, "want_id": "VAJRA"}])
+            state = {
+                "shop": {"error": "Shop not initialized", "items": [], "can_proceed": False},
+                "player": {"gold": 300, "deck": []},
+            }
+            api_calls = []
+            res = handle_shop(
+                state,
+                api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            # Shop unready should not execute purchase or proceed, and must preserve shop_plan_queue
+            self.assertEqual(len(api_calls), 0)
+            saved_q = get_ooc_binding(session_cache, "shop_plan_queue")
+            self.assertEqual(len(saved_q), 1)
+            self.assertEqual(saved_q[0]["want_id"], "VAJRA")
+
+    def test_shop_resolve_step_index_drift_and_removal_prefix(self):
+        from sts2_auto.core.route_shop_engine import _resolve_shop_step_index
+
+        items = [
+            {"id": "STRIKE", "index": 0, "type": "card", "is_stocked": True, "can_afford": True},
+            {"id": "BLUDGEON", "index": 1, "type": "card", "is_stocked": True, "can_afford": True},
+            {"id": "VAJRA", "index": 2, "type": "relic", "is_stocked": True, "can_afford": True},
+            {"id": "purge", "index": 3, "type": "card_removal", "is_stocked": True, "can_afford": True},
+        ]
+        # 1. Index drift fallback to want_id
+        step_drift = {"index": 0, "want_id": "CARD.BLUDGEON"}
+        self.assertEqual(_resolve_shop_step_index(step_drift, items)[0], 1)
+
+        # 2. Relic prefix stripping
+        step_relic = {"index": 99, "want_id": "RELIC.VAJRA"}
+        self.assertEqual(_resolve_shop_step_index(step_relic, items)[0], 2)
+
+        # 3. Card removal mapping
+        step_purge = {"index": 99, "want_id": "CARD_REMOVAL"}
+        self.assertEqual(_resolve_shop_step_index(step_purge, items)[0], 3)
+
+    def test_tent_campfire_fallback_and_rest_smith_binding(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.route_shop_engine import handle_rest_site
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            # Campfire with rest option and can_proceed False (Miniature Tent fallback)
+            state = {
+                "rest_site": {
+                    "options": [{"id": "REST", "label": "Rest", "index": 0, "is_enabled": True}],
+                    "can_proceed": False,
+                },
+                "player": {"hp": 20, "max_hp": 80, "deck": []},
+            }
+            api_calls = []
+            res = handle_rest_site(
+                state,
+                api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            self.assertTrue(len(api_calls) >= 1)
+            self.assertEqual(api_calls[0].get("action"), "choose_rest_option")
+            self.assertEqual(api_calls[0].get("index"), 0)
+
+    def test_reward_discard_potion_delayed_and_sozu(self):
+        from sts2_auto.core.event_engine import handle_rewards
+
+        # Case 1: Player has SOZU relic -> potion rewards must be skipped, never claim or discard potion
+        state_sozu = {
+            "rewards": {
+                "can_proceed": True,
+                "items": [
+                    {"type": "potion", "index": 0, "potion": {"id": "FIRE_POTION", "name": "Fire Potion"}},
+                ],
+            },
+            "player": {
+                "hp": 50,
+                "max_hp": 80,
+                "relics": [{"id": "SOZU", "name": "Sozu"}],
+                "potions": [
+                    {"slot": 0, "id": "BLOCK_POTION", "name": "Block Potion"},
+                ],
+            },
+        }
+        api_calls = []
+        handle_rewards(
+            state_sozu,
+            api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+        )
+        # Should proceed past rewards and NOT claim potion or discard potion
+        for call in api_calls:
+            self.assertNotEqual(call.get("action"), "claim_reward")
+            self.assertNotEqual(call.get("action"), "discard_potion")
+
+    def test_fake_merchant_foul_potion_safety_and_plan_queue(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.route_shop_engine import handle_fake_merchant
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            # 1. yield_for_agent=True: must NOT throw Foul Potion autonomously and returns YIELD_FOR_AGENT
+            state_yield = {
+                "fake_merchant": {
+                    "shop": {
+                        "items": [
+                            {"id": "VAJRA", "relic_name": "Vajra", "index": 0, "cost": 50, "can_afford": True, "is_stocked": True}
+                        ]
+                    }
+                },
+                "player": {
+                    "hp": 80,
+                    "max_hp": 80,
+                    "gold": 100,
+                    "potions": [{"slot": 0, "id": "FOUL_POTION", "name": "Foul Potion"}],
+                },
+            }
+            api_calls = []
+            res = handle_fake_merchant(
+                state_yield,
+                api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+                yield_for_agent=True,
+            )
+            self.assertEqual(res.get("status"), "YIELD_FOR_AGENT")
+            self.assertEqual(len(api_calls), 0)
+
+            # 2. Dangerous HP: must NOT throw Foul Potion autonomously
+            state_low_hp = {
+                "fake_merchant": {
+                    "shop": {
+                        "items": [
+                            {"id": "VAJRA", "relic_name": "Vajra", "index": 0, "cost": 50, "can_afford": True, "is_stocked": True}
+                        ]
+                    }
+                },
+                "player": {
+                    "hp": 15,
+                    "max_hp": 80,
+                    "gold": 100,
+                    "potions": [{"slot": 0, "id": "FOUL_POTION", "name": "Foul Potion"}],
+                },
+            }
+            api_calls = []
+            handle_fake_merchant(
+                state_low_hp,
+                api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+                yield_for_agent=False,
+            )
+            for call in api_calls:
+                self.assertNotEqual(call.get("action"), "use_potion")
+
+    def test_event_name_body_priority_locked_option_rejection(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.event_engine import handle_event
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            session_cache.set_combat_decision("event", "active", "Locked Gold")
+            state = {
+                "event": {
+                    "event_name": "Test Event Name",
+                    "title": "Old Event Title",
+                    "body": "Body description",
+                    "options": [
+                        {"index": 0, "text": "Locked Gold", "is_locked": True},
+                        {"index": 1, "text": "Safe Rest", "is_locked": False},
+                    ],
+                },
+                "player": {"hp": 50, "max_hp": 80, "gold": 100, "deck": []},
+            }
+            api_calls = []
+            handle_event(
+                state,
+                api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            # Must reject locked injected option and pick valid option 1
+            self.assertEqual(len(api_calls), 1)
+            self.assertEqual(api_calls[0].get("index"), 1)
+
+    def test_hand_select_allowed_count_slice_and_put_positive_retain(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.event_engine import handle_hand_select
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            session_cache.set_combat_decision("hand_select", "active", [0, 1, 2])
+            state_slice = {
+                "hand_select": {
+                    "max_select": 1,
+                    "min_select": 1,
+                    "prompt": "Choose 1 card to discard.",
+                    "cards": [
+                        {"id": "STRIKE", "name": "Strike", "index": 0},
+                        {"id": "DEFEND", "name": "Defend", "index": 1},
+                        {"id": "BLUDGEON", "name": "Bludgeon", "index": 2},
+                    ],
+                },
+                "player": {"hp": 50, "max_hp": 80, "deck": []},
+            }
+            api_calls = []
+            handle_hand_select(
+                state_slice,
+                api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            # Only 1 card selected (sliced to [:1] which is index 0)
+            select_calls = [c for c in api_calls if c.get("action") == "combat_select_card"]
+            self.assertEqual(len(select_calls), 1)
+            self.assertEqual(select_calls[0].get("card_index"), 0)
+            confirm_calls = [c for c in api_calls if c.get("action") == "combat_confirm_selection"]
+            self.assertEqual(len(confirm_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

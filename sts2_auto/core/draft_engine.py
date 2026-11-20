@@ -132,17 +132,29 @@ def is_block_card(card):
     desc = card.get("description", "").lower()
     # Dynamic text check first so reworked cards that lost Block are never misclassified as block cards!
     if desc:
-        if (
-            (("block" in desc and card.get("type") in ["Skill", "Attack"]) or ("summon " in desc and card.get("type") == "Skill"))
+        has_block_gain = bool(
+            re.search(r"\b(?:gain|apply)\s+(?:\d+|!b!|x)?\s*block\b", desc)
+            or re.search(r"\b(?:\d+|!b!)\s+block\b", desc)
+            or ("gain block" in desc)
+            or ("block next turn" in desc)
+            or ("block equal to" in desc)
+            or ("double" in desc and "block" in desc)
+        )
+        is_enemy_block_only = bool(
+            ("enemy gains" in desc or "target's block" in desc or "enemy's block" in desc or "ignore block" in desc or "remove all block" in desc)
+            and not has_block_gain
+        )
+        if not is_enemy_block_only and (
+            ((has_block_gain and card.get("type") in ["Skill", "Attack"]) or ("summon " in desc and card.get("type") == "Skill"))
             and ("unblocked" not in desc or "THE_GAMBIT" in cid)
             and "next turn, summon" not in desc
         ):
             return True
-        if "block" not in desc and ("summon " not in desc or card.get("type") != "Skill") and "shield" not in name and "defend" not in name:
+        if not has_block_gain and ("summon " not in desc or card.get("type") != "Skill") and "shield" not in name and "defend" not in name:
             return False
     if any(k in cid for k in [
         "DEFEND", "DEFY", "CHARGE_BATTERY", "BOOT_SEQUENCE", "LEAP", "GLACIER",
-        "IMPERVIOUS", "FLAME_BARRIER", "DODGE_AND_ROLL", "LEG_SWEEP", "BLUR",
+        "IMPERVIOUS", "FLAME_BARRIER", "ENTRENCH", "DODGE_AND_ROLL", "LEG_SWEEP", "BLUR",
         "BACKFLIP", "DEFLECT", "GRAVE_WARDEN", "BODYGUARD", "ULTIMATE_DEFEND",
         "FINESSE", "TRUE_GRIT", "SHRUG_IT_OFF", "ARMAMENTS", "TAUNT", "COLOSSUS",
         "EVIL_EYE", "BLOOD_WALL", "IRON_WAVE", "DASH", "CLOAK_AND_DAGGER", "SURVIVOR",
@@ -1477,12 +1489,12 @@ def evaluate_potion_quality(pot, character=""):
     """
     pid = str(pot.get("potion_id") or pot.get("id") or "").upper()
     pname = str(pot.get("potion_name") or pot.get("name") or "").lower()
-    pdesc = str(pot.get("description") or "").lower()
+    pdesc = str(pot.get("potion_description") or pot.get("description") or "").lower()
     char_low = (character or run_history.get("character", "")).lower()
 
     if "snecko" in pname or "SNECKO" in pid:
         return 20
-    if ("orb slot" in pdesc or "focus" in pdesc or "essence_of_darkness" in pid or "essence of darkness" in pname) and "defect" not in char_low:
+    if ("orb slot" in pdesc or "focus" in pdesc or "ESSENCE_OF_DARKNESS" in pid or "essence of darkness" in pname) and "defect" not in char_low:
         return 5
     if ("star" in pname or "STAR_POTION" in pid) and "regent" not in char_low:
         return 5

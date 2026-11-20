@@ -3018,7 +3018,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         )
         self.assertEqual(shop_heur_posted, [{"action": "use_potion", "slot": 1}])
 
-        # 3. Fake Merchant also auto-uses Foul Potion immediately without looking at items or yielding (both yield_for_agent=True and False)
+        # 3. Fake Merchant respects yield_for_agent and only auto-uses Foul Potion when autonomous and safe HP
         fm_poor_foul = {
             "state_type": "fake_merchant",
             "player": {
@@ -3043,9 +3043,14 @@ class TestM8LiveBugfixes(unittest.TestCase):
             },
         }
         fm_posted = []
-        res_fm_auto = handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
-        self.assertIsNone(res_fm_auto)
-        self.assertEqual(fm_posted, [{"action": "use_potion", "slot": 0}])
+        res_fm_yield = handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted.append(dict(p)), {"status": "ok"})[1], yield_for_agent=True, session_cache=sc)
+        self.assertEqual((res_fm_yield or {}).get("status"), "YIELD_FOR_AGENT")
+        self.assertEqual(fm_posted, [])
+
+        # When autonomous (yield_for_agent=False) and HP > 25 & > 40%, auto-uses Foul Potion
+        fm_posted_auto = []
+        handle_fake_merchant(fm_poor_foul, api_post_fn=lambda p: (fm_posted_auto.append(dict(p)), {"status": "ok"})[1], yield_for_agent=False, session_cache=sc)
+        self.assertEqual(fm_posted_auto, [{"action": "use_potion", "slot": 0}])
 
         fm_posted_heur = []
         handle_fake_merchant(

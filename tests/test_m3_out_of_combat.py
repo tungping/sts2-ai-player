@@ -566,7 +566,7 @@ class TestM3OutOfCombat(unittest.TestCase):
                 {"action": "skip_card_reward", "option": "REROLL"},
                 {"action": "select_card_reward", "card_index": 0, "index": 0},
                 {"action": "skip_card_reward", "option": "SACRIFICE"},
-                {"action": "skip_card_reward"},
+                {"action": "skip_card_reward", "option": "Skip"},
             ],
         )
 

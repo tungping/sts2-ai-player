@@ -497,7 +497,7 @@ def get_boss_potion_bonus(potion: Dict[str, Any], boss_id: str, cur_floor: int =
     prof = get_boss_prep_profile(boss_id)
     if not prof:
         return 0.0
-    pdesc = str(potion.get("description") or "").lower()
+    pdesc = str(potion.get("potion_description") or potion.get("description") or "").lower()
     pname = str(potion.get("potion_name") or potion.get("name") or potion.get("id") or "").lower()
     text = f"{pname} {pdesc}"
     bonus = 0.0

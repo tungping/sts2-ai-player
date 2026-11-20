@@ -215,7 +215,8 @@ def compile_upgrade_candidates(deck: Optional[List[Dict[str, Any]]]) -> List[Dic
         if not is_card_upgradable(c):
             continue
 
-        has_enc = bool(c.get("enchantment") or c.get("is_enchanted"))
+        enc_id = str(c.get("enchantment") or c.get("enchantment_id") or ("ENCHANTED" if c.get("is_enchanted") else "")).upper().strip()
+        has_enc = bool(enc_id)
         try:
             if c.get("current_upgrade_level") is not None:
                 cur_upg_lvl = int(c.get("current_upgrade_level"))
@@ -229,7 +230,7 @@ def compile_upgrade_candidates(deck: Optional[List[Dict[str, Any]]]) -> List[Dic
                     cur_upg_lvl = 0
         except Exception:
             cur_upg_lvl = 1 if (c.get("is_upgraded") or "+" in cname) else 0
-        group_key = (cid, cname, has_enc, cur_upg_lvl)
+        group_key = (cid, cname, enc_id, cur_upg_lvl)
         c_index = c.get("index", pos)
 
         if group_key in seen_groups:

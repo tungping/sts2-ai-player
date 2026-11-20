@@ -706,18 +706,19 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
                         )
                     else:
                         greedy_ctx = {"floor": run_history.get('floor', 1), "hp": hp_cur, "max_hp": hp_max}
-                set_ooc_binding(
-                    session_cache,
-                    "rest_smith",
-                    {
-                        "action": "smith",
-                        "target_card_id": smith_target_id,
-                        "target_card_index": smith_target_idx,
-                        "log_greedy_smith": greedy_ctx,
-                    },
-                )
                 res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
                 log(f"AI Campfire Smith -> {res.get('status')}")
+                if isinstance(res, dict) and res.get("status") == "ok":
+                    set_ooc_binding(
+                        session_cache,
+                        "rest_smith",
+                        {
+                            "action": "smith",
+                            "target_card_id": smith_target_id,
+                            "target_card_index": smith_target_idx,
+                            "log_greedy_smith": greedy_ctx,
+                        },
+                    )
                 if _should_sleep:
                     time.sleep(1.0)
                 return
@@ -897,6 +898,11 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         elif smith_opt is not None and not can_proceed:
             res = api_post({"action": "choose_rest_option", "index": smith_opt["index"]})
             log(f"Smithing card at campfire (HP: {hp}/{max_hp}) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.2)
+        elif rest_opt and not can_proceed:
+            res = api_post({"action": "choose_rest_option", "index": rest_opt["index"]})
+            log(f"Resting at campfire (Tent fallback non-proceed) -> {res.get('status')}")
             if _should_sleep:
                 time.sleep(1.2)
         else:
@@ -1088,40 +1094,62 @@ def _resolve_shop_step_index(step, items, gold=None):
     Returns (item_index, matched_item_dict) or (None, None) if missing/sold/unaffordable.
     """
     act = str(step.get("action") or step.get("decision") or "").lower()
+    raw_id = str(step.get("id") or "").upper().strip()
     want_cats = ()
     if "relic" in act:
         want_cats = ("relic",)
     elif "potion" in act:
         want_cats = ("potion",)
-    elif "card" in act and "remove" not in act:
-        want_cats = ("card",)
-    elif "remove" in act or "purge" in act:
+    elif "remove" in act or "purge" in act or raw_id == "CARD_REMOVAL":
         want_cats = ("card_removal", "purge", "remove")
+    elif "card" in act:
+        want_cats = ("card",)
 
-    want_id = str(
-        step.get("id")
-        or step.get("relic_id")
-        or step.get("card_id")
-        or step.get("potion_id")
-        or (step.get("target_card_id") if "remove" not in act and "purge" not in act else "")
-        or ""
-    ).upper().replace("CARD.", "").strip()
+    want_id = (
+        str(
+            step.get("want_id")
+            or step.get("id")
+            or step.get("relic_id")
+            or step.get("card_id")
+            or step.get("potion_id")
+            or (step.get("target_card_id") if "remove" not in act and "purge" not in act and raw_id != "CARD_REMOVAL" else "")
+            or ""
+        )
+        .upper()
+        .replace("CARD.", "")
+        .replace("RELIC.", "")
+        .replace("POTION.", "")
+        .strip()
+    )
+
+    def _normalize_item_id(it):
+        return (
+            str(it.get("card_id") or it.get("relic_id") or it.get("potion_id") or it.get("id") or "")
+            .upper()
+            .replace("CARD.", "")
+            .replace("RELIC.", "")
+            .replace("POTION.", "")
+            .strip()
+        )
 
     raw_idx = step.get("index")
     if raw_idx is not None:
         for it in items:
             if it.get("index") == raw_idx:
                 if not _is_shop_item_purchasable(it, gold=gold):
-                    return None, None
+                    break
                 cat = str(it.get("category") or it.get("type") or "").lower()
                 if want_cats and cat not in want_cats:
-                    return None, None
+                    break
                 if want_id:
-                    it_id = str(it.get("card_id") or it.get("relic_id") or it.get("potion_id") or it.get("id") or "").upper().replace("CARD.", "").strip()
+                    it_id = _normalize_item_id(it)
+                    if want_id == "CARD_REMOVAL":
+                        if cat in ("card_removal", "purge", "remove") or it_id == "CARD_REMOVAL":
+                            return it.get("index"), it
+                        break
                     if it_id != want_id:
-                        return None, None
+                        break
                 return it.get("index"), it
-        return None, None
 
     for it in items:
         if not _is_shop_item_purchasable(it, gold=gold):
@@ -1130,8 +1158,11 @@ def _resolve_shop_step_index(step, items, gold=None):
         if want_cats and cat not in want_cats:
             continue
         if want_id:
-            it_id = str(it.get("card_id") or it.get("relic_id") or it.get("potion_id") or it.get("id") or "").upper().replace("CARD.", "").strip()
-            if it_id == want_id:
+            it_id = _normalize_item_id(it)
+            if want_id == "CARD_REMOVAL":
+                if cat in ("card_removal", "purge", "remove") or it_id == "CARD_REMOVAL":
+                    return it.get("index"), it
+            elif it_id == want_id:
                 return it.get("index"), it
         else:
             return it.get("index"), it
@@ -1159,6 +1190,20 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     items = shop_data.get("items", []) or shop_data.get("entries", [])
     deck = get_current_deck(state)
     character = player.get("character", run_history.get("character", ""))
+
+    shop_error = shop_data.get("error")
+    can_proceed = bool(state.get("can_proceed", True))
+    if shop_error or (not items and not can_proceed):
+        unready_retries = int(run_history.get("_shop_unready_retries", 0)) + 1
+        run_history["_shop_unready_retries"] = unready_retries
+        if unready_retries <= 10:
+            log(f"Shop not ready yet (error={shop_error}, items={len(items)}, can_proceed={can_proceed}, retry={unready_retries}/10), waiting...")
+            if _should_sleep:
+                time.sleep(0.5)
+            return {"status": "WAIT_FOR_SHOP_READY", "error": shop_error}
+        log(f"Shop unready timeout exceeded ({unready_retries} retries), falling through")
+    else:
+        run_history["_shop_unready_retries"] = 0
 
     foul_slot, _ = _find_foul_potion_slot(state)
     if foul_slot is not None:
@@ -1228,18 +1273,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             else:
                 consume_ooc_binding(session_cache, "shop_plan_queue")
 
-            cur_floor = run_history.get("floor", 1)
-            shop_sum = run_history.get("shop_session_summary")
-            if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
-                shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
-                run_history["shop_session_summary"] = shop_sum
             item_price = int((matched_item or {}).get("price") or 0)
-            shop_sum["spent"] = int(shop_sum.get("spent") or 0) + item_price
-
             if act in ("remove_card", "purge", "remove"):
-                shop_sum["expecting_removal"] = True
-                if step.get("target_card_id"):
-                    shop_sum["pending_remove_target"] = str(step.get("target_card_id"))
                 set_ooc_binding(
                     session_cache,
                     "shop_removal",
@@ -1250,6 +1285,18 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                     },
                 )
                 res = api_post({"action": "shop_purchase", "index": item_idx})
+                if isinstance(res, dict) and res.get("status") == "ok":
+                    cur_floor = run_history.get("floor", 1)
+                    shop_sum = run_history.get("shop_session_summary")
+                    if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
+                        shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
+                        run_history["shop_session_summary"] = shop_sum
+                    shop_sum["spent"] = int(shop_sum.get("spent") or 0) + item_price
+                    shop_sum["expecting_removal"] = True
+                    if step.get("target_card_id"):
+                        shop_sum["pending_remove_target"] = str(step.get("target_card_id"))
+                else:
+                    consume_ooc_binding(session_cache, "shop_removal")
                 log(f"AI Shop Plan: Purchased card removal (idx {item_idx}, target={step.get('target_card_id')}) -> {res.get('status')}")
                 if _should_sleep:
                     time.sleep(0.6)
@@ -1261,28 +1308,35 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                     time.sleep(0.4)
 
             res = api_post({"action": "shop_purchase", "index": item_idx})
-            item_label = str(
-                (matched_item or {}).get("relic_name")
-                or (matched_item or {}).get("card_name")
-                or (matched_item or {}).get("potion_name")
-                or (matched_item or {}).get("name")
-                or (matched_item or {}).get("id")
-                or act
-            ).strip()
-            if item_label:
-                shop_sum.setdefault("bought", []).append(item_label)
-            item_cat = str((matched_item or {}).get("category") or (matched_item or {}).get("type") or "").lower()
-            if act == "buy_card" or item_cat == "card":
-                bought_card = {
-                    "id": (matched_item or {}).get("card_id") or (matched_item or {}).get("id", ""),
-                    "name": (matched_item or {}).get("card_name") or (matched_item or {}).get("name", "Card"),
-                    "type": (matched_item or {}).get("card_type") or (matched_item or {}).get("type", "Skill"),
-                    "cost": (matched_item or {}).get("card_cost") if (matched_item or {}).get("card_cost") is not None else (matched_item or {}).get("cost", "1"),
-                    "star_cost": (matched_item or {}).get("card_star_cost"),
-                    "rarity": (matched_item or {}).get("card_rarity") or (matched_item or {}).get("rarity", "Common"),
-                    "description": (matched_item or {}).get("card_description") or (matched_item or {}).get("description", ""),
-                }
-                record_deck_additions([bought_card])
+            if isinstance(res, dict) and res.get("status") == "ok":
+                cur_floor = run_history.get("floor", 1)
+                shop_sum = run_history.get("shop_session_summary")
+                if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
+                    shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
+                    run_history["shop_session_summary"] = shop_sum
+                shop_sum["spent"] = int(shop_sum.get("spent") or 0) + item_price
+                item_label = str(
+                    (matched_item or {}).get("relic_name")
+                    or (matched_item or {}).get("card_name")
+                    or (matched_item or {}).get("potion_name")
+                    or (matched_item or {}).get("name")
+                    or (matched_item or {}).get("id")
+                    or act
+                ).strip()
+                if item_label:
+                    shop_sum.setdefault("bought", []).append(item_label)
+                item_cat = str((matched_item or {}).get("category") or (matched_item or {}).get("type") or "").lower()
+                if act == "buy_card" or item_cat == "card":
+                    bought_card = {
+                        "id": (matched_item or {}).get("card_id") or (matched_item or {}).get("id", ""),
+                        "name": (matched_item or {}).get("card_name") or (matched_item or {}).get("name", "Card"),
+                        "type": (matched_item or {}).get("card_type") or (matched_item or {}).get("type", "Skill"),
+                        "cost": (matched_item or {}).get("card_cost") if (matched_item or {}).get("card_cost") is not None else (matched_item or {}).get("cost", "1"),
+                        "star_cost": (matched_item or {}).get("card_star_cost"),
+                        "rarity": (matched_item or {}).get("card_rarity") or (matched_item or {}).get("rarity", "Common"),
+                        "description": (matched_item or {}).get("card_description") or (matched_item or {}).get("description", ""),
+                    }
+                    record_deck_additions([bought_card])
             log(f"AI Shop Plan: {act} (idx {item_idx}) -> {res.get('status')}")
             if _should_sleep:
                 time.sleep(0.6)
@@ -1302,16 +1356,17 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         None,
     )
     if tent_item is not None and tent_item.get("index") is not None:
-        cur_floor = run_history.get("floor", 1)
-        shop_sum = run_history.get("shop_session_summary")
-        if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
-            shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
-            run_history["shop_session_summary"] = shop_sum
         t_price = int(tent_item.get("price") if tent_item.get("price") is not None else tent_item.get("cost", 0) or 0)
-        shop_sum["spent"] = int(shop_sum.get("spent") or 0) + t_price
         rname = str(tent_item.get("relic_name") or tent_item.get("name") or "Miniature Tent").strip()
-        shop_sum.setdefault("bought", []).append(rname)
         res = api_post({"action": "shop_purchase", "index": tent_item["index"]})
+        if isinstance(res, dict) and res.get("status") == "ok":
+            cur_floor = run_history.get("floor", 1)
+            shop_sum = run_history.get("shop_session_summary")
+            if not isinstance(shop_sum, dict) or shop_sum.get("floor") != cur_floor:
+                shop_sum = {"floor": cur_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
+                run_history["shop_session_summary"] = shop_sum
+            shop_sum["spent"] = int(shop_sum.get("spent") or 0) + t_price
+            shop_sum.setdefault("bought", []).append(rname)
         log(f"Auto-purchased must-take relic: {rname} (price={t_price}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(0.8)
@@ -1445,9 +1500,10 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased god-tier card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
-        run_history["picked_cards"].append(c["name"])
-        run_history["tracked_deck"].append(c)
-        shop_cards_bought[floor_key] = cards_bought_this_floor + 1
+        if isinstance(res, dict) and res.get("status") == "ok":
+            run_history["picked_cards"].append(c["name"])
+            run_history["tracked_deck"].append(c)
+            shop_cards_bought[floor_key] = cards_bought_this_floor + 1
         if _should_sleep:
             time.sleep(1.0)
         return
@@ -1465,9 +1521,10 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased high-tier card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
-        run_history["picked_cards"].append(c["name"])
-        run_history["tracked_deck"].append(c)
-        shop_cards_bought[floor_key] = cards_bought_this_floor + 1
+        if isinstance(res, dict) and res.get("status") == "ok":
+            run_history["picked_cards"].append(c["name"])
+            run_history["tracked_deck"].append(c)
+            shop_cards_bought[floor_key] = cards_bought_this_floor + 1
         if _should_sleep:
             time.sleep(1.0)
         return
@@ -1487,9 +1544,10 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased good card from shop: {c['name']} (score {sc}) -> {res.get('status')}")
-        run_history["picked_cards"].append(c["name"])
-        run_history["tracked_deck"].append(c)
-        shop_cards_bought[floor_key] = cards_bought_this_floor + 1
+        if isinstance(res, dict) and res.get("status") == "ok":
+            run_history["picked_cards"].append(c["name"])
+            run_history["tracked_deck"].append(c)
+            shop_cards_bought[floor_key] = cards_bought_this_floor + 1
         if _should_sleep:
             time.sleep(1.0)
         return
@@ -1540,54 +1598,102 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
         if _should_sleep:
             time.sleep(0.8)
         return
-    foul_slot, _ = _find_foul_potion_slot(state)
-    if foul_slot is not None:
-        res = api_post({"action": "use_potion", "slot": foul_slot})
-        log(f"Auto-used Foul Potion (slot {foul_slot}) at Fake Merchant to start combat -> {res.get('status')}")
-        if _should_sleep:
-            time.sleep(1.0)
-        if not isinstance(res, dict) or res.get("status") != "error":
-            return
+
     shop_data = fm.get("shop", {})
     all_items = shop_data.get("items", []) or []
+    fm_error = shop_data.get("error") or fm.get("error")
+    can_proceed = bool(state.get("can_proceed", True))
+    if fm_error or (not all_items and not can_proceed):
+        log(f"Fake Merchant not ready yet (error={fm_error}, items={len(all_items)}, can_proceed={can_proceed}), waiting...")
+        if _should_sleep:
+            time.sleep(0.5)
+        return {"status": "WAIT_FOR_FAKE_MERCHANT_READY"}
+
+    player = state.get("player", {})
+    gold = int(shop_data.get("gold") if shop_data.get("gold") is not None else player.get("gold", 0) or 0)
+    hp = int(player.get("hp", 0))
+    hp_pct = hp / max(1, int(player.get("max_hp", 75)))
+    deck = get_current_deck(state)
+    held_relics = player.get("relics", [])
+    character = player.get("character", run_history.get("character", ""))
+    foul_slot, _ = _find_foul_potion_slot(state)
+
+    inj = consume_ooc_decision(state, session_cache, ("fake_merchant", "shop", "out_of_combat"), ("shop_decision", "shop_plan"))
+    queue = None
+    if inj is not None:
+        if isinstance(inj, dict) and isinstance(inj.get("shop_plan"), list):
+            queue = list(inj["shop_plan"])
+        elif isinstance(inj, list):
+            queue = list(inj)
+        elif isinstance(inj, dict):
+            queue = [dict(inj)]
+        else:
+            queue = [{"action": str(inj)}]
+    else:
+        pending_q = get_ooc_binding(session_cache, "shop_plan_queue")
+        if isinstance(pending_q, list) and pending_q:
+            queue = list(pending_q)
+
+    if queue is not None:
+        while queue:
+            step = queue.pop(0)
+            if not isinstance(step, dict):
+                step = {"action": str(step)}
+            act = str(step.get("action") or step.get("decision") or "").lower()
+            if act in ("leave", "leave_shop", "proceed", "skip"):
+                consume_ooc_binding(session_cache, "shop_plan_queue")
+                _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
+                return
+            if act in ("use_potion", "throw_foul_potion", "foul_potion"):
+                pot_slot, pot_obj = _resolve_shop_potion_step(state, step)
+                if pot_slot is not None:
+                    if queue:
+                        set_ooc_binding(session_cache, "shop_plan_queue", queue)
+                    else:
+                        consume_ooc_binding(session_cache, "shop_plan_queue")
+                    res = api_post({"action": "use_potion", "slot": pot_slot})
+                    pname = str((pot_obj or {}).get("name") or (pot_obj or {}).get("id") or f"slot {pot_slot}")
+                    log(f"Fake Merchant: Used potion '{pname}' (slot {pot_slot}) -> {res.get('status')}")
+                    if _should_sleep:
+                        time.sleep(1.0)
+                    return
+                log(f"Fake Merchant: Requested potion step unavailable: {step}")
+                continue
+            item_idx, matched = _resolve_shop_step_index(step, all_items, gold=gold)
+            if item_idx is None:
+                log(f"Fake Merchant: Skipping unavailable/unaffordable step {step}")
+                continue
+            if _is_fake_snecko_eye(matched):
+                log(f"Fake Merchant: Blocked purchase of Fake Snecko Eye (idx {item_idx})")
+                continue
+            if queue:
+                set_ooc_binding(session_cache, "shop_plan_queue", queue)
+            else:
+                consume_ooc_binding(session_cache, "shop_plan_queue")
+            res = api_post({"action": "shop_purchase", "index": item_idx})
+            log(f"Fake Merchant: Purchased {matched.get('relic_name') or matched.get('name')} (idx {item_idx}) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(0.8)
+            return
+        consume_ooc_binding(session_cache, "shop_plan_queue")
+
+    if not yield_for_agent and foul_slot is not None:
+        if hp > 25 and hp_pct > 0.40:
+            res = api_post({"action": "use_potion", "slot": foul_slot})
+            log(f"Auto-used Foul Potion (slot {foul_slot}) at Fake Merchant to start combat (HP={hp}, HP%={hp_pct:.2f}) -> {res.get('status')}")
+            if _should_sleep:
+                time.sleep(1.0)
+            if not isinstance(res, dict) or res.get("status") != "error":
+                return
+        else:
+            log(f"Fake Merchant: Holding Foul Potion due to low HP safety check (HP={hp}, HP%={hp_pct:.2f})")
+
     items = [
         it for it in all_items
         if it.get("is_stocked", True)
         and it.get("can_afford", False)
         and not _is_fake_snecko_eye(it)
     ]
-    deck = get_current_deck(state)
-    held_relics = state.get("player", {}).get("relics", [])
-    character = state.get("player", {}).get("character", run_history.get("character", ""))
-    inj = consume_ooc_decision(state, session_cache, ("fake_merchant", "shop", "out_of_combat"), ("shop_decision",))
-    if inj is not None:
-        inj_step = inj
-        if isinstance(inj, dict) and isinstance(inj.get("shop_plan"), list) and inj["shop_plan"]:
-            inj_step = inj["shop_plan"][0]
-        elif isinstance(inj, list) and inj:
-            inj_step = inj[0]
-        act = str(inj_step.get("action") or inj_step.get("decision") or "").lower() if isinstance(inj_step, dict) else str(inj_step).lower()
-        if act in ("leave", "leave_shop", "proceed", "skip"):
-            _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)
-            return
-        if act in ("use_potion", "throw_foul_potion", "foul_potion"):
-            pot_slot, pot_obj = _resolve_shop_potion_step(state, inj_step if isinstance(inj_step, dict) else {"action": act})
-            if pot_slot is not None:
-                res = api_post({"action": "use_potion", "slot": pot_slot})
-                pname = str((pot_obj or {}).get("name") or (pot_obj or {}).get("id") or f"slot {pot_slot}")
-                log(f"Fake Merchant: Used potion '{pname}' (slot {pot_slot}) -> {res.get('status')}")
-                if _should_sleep:
-                    time.sleep(1.0)
-                return
-            log(f"Fake Merchant: Requested potion step unavailable: {inj_step}")
-        idx = inj_step.get("index") if isinstance(inj_step, dict) else None
-        if idx is not None:
-            matched = next((it for it in all_items if it.get("index") == idx), None)
-            if matched is not None and _is_fake_snecko_eye(matched):
-                log(f"Fake Merchant: Blocked purchase of Fake Snecko Eye (idx {idx})")
-            else:
-                api_post({"action": "shop_purchase", "index": idx})
-                return
     if yield_for_agent:
         if not items and foul_slot is None:
             _leave_shop_via_proceed(api_post, should_sleep=_should_sleep)

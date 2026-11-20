@@ -170,7 +170,7 @@ def handle_rewards(state, api_post_fn=None):
     player = state.get("player", {})
     character = player.get("character", run_history.get("character", ""))
     potions = player.get("potions", [])
-    max_potions = player.get("max_potion_slots", 2)
+    max_potions = player.get("max_potion_slots", 3)
     potions_full = len(potions) >= max_potions
     cur_floor = run_history.get("floor", -2)
     skipped_pot_floor = run_history.get("skipped_potion_on_floor", -1)
@@ -223,7 +223,7 @@ def handle_rewards(state, api_post_fn=None):
         # Returning from card_reward screen:
         # If the reward button was NOT removed (i.e. normal Skip rather than Pick or Pael's Wing Sacrifice),
         # len(card_items) is still >= last_card_cnt, so advance past this skipped pack.
-        if len(card_items) >= last_card_cnt:
+        if isinstance(last_card_cnt, int) and last_card_cnt > 0 and len(card_items) >= last_card_cnt:
             run_history["skipped_card_rewards_count"] = run_history.get("skipped_card_rewards_count", 0) + 1
         run_history["last_claimed_card_items_count"] = None
 
@@ -240,17 +240,17 @@ def handle_rewards(state, api_post_fn=None):
         if itype == "potion":
             if skipped_pot_floor == cur_floor:
                 continue
+            if player_has_relic(player, "SOZU"):
+                log("Intentionally skipped potion reward due to SOZU relic")
+                continue
             if potions_full:
                 new_q = evaluate_potion_quality(it, character)
                 worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character)) if potions else None
                 worst_q = evaluate_potion_quality(worst_pot, character) if worst_pot else 100
                 has_frond = player_has_relic(player, "DELICATE_FROND")
                 if worst_pot and ((new_q >= worst_q + (5 if has_frond else 12) and worst_q < (85 if has_frond else 80))):
-                    slot = worst_pot.get("slot", 0)
-                    d_res = api_post({"action": "discard_potion", "slot": slot})
-                    log(f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name')}' (q={new_q}) -> {d_res.get('status')}")
-                    if _should_sleep:
-                        time.sleep(0.4)
+                    it["_replace_slot"] = worst_pot.get("slot", 0)
+                    it["_replace_log"] = f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name') or it.get('name')}' (q={new_q})"
                     non_card_claimable.append(it)
                 else:
                     run_history["skipped_potion_on_floor"] = cur_floor
@@ -261,6 +261,12 @@ def handle_rewards(state, api_post_fn=None):
         item = non_card_claimable[0]
         idx = item.get("index", 0)
         itype = item.get("type")
+        if itype == "potion" and item.get("_replace_slot") is not None:
+            slot = int(item["_replace_slot"])
+            d_res = api_post({"action": "discard_potion", "slot": slot})
+            log(f"{item.get('_replace_log')} -> {d_res.get('status')}")
+            if _should_sleep:
+                time.sleep(0.4)
         res = api_post({"action": "claim_reward", "index": idx})
         log(f"Claimed reward {itype} (idx {idx}) -> {res.get('status')}")
         if _should_sleep:
@@ -383,9 +389,10 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
     if _injected is not None:
         _act = str(_injected.get("action") or _injected.get("decision") or "").lower() if isinstance(_injected, dict) else str(_injected).lower()
         if _act in ("skip", "skip_card_reward"):
+            run_history["current_pack_rerolled"] = False
             if not in_combat_reward:
                 _record_skipped_card_reward()
-            api_post({"action": "skip_card_reward"})
+            api_post({"action": "skip_card_reward", "option": "Skip"})
             if _should_sleep:
                 time.sleep(0.6)
             return
@@ -418,6 +425,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             _raw_idx = _injected
         _chosen = _resolve_card_index_in_pool(cards, _raw_idx)
         if _chosen is not None:
+            run_history["current_pack_rerolled"] = False
             api_post({"action": "select_card_reward", "card_index": _chosen, "index": _chosen})
             if not in_combat_reward:
                 chosen_card = next((c for c in cards if c.get("index") == _chosen), None)
@@ -482,9 +490,10 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             "actuarial_advisory": safe_advisory(state),
         }
     if not cards:
+        run_history["current_pack_rerolled"] = False
         if not in_combat_reward:
             _record_skipped_card_reward()
-        api_post({"action": "skip_card_reward"})
+        api_post({"action": "skip_card_reward", "option": "Skip"})
         if _should_sleep:
             time.sleep(0.6)
         return
@@ -570,11 +579,14 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         return
 
     if best_card and best_score >= effective_min_score:
+        run_history["current_pack_rerolled"] = False
         res = api_post({"action": "select_card_reward", "card_index": best_card["index"]})
         log(f"Selected card reward: {best_card['name']} (score {best_score}, thresh {effective_min_score}) -> {res.get('status')}")
-        run_history["picked_cards"].append(best_card["name"])
-        run_history["tracked_deck"].append(best_card)
+        if not in_combat_reward:
+            run_history["picked_cards"].append(best_card["name"])
+            run_history["tracked_deck"].append(best_card)
     elif can_sacrifice and pack_sig not in sacrificed_sigs:
+        run_history["current_pack_rerolled"] = False
         sacrificed_sigs.append(pack_sig)
         res = _trigger_card_reward_alternative(card_reward, "SACRIFICE", api_post_fn=api_post)
         log(
@@ -582,6 +594,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             f"score {best_score}, threshold {effective_min_score}) -> {res.get('status')}"
         )
     else:
+        run_history["current_pack_rerolled"] = False
         if not in_combat_reward:
             _record_skipped_card_reward()
         res = api_post({"action": "skip_card_reward", "option": "Skip"})
@@ -600,7 +613,7 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         return 999
 
 
-    if "NEOW" in event_id or act == 1:
+    if "NEOW" in event_id or (act == 1 and not any(a in event_id for a in ["DARV", "OROBAS", "PAEL", "TEZCATARA", "TANX", "NONUPEIPE", "VAKUU"])):
         if "ARCANE_SCROLL" in relic_name:
             score = 132
         elif "SMALL_CAPSULE" in relic_name:
@@ -862,10 +875,14 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
             score = 75
         elif "ECTOPLASM" in relic_name:
             score = 70
-        else:
-            score = 80
 
-    if score == 50:
+    if score == 50 or "DARV" in event_id:
+        if "energy" in desc:
+            score += 25
+        if "draw" in desc:
+            score += 20
+        if "strength" in desc or "dexterity" in desc or "focus" in desc:
+            score += 15
         if "gold" in desc:
             score += 35
         if "relic" in desc or opt.get("relic_name"):
@@ -917,10 +934,12 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
 
     is_ancient = event_data.get("is_ancient", False)
     event_id = str(event_data.get("event_id") or event_data.get("id") or "").upper()
+    ev_title = str(event_data.get("event_name") or event_data.get("title") or "").strip()
+    ev_body = str(event_data.get("body") or event_data.get("description") or "").strip()
     is_ancient_ev = bool(
         is_ancient or any(a in event_id for a in ["NEOW", "OROBAS", "PAEL", "TEZCATARA", "TANX", "NONUPEIPE", "VAKUU", "DARV"])
     )
-    is_architect_ev = ("THE_ARCHITECT" in event_id or "THE ARCHITECT" in str(event_data.get("title") or "").upper())
+    is_architect_ev = ("THE_ARCHITECT" in event_id or "THE ARCHITECT" in ev_title.upper())
     act = run_history.get("act", 1)
     floor = run_history.get("floor", 1)
     character = run_history.get("character", "")
@@ -943,15 +962,20 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
         else:
             opt_idx = None
         if opt_idx is not None:
+            raw_target = next((o for o in options if o.get("index") == opt_idx), None)
+            if raw_target is not None and raw_target.get("is_locked"):
+                log(f"Event: Injected option index {opt_idx} is locked! Rejecting selection.")
+                return
             chosen = next((o for o in unlocked_options if o.get("index") == opt_idx), None)
             if chosen is None and isinstance(opt_idx, int) and 0 <= opt_idx < len(unlocked_options):
-                chosen = unlocked_options[opt_idx]
+                if not any(o.get("index") == opt_idx and o.get("is_locked") for o in options):
+                    chosen = unlocked_options[opt_idx]
             if chosen is not None:
                 api_post({"action": "choose_event_option", "index": chosen["index"]})
                 run_history["events"].append(chosen.get("title", "EventOption"))
                 chosen_label = _ev_opt_label(chosen, prefer_relic=is_ancient_ev)
                 alt_labels = [_ev_opt_label(o, prefer_relic=is_ancient_ev) for o in unlocked_options if o is not chosen]
-                ev_name = str(event_data.get("title") or event_id or ("Ancient" if is_ancient_ev else "Event")).strip()
+                ev_name = str(ev_title or event_id or ("Ancient" if is_ancient_ev else "Event")).strip()
                 prefix = f"F{floor} {'Ancient' if is_ancient_ev else 'Event'} {ev_name}: picked {chosen_label}"
                 if alt_labels:
                     prefix += f" over [{', '.join(alt_labels)}]"
@@ -990,8 +1014,10 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "event",
             "event_id": event_id,
-            "title": event_data.get("title", ""),
-            "description": event_data.get("description", ""),
+            "event_name": ev_title,
+            "title": ev_title,
+            "body": ev_body,
+            "description": ev_body,
             "is_ancient": is_ancient_ev,
             "options": [
                 {
@@ -1212,7 +1238,12 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 elif "weapon" in title or "make an attack" in desc or "create an attack" in desc:
                     score += 75.0
                     relic_ids = [str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (player.get("relics") or [])]
-                    has_str_synergy = "strength" in arch.get("synergies", set()) or any(k in r for r in relic_ids for k in ["VAJRA", "GIRYA", "RED_SKULL", "SHURIKEN"])
+                    has_str_synergy = (
+                        "IRONCLAD_STRENGTH" in arch.get("synergies", set())
+                        or "strength" in arch.get("synergies", set())
+                        or any("strength" in str(dc.get("description", "")).lower() for dc in (deck or []))
+                        or any(k in r for r in relic_ids for k in ["VAJRA", "GIRYA", "RED_SKULL", "SHURIKEN"])
+                    )
                     if has_str_synergy:
                         score += 28.0
                 elif "gadget" in title or "make a power" in desc or "create a power" in desc:
@@ -1246,7 +1277,12 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 n_strikes = sum(1 for dc in (deck or []) if (str(dc.get("id", "")).upper().startswith("STRIKE_") or str(dc.get("name", "")).replace("+", "").strip() == "Strike") and not dc.get("enchantment"))
                 n_defends = sum(1 for dc in (deck or []) if (str(dc.get("id", "")).upper().startswith("DEFEND_") or str(dc.get("name", "")).replace("+", "").strip() == "Defend") and not dc.get("enchantment"))
                 relic_ids = [str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (player.get("relics") or [])]
-                has_dex_synergy = ("dexterity" in arch.get("synergies", set())) or any(any(k in r for k in ["KUNAI", "ODDLY_SMOOTH_STONE", "FOOTWORK"]) for r in relic_ids) or any("FOOTWORK" in str(dc.get("id", "")).upper() for dc in (deck or []))
+                has_dex_synergy = (
+                    ("dexterity" in arch.get("synergies", set()))
+                    or any("dexterity" in str(dc.get("description", "")).lower() for dc in (deck or []))
+                    or any(any(k in r for k in ["KUNAI", "ODDLY_SMOOTH_STONE", "FOOTWORK"]) for r in relic_ids)
+                    or any("FOOTWORK" in str(dc.get("id", "")).upper() for dc in (deck or []))
+                )
                 has_strike_dummy = any("STRIKE_DUMMY" in r for r in relic_ids)
                 if "combine strikes" in title or "ultimate strike" in desc:
                     score += 30.0 + (n_strikes - n_defends) * 14.0 + (25.0 if has_strike_dummy else 0.0)
@@ -1265,11 +1301,20 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
             if "DENSE_VEGETATION" in event_id and "rest" in title:
                 score -= 45
             m_gold_ev = re.search(r"(\d+)\s+gold", desc)
-            if m_gold_ev and "lose" not in desc:
+            is_losing_gold = any(w in desc for w in ["pay", "spend", "lose", "lost"]) or any(w in title for w in ["pay", "spend", "lose"])
+            if m_gold_ev:
                 g_amt = int(m_gold_ev.group(1))
-                score += min(72.0, max(22.0, g_amt * 0.26))
-            elif ("gold" in desc or "gold" in title) and "lose" not in desc:
-                score += 32
+                if is_losing_gold:
+                    if "WATERLOGGED_SCRIPTORIUM" not in event_id and "MORPHIC_GROVE" not in event_id:
+                        score -= min(60.0, max(15.0, g_amt * 0.25))
+                else:
+                    score += min(72.0, max(22.0, g_amt * 0.26))
+            elif ("gold" in desc or "gold" in title):
+                if is_losing_gold:
+                    if "WATERLOGGED_SCRIPTORIUM" not in event_id and "MORPHIC_GROVE" not in event_id:
+                        score -= 25.0
+                else:
+                    score += 32.0
 
             grants_relic = (
                 "relic" in desc
@@ -1332,14 +1377,20 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
             if "potion" in desc and "lose" not in desc:
                 score += 22
             if "max hp" in desc:
-                if "lose" in desc or "reduce" in desc or "-" in desc:
+                is_losing_max_hp = bool(
+                    ("lose" in desc and "max hp" in desc)
+                    or ("reduce" in desc and "max hp" in desc)
+                    or re.search(r"-\s*\d+\s*max\s*hp", desc)
+                )
+                if is_losing_max_hp:
                     if grants_relic and hp_pct > 0.45:
                         # Trading small Max HP for a permanent Relic (e.g., Drowning Beacon: Climb -> Fresnel Lens) is high EV!
                         score -= 18 * high_reward_hp_scale
                     else:
                         score -= (120 if hp_pct <= 0.50 else 45) * caution_scale
                 else:
-                    score += 24
+                    if "WATERLOGGED_SCRIPTORIUM" not in event_id:
+                        score += 24
 
             if "curse" in desc or "injury" in desc or "regret" in desc or "writhe" in desc or "clumsy" in desc:
                 score -= 60
@@ -1851,7 +1902,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     # 2. Multi-step M3 bindings (Campfire smith -> card_select, Shop removal -> card_select, Event -> card_select)
     bound_dec = None
     if is_upgrade_screen:
-        bound_dec = consume_ooc_binding(session_cache, "rest_smith")
+        bound_dec = consume_ooc_binding(session_cache, "rest_smith") or consume_ooc_binding(session_cache, "event_card_select")
     elif is_remove_screen:
         bound_dec = consume_ooc_binding(session_cache, "shop_removal") or consume_ooc_binding(session_cache, "event_card_select")
     else:
@@ -1864,10 +1915,10 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         avail_idx_set = {c.get("index") for c in (avail_pool or []) if isinstance(c, dict)}
         if isinstance(bound_dec.get("target_card_ids"), list):
             b_indices = match_card_indices_by_id(avail_pool, bound_dec["target_card_ids"])
-        elif bound_dec.get("target_card_index") is not None and bound_dec.get("target_card_index") in avail_idx_set:
-            b_indices = [bound_dec["target_card_index"]]
         elif bound_dec.get("target_card_id"):
             b_indices = match_card_indices_by_id(avail_pool, [bound_dec["target_card_id"]])
+        elif bound_dec.get("target_card_index") is not None and bound_dec.get("target_card_index") in avail_idx_set:
+            b_indices = [bound_dec["target_card_index"]]
         elif bound_dec.get("target_card_index") is not None:
             b_indices = [bound_dec["target_card_index"]]
         if b_indices:
@@ -1989,12 +2040,15 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     deck = get_current_deck(state)
     character = player.get("character", run_history.get("character", ""))
 
+    battle = state.get("battle") or {}
+    alive_enemies = [e for e in (battle.get("enemies") or []) if int(e.get("hp") or 0) > 0]
     is_in_combat = (
-        bool(state.get("battle"))
-        or bool(player.get("hand"))
-        or bool(player.get("draw_pile"))
-        or bool(player.get("discard_pile"))
-        or any(w in prompt for w in ["hand", "draw pile", "discard pile", "exhaust pile", "this turn"])
+        bool(state.get("in_combat"))
+        or bool(card_select.get("in_combat"))
+        or bool(state.get("combat_state"))
+        or bool(battle.get("is_play_phase"))
+        or bool(alive_enemies)
+        or (bool(state.get("battle")) and (bool(player.get("hand")) or bool(player.get("draw_pile"))))
     )
     if yield_for_agent and not is_in_combat and unselected:
         yield_payload = {
@@ -2292,6 +2346,8 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             return
         if isinstance(_injected_hs, int):
             _hs_idxs = [_injected_hs]
+        elif isinstance(_injected_hs, (list, tuple)):
+            _hs_idxs = list(_injected_hs)
         elif isinstance(_injected_hs, dict):
             if isinstance(_injected_hs.get("indices"), list):
                 _hs_idxs = list(_injected_hs["indices"])
@@ -2305,14 +2361,16 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             _res_idx = _resolve_card_index_in_pool(cards, _ri)
             if _res_idx is not None and _res_idx not in _resolved_hs:
                 _resolved_hs.append(_res_idx)
-        # NPlayerHand removes selected holders immediately on SelectCardInSimpleMode,
-        # so multi-card selections MUST be sent in descending card_index order!
-        _resolved_hs.sort(reverse=True)
+        # First slice by remaining selectable capacity, then sort descending by index
+        # to ensure ActiveHolders index shifts don't disrupt multi-card selection.
+        allowed_count = max(0, max_select - len(selected_cards))
+        targets_to_pick = list(_resolved_hs[:allowed_count])
+        targets_to_pick.sort(reverse=True)
         _hs_picked = 0
-        for _res_idx in _resolved_hs[:max_select]:
+        for _res_idx in targets_to_pick:
             api_post({"action": "combat_select_card", "card_index": _res_idx})
             _hs_picked += 1
-        if _hs_picked > 0:
+        if _hs_picked > 0 or min_select == 0:
             api_post({"action": "combat_confirm_selection"})
             log(f"Injected hand select confirmed ({_hs_picked} card(s))")
             if _should_sleep:
@@ -2370,7 +2428,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             unupgraded = [c for c in cards if is_card_upgradable(c)]
             pool = unupgraded if unupgraded else cards
             target = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
-        elif any(w in prompt for w in ["exhaust", "discard", "recycle", "put", "transform", "replace"]) or _is_turn_transform_prompt(prompt) or "transform" in mode:
+        elif any(w in prompt for w in ["exhaust", "discard", "recycle", "transform", "replace"]) or _is_turn_transform_prompt(prompt) or "transform" in mode:
             is_discard = ("discard" in prompt) or ("replace" in prompt)
 
             battle = state.get("battle", {})
@@ -2503,10 +2561,35 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 target = None
             else:
                 target = min(cards, key=discard_priority)
-        elif "retain" in prompt:
-            target = max(cards, key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=state))
+        elif "retain" in prompt or "put" in prompt or "top" in prompt:
+            def _retain_score(c):
+                if is_status_or_curse_id(c):
+                    return -1000.0
+                return evaluate_retain_target(c, deck=deck, character=character, state=state)
+
+            if is_multi_select:
+                valid_cands = [c for c in cards if _retain_score(c) > 0]
+                valid_cands.sort(key=_retain_score, reverse=True)
+                if len(valid_cands) < min_select:
+                    rem_cands = sorted((c for c in cards if c not in valid_cands), key=_retain_score, reverse=True)
+                    valid_cands.extend(rem_cands[: min_select - len(valid_cands)])
+                allowed_count = max(0, max_select - len(selected_cards))
+                selected_targets = valid_cands[:allowed_count]
+                target = None
+            else:
+                best_c = max(cards, key=_retain_score)
+                if min_select == 0 and _retain_score(best_c) <= 0:
+                    target = None
+                else:
+                    target = best_c
         else:
-            target = max(cards, key=lambda c: evaluate_card(c, deck=deck, character=character))
+            if is_multi_select:
+                ranked = sorted(cards, key=lambda c: evaluate_card(c, deck=deck, character=character), reverse=True)
+                allowed_count = max(0, max_select - len(selected_cards))
+                selected_targets = ranked[:allowed_count]
+                target = None
+            else:
+                target = max(cards, key=lambda c: evaluate_card(c, deck=deck, character=character))
 
         if selected_targets is not None:
             # Submit multi-card selections in descending card_index order to avoid ActiveHolders index shifts
