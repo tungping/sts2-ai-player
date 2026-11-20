@@ -1,20 +1,28 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Relics;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 
 namespace STS2_MCP;
 
@@ -307,19 +315,84 @@ public static partial class McpMod
         return list;
     }
 
+    internal static string GetGameBuildId()
+    {
+        try
+        {
+            var version = MegaCrit.Sts2.Core.Nodes.NGame.GetGameVersion();
+            if (!string.IsNullOrWhiteSpace(version))
+                return version;
+        }
+        catch { }
+
+        try
+        {
+            var asm = typeof(MegaCrit.Sts2.Core.Runs.RunManager).Assembly;
+            var ver = asm.GetName().Version;
+            if (ver != null)
+                return $"v{ver.Major}.{ver.Minor}.{ver.Build}";
+        }
+        catch { }
+
+        return "v0.113.0";
+    }
+
+    internal static List<NEventOptionButton> GetValidEventOptionButtons(NEventRoom uiRoom)
+    {
+        return FindAll<NEventOptionButton>(uiRoom)
+            .Where(b => IsLiveNode(b) && b.Option != null)
+            .ToList();
+    }
+
+    internal static List<NCardHolder> GetValidCardRewardHolders(NCardRewardSelectionScreen screen)
+    {
+        return FindAllSortedByPosition<NCardHolder>(screen)
+            .Where(h => IsLiveNode(h) && h.CardModel != null)
+            .ToList();
+    }
+
+    internal static List<NRelicBasicHolder> GetValidRelicSelectionHolders(NChooseARelicSelection screen)
+    {
+        return FindAll<NRelicBasicHolder>(screen)
+            .Where(h => IsLiveNode(h) && h.Relic?.Model != null)
+            .ToList();
+    }
+
+    internal static List<NTreasureRoomRelicHolder> GetValidTreasureRelicHolders(NTreasureRoomRelicCollection collection)
+    {
+        return FindAll<NTreasureRoomRelicHolder>(collection)
+            .Where(h => IsLiveNode(h) && h.IsEnabled && h.Visible && h.Relic?.Model != null)
+            .ToList();
+    }
+
+    internal static List<NHandCardHolder> GetValidHandActiveHolders(NPlayerHand hand)
+    {
+        return hand.ActiveHolders
+            .Where(h => IsLiveNode(h) && h.CardModel != null)
+            .ToList();
+    }
+
+    internal static List<MerchantEntry> GetValidMerchantEntries(MerchantInventory inventory)
+    {
+        return inventory.AllEntries.Where(e => e != null).ToList();
+    }
+
     /// <summary>
     /// FindAll variant that sorts results by visual position (row-major: top-to-bottom, left-to-right).
     /// NGridCardHolder.OnFocus() calls MoveToFront() which scrambles child order for z-rendering.
     /// Sorting by GlobalPosition restores the correct visual order for both single-row (card rewards,
     /// choose-a-card) and multi-row (deck selection grids) layouts.
+    /// A 12f tolerance on Y prevents floating-point jitter from reversing cards on the same horizontal row.
     /// </summary>
     internal static List<T> FindAllSortedByPosition<T>(Node start) where T : Control
     {
         var list = FindAll<T>(start);
         list.Sort((a, b) =>
         {
-            int cmp = a.GlobalPosition.Y.CompareTo(b.GlobalPosition.Y);
-            return cmp != 0 ? cmp : a.GlobalPosition.X.CompareTo(b.GlobalPosition.X);
+            float diffY = a.GlobalPosition.Y - b.GlobalPosition.Y;
+            if (Math.Abs(diffY) > 12f)
+                return diffY < 0 ? -1 : 1;
+            return a.GlobalPosition.X.CompareTo(b.GlobalPosition.X);
         });
         return list;
     }
@@ -697,6 +770,9 @@ public static partial class McpMod
         string? fallback,
         Node? openModal)
     {
+        if (button == null || !IsLiveNode(button) || !button.IsEnabled)
+            return;
+
         if (!(IsControlVisibleInTree(button) || IsControlVisibleInOpenModal(button, openModal)))
             return;
 

@@ -260,7 +260,12 @@ public static partial class McpMod
 
             if (path == "/")
             {
-                SendJson(response, new { message = $"Hello from STS2 MCP v{Version}", status = "ok" });
+                SendJson(response, new Dictionary<string, object?>
+                {
+                    ["message"] = $"Hello from STS2 MCP v{Version}",
+                    ["status"] = "ok",
+                    ["build_id"] = GetGameBuildId()
+                });
             }
             else if (path == "/api/v1/singleplayer")
             {

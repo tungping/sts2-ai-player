@@ -818,7 +818,9 @@ public static partial class McpMod
             ["act"] = runState.CurrentActIndex + 1,
             ["floor"] = runState.TotalFloor,
             ["game_mode"] = runState.IsCustomGame ? "custom" : runState.GameMode.ToString().ToLowerInvariant(),
-            ["ascension"] = runState.AscensionLevel
+            ["ascension"] = runState.AscensionLevel,
+            ["seed"] = runState.Rng?.StringSeed ?? runState.Rng?.Seed.ToString(),
+            ["build_id"] = GetGameBuildId()
         };
 
         // Always include full player data (relics, potions, deck, etc.) on every screen
@@ -1454,6 +1456,7 @@ public static partial class McpMod
         var combatState = player.PlayerCombatState;
 
         state["character"] = SafeGetText(() => player.Character.Title);
+        state["character_id"] = player.Character?.Id.Entry;
         state["hp"] = creature.CurrentHp;
         state["max_hp"] = creature.MaxHp;
         state["block"] = creature.Block;
@@ -1467,17 +1470,18 @@ public static partial class McpMod
             state["max_energy"] = combatState.MaxEnergy;
 
             // Stars (The Regent's resource, conditionally shown)
-            if (player.Character.ShouldAlwaysShowStarCounter || combatState.Stars > 0)
+            if (player.Character?.ShouldAlwaysShowStarCounter == true || combatState.Stars > 0)
             {
                 state["stars"] = combatState.Stars;
             }
 
             // Arrows (The Fool's resource)
             var arrows = combatState.Arrows;
-            if (arrows != null && arrows.Count > 0)
+            bool isFool = string.Equals(player.Character?.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase);
+            if (isFool || (arrows != null && arrows.Count > 0))
             {
                 state["arrows"] = combatState.AvailableArrowCount;
-                state["total_arrows"] = arrows.Count;
+                state["total_arrows"] = arrows?.Count ?? 0;
             }
 
             // Melodies played this turn (The Fool's resource)
@@ -1488,7 +1492,7 @@ public static partial class McpMod
                 if (MelodyCmd.PlayedChoThisTurn(player)) melodiesPlayed.Add("CHO");
                 if (MelodyCmd.PlayedKiThisTurn(player)) melodiesPlayed.Add("KI");
                 int melodiesThisTurn = MelodyCmd.MelodiesThisTurn(player);
-                if (melodiesThisTurn > 0 || melodiesPlayed.Count > 0 || string.Equals(player.Character.Id.Entry, "FOOL", StringComparison.OrdinalIgnoreCase))
+                if (melodiesThisTurn > 0 || melodiesPlayed.Count > 0 || isFool)
                 {
                     state["melodies_this_turn"] = melodiesThisTurn;
                     state["melodies_played_this_turn"] = melodiesPlayed;
@@ -1670,14 +1674,14 @@ public static partial class McpMod
 
     private static Dictionary<string, object?> BuildCardState(CardModel card, int index)
     {
-        card.CanPlay(out var unplayableReason, out _);
+        bool canPlayResult = card.CanPlay(out var unplayableReason, out _);
 
         var state = BuildCardInfo(card);
         state["index"] = index;
         state["description"] = SafeGetCardDescription(card); // hand cards use default pile
         state["target_type"] = card.TargetType.ToString();
-        state["can_play"] = unplayableReason == UnplayableReason.None;
-        state["unplayable_reason"] = unplayableReason != UnplayableReason.None ? unplayableReason.ToString() : null;
+        state["can_play"] = canPlayResult && unplayableReason == UnplayableReason.None;
+        state["unplayable_reason"] = (!canPlayResult || unplayableReason != UnplayableReason.None) ? unplayableReason.ToString() : null;
         return state;
     }
 
@@ -1719,14 +1723,7 @@ public static partial class McpMod
         var list = new List<Dictionary<string, object?>>();
         foreach (var card in cards)
         {
-            // Pile cards only need a subset - keep it lightweight
-            list.Add(new Dictionary<string, object?>
-            {
-                ["name"] = SafeGetText(() => card.Title),
-                ["cost"] = GetCostDisplay(card),
-                ["star_cost"] = GetStarCostDisplay(card),
-                ["description"] = SafeGetCardDescription(card, pile)
-            });
+            list.Add(BuildCardInfo(card, pile));
         }
         return list;
     }
@@ -1838,7 +1835,7 @@ public static partial class McpMod
         var options = new List<Dictionary<string, object?>>();
         if (uiRoom != null)
         {
-            var buttons = FindAll<NEventOptionButton>(uiRoom);
+            var buttons = GetValidEventOptionButtons(uiRoom);
             int index = 0;
             foreach (var button in buttons)
             {
@@ -2135,6 +2132,12 @@ public static partial class McpMod
                 item["card_rarity"] = cardInfo["rarity"];
                 item["card_description"] = cardInfo["description"];
                 item["keywords"] = cardInfo["keywords"];
+                item["is_upgraded"] = cardInfo.GetValueOrDefault("is_upgraded", false);
+                item["is_upgradable"] = cardInfo.GetValueOrDefault("is_upgradable", false);
+                if (cardInfo.TryGetValue("enchantment", out var ench))
+                    item["enchantment"] = ench;
+                if (cardInfo.TryGetValue("affliction", out var affl))
+                    item["affliction"] = affl;
             }
             items.Add(item);
             index++;
@@ -2258,6 +2261,7 @@ public static partial class McpMod
             var travelable = FindAll<NMapPoint>(mapScreen)
                 .Where(mp => mp.State == MapPointState.Travelable && mp.Point != null)
                 .OrderBy(mp => mp.Point!.coord.col)
+                .ThenBy(mp => mp.Point!.coord.row)
                 .ToList();
 
             int index = 0;
@@ -2420,7 +2424,7 @@ public static partial class McpMod
     {
         var state = new Dictionary<string, object?>();
 
-        var cardHolders = FindAllSortedByPosition<NCardHolder>(cardScreen);
+        var cardHolders = GetValidCardRewardHolders(cardScreen);
         var cards = new List<Dictionary<string, object?>>();
         int index = 0;
         foreach (var holder in cardHolders)
@@ -2497,6 +2501,14 @@ public static partial class McpMod
             var textVariant = bottomLabel.Get("text");
             string? prompt = textVariant.VariantType != Godot.Variant.Type.Nil ? StripRichTextTags(textVariant.AsString()) : null;
             state["prompt"] = prompt;
+        }
+
+        // Selection bounds from screen preferences
+        if (GetInstanceFieldValue(screen, "_prefs") is MegaCrit.Sts2.Core.CardSelection.CardSelectorPrefs prefs)
+        {
+            state["min_select"] = prefs.MinSelect;
+            state["max_select"] = prefs.MaxSelect;
+            state["target_count"] = prefs.MaxSelect;
         }
 
         // Full underlying card list (virtual-scrolled grids only instantiate ~25 NGridCardHolder nodes)
@@ -2578,7 +2590,7 @@ public static partial class McpMod
         bool canCancel = false;
         if (previewShowing)
         {
-            foreach (var container in new[] { previewSingle, previewMulti, previewGeneric })
+            foreach (var container in new[] { previewSingle, previewMulti, previewGeneric, previewEnchantSingle, previewEnchantMulti })
             {
                 if (container?.Visible == true)
                 {
@@ -2597,7 +2609,7 @@ public static partial class McpMod
 
         // Confirm button - search all preview containers and main screen
         bool canConfirm = false;
-        foreach (var container in new[] { previewSingle, previewMulti, previewGeneric })
+        foreach (var container in new[] { previewSingle, previewMulti, previewGeneric, previewEnchantSingle, previewEnchantMulti })
         {
             if (container?.Visible == true)
             {
@@ -2813,7 +2825,7 @@ public static partial class McpMod
         // Selectable cards (visible holders in the hand)
         var selectableCards = new List<Dictionary<string, object?>>();
         int index = 0;
-        foreach (var holder in hand.ActiveHolders)
+        foreach (var holder in GetValidHandActiveHolders(hand))
         {
             var card = holder.CardModel;
             if (card == null) continue;
@@ -2883,7 +2895,7 @@ public static partial class McpMod
 
         state["prompt"] = "Choose a relic.";
 
-        var relicHolders = FindAll<NRelicBasicHolder>(screen);
+        var relicHolders = GetValidRelicSelectionHolders(screen);
         var relics = new List<Dictionary<string, object?>>();
         int index = 0;
         foreach (var holder in relicHolders)
@@ -3022,12 +3034,13 @@ public static partial class McpMod
             return state;
         }
 
-        // Auto-open chest if not yet opened
+        // Auto-open chest if not yet opened and safe to interact
         var chestButton = treasureUI.GetNodeOrNull<NClickableControl>("Chest");
-        if (chestButton is { IsEnabled: true })
+        if (chestButton is { IsEnabled: true } && IsLiveNode(chestButton) && IsControlVisibleInTree(chestButton))
         {
             chestButton.ForceClick();
             state["message"] = "Opening chest...";
+            state["can_proceed"] = treasureUI.ProceedButton?.IsEnabled ?? false;
             return state;
         }
 
@@ -3035,9 +3048,7 @@ public static partial class McpMod
         var relicCollection = treasureUI.GetNodeOrNull<NTreasureRoomRelicCollection>("%RelicCollection");
         if (relicCollection?.Visible == true)
         {
-            var holders = FindAll<NTreasureRoomRelicHolder>(relicCollection)
-                .Where(h => h.IsEnabled && h.Visible)
-                .ToList();
+            var holders = GetValidTreasureRelicHolders(relicCollection);
 
             var relics = new List<Dictionary<string, object?>>();
             int index = 0;
@@ -3082,15 +3093,16 @@ public static partial class McpMod
         {
             if (!power.IsVisible) continue;
 
-            // Per-power try/catch: HoverTips getter calls into game engine code
+            string? resolvedDesc = null;
+            var extraTips = new List<IHoverTip>();
+
+            // Per-power inner try/catch: HoverTips getter calls into game engine code
             // (LocString resolution, DynamicVars, virtual ExtraHoverTips) that can
-            // throw during state transitions. Skip the power rather than fail the
-            // entire state query.
+            // throw during state transitions. Wrap tooltip resolution separately so
+            // failures fall back to SmartDescription instead of dropping the power.
             try
             {
                 var allTips = power.HoverTips.ToList();
-                string? resolvedDesc = null;
-                var extraTips = new List<IHoverTip>();
                 foreach (var tip in allTips)
                 {
                     if (tip.Id == power.Id.ToString())
@@ -3103,8 +3115,13 @@ public static partial class McpMod
                         extraTips.Add(tip);
                     }
                 }
-                resolvedDesc ??= SafeGetText(() => power.SmartDescription);
+            }
+            catch { /* tooltip resolution failed; fall back to SmartDescription */ }
 
+            resolvedDesc ??= SafeGetText(() => power.SmartDescription);
+
+            try
+            {
                 var powerEntry = new Dictionary<string, object?>
                 {
                     ["id"] = power.Id.Entry,
@@ -3120,7 +3137,7 @@ public static partial class McpMod
                 }
                 powers.Add(powerEntry);
             }
-            catch { /* skip this power - game engine state may be inconsistent */ }
+            catch { /* skip this power only if basic properties throw */ }
         }
         return powers;
     }
@@ -3138,7 +3155,7 @@ public static partial class McpMod
             pets.Add(new Dictionary<string, object?>
             {
                 ["id"] = osty.Monster?.Id.Entry ?? "OSTY",
-                ["name"] = SafeGetText(() => osty.Monster?.Title) ?? "Otsy",
+                ["name"] = SafeGetText(() => osty.Monster?.Title) ?? "Osty",
                 ["alive"] = osty.IsAlive,
                 ["hp"] = osty.CurrentHp,
                 ["max_hp"] = osty.MaxHp,

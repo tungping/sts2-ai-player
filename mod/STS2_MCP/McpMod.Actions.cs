@@ -306,7 +306,7 @@ public static partial class McpMod
         if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
             return Error("Missing or invalid 'index' (event option index must be an integer)");
 
-        var buttons = FindAll<NEventOptionButton>(uiRoom);
+        var buttons = GetValidEventOptionButtons(uiRoom);
 
         if (buttons.Count == 0)
             return Error("No event options available");
@@ -478,6 +478,7 @@ public static partial class McpMod
         var travelable = FindAll<NMapPoint>(mapScreen)
             .Where(mp => mp.State == MapPointState.Travelable && mp.Point != null)
             .OrderBy(mp => mp.Point!.coord.col)
+            .ThenBy(mp => mp.Point!.coord.row)
             .ToList();
 
         if (travelable.Count == 0)
@@ -540,7 +541,7 @@ public static partial class McpMod
         if (!data.TryGetValue("card_index", out var indexElem) || !indexElem.TryGetInt32Safe(out int cardIndex))
             return Error("Missing or invalid 'card_index': must be an integer");
 
-        var cardHolders = FindAllSortedByPosition<NCardHolder>(cardScreen);
+        var cardHolders = GetValidCardRewardHolders(cardScreen);
         if (cardIndex < 0 || cardIndex >= cardHolders.Count)
             return Error($"Card index {cardIndex} out of range (screen has {cardHolders.Count} cards)");
 
@@ -572,29 +573,46 @@ public static partial class McpMod
 
         int targetIdx = 0;
         string? targetOption = defaultOption;
+        bool hasExplicitIndex = false;
         if (data != null)
         {
             if (data.TryGetValue("option", out var optElem) && optElem.TryGetString(out var optStr))
                 targetOption = optStr;
             else if (data.TryGetValue("index", out var idxElem) && idxElem.TryGetInt32Safe(out var idxVal))
+            {
                 targetIdx = idxVal;
+                hasExplicitIndex = true;
+            }
         }
 
-        if (!string.IsNullOrWhiteSpace(targetOption) && extraOptions != null)
+        if (!string.IsNullOrWhiteSpace(targetOption))
         {
+            if (extraOptions == null)
+                return Error($"Card reward option '{targetOption}' requested, but alternative options are unavailable");
+
+            bool found = false;
             for (int i = 0; i < altButtons.Count && i < extraOptions.Count; i++)
             {
                 if (extraOptions[i] is MegaCrit.Sts2.Core.Entities.CardRewardAlternatives.CardRewardAlternative alt
                     && string.Equals(alt.OptionId, targetOption, System.StringComparison.OrdinalIgnoreCase))
                 {
                     targetIdx = i;
+                    found = true;
                     break;
                 }
             }
+            if (!found)
+                return Error($"Card reward option '{targetOption}' not found among available alternatives");
         }
-
-        if (targetIdx < 0 || targetIdx >= altButtons.Count)
+        else if (hasExplicitIndex)
+        {
+            if (targetIdx < 0 || targetIdx >= altButtons.Count)
+                return Error($"Card reward alternative index {targetIdx} out of range ({altButtons.Count} alternatives available)");
+        }
+        else
+        {
             targetIdx = 0;
+        }
 
         string chosenOptionId = "Skip";
         if (extraOptions != null && targetIdx < extraOptions.Count && extraOptions[targetIdx] is MegaCrit.Sts2.Core.Entities.CardRewardAlternatives.CardRewardAlternative chosenAlt)
@@ -614,8 +632,15 @@ public static partial class McpMod
 
     private static Dictionary<string, object?> ExecuteProceed()
     {
-        // Try rewards overlay
+        var runState = RunManager.Instance?.IsInProgress == true ? RunManager.Instance.DebugOnlyGetState() : null;
+        if (runState == null)
+            return Error("No active run");
+
         var overlay = NOverlayStack.Instance?.Peek();
+        if (overlay != null && overlay is not NRewardsScreen)
+            return Error($"Cannot proceed while modal/overlay {overlay.GetType().Name} is open");
+
+        // Try rewards overlay
         if (overlay is NRewardsScreen rewardsScreen)
         {
             var btn = FindFirst<NProceedButton>(rewardsScreen);
@@ -627,7 +652,7 @@ public static partial class McpMod
         }
 
         // Try rest site
-        if (NRestSiteRoom.Instance is { } restRoom && restRoom.ProceedButton.IsEnabled)
+        if (NRestSiteRoom.Instance is { } restRoom && restRoom.ProceedButton?.IsEnabled == true)
         {
             restRoom.ProceedButton.ForceClick();
             return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Proceeding from rest site" };
@@ -647,7 +672,7 @@ public static partial class McpMod
                     ["message"] = "Closing shop inventory; call proceed again to leave the shop room"
                 };
             }
-            if (merchRoom.ProceedButton.IsEnabled)
+            if (merchRoom.ProceedButton?.IsEnabled == true)
             {
                 merchRoom.ProceedButton.ForceClick();
                 return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Proceeding from shop" };
@@ -684,7 +709,7 @@ public static partial class McpMod
         // Try treasure room
         var treasureUI = FindFirst<NTreasureRoom>(
             ((Godot.SceneTree)Godot.Engine.GetMainLoop()).Root);
-        if (treasureUI != null && treasureUI.ProceedButton.IsEnabled)
+        if (treasureUI?.ProceedButton != null && treasureUI.ProceedButton.IsEnabled)
         {
             treasureUI.ProceedButton.ForceClick();
             return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Proceeding from treasure room" };
@@ -763,7 +788,7 @@ public static partial class McpMod
             // interaction surface. Some clients repeat select_card(index) because
             // older state responses only exposed card indices. Treat that repeated
             // selection as confirmation instead of emitting a no-op grid signal.
-            foreach (var containerName in new[] { "%UpgradeSinglePreviewContainer", "%UpgradeMultiPreviewContainer", "%PreviewContainer" })
+            foreach (var containerName in new[] { "%UpgradeSinglePreviewContainer", "%UpgradeMultiPreviewContainer", "%PreviewContainer", "%EnchantSinglePreviewContainer", "%EnchantMultiPreviewContainer" })
             {
                 if (gridScreen.GetNodeOrNull<Godot.Control>(containerName)?.Visible == true)
                 {
@@ -1022,7 +1047,7 @@ public static partial class McpMod
         if (!data.TryGetValue("card_index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
             return Error("Missing or invalid 'card_index' (index of the card in hand must be an integer)");
 
-        var holders = hand.ActiveHolders;
+        var holders = GetValidHandActiveHolders(hand);
         if (index < 0 || index >= holders.Count)
             return Error($"Card index {index} out of range ({holders.Count} selectable cards)");
 
@@ -1067,7 +1092,7 @@ public static partial class McpMod
         if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
             return Error("Missing or invalid 'index' (relic index must be an integer)");
 
-        var holders = FindAll<NRelicBasicHolder>(screen);
+        var holders = GetValidRelicSelectionHolders(screen);
         if (index < 0 || index >= holders.Count)
             return Error($"Relic index {index} out of range ({holders.Count} relics available)");
 
@@ -1115,9 +1140,7 @@ public static partial class McpMod
         if (!data.TryGetValue("index", out var indexElem) || !indexElem.TryGetInt32Safe(out int index))
             return Error("Missing or invalid 'index' (relic index must be an integer)");
 
-        var holders = FindAll<NTreasureRoomRelicHolder>(relicCollection)
-            .Where(h => h.IsEnabled && h.Visible)
-            .ToList();
+        var holders = GetValidTreasureRelicHolders(relicCollection);
 
         if (index < 0 || index >= holders.Count)
             return Error($"Relic index {index} out of range ({holders.Count} relics available)");
@@ -1221,7 +1244,12 @@ public static partial class McpMod
         // Try to match by entity_id pattern: "model_entry_N"
         // First try matching by combat_id if it's a pure number
         if (uint.TryParse(entityId, out uint combatId))
-            return combatState.GetCreature(combatId);
+        {
+            var c = combatState.GetCreature(combatId);
+            if (c is { IsAlive: true, Side: CombatSide.Enemy })
+                return c;
+            return null;
+        }
 
         // Match by entity_id pattern (e.g., "jaw_worm_0")
         // We rebuild the entity IDs the same way as BuildEnemyState
