@@ -1673,5 +1673,295 @@ class TestFix06CombatEngineLethalAndEotPrecision(unittest.TestCase):
         self.assertFalse(is_lethal_single, "Neither alone can kill 60 HP enemy")
 
 
+class TestFix07MultiEnemyAndFormulaPrecision(unittest.TestCase):
+    """Regression tests for FIX-07: multi-enemy beam search, card formulas, and potion guards."""
+
+    def test_status_getters_signed_and_prefix_collision(self):
+        from sts2_auto.core.combat_engine import (
+            get_player_status_amount,
+            get_enemy_status_amount,
+        )
+
+        player = {
+            "powers": [
+                {"id": "STRENGTH", "amount": -2},
+                {"id": "LOSE_STRENGTH", "amount": 4},
+                {"id": "DEXTERITY", "amount": -1},
+                {"id": "LOSE_DEXTERITY", "amount": 2},
+                {"id": "FOCUS", "amount": -3},
+            ]
+        }
+        enemy = {
+            "powers": [
+                {"id": "STRENGTH", "amount": -4},
+                {"id": "TEMPORARY_STRENGTH", "amount": 6},
+                {"id": "FOCUS", "amount": -1},
+            ]
+        }
+
+        self.assertEqual(get_player_status_amount(player, "STRENGTH"), -2)
+        self.assertEqual(get_player_status_amount(player, "DEXTERITY"), -1)
+        self.assertEqual(get_player_status_amount(player, "FOCUS"), -3)
+        self.assertEqual(get_enemy_status_amount(enemy, "STRENGTH"), -4)
+        self.assertEqual(get_enemy_status_amount(enemy, "FOCUS"), -1)
+
+    def test_enemy_is_attacking_all_sts2_intent_types(self):
+        from sts2_auto.core.combat_engine import enemy_is_attacking
+
+        self.assertTrue(enemy_is_attacking({"intents": [{"type": "SingleAttack", "label": "12"}]}))
+        self.assertTrue(enemy_is_attacking({"intents": [{"type": "MultiAttack", "label": "3x4"}]}))
+        self.assertTrue(enemy_is_attacking({"intents": [{"type": "DeathBlow", "label": "99"}]}))
+        self.assertTrue(enemy_is_attacking({"intents": [{"type": "Attack", "label": "7"}]}))
+        self.assertFalse(enemy_is_attacking({"intents": [{"type": "Defend"}]}))
+        self.assertFalse(enemy_is_attacking({"intents": [{"type": "Buff"}]}))
+
+    def test_song_path_and_violent_chord_tutor(self):
+        from sts2_auto.core.combat_engine import _evaluate_tutor_candidates
+
+        # CHO melody triggers Song Path (gives block); WAH triggers Violent Chord (deals damage)
+        draw_pile = [
+            {"id": "CHO_CARD", "name": "Cho Card", "type": "Skill", "cost": 1, "description": "Melody: CHO.", "tags": ["CHO"], "can_play": True},
+            {"id": "WAH_CARD", "name": "Wah Card", "type": "Attack", "cost": 1, "description": "Melody: WAH.", "tags": ["WAH"], "can_play": True},
+        ]
+        enemy_atk = {"id": "e1", "hp": 20, "block": 0, "intent_damage": 10, "intent_is_attack": True}
+        sim_ctx_sp = {"energy": 2, "stars": 0, "melodies": frozenset(), "motif_amt": 0, "enemies": [enemy_atk]}
+        sim_ctx_vc = {"energy": 2, "stars": 0, "melodies": frozenset(), "motif_amt": 0, "enemies": [enemy_atk]}
+        player_sp = {"hp": 50, "max_hp": 80, "block": 0, "powers": [{"id": "SONG_PATH", "amount": 8}]}
+        player_vc = {"hp": 50, "max_hp": 80, "block": 0, "powers": [{"id": "VIOLENT_CHORD", "amount": 5}]}
+        alive_enemies = [enemy_atk]
+
+        # Under Song Path (def deficit = 10), CHO card should score high
+        _, sc_sp_cho, best_sp = _evaluate_tutor_candidates("Any", [draw_pile[0]], sim_ctx_sp, player_sp, alive_enemies)
+        # Under Violent Chord, WAH card should score high
+        _, sc_vc_wah, best_vc = _evaluate_tutor_candidates("Any", [draw_pile[1]], sim_ctx_vc, player_vc, alive_enemies)
+
+        self.assertIsNotNone(best_sp)
+        self.assertEqual(best_sp.get("id"), "CHO_CARD")
+        self.assertIsNotNone(best_vc)
+        self.assertEqual(best_vc.get("id"), "WAH_CARD")
+
+    def test_estimate_card_block_rage_and_second_wind_return_zero(self):
+        from sts2_auto.core.combat_engine import estimate_card_block
+
+        rage = {"id": "RAGE", "type": "Skill", "description": "Whenever you play an Attack this turn, gain 3 Block."}
+        second_wind = {"id": "SECOND_WIND", "type": "Skill", "description": "Exhaust all non-Attack cards in hand. Gain 5 Block for each."}
+
+        self.assertEqual(estimate_card_block(rage), 0)
+        self.assertEqual(estimate_card_block(second_wind), 0)
+
+    def test_body_slam_and_times_up_damage(self):
+        from sts2_auto.core.combat_engine import estimate_card_damage
+
+        body_slam = {"id": "BODY_SLAM", "type": "Attack", "cost": "1", "description": "Deal damage equal to your current Block."}
+        times_up = {"id": "TIMES_UP", "type": "Skill", "cost": "1", "description": "Deals damage equal to enemy's Doom. (Deals 0 damage)"}
+
+        # Body slam with dynamic block 28
+        dmg_bs = estimate_card_damage(body_slam, current_player_block=28)
+        self.assertEqual(dmg_bs, 28)
+
+        # Time's up with live enemy doom 22
+        enemy = {"id": "boss", "doom": 22, "powers": [{"id": "DOOM", "amount": 22}]}
+        dmg_tu = estimate_card_damage(times_up, enemy=enemy)
+        self.assertEqual(dmg_tu, 22)
+
+    def test_shiv_accuracy_no_double_counting(self):
+        from sts2_auto.core.combat_engine import estimate_card_damage
+
+        # In STS2, card in hand already has Accuracy formatted into description: "Deal 8 damage."
+        shiv = {"id": "SHIV", "type": "Attack", "cost": "0", "description": "Deal 8 damage. Exhaust."}
+        player = {"powers": [{"id": "ACCURACY", "amount": 4}]}
+
+        # estimate_card_damage without explicit accuracy delta should return 8, NOT 8 + 4 = 12!
+        dmg = estimate_card_damage(shiv, player=player)
+        self.assertEqual(dmg, 8)
+
+    def test_multihit_vulnerable_floor_per_hit(self):
+        from sts2_auto.core.combat_engine import estimate_card_damage
+
+        # Twin Strike: 5 damage, 2 times
+        twin_strike = {"id": "TWIN_STRIKE", "type": "Attack", "cost": "1", "description": "Deal 5 damage 2 times."}
+        enemy = {"id": "e", "powers": [{"id": "VULNERABLE", "amount": 1}]}
+
+        # 5 * 1.5 = 7.5 -> 7 per hit * 2 = 14 (NOT int(10 * 1.5) = 15)
+        dmg = estimate_card_damage(twin_strike, enemy=enemy, force_vulnerable=True)
+        self.assertEqual(dmg, 14)
+
+    def test_turbo_does_not_purge_bad_luck(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        # Turbo puts a Void into your DISCARD PILE. It must not purge Bad Luck from hand!
+        turbo = {"id": "TURBO", "name": "Turbo", "type": "Skill", "cost": "0", "description": "Gain [E] [E]. Add a Void into your discard pile.", "can_play": True}
+        defend = {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block.", "can_play": True}
+        bad_luck = {"id": "BAD_LUCK", "name": "Bad Luck", "type": "Curse", "cost": "unplayable", "can_play": False, "description": "At the end of your turn, lose 6 HP."}
+
+        player = {"hp": 40, "max_hp": 75, "block": 0, "powers": [], "relics": []}
+        enemy = {"id": "e1", "name": "Enemy", "hp": 50, "max_hp": 50, "block": 0, "intents": [{"type": "Attack", "label": "10"}]}
+
+        card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[turbo, defend, bad_luck],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e1": 10},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=6,
+        )
+        # Even after playing Turbo and Defend, unblocked damage MUST still include the 6 HP loss from Bad Luck!
+        self.assertGreaterEqual(unblk, 6, "Bad Luck must not be purged by Turbo's mention of 'discard pile'")
+
+    def test_flex_grants_turn_strength(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        flex = {"id": "FLEX", "name": "Flex", "type": "Skill", "cost": "0", "description": "Gain 2 Strength. At the end of your turn, lose 2 Strength.", "can_play": True}
+        strike = {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage.", "can_play": True}
+
+        player = {"hp": 70, "max_hp": 80, "block": 0, "powers": [], "relics": []}
+        # Enemy with 8 HP: base Strike (6 dmg) cannot kill; Flex (2 Str) + Strike (8 dmg) kills!
+        enemy = {"id": "e1", "name": "Enemy", "hp": 8, "max_hp": 8, "block": 0, "intents": []}
+
+        card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[flex, strike],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e1": 0},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(card)
+        self.assertEqual(card.get("id"), "FLEX")
+        self.assertIn("Strike", trace)
+
+    def test_maul_bonus_chaining(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        maul1 = {"id": "MAUL", "name": "Maul", "type": "Attack", "cost": "1", "description": "Deal 6 damage. Increase the damage of all Maul cards by 2 this combat.", "can_play": True}
+        maul2 = {"id": "MAUL", "name": "Maul", "type": "Attack", "cost": "1", "description": "Deal 6 damage. Increase the damage of all Maul cards by 2 this combat.", "can_play": True}
+
+        player = {"hp": 70, "max_hp": 80, "block": 0, "powers": [], "relics": []}
+        # Enemy with 14 HP: 6 + 8 = 14 kills exactly if Maul bonus chains!
+        enemy = {"id": "e1", "name": "Enemy", "hp": 14, "max_hp": 14, "block": 0, "intents": []}
+
+        card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[maul1, maul2],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e1": 0},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(card)
+        self.assertEqual(len(trace), 2, "Both Maul cards should be played to reach 14 damage")
+
+    def test_second_wind_with_wounds_not_pruned(self):
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        second_wind = {"id": "SECOND_WIND", "name": "Second Wind", "type": "Skill", "cost": "1", "description": "Exhaust all non-Attack cards in hand. Gain 5 Block for each.", "can_play": True}
+        wound1 = {"id": "WOUND", "name": "Wound", "type": "Status", "cost": "unplayable", "description": "Unplayable.", "can_play": False}
+        wound2 = {"id": "WOUND", "name": "Wound", "type": "Status", "cost": "unplayable", "description": "Unplayable.", "can_play": False}
+
+        player = {"hp": 30, "max_hp": 80, "block": 0, "powers": [], "relics": []}
+        enemy = {"id": "e1", "name": "Enemy", "hp": 40, "max_hp": 40, "block": 0, "intents": [{"type": "Attack", "label": "10"}]}
+
+        card, target, score, trace, unblk = beam_search_best_turn_action(
+            hand=[second_wind, wound1, wound2],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e1": 10},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+        )
+        self.assertIsNotNone(card)
+        self.assertEqual(card.get("id"), "SECOND_WIND")
+        self.assertEqual(unblk, 0, "Second Wind exhausts 2 Wounds gaining 10 Block to fully block 10 incoming threat")
+
+    def test_foul_potion_suicide_guard(self):
+        from unittest.mock import patch
+        from sts2_auto.core.combat_engine import handle_combat
+
+        state = {
+            "screen_type": "combat",
+            "floor": 5,
+            "act": 1,
+            "player": {
+                "hp": 10,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "hand": [{"id": "DEFEND", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block.", "can_play": True}],
+                "potions": [
+                    {"id": "FOUL_POTION", "name": "Foul Potion", "can_use_in_combat": True, "slot": 0, "description": "Deal 20 damage. Lose 12 HP.", "target_type": "AnyEnemy"}
+                ],
+                "powers": [],
+                "relics": [],
+            },
+            "enemies": [
+                {"entity_id": "e1", "id": "e1", "name": "Enemy", "hp": 18, "max_hp": 25, "block": 0, "intents": [{"type": "Attack", "label": "5"}]}
+            ],
+        }
+
+        api_calls = []
+        def mock_api_post(payload):
+            api_calls.append(payload)
+            return {"status": "ok"}
+
+        handle_combat(state, api_post_fn=mock_api_post)
+        # Verify Foul Potion was NOT used (because 10 HP <= 12 HP self loss)
+        used_potions = [call for call in api_calls if call.get("action") == "use_potion"]
+        self.assertEqual(len(used_potions), 0, "Foul Potion at 10 HP must be blocked from suicide use")
+
+    def test_proactive_s_tier_potion_locked_in_hallway(self):
+        from unittest.mock import patch
+        from sts2_auto.core.combat_engine import handle_combat
+
+        state = {
+            "screen_type": "combat",
+            "floor": 2,
+            "act": 1,
+            "room_type": "monster",
+            "player": {
+                "hp": 75,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 3,
+                "hand": [{"id": "STRIKE", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage.", "can_play": True}],
+                "potions": [
+                    {"id": "ENTROPIC_BREW", "name": "Entropic Brew", "can_use_in_combat": True, "slot": 0, "description": "Fill all potion slots with random potions.", "target_type": "None"},
+                    {"id": "BLOCK_POTION", "name": "Block Potion", "can_use_in_combat": True, "slot": 1, "description": "Gain 12 Block.", "target_type": "None"},
+                    {"id": "ATTACK_POTION", "name": "Attack Potion", "can_use_in_combat": True, "slot": 2, "description": "Add a random attack.", "target_type": "None"},
+                ],
+                "powers": [],
+                "relics": [],
+            },
+            "enemies": [
+                {"entity_id": "e1", "id": "e1", "name": "Louse", "hp": 40, "max_hp": 40, "block": 0, "intents": [{"type": "Attack", "label": "7"}]}
+            ],
+        }
+
+        api_calls = []
+        def mock_api_post(payload):
+            api_calls.append(payload)
+            return {"status": "ok"}
+
+        handle_combat(state, api_post_fn=mock_api_post)
+        # Verify Entropic Brew (slot 0) was NOT proactively consumed
+        used_potions = [call for call in api_calls if call.get("action") == "use_potion" and call.get("slot") == 0]
+        self.assertEqual(len(used_potions), 0, "Entropic Brew (q=90) must not be blown on Round 1 of normal hallway combat")
+
+
 if __name__ == "__main__":
     unittest.main()
