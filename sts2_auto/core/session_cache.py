@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional
 
 try:
     from ..config import PROJECT_DIR
@@ -222,8 +222,10 @@ class SessionCache:
                 if not os.path.exists(cache_dir):
                     os.makedirs(cache_dir, exist_ok=True)
                 self._dir_ensured = True
-            with open(self.cache_path, "w", encoding="utf-8") as fp:
+            tmp_path = f"{self.cache_path}.tmp.{os.getpid()}"
+            with open(tmp_path, "w", encoding="utf-8") as fp:
                 fp.write(payload_str)
+            os.replace(tmp_path, self.cache_path)
             self._dirty = False
             self._last_saved_payload_str = payload_str
         except Exception:
@@ -240,16 +242,14 @@ class SessionCache:
         if self.run_seed != seed_str:
             had_old_seed = bool(self.run_seed)
             self.run_seed = seed_str
+            self._dirty = True
             if had_old_seed:
-                had_data = bool(self.static_scalars or self.context_scalars or self.transient_combat_decisions or self.last_yield or self.run_state)
                 self.static_scalars.clear()
                 self.context_scalars.clear()
                 self.transient_combat_decisions.clear()
                 self.last_yield = None
                 self.run_state.clear()
-                self._dirty = True
-                if had_data:
-                    self._save()
+            self._save()
 
     def save_run_state(self, snapshot: Dict[str, Any], save: bool = True) -> None:
         """Persists lightweight cross-process run_history snapshot bound to run_seed."""
@@ -280,6 +280,8 @@ class SessionCache:
     def set_last_yield(self, yield_payload: Optional[Dict[str, Any]]) -> None:
         """Persists the most recent YIELD_FOR_AGENT metadata for CLI inject resolution."""
         if self.last_yield == yield_payload:
+            if self._dirty:
+                self._save()
             return
         self.last_yield = yield_payload
         self._dirty = True

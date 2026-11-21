@@ -447,8 +447,8 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
                     py_files.append(os.path.join(root, f))
         py_files.append(os.path.join(PROJECT_DIR, "autoplay.py"))
 
-        annot_re = re.compile(r'(?::\s*|->\s*|\[\s*)([A-Z][a-zA-Z0-9_]*)')
-        import_from_re = re.compile(r'from\s+typing\s+import\s+([^\n]+)')
+        typing_pattern = re.compile(r'\b(Tuple|List|Dict|Optional|Union|Set|Callable|Any)\b')
+        import_from_re = re.compile(r'from\s+typing\s+import\s+(?:\(([^)]+)\)|([^\n]+))')
 
         for fpath in py_files:
             with open(fpath, "r", encoding="utf-8") as fp:
@@ -456,11 +456,13 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
             if not any(sym in code for sym in typing_symbols):
                 continue
 
-            m = import_from_re.search(code)
             fast_imported = set()
-            if m:
-                for item in m.group(1).split(","):
-                    fast_imported.add(item.strip().split()[0])
+            for g1, g2 in import_from_re.findall(code):
+                raw = g1 or g2
+                for item in raw.split(","):
+                    t = item.strip().split()
+                    if t and t[0] != "as":
+                        fast_imported.add(t[0])
             if "import typing" in code:
                 fast_imported.add("typing")
 
@@ -468,8 +470,8 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
             for line in code.splitlines():
                 if line.strip().startswith("#"):
                     continue
-                for sym in annot_re.findall(line):
-                    if sym in typing_symbols and sym not in fast_imported:
+                for sym in typing_pattern.findall(line):
+                    if sym not in fast_imported:
                         needs_ast = True
                         break
                 if needs_ast:

@@ -23,8 +23,20 @@ def _norm(s: Any) -> str:
 
 
 def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
-    sname_norm = status_name.upper().strip()
+    if not enemy:
+        return 0
     statuses = enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []
+    if not statuses:
+        return 0
+    kw_cache = enemy.get("_status_kw_cache_m")
+    if kw_cache is None or enemy.get("_status_kw_src_m") is not statuses:
+        kw_cache = {}
+        enemy["_status_kw_cache_m"] = kw_cache
+        enemy["_status_kw_src_m"] = statuses
+    sname_norm = status_name.upper().strip()
+    if sname_norm in kw_cache:
+        return kw_cache[sname_norm]
+    res = 0
     for st in statuses:
         if isinstance(st, dict):
             sid = str(st.get("id") or st.get("name") or "").upper().strip()
@@ -36,12 +48,15 @@ def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
                 or (sname and sname == sname_norm)
             ):
                 raw_amt = st.get("amount") if st.get("amount") is not None else (st.get("count") if st.get("count") is not None else 1)
-                return int(raw_amt)
+                res = int(raw_amt)
+                break
         elif isinstance(st, str):
             st_up = st.upper().strip()
             if st_up == sname_norm or st_up == f"{sname_norm}_POWER":
-                return 1
-    return 0
+                res = 1
+                break
+    kw_cache[sname_norm] = res
+    return res
 
 
 # === 1. THIEVING HOPPER (Act 2 Hive) ===

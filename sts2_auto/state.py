@@ -5,7 +5,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from .config import BASE_URL, WIKI_URL, RECAP_DIR, LOG_DIR, STEAM_HISTORY_BASE, STARTER_CARD_IDS, STATUS_AND_CURSE_IDS, is_status_or_curse_id
+from .config import BASE_URL, WIKI_URL, RECAP_DIR, LOG_DIR, STEAM_HISTORY_BASE, STARTER_CARD_IDS, is_status_or_curse_id
 from .adaptive import (
     update_from_run_telemetry,
     evolve_macro_strategy_on_batch_complete,
@@ -72,6 +72,7 @@ WIKI_CARD_CACHE = {}
 _LOG_STREAM = None
 _LOG_WRITE_FILES = True
 _DEFAULT_LOG_DIR = LOG_DIR
+_DEFAULT_RECAP_DIR = RECAP_DIR
 
 
 def set_log_options(stream=None, write_files=True):
@@ -104,7 +105,7 @@ def get_active_batch_info(recap_dir=None, force_reload=False):
     """Returns (batch_num, current_count_in_batch) based on recap_batch_*.md files (10 runs per batch)."""
     global _ACTIVE_BATCH_CACHE
     target_dir = recap_dir or RECAP_DIR
-    is_prod_dir = (recap_dir is None or os.path.abspath(recap_dir) == os.path.abspath(RECAP_DIR))
+    is_prod_dir = (os.path.abspath(target_dir) == os.path.abspath(_DEFAULT_RECAP_DIR))
     if not force_reload and is_prod_dir and _ACTIVE_BATCH_CACHE is not None:
         return _ACTIVE_BATCH_CACHE
 
@@ -130,22 +131,11 @@ def get_active_batch_info(recap_dir=None, force_reload=False):
     return batch_num, current_count
 
 
-_TEST_DEVNULL = None
-
 def log(msg, batch_num=None):
-    global _TEST_DEVNULL
     t = time.strftime("%H:%M:%S")
     line = f"[{t}] {msg}"
-    is_test_env = "unittest" in sys.modules or "pytest" in sys.modules
-    if is_test_env and (_LOG_STREAM is None or _LOG_STREAM in (sys.stdout, sys.stderr)):
-        if _TEST_DEVNULL is None:
-            _TEST_DEVNULL = open(os.devnull, "w")
-        target_stream = _TEST_DEVNULL
-    elif _LOG_STREAM is not None:
-        target_stream = _LOG_STREAM
-    else:
-        target_stream = sys.stdout
-    print(line, file=target_stream, flush=not is_test_env)
+    target_stream = _LOG_STREAM if _LOG_STREAM is not None else sys.stdout
+    print(line, file=target_stream, flush=True)
     if not _LOG_WRITE_FILES:
         return
     if os.environ.get("STS2_LOG_WRITE_FILES", "").strip().lower() in ("0", "false", "no"):

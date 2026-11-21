@@ -56,16 +56,28 @@ def _make_enemy(eid="e1", name="Louse Progenitor", hp=20, max_hp=20, block=0, dm
     }
 
 
+from types import SimpleNamespace
+
+
 class TestM8LiveBugfixes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._shared_tmpdir = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._shared_tmpdir.cleanup()
+
     def setUp(self):
         set_log_options(stream=io.StringIO(), write_files=False)
-        self.tmpdir = tempfile.TemporaryDirectory()
-        self.cache_path = os.path.join(self.tmpdir.name, "m8_cache.json")
+        self.tmpdir_path = os.path.join(self._shared_tmpdir.name, self._testMethodName)
+        os.makedirs(self.tmpdir_path, exist_ok=True)
+        self.tmpdir = SimpleNamespace(name=self.tmpdir_path, cleanup=lambda: None)
+        self.cache_path = os.path.join(self.tmpdir_path, "m8_cache.json")
         reset_run_history()
 
     def tearDown(self):
         reset_run_history()
-        self.tmpdir.cleanup()
 
     def test_1_api_get_detects_build_shop_state_http_500(self):
         err_body = (

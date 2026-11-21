@@ -43,10 +43,11 @@ class TestM10OocOnlyAndSetup(unittest.TestCase):
         self.cache_path = os.path.join(self.tmpdir.name, "m10_session_cache.json")
         self.recap_dir = os.path.join(self.tmpdir.name, "recaps")
         reset_run_history()
-        set_log_options(stream=None, write_files=False)
+        self.log_buf = io.StringIO()
+        set_log_options(stream=self.log_buf, write_files=False)
 
     def tearDown(self):
-        set_log_options(stream=None, write_files=True)
+        set_log_options(stream=io.StringIO(), write_files=False)
         reset_run_history()
         self.tmpdir.cleanup()
 

@@ -86,6 +86,16 @@ _ID_RE = _build_trie_regex(_UPPER_IDS)
 _PHRASE_RE = _build_trie_regex([t.lower() for t in _PHRASE_TERMS])
 _LAGAVULIN_RE = re.compile(r"\blagavulin\b(?!\s*matriarch)", re.IGNORECASE)
 _LOUSE_RE = re.compile(r"\blouse\b(?!\s*progenitor)(?<!progenitor\s)", re.IGNORECASE)
+_NOB_RE = re.compile(r"\bnob\b", re.IGNORECASE)
+_AUTOMATON_SENTRY_RE = re.compile(r"\bautomaton\s+sentry\b", re.IGNORECASE)
+
+_SUBSTR_NEEDLES = tuple(
+    set(
+        [t.lower() for t in _PHRASE_TERMS]
+        + [t.lower() for t in _UPPER_IDS]
+        + ["lagavulin", "louse", "nob", "automaton sentry"]
+    )
+)
 
 
 def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = False) -> List[str]:
@@ -130,12 +140,17 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
             with open(path, "r", encoding="utf-8", errors="ignore") as fp:
                 content = fp.read()
             c_low = content.lower()
+            if not any(needle in c_low for needle in _SUBSTR_NEEDLES):
+                continue
+
             has_laga = ("lagavulin" in c_low) and bool(_LAGAVULIN_RE.search(c_low))
             has_louse = ("louse" in c_low) and bool(_LOUSE_RE.search(c_low))
+            has_nob = ("nob" in c_low) and bool(_NOB_RE.search(c_low))
+            has_sentry = ("automaton sentry" in c_low) and bool(_AUTOMATON_SENTRY_RE.search(c_low))
             has_id = bool(_ID_RE.search(content))
             has_phrase = bool(_PHRASE_RE.search(c_low))
 
-            if not (has_id or has_phrase or has_laga or has_louse):
+            if not (has_id or has_phrase or has_laga or has_louse or has_nob or has_sentry):
                 continue
 
             for lineno, line in enumerate(content.splitlines(), 1):
@@ -154,14 +169,19 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
                     m4 = _LOUSE_RE.search(l_low)
                     if m4 and "louse_progenitor" not in l_low and "louse progenitor" not in l_low and "louse_prog" not in l_low:
                         violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated louse")
+                if "nob" in l_low:
+                    m5 = _NOB_RE.search(l_low)
+                    if m5 and not (m1 and "nob" in m1.group(0).lower()):
+                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated nob")
+                if "automaton sentry" in l_low:
+                    m6 = _AUTOMATON_SENTRY_RE.search(l_low)
+                    if m6:
+                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> automaton sentry")
         except Exception:
             pass
 
     _CACHED_VIOLATIONS = violations
     return violations
-
-
-_CACHED_VIOLATIONS = get_sts1_violations()
 
 
 if __name__ == "__main__":

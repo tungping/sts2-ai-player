@@ -1,5 +1,5 @@
 import re
-from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
+from ..config import is_status_or_curse_id
 from ..state import run_history, get_current_deck, get_wiki_card
 from ..adaptive import (
     get_macro_param,
@@ -127,17 +127,18 @@ def is_block_card(card):
     cid = card.get("id", "").upper()
     name = card.get("name", "").lower()
     desc = card.get("description", "").lower()
-    if "block" not in desc:
-        return False
     # Dynamic text check first so reworked cards that lost Block are never misclassified as block cards!
     if desc:
-        has_block_gain = bool(
-            re.search(r"\b(?:gain|apply)\s+(?:\d+|!b!|x)?\s*block\b", desc)
-            or re.search(r"\b(?:\d+|!b!)\s+block\b", desc)
-            or ("gain block" in desc)
-            or ("block next turn" in desc)
-            or ("block equal to" in desc)
-            or ("double" in desc and "block" in desc)
+        has_block_gain = (
+            ("block" in desc)
+            and bool(
+                re.search(r"\b(?:gain|apply)\s+(?:\d+|!b!|x)?\s*block\b", desc)
+                or re.search(r"\b(?:\d+|!b!)\s+block\b", desc)
+                or ("gain block" in desc)
+                or ("block next turn" in desc)
+                or ("block equal to" in desc)
+                or ("double" in desc and "block" in desc)
+            )
         )
         is_enemy_block_only = bool(
             ("enemy gains" in desc or "target's block" in desc or "enemy's block" in desc or "ignore block" in desc or "remove all block" in desc)

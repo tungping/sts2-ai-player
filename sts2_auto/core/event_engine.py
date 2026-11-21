@@ -1,9 +1,8 @@
-import os
 import re
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple, Set
-from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
+from typing import Any, List
+from ..config import is_status_or_curse_id
 
 
 def _is_turn_transform_prompt(prompt: str) -> bool:

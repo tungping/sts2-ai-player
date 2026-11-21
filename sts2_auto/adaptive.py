@@ -193,8 +193,10 @@ def save_char_params(character, params_data):
         _CACHED_CHAR_MTIME[ck] = time.time()
         return
     os.makedirs(os.path.dirname(fpath), exist_ok=True)
-    with open(fpath, "w", encoding="utf-8") as fp:
+    tmp_path = f"{fpath}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as fp:
         json.dump(params_data, fp, separators=(",", ":"), ensure_ascii=False)
+    os.replace(tmp_path, fpath)
     _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
 
 
@@ -289,8 +291,10 @@ def save_shared_knowledge(data=None):
         _CACHED_SHARED_MTIME = time.time()
         return
     os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
-    with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
+    tmp_path = f"{SHARED_KNOWLEDGE_PATH}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as fp:
         json.dump(data, fp, separators=(",", ":"), ensure_ascii=False)
+    os.replace(tmp_path, SHARED_KNOWLEDGE_PATH)
     _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
 
 

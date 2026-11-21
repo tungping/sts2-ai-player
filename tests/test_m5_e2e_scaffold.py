@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import unittest
 
 import autoplay
 from sts2_auto import __version__ as PKG_VERSION
-from sts2_auto.state import reset_run_history, run_history
+from sts2_auto.state import reset_run_history, run_history, set_log_options
 
 
 def _make_card(
@@ -59,12 +60,14 @@ class TestM5E2EScaffold(unittest.TestCase):
             cls._root_cache_before = (st.st_mtime_ns, st.st_size)
 
     def setUp(self):
+        set_log_options(stream=io.StringIO(), write_files=False)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.cache_path = os.path.join(self.tmpdir.name, "m5_session_cache.json")
         reset_run_history()
 
     def tearDown(self):
         reset_run_history()
+        set_log_options(stream=io.StringIO(), write_files=False)
         self.tmpdir.cleanup()
 
     def test_1_full_mini_run_e2e_simulation(self):

@@ -205,7 +205,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
     def test_2_jit_slope_and_sequence_hooks_in_beam_search(self):
         enemy = {
             "entity_id": "e_jit",
-            "name": "Automaton Sentry",
+            "name": "Spiny Toad",
             "hp": 60,
             "max_hp": 60,
             "block": 0,
@@ -814,7 +814,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         res_elite = combat_engine.should_trigger_potion_stop_loss(
             {
                 "state_type": "elite",
-                "battle": {"round": 1, "enemies": [{"entity_id": "e1", "name": "Nob", "hp": 85, "block": 0, "threat": 14}]},
+                "battle": {"round": 1, "enemies": [{"entity_id": "e1", "name": "Gremlin Merc", "hp": 85, "block": 0, "threat": 14}]},
                 "player": {"hp": 70, "max_hp": 80, "block": 0, "max_potion_slots": 3, "potions": [pot]},
             },
             predicted_unblocked=0,

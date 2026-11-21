@@ -1,3 +1,4 @@
+import io
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from sts2_auto.combat import (
 )
 from sts2_auto.core.semantic_sieve import sieve_card_text
 from sts2_auto.core.session_cache import SessionCache, compute_combat_state_bucket
-from sts2_auto.state import reset_run_history, run_history
+from sts2_auto.state import reset_run_history, run_history, set_log_options
 
 
 def _make_card(
@@ -61,6 +62,7 @@ def _make_enemy(eid="enemy_1", name="Louse Progenitor", hp=12, dmg=6, max_hp=Non
 
 class TestM7CombatTurnPlanPartA(unittest.TestCase):
     def setUp(self):
+        set_log_options(stream=io.StringIO(), write_files=False)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.cache_path = os.path.join(self.tmpdir.name, "m7_session_cache.json")
         reset_run_history()
@@ -68,6 +70,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
 
     def tearDown(self):
         reset_run_history()
+        set_log_options(stream=io.StringIO(), write_files=False)
         self.tmpdir.cleanup()
 
     def test_1_zero_incoming_damage_blocks_piercing_wail_even_with_cached_jit_utility(self):

@@ -704,7 +704,7 @@ class CombatSequenceExecutor:
                         cs_bind["target_card_ids"] = step["target_card_ids"]
                     if step.get("target_card_index") is not None:
                         cs_bind["index"] = step["target_card_index"]
-                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind, save=False)
+                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind)
 
             csnap = run_history.get("combat_entry_snapshot")
             if isinstance(csnap, dict):
@@ -1129,7 +1129,7 @@ class CombatSequenceExecutor:
                         cs_bind["target_card_ids"] = step["target_card_ids"]
                     if step.get("target_card_index") is not None:
                         cs_bind["index"] = step["target_card_index"]
-                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind, save=False)
+                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind)
             log(
                 f"[TurnPlan] Played {resolved_card.get('name', norm_cid)} (idx={resolved_card['index']}"
                 f"{f', target={bound_target_id}' if bound_target_id else ''}) -> ok"

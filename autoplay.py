@@ -2458,7 +2458,7 @@ def step_autopilot(
                         time.sleep(poll_delay)
                     continue
             if stype != "menu":
-                save_run_history_to_cache(cache, save=False)
+                save_run_history_to_cache(cache, save=True)
             envelope = build_yield_envelope(
                 outcome["payload"],
                 state,
@@ -2488,7 +2488,7 @@ def step_autopilot(
                 )
                 if inj_recap is None:
                     run_history["loss_recap_pending"] = True
-                    save_run_history_to_cache(cache, save=False)
+                    save_run_history_to_cache(cache, save=True)
                     player = state.get("player") or {}
                     deck_profile = compile_deck_profile(
                         get_current_deck(state),

@@ -1,6 +1,6 @@
 import time
 import re
-from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
+from ..config import is_status_or_curse_id
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
 from .draft_engine import is_card_upgradable, analyze_deck_archetype

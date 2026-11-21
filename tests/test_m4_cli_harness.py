@@ -43,10 +43,11 @@ class TestM4CliHarness(unittest.TestCase):
         reset_run_history()
         run_history["character"] = "Ironclad"
         run_history["seed"] = "M4_TEST_SEED"
-        set_log_options(stream=None, write_files=False)
+        self.log_buf = io.StringIO()
+        set_log_options(stream=self.log_buf, write_files=False)
 
     def tearDown(self):
-        set_log_options(stream=None, write_files=True)
+        set_log_options(stream=io.StringIO(), write_files=False)
         reset_run_history()
         self.tmpdir.cleanup()
 

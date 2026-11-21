@@ -51,10 +51,11 @@ class TestM9CombatOnlyMode(unittest.TestCase):
         self.cache_path = os.path.join(self.tmpdir.name, "m9_session_cache.json")
         self.recap_dir = os.path.join(self.tmpdir.name, "recaps")
         reset_run_history()
-        set_log_options(stream=None, write_files=False)
+        self.log_buf = io.StringIO()
+        set_log_options(stream=self.log_buf, write_files=False)
 
     def tearDown(self):
-        set_log_options(stream=None, write_files=True)
+        set_log_options(stream=io.StringIO(), write_files=False)
         reset_run_history()
         self.tmpdir.cleanup()
 
@@ -236,7 +237,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("enemy_1", "Automaton Sentry", hp=6, dmg=10)],
+                "enemies": [_make_enemy("enemy_1", "Vantom", hp=6, dmg=10)],
             },
         }
         rewards_s2 = {
@@ -416,7 +417,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("e_1", "Automaton Sentry", hp=20, dmg=8)],
+                "enemies": [_make_enemy("e_1", "Spiny Toad", hp=20, dmg=8)],
             },
         }
         res = autoplay.inject_and_continue(

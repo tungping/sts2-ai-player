@@ -116,15 +116,30 @@ def _status_matches_keyword(sid: str, sname: str, kw: str) -> bool:
 def get_enemy_status_amount(enemy, keyword):
     if not enemy:
         return 0
+    s_list = enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []
+    if not s_list:
+        return 0
+    kw_cache = enemy.get("_status_kw_cache")
+    if kw_cache is None or enemy.get("_status_kw_src") is not s_list:
+        kw_cache = {}
+        enemy["_status_kw_cache"] = kw_cache
+        enemy["_status_kw_src"] = s_list
     kw = str(keyword or "").upper()
+    if kw in kw_cache:
+        return kw_cache[kw]
     total = 0
     is_signed = kw in _SIGNED_STATUS_IDS
-    for s in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
-        sid = str(s.get("id", "")).upper()
-        sname = str(s.get("name", "")).upper()
-        if _status_matches_keyword(sid, sname, kw):
-            amt = int(s.get("amount") or 0)
-            total += amt if is_signed else max(0, amt)
+    for s in s_list:
+        if isinstance(s, dict):
+            sid = str(s.get("id", "")).upper()
+            sname = str(s.get("name", "")).upper()
+            if _status_matches_keyword(sid, sname, kw):
+                amt = int(s.get("amount") or 0)
+                total += amt if is_signed else max(0, amt)
+        elif isinstance(s, str):
+            if _status_matches_keyword(s.upper(), "", kw):
+                total += 1
+    kw_cache[kw] = total
     return total
 
 
@@ -135,15 +150,30 @@ def enemy_has_status(enemy, keyword):
 def get_player_status_amount(player, keyword):
     if not player:
         return 0
+    s_list = player.get("status") or player.get("statuses") or player.get("powers") or []
+    if not s_list:
+        return 0
+    kw_cache = player.get("_status_kw_cache")
+    if kw_cache is None or player.get("_status_kw_src") is not s_list:
+        kw_cache = {}
+        player["_status_kw_cache"] = kw_cache
+        player["_status_kw_src"] = s_list
     kw = str(keyword or "").upper()
+    if kw in kw_cache:
+        return kw_cache[kw]
     total = 0
     is_signed = kw in _SIGNED_STATUS_IDS
-    for s in (player.get("status") or player.get("statuses") or player.get("powers") or []):
-        sid = str(s.get("id", "")).upper()
-        sname = str(s.get("name", "")).upper()
-        if _status_matches_keyword(sid, sname, kw):
-            amt = int(s.get("amount") or 0)
-            total += amt if is_signed else max(0, amt)
+    for s in s_list:
+        if isinstance(s, dict):
+            sid = str(s.get("id", "")).upper()
+            sname = str(s.get("name", "")).upper()
+            if _status_matches_keyword(sid, sname, kw):
+                amt = int(s.get("amount") or 0)
+                total += amt if is_signed else max(0, amt)
+        elif isinstance(s, str):
+            if _status_matches_keyword(s.upper(), "", kw):
+                total += 1
+    kw_cache[kw] = total
     return total
 
 def _compute_player_debuff_eot_damage(player, init_enemies=None, sim_enemies=None, is_dead_pre_fn=None):
@@ -3815,7 +3845,7 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 dmg_score += _ksc
                 non_minion_kill_score += _ksc
         else:
-            # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Nob Enrage / JIT Skill Enrage)
+            # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Native Enrage / JIT Skill Enrage)
             total_inc += _compute_sim_enemy_threat(en, sim, player, weak_mult)
             if doomed_post:
                 if not en["is_minion"]:
@@ -4556,7 +4586,25 @@ def _expand_sim_beam_candidates(
             desc = (card.get("description") or "")
             desc_low = desc.lower()
             norm_cid_pre = _norm_card_id(cid)
-            c_sig = (norm_cid_pre, card.get("cost"), is_upg, desc)
+            c_ench = str(card.get("enchantments") or card.get("enchantment") or "")
+            c_tgt = str(card.get("target") or card.get("target_type") or "")
+            c_star_cost = get_card_star_cost(card)
+            c_replay = get_card_replay_count(card)
+            c_cost_turn = card.get("cost_for_turn")
+            kw_list = card.get("keywords")
+            c_kw = tuple(sorted(str(k) for k in kw_list)) if isinstance(kw_list, (list, tuple)) else ()
+            c_sig = (
+                norm_cid_pre,
+                card.get("cost"),
+                c_star_cost,
+                is_upg,
+                c_ench,
+                c_tgt,
+                c_replay,
+                c_cost_turn,
+                c_kw,
+                desc,
+            )
             if c_sig in seen_sigs_in_node:
                 continue
             seen_sigs_in_node.add(c_sig)
@@ -6447,7 +6495,23 @@ def beam_search_best_turn_action(
         c_has_draw = "draw" in c_desc_low
         c_ench = str(c.get("enchantments") or c.get("enchantment") or "")
         c_tgt = str(c.get("target") or c.get("target_type") or "")
-        c_sig = (c_norm_id, c_base_cost, c_is_upg, c_ench, c_tgt, c_desc)
+        c_star_cost = get_card_star_cost(c)
+        c_replay = get_card_replay_count(c)
+        c_cost_turn = c.get("cost_for_turn")
+        kw_list = c.get("keywords")
+        c_kw = tuple(sorted(str(k) for k in kw_list)) if isinstance(kw_list, (list, tuple)) else ()
+        c_sig = (
+            c_norm_id,
+            c_base_cost,
+            c_star_cost,
+            c_is_upg,
+            c_ench,
+            c_tgt,
+            c_replay,
+            c_cost_turn,
+            c_kw,
+            c_desc,
+        )
         card_fast_meta.append({
             "card": c,
             "id": c_id,
