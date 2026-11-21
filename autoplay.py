@@ -1111,6 +1111,11 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
         "menu": [
             {"decision": "start_run", "character": "RANDOM_CHARACTER | IRONCLAD | SILENT | DEFECT | REGENT | NECROBINDER | FOOL", "model": "<your exact model version>"},
             {"decision": "continue", "model": "<your exact model version>"},
+            {"decision": "quit"},
+        ],
+        "popup": [
+            {"decision": "yes"},
+            {"decision": "no"},
         ],
     }
     return {
@@ -1587,6 +1592,7 @@ def dispatch_state(
     game_mode: Optional[str] = None,
     ascension: Optional[Any] = None,
     api_get_profile_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Executes one frame against the appropriate engine.
@@ -1646,6 +1652,28 @@ def dispatch_state(
                     if _should_sleep:
                         time.sleep(1.5)
                     return {"kind": "STEP"}
+                if dec in ("quit", "exit"):
+                    q_res = exit_game_to_desktop(
+                        initial_state=state,
+                        api_get_fn=api_get_fn,
+                        api_post_fn=api_post,
+                        is_mock=(api_post_fn is not None),
+                    )
+                    log(f"Injected Menu Decision -> quit ({q_res.get('actions')})")
+                    return {"kind": "QUIT", "actions": q_res.get("actions", []), "exited": q_res.get("exited", True)}
+                if menu_screen == "popup":
+                    if dec in ("yes", "confirm", "ok") and ("yes" in options or "confirm" in options):
+                        res = api_post({"action": "menu_select", "option": "yes"})
+                        log(f"Injected Menu Decision -> popup yes ({res.get('status')})")
+                        if _should_sleep:
+                            time.sleep(0.5)
+                        return {"kind": "STEP"}
+                    if dec in ("no", "cancel") and ("no" in options or "cancel" in options):
+                        res = api_post({"action": "menu_select", "option": "no"})
+                        log(f"Injected Menu Decision -> popup no ({res.get('status')})")
+                        if _should_sleep:
+                            time.sleep(0.5)
+                        return {"kind": "STEP"}
                 if dec in ("start_run", "new_run", "start", "embark") or (isinstance(inj_menu, dict) and inj_menu.get("character")):
                     new_run_state = dict(state) if isinstance(state, dict) else {}
                     new_run_state["menu_screen"] = menu_screen
@@ -2168,6 +2196,96 @@ def _advance_game_over_to_main_menu(
     }
 
 
+def exit_game_to_desktop(
+    initial_state: Optional[Dict[str, Any]] = None,
+    *,
+    api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    poll_delay: Optional[float] = None,
+    max_attempts: int = 5,
+    is_mock: bool = False,
+) -> Dict[str, Any]:
+    """
+    Executes main-menu quit and automatically confirms the modal exit confirmation
+    popup (menu_screen: popup, options: yes/no) to cleanly terminate STS2 to desktop.
+    """
+    api_get = api_get_fn or _default_api_get
+    api_post = api_post_fn or _default_api_post
+    delay = 0.0 if is_mock else (0.4 if poll_delay is None else max(0.0, float(poll_delay)))
+    actions_sent: List[str] = []
+
+    cur_state = initial_state
+    if cur_state is None:
+        try:
+            cur_state = api_get()
+        except Exception as exc:
+            log(f"Initial state check during quit failed (game may already be closed): {exc}")
+            return {"exited": True, "actions": actions_sent}
+
+    menu_screen = str((cur_state or {}).get("menu_screen") or "").lower()
+    raw_opts = (cur_state or {}).get("options") or []
+    opt_names = _extract_menu_option_names(raw_opts)
+
+    # 1. If we are already on the exit confirmation popup, confirm directly
+    if menu_screen == "popup" and ("yes" in opt_names or "confirm" in opt_names):
+        try:
+            resp = api_post({"action": "menu_select", "option": "yes"})
+            actions_sent.append("yes")
+            log(f"Auto-confirmed exit popup (yes): {resp.get('status') if isinstance(resp, dict) else 'sent'}")
+        except Exception as exc:
+            actions_sent.append("yes")
+            log(f"Exit confirmed (connection dropped as expected): {exc}")
+            return {"exited": True, "actions": actions_sent}
+
+        if delay > 0:
+            time.sleep(delay)
+        return {"exited": True, "actions": actions_sent}
+
+    # 2. On main menu, send 'quit'
+    try:
+        resp = api_post({"action": "menu_select", "option": "quit"})
+        actions_sent.append("quit")
+        log(f"Sent menu quit action: {resp.get('status') if isinstance(resp, dict) else 'sent'}")
+    except Exception as exc:
+        actions_sent.append("quit")
+        log(f"Quit action sent (connection closed immediately): {exc}")
+        return {"exited": True, "actions": actions_sent}
+
+    if delay > 0:
+        time.sleep(delay)
+
+    # 3. Poll for the confirmation popup and auto-confirm 'yes'
+    for attempt in range(max(1, int(max_attempts))):
+        try:
+            cur_state = api_get()
+        except StopIteration:
+            break
+        except Exception as exc:
+            log(f"Game process exited (API unreachable as expected): {exc}")
+            return {"exited": True, "actions": actions_sent}
+
+        ms = str((cur_state or {}).get("menu_screen") or "").lower()
+        opts = _extract_menu_option_names((cur_state or {}).get("options") or [])
+
+        if ms == "popup" and ("yes" in opts or "confirm" in opts):
+            try:
+                resp = api_post({"action": "menu_select", "option": "yes"})
+                actions_sent.append("yes")
+                log(f"Auto-confirmed exit popup (yes) on attempt {attempt + 1}: {resp.get('status') if isinstance(resp, dict) else 'sent'}")
+            except Exception as exc:
+                actions_sent.append("yes")
+                log(f"Exit confirmed (connection dropped as expected): {exc}")
+            break
+
+        if delay > 0:
+            time.sleep(delay)
+
+    return {
+        "exited": True,
+        "actions": actions_sent,
+    }
+
+
 def step_autopilot(
     mode: Optional[str] = None,
     max_steps: int = 100,
@@ -2443,6 +2561,7 @@ def step_autopilot(
             game_mode=eff_gm,
             ascension=eff_asc,
             api_get_profile_fn=api_get_profile_fn,
+            api_get_fn=api_get,
         )
         if cli_or_env_model and not run_history.get("model_version"):
             _set_run_model_version(cli_or_env_model)
@@ -2607,6 +2726,15 @@ def step_autopilot(
             reset_run_history(preserve_config=True)
             return res_summary
 
+        if kind == "QUIT":
+            return {
+                "status": "QUIT",
+                "actions": list(outcome.get("actions") or []),
+                "exited": bool(outcome.get("exited", True)),
+                "autonomy_mode": autonomy_mode,
+                "steps_executed": steps,
+            }
+
         if kind == "MENU":
             return {
                 "status": "AT_MENU",
@@ -2727,7 +2855,7 @@ def _infer_ooc_decision_key(
     payload: Any,
     screen_hint: Optional[str] = None,
 ) -> str:
-    if screen_hint and screen_hint in OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "hand_select", "menu"}:
+    if screen_hint and screen_hint in OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "hand_select", "menu", "popup"}:
         return screen_hint
     if isinstance(payload, dict):
         if "shop_plan" in payload:
@@ -2739,7 +2867,7 @@ def _infer_ooc_decision_key(
         if "relic_index" in payload:
             return "relic_select"
         dec = str(payload.get("decision") or payload.get("action") or "").lower()
-        if dec in ("start_run", "new_run", "start", "embark", "continue", "resume") or (
+        if dec in ("start_run", "new_run", "start", "embark", "continue", "resume", "quit", "exit", "yes", "no") or (
             "character" in payload and "card_id" not in payload
         ):
             return "menu"
@@ -2775,7 +2903,7 @@ def normalize_and_apply_injection(
     explicit_screen = str(data.get("screen_type") or "") if isinstance(data, dict) else ""
 
     target_yield_type = explicit_type or ly_type
-    target_screen = explicit_screen or ly_screen or (cur_stype if cur_stype in OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "menu"} else "")
+    target_screen = explicit_screen or ly_screen or (cur_stype if cur_stype in OUT_OF_COMBAT_SCREENS | {"card_select", "bundle_select", "menu", "popup"} else "")
 
     unknown_cards = ly_ctx.get("unknown_cards") or []
     unknown_statuses = ly_ctx.get("unknown_enemy_statuses") or []
@@ -3959,6 +4087,9 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_wooc.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
     p_wooc.add_argument("--recap-dir", default=None, help="Custom run recaps directory (mainly for tests)")
     p_wooc.add_argument("--pretty", action="store_true", default=False)
+    p_quit = sub.add_parser("quit", help="Cleanly exit game to desktop (auto-confirms exit popup)")
+    p_quit.add_argument("--cache-path", default=None)
+    p_quit.add_argument("--pretty", action="store_true", default=False)
     return parser
 
 
@@ -4088,6 +4219,14 @@ def main(
                 recap_dir=getattr(args, "recap_dir", None),
             )
             print(_dump_json(res), flush=True)
+            return 0
+        if args.command == "quit":
+            res = exit_game_to_desktop(
+                api_get_fn=api_get_fn,
+                api_post_fn=api_post_fn,
+                is_mock=(api_post_fn is not None),
+            )
+            print(_dump_json({"status": "OK", "result": res}), flush=True)
             return 0
     except Exception as exc:
         print(_dump_json({"status": "ERROR", "error": f"Autopilot command failed: {exc}"}), flush=True)

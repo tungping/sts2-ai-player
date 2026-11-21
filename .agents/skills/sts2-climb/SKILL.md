@@ -54,6 +54,11 @@ python3 autoplay.py watch --model "<实际模型版本>"
 python3 autoplay.py step --mode ooc_only --model "<实际模型版本>"
 python3 autoplay.py step --mode ooc_only --wait-combat -1 --model "<实际模型版本>"
 python3 autoplay.py watch-ooc --model "<实际模型版本>"
+
+# 8. 安全退出游戏（自动处理主菜单二次确认弹窗并干净退出至桌面）
+python3 autoplay.py quit
+#    也可在挂起为 menu 时通过 inject 注入退出决策
+python3 autoplay.py inject --payload '{"decision": "quit"}'
 ```
 
 ### 1.2 返回状态（`status` 字段）
@@ -218,7 +223,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `hand_select` | `prompt`, `min_select`, `max_select`, 候选手牌池 | `{"indices": [0]}` / `{"indices": []}` / `{"decision": "confirm"}` |
 | `relic_select` | 遗物候选列表、`deck_profile` | `{"relic_index": 0}` 或 `{"decision": "skip"}` |
 | `crystal_sphere` | `clickable_cells`, `grid_width`, `grid_height`, `can_proceed` | `{"action": "crystal_sphere_click_cell", "x": 2, "y": 2}` 或 `{"action": "crystal_sphere_proceed"}` |
-| `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "game_mode": "standard", "ascension": "MAX", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
+| `menu` | `options`（如 `start_new_run`, `continue`, `quit`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "game_mode": "standard", "ascension": "MAX", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` 或 `{"decision": "quit"}` |
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 
