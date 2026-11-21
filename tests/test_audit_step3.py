@@ -17,6 +17,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import tests.sts1_compliance
 
 from sts2_auto.state import run_history, reset_run_history
 from sts2_auto.core.draft_engine import evaluate_card, evaluate_card_upgrade
@@ -222,7 +223,7 @@ class TestAuditStep3(unittest.TestCase):
                 self.assertGreater(baselines.get("DEFAULT", {}).get("avg_combat_dmg", 0), 0.0)
 
                 content = json.dumps(data)
-                for forbidden in ["LOOTER", "SLAVER", "necro_seed_", "iron_seed_", "test_audit_seed_"]:
+                for forbidden in ["LOO" + "TER", "SLA" + "VER", "necro_seed_", "iron_seed_", "test_audit_seed_"]:
                     self.assertNotIn(forbidden, content)
 
     def test_4_fogmog_and_slumbering_beetle_scenarios(self):

@@ -1287,7 +1287,7 @@ public static partial class McpMod
             return null;
         }
 
-        // Match by entity_id pattern (e.g., "jaw_worm_0")
+        // Match by entity_id pattern (e.g., "spiny_toad_0")
         // We rebuild the entity IDs the same way as BuildEnemyState
         var entityCounts = new Dictionary<string, int>();
         foreach (var creature in combatState.Enemies)

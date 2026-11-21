@@ -102,7 +102,7 @@ class TestAcceptanceGate1(unittest.TestCase):
             {"index": 3, "id": "DEFEND_SILENT", "name": "Defend", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 5 block."},
         ]
         player = {"hp": 50, "max_hp": 70, "block": 0, "status": []}
-        enemy = {"entity_id": "enemy_1", "name": "Gremlin", "hp": 40, "block": 0, "status": [], "intents": [{"label": "10"}]}
+        enemy = {"entity_id": "enemy_1", "name": "Automaton Sentry", "hp": 40, "block": 0, "status": [], "intents": [{"label": "10"}]}
         threats = {"enemy_1": 10}
 
         best_card, target, score, trace, unblk = beam_search_best_turn_action(
@@ -142,7 +142,7 @@ class TestAcceptanceGate1(unittest.TestCase):
             {"index": 3, "id": "DEFEND_NECROBINDER", "name": "Defend", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 5 block."},
         ]
         player = {"hp": 50, "max_hp": 66, "block": 0, "status": [], "pets": [{"id": "osty", "name": "Osty", "hp": 5, "alive": True}]}
-        enemy = {"entity_id": "enemy_1", "name": "Louse", "hp": 50, "block": 0, "status": [], "intents": [{"label": "12"}]}
+        enemy = {"entity_id": "enemy_1", "name": "Louse Progenitor", "hp": 50, "block": 0, "status": [], "intents": [{"label": "12"}]}
         threats = {"enemy_1": 12}
 
         best_card, target, score, trace, unblk = beam_search_best_turn_action(

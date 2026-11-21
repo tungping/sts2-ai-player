@@ -47,7 +47,7 @@ def _make_card(
     return c
 
 
-def _make_enemy(eid="e1", name="Louse", hp=20, max_hp=20, block=0, dmg=0, hits=1, statuses=None):
+def _make_enemy(eid="e1", name="Louse Progenitor", hp=20, max_hp=20, block=0, dmg=0, hits=1, statuses=None):
     if dmg > 0:
         intents = [{"type": "Attack", "damage": dmg, "hits": hits, "label": f"{dmg}x{hits}" if hits > 1 else str(dmg)}]
     else:
@@ -339,7 +339,7 @@ class TestV28Bugfixes(unittest.TestCase):
         st_a1 = {
             "state_type": "monster",
             "run": {"act": 2, "floor": 19, "seed": "V28_SC0"},
-            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse", hp=30, max_hp=30, dmg=0)]},
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse Progenitor", hp=30, max_hp=30, dmg=0)]},
             "player": {
                 "character": "The Fool", "hp": 50, "max_hp": 77, "block": 0, "energy": 2,
                 "melodies_this_turn": 0, "melodies_played_this_turn": [],
@@ -368,7 +368,7 @@ class TestV28Bugfixes(unittest.TestCase):
         st_b1 = {
             "state_type": "monster",
             "run": {"act": 1, "floor": 3, "seed": "V28_EMPTY_PILES"},
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse", hp=30, max_hp=30, dmg=0)]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse Progenitor", hp=30, max_hp=30, dmg=0)]},
             "player": {
                 "character": "Ironclad", "hp": 70, "max_hp": 80, "block": 0, "energy": 2,
                 "draw_pile": [], "discard_pile": [],
@@ -395,7 +395,7 @@ class TestV28Bugfixes(unittest.TestCase):
         st_c1 = {
             "state_type": "monster",
             "run": {"act": 1, "floor": 4, "seed": "V28_FULL_HAND"},
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse", hp=30, max_hp=30, dmg=0)]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse Progenitor", hp=30, max_hp=30, dmg=0)]},
             "player": {
                 "character": "Ironclad", "hp": 70, "max_hp": 80, "block": 0, "energy": 2,
                 "draw_pile": [_make_card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", target_type="Self")],
@@ -426,7 +426,7 @@ class TestV28Bugfixes(unittest.TestCase):
         st_d1 = {
             "state_type": "monster",
             "run": {"act": 2, "floor": 22, "seed": "V28_ARROW_STAB_0"},
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse", hp=30, max_hp=30, dmg=0)]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("E1", "Louse Progenitor", hp=30, max_hp=30, dmg=0)]},
             "player": {
                 "character": "The Fool", "hp": 60, "max_hp": 77, "block": 0, "energy": 2, "arrows": 0,
                 "discard_pile": [],
@@ -507,7 +507,7 @@ class TestV28Bugfixes(unittest.TestCase):
         # 5a. can_confirm=True with only 1 selected card when max_select=999999999 does NOT prematurely confirm
         state_partial = {
             "state_type": "hand_select",
-            "battle": {"round": 1, "enemies": [_make_enemy("E1", "Louse", hp=40, max_hp=40, dmg=0)]},
+            "battle": {"round": 1, "enemies": [_make_enemy("E1", "Louse Progenitor", hp=40, max_hp=40, dmg=0)]},
             "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "energy": 3, "arrows": 0, "hand": cards},
             "hand_select": {
                 "prompt": "Select any number of cards to replace.",
@@ -528,7 +528,7 @@ class TestV28Bugfixes(unittest.TestCase):
         # 5b. Injected multi-select submits descending card_index order then confirms
         state_multi = {
             "state_type": "hand_select",
-            "battle": {"round": 1, "enemies": [_make_enemy("E1", "Louse", hp=40, max_hp=40, dmg=0)]},
+            "battle": {"round": 1, "enemies": [_make_enemy("E1", "Louse Progenitor", hp=40, max_hp=40, dmg=0)]},
             "player": {"character": "The Fool", "hp": 70, "max_hp": 77, "energy": 3, "arrows": 0, "hand": cards},
             "hand_select": {
                 "prompt": "Select any number of cards to discard.",

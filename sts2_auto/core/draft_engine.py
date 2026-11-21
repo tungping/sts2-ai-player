@@ -2,10 +2,7 @@ import re
 from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from ..state import run_history, get_current_deck, get_wiki_card
 from ..adaptive import (
-    get_adaptive_card_adjustment,
     get_macro_param,
-    check_and_handle_card_rework,
-    compute_relic_card_synergy,
     normalize_char_key,
 )
 from ..profiles import get_profile
@@ -130,6 +127,8 @@ def is_block_card(card):
     cid = card.get("id", "").upper()
     name = card.get("name", "").lower()
     desc = card.get("description", "").lower()
+    if "block" not in desc:
+        return False
     # Dynamic text check first so reworked cards that lost Block are never misclassified as block cards!
     if desc:
         has_block_gain = bool(
@@ -388,7 +387,7 @@ def analyze_deck_archetype(deck, character=""):
         if card_id not in {"BASH"} and (applies_vulnerable(card) or "vulnerable" in desc):
             analysis["vuln_enablers"] += 1
 
-        if (re.search(r"lose\s+\d+\s+hp", desc) or any(w in card_id for w in ["BLOODLETTING", "OFFERING", "HEMOKINESIS", "BREAKTHROUGH", "INFERNO", "BRAND", "CRIMSON_MANTLE", "SPITE"])):
+        if (("lose" in desc and "hp" in desc and re.search(r"lose\s+\d+\s+hp", desc)) or any(w in card_id for w in ["BLOODLETTING", "OFFERING", "HEMOKINESIS", "BREAKTHROUGH", "INFERNO", "BRAND", "CRIMSON_MANTLE", "SPITE"])):
             analysis["self_hp_loss_enablers"] += 1
 
         if "frost" in desc or any(w in card_id for w in ["GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "RAINBOW"]):
@@ -425,7 +424,7 @@ def analyze_deck_archetype(deck, character=""):
             analysis["synergies"].add("SILENT_SHIV")
 
         TRUE_STAR_GEN_IDS = {"VENERATE", "GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "SHINING_STRIKE", "THE_SEALED_THRONE", "KNOCKOUT_BLOW"}
-        if ("gain" in desc and ("[star" in desc or bool(re.search(r"\bstars?\b", desc))) and card_id != "ROYAL_GAMBLE") or (not desc and card_id in TRUE_STAR_GEN_IDS):
+        if ("gain" in desc and ("[star" in desc or ("star" in desc and bool(re.search(r"\bstars?\b", desc)))) and card_id != "ROYAL_GAMBLE") or (not desc and card_id in TRUE_STAR_GEN_IDS):
             analysis["star_generators"] += 1
             if card_id != "VENERATE":
                 analysis["non_starter_star_gen"] += 1
@@ -506,20 +505,19 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     desc = (c.get("description") or "").lower()
 
     # === ZERO-LATENCY DYNAMIC SEMANTIC SCORING ===
-    expected_role = STATIC_EXPECTED_ROLES.get(cid or cname_key)
-    is_reworked = check_and_handle_card_rework(c, expected_static_role=expected_role)
+    is_reworked = False
 
     # === GLOBAL CROSS-CLASS EXCLUSIVE MECHANIC HARD GATE ===
     char_norm = normalize_char_key(character)
     if char_norm != "DEFAULT":
         if char_norm != "REGENT" and "REGENT_STAR_GEN" not in synergies:
             star_cost_val = get_card_star_cost(c)
-            is_star_gen = ("gain " in desc and ("[star" in desc or bool(re.search(r"\bstars?\b", desc))))
+            is_star_gen = ("gain " in desc and ("[star" in desc or ("star" in desc and bool(re.search(r"\bstars?\b", desc)))))
             if (
                 star_cost_val > 0
                 or is_star_gen
                 or "[star]" in desc
-                or bool(re.search(r"\bspend\b.*\bstars?\b", desc))
+                or ("spend" in desc and "star" in desc and bool(re.search(r"\bspend\b.*\bstars?\b", desc)))
                 or "sovereign blade" in desc
                 or (not is_reworked and cid in {
                     "REFLECT", "PARTICLE_WALL", "GUIDING_STAR", "ASTRAL_PULSE",
@@ -608,7 +606,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 "ROYAL_GAMBLE"
             ])
             or "sovereign blade" in desc
-            or bool(re.search(r"\bspend\b.*\bstars?\b", desc))
+            or ("spend" in desc and "star" in desc and bool(re.search(r"\bspend\b.*\bstars?\b", desc)))
         ):
             return -500
 
@@ -654,7 +652,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     # === X-COST CARD & CHEMICAL X COUPLING ===
     is_x_cost = (
         str(c.get("cost", "")).upper() == "X"
-        or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc))
+        or ("x" in desc and bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc)))
         or cid in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
     )
     if is_x_cost:
@@ -668,7 +666,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             deck_x_cnt = sum(
                 1 for dc in (deck or [])
                 if str(dc.get("cost", "")).upper() == "X"
-                or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", (dc.get("description") or "").lower()))
+                or ("x" in (dc.get("description") or "").lower() and bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", (dc.get("description") or "").lower())))
                 or (dc.get("id", "")).upper() in ["WHIRLWIND", "SKEWER", "MALAISE", "TEMPEST", "MULTI_CAST", "DIRGE", "STARDUST"]
             )
             if deck_x_cnt >= 1:
@@ -780,11 +778,6 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
 
     if not is_reworked and cid == "EXPECT_A_FIGHT":
         score += 30 if "IRONCLAD_STRENGTH" in synergies else -30
-    # === ONLINE SELF-CALIBRATED TELEMETRY ADJUSTMENT (EMA + UCB) ===
-    score += get_adaptive_card_adjustment(cid or cname_key, include_ucb=True)
-    # === CROSS-DOMAIN RELIC <-> CARD SYNERGY (Zero-shot Semantic Tags + Online Pairwise EMA) ===
-    if relics:
-        score += compute_relic_card_synergy(c, relics, deck_arch=arch)
 
     # === 摄政王产星/耗星供需比与铸剑动态评分 ===
     if cand_star_cost > 0:
@@ -1301,7 +1294,7 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
     ctype = str(c.get("type") or "Skill")
     desc = (c.get("description") or "").lower()
     cost_str = str(c.get("cost", "1")).strip().upper()
-    is_x_cost = (cost_str == "X" or bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc)))
+    is_x_cost = (cost_str == "X" or ("x" in desc and bool(re.search(r"\bcosts?\s+x\b|\bx\s+times\b", desc))))
     raw_cost = 0 if cost_str == "0" else (int(cost_str) if cost_str.isdigit() else 1)
 
     etype = str(enchant_type or "").upper().strip()

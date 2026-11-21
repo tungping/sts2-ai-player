@@ -1,11 +1,10 @@
 import copy
 import json
-import math
 import os
 import re
 import sys
 import time
-from .config import PACKAGE_DIR, PROJECT_DIR, RECAP_DIR, STARTER_CARD_IDS
+from .config import PACKAGE_DIR, PROJECT_DIR, RECAP_DIR
 from .profiles import get_profile
 
 _DEFAULT_STRATEGY_PARAMS_PATH = os.path.join(PROJECT_DIR, "strategy_params.json")
@@ -149,7 +148,7 @@ def load_char_params(character, force_reload=False):
         }
         os.makedirs(os.path.dirname(fpath), exist_ok=True)
         with open(fpath, "w", encoding="utf-8") as fp:
-            json.dump(initial, fp, indent=2, ensure_ascii=False)
+            json.dump(initial, fp, separators=(",", ":"), ensure_ascii=False)
         _CACHED_CHAR_PARAMS[ck] = initial
         _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
         return copy.deepcopy(initial)
@@ -194,10 +193,8 @@ def save_char_params(character, params_data):
         _CACHED_CHAR_MTIME[ck] = time.time()
         return
     os.makedirs(os.path.dirname(fpath), exist_ok=True)
-    tmp_path = f"{fpath}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as fp:
-        json.dump(params_data, fp, indent=2, ensure_ascii=False)
-    os.replace(tmp_path, fpath)
+    with open(fpath, "w", encoding="utf-8") as fp:
+        json.dump(params_data, fp, separators=(",", ":"), ensure_ascii=False)
     _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
 
 
@@ -242,7 +239,7 @@ def load_shared_knowledge(force_reload=False):
         data = _migrate_from_strategy_params()
         os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
         with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
-            json.dump(data, fp, indent=2, ensure_ascii=False)
+            json.dump(data, fp, separators=(",", ":"), ensure_ascii=False)
         _CACHED_SHARED = data
         _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
         return copy.deepcopy(data)
@@ -292,10 +289,8 @@ def save_shared_knowledge(data=None):
         _CACHED_SHARED_MTIME = time.time()
         return
     os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
-    tmp_path = f"{SHARED_KNOWLEDGE_PATH}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as fp:
-        json.dump(data, fp, indent=2, ensure_ascii=False)
-    os.replace(tmp_path, SHARED_KNOWLEDGE_PATH)
+    with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
+        json.dump(data, fp, separators=(",", ":"), ensure_ascii=False)
     _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
 
 
@@ -339,15 +334,6 @@ def normalize_entity_key(name_or_id):
 
 def clamp(val, low, high):
     return max(low, min(high, val))
-
-
-def check_and_handle_card_rework(card, expected_static_role=None):
-    """
-    Compatibility stub for legacy M3 callers (`draft_engine.py`) during M1-M2 transition.
-    In v2.x, semantic rework & text signature detection is handled on-the-fly by
-    `sts2_auto.core.semantic_sieve` and SessionCache without static signature tables.
-    """
-    return False
 
 
 def load_strategy_params(force_reload=False):
@@ -399,7 +385,7 @@ def save_strategy_params(params=None):
     os.makedirs(os.path.dirname(STRATEGY_PARAMS_PATH), exist_ok=True)
     tmp_path = f"{STRATEGY_PARAMS_PATH}.tmp.{os.getpid()}"
     with open(tmp_path, "w", encoding="utf-8") as fp:
-        json.dump(params, fp, indent=2, ensure_ascii=False)
+        json.dump(params, fp, separators=(",", ":"), ensure_ascii=False)
     os.replace(tmp_path, STRATEGY_PARAMS_PATH)
     _CACHED_MTIME = os.path.getmtime(STRATEGY_PARAMS_PATH)
 
@@ -497,41 +483,6 @@ def get_actuarial_advisory(state=None):
         "acceptable_chip_normal": acceptable_chip_normal,
         "acceptable_chip_dps_race": acceptable_chip_dps_race,
     }
-
-
-def get_adaptive_card_adjustment(card_id_or_name, include_ucb=True):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
-
-
-def get_adaptive_ancient_adjustment(relic_name_or_id):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
-
-
-def get_adaptive_event_adjustment(event_id, option_title=""):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
-
-
-def get_adaptive_enemy_focus_bonus(enemy_id_or_name):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
-
-
-def compute_relic_card_synergy(card, relics, deck_arch=None):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
-
-
-def compute_deck_relic_synergy(relic_item, deck, held_relics=None, character=""):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
-
-
-def compute_event_synergy_adjustment(opt, event_id, deck=None, held_relics=None, player=None, character="", route_context=None):
-    """Pruned micro EMA delta: zeroed out in v2.x architecture."""
-    return 0.0
 
 
 
@@ -1050,6 +1001,6 @@ def bootstrap_from_existing_recaps(recap_dir=None):
 if __name__ == "__main__":
     p = bootstrap_from_existing_recaps()
     print(f"Calibrated strategy_params.json across {p.get('total_runs_calibrated')} runs.")
-    print("Macro params:", json.dumps(p.get("macro_params"), indent=2, ensure_ascii=False))
-    print("Character baselines:", json.dumps(p.get("character_baselines"), indent=2, ensure_ascii=False))
+    print("Macro params:", json.dumps(p.get("macro_params"), separators=(",", ":"), ensure_ascii=False))
+    print("Character baselines:", json.dumps(p.get("character_baselines"), separators=(",", ":"), ensure_ascii=False))
     print("Batch history count:", len(p.get("batch_history", [])))

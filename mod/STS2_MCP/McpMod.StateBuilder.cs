@@ -1712,7 +1712,7 @@ public static partial class McpMod
         var monster = creature.Monster;
         string baseId = monster?.Id.Entry ?? "unknown";
 
-        // Generate entity_id like "jaw_worm_0"
+        // Generate entity_id like "spiny_toad_0"
         if (!entityCounts.TryGetValue(baseId, out int count))
             count = 0;
         entityCounts[baseId] = count + 1;

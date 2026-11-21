@@ -171,7 +171,7 @@ class TestV210LiveBugfixesAndGameOverAdvance(unittest.TestCase):
                 _card("PULL_AGGRO", "Pull Aggro", ctype="Skill", cost="2", desc="Summon 4.\nGain 7 Block.", idx=0, target_type="Self"),
             ],
         )
-        enemy_pa = _enemy("louse_1", "LOUSE", "Louse", hp=40, dmg=15)
+        enemy_pa = _enemy("louse_1", "LOUSE_PROGENITOR", "Louse Progenitor", hp=40, dmg=15)
         adv_pa = turn_planner.build_combat_advisor(
             {"state_type": "monster", "battle": {"round": 1, "enemies": [enemy_pa]}, "player": player_pa}
         )

@@ -32,10 +32,6 @@ from ..cards import (
 )
 from ..adaptive import (
     get_macro_param,
-    get_adaptive_ancient_adjustment,
-    get_adaptive_event_adjustment,
-    compute_deck_relic_synergy,
-    compute_event_synergy_adjustment,
     normalize_char_key,
 )
 from .context_compiler import (
@@ -917,10 +913,6 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         if ("lose" in desc and "hp" in desc) or ("take" in desc and "damage" in desc):
             score -= 30
 
-    score += get_adaptive_ancient_adjustment(relic_name or opt.get("title", ""))
-    if act >= 2 or "DARV" in event_id or "OROBAS" in event_id or "PAEL" in event_id:
-        deck = get_current_deck({"player": player}) if player else get_current_deck()
-        score += compute_deck_relic_synergy(opt, deck, held_relics=player.get("relics", []), character=character)
     return score
 
 
@@ -1453,7 +1445,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                             score += 68
                         else:
                             score -= 250
-                return score + get_adaptive_event_adjustment(event_id, title)
+                return score
 
             if is_hp_loss:
                 est_dmg = dmg_val if dmg_val > 0 else (5 if ("BRAIN_LEECH" in event_id and "rip" in title) else (8 if is_repeatable_self_harm else 10))
@@ -1486,10 +1478,6 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                     elif "ABYSSAL_BATHS" in event_id and repeat_cnt == 0 and hp >= 48 and hp_pct >= 0.68:
                         score += 28
 
-            score += compute_event_synergy_adjustment(
-                opt, event_id, deck=deck, held_relics=player.get("relics", []), player=player, character=character, route_context=route_context
-            )
-            score += get_adaptive_event_adjustment(event_id, title)
             return score
 
         best_opt = max(unlocked_options, key=score_event_option)

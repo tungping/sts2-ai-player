@@ -358,8 +358,8 @@ class TestGate2(unittest.TestCase):
             "deck": [{"id": "STRIKE_IRONCLAD", "name": "Strike"}, {"id": "DEFEND_IRONCLAD", "name": "Defend"}],
         }
 
-        with patch("sts2_auto.navigation.api_post", side_effect=mock_post):
-            handle_shop(shop_state_relic)
+        with patch("sts2_auto.state.api_post", side_effect=mock_post):
+            handle_shop(shop_state_relic, api_post_fn=mock_post)
 
         self.assertEqual(posted_actions[0], {"action": "shop_purchase", "index": 0})
 
@@ -389,26 +389,47 @@ class TestGate2(unittest.TestCase):
             "deck": removal_deck,
         }
 
-        with patch("sts2_auto.navigation.api_post", side_effect=mock_post):
-            handle_shop(shop_state_removal)
+        with patch("sts2_auto.state.api_post", side_effect=mock_post):
+            handle_shop(shop_state_removal, api_post_fn=mock_post)
 
         self.assertEqual(posted_actions[0], {"action": "shop_purchase", "index": 0})
 
         # 3. Single-shop card quota: after buying 1 card on floor, threshold raises to 94
         posted_actions.clear()
-        run_history["cards_bought_floor"] = 7
+        run_history["floor"] = 7
+        run_history["picked_cards"] = []
+        run_history["tracked_deck"] = [{"id": "STRIKE_IRONCLAD", "name": "Strike"}]
+        run_history["shop_cards_bought_on_floor"] = {"7": 0}
         shop_state_quota = {
             "shop": {
                 "items": [
-                    {"index": 0, "type": "card", "id": "POMMEL_STRIKE", "name": "Pommel Strike", "cost": 1, "price": 75, "can_afford": True, "is_stocked": True},
+                    {
+                        "index": 0,
+                        "type": "card",
+                        "id": "ANGER",
+                        "name": "Anger",
+                        "card_type": "Attack",
+                        "card_cost": 0,
+                        "price": 50,
+                        "can_afford": True,
+                        "is_stocked": True,
+                        "description": "Deal 6 damage.",
+                    },
                 ],
                 "can_proceed": True,
             },
-            "player": {"hp": 60, "max_hp": 80, "gold": 250, "relics": [], "potions": [], "deck": [{"id": "STRIKE_IRONCLAD", "name": "Strike"}]},
+            "player": {"character": "IRONCLAD", "hp": 60, "max_hp": 80, "gold": 250, "relics": [], "potions": [], "deck": [{"id": "STRIKE_IRONCLAD", "name": "Strike"}]},
             "deck": [{"id": "STRIKE_IRONCLAD", "name": "Strike"}],
         }
-        with patch("sts2_auto.navigation.api_post", side_effect=mock_post):
-            handle_shop(shop_state_quota)
+        with patch("sts2_auto.state.api_post", side_effect=mock_post):
+            handle_shop(shop_state_quota, api_post_fn=mock_post)
+        self.assertEqual(posted_actions[0], {"action": "shop_purchase", "index": 0})
+
+        # With 1 card already bought this floor (quota reached), same card (score < 94) is blocked
+        posted_actions.clear()
+        run_history["shop_cards_bought_on_floor"] = {"7": 1}
+        with patch("sts2_auto.state.api_post", side_effect=mock_post):
+            handle_shop(shop_state_quota, api_post_fn=mock_post)
         self.assertEqual(posted_actions[0], {"action": "proceed"})
 
     def test_7_chemical_x_and_x_cost_coupling(self):

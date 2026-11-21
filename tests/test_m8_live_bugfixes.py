@@ -41,7 +41,7 @@ def _make_card(cid, name, ctype="Attack", cost=1, desc="", idx=0, can_play=True,
     }
 
 
-def _make_enemy(eid="e1", name="Louse", hp=20, max_hp=20, block=0, dmg=0):
+def _make_enemy(eid="e1", name="Louse Progenitor", hp=20, max_hp=20, block=0, dmg=0):
     intents = [{"type": "Attack", "damage": dmg, "hits": 1, "label": str(dmg)}] if dmg > 0 else [{"type": "Buff", "label": "Buff"}]
     return {
         "entity_id": eid,
@@ -531,7 +531,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         norm_state = {
             "state_type": "monster",
             "player": norm_player,
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("e1", "Louse", hp=24, max_hp=24, dmg=5)]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("e1", "Louse Progenitor", hp=24, max_hp=24, dmg=5)]},
         }
         adv_norm = build_combat_advisor(norm_state)
         self.assertEqual(adv_norm["max_cards_playable"], 3)
@@ -919,7 +919,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
 
         # In combat at 0 energy, beam search plays Production -> Dash (2 cost) to block 10 incoming
         dash = _make_card("DASH", "Dash", ctype="Attack", cost=2, desc="Gain 10 Block. Deal 10 damage.", idx=1, target_type="AnyEnemy")
-        enemy = _make_enemy("e1", "Louse", hp=20, dmg=10)
+        enemy = _make_enemy("e1", "Louse Progenitor", hp=20, dmg=10)
         player = {"hp": 40, "max_hp": 70, "block": 0, "status": []}
         best_card, _, _, _, est_unblk = beam_search_best_turn_action(
             hand=[prod, dash],
@@ -1792,7 +1792,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         # 3. Next-turn energy valuation: Charge Battery (7 blk + 1E next turn) beats Defend+ (8 blk) vs 6 incoming dmg
         chg_bat = _make_card("CHARGE_BATTERY", "Charge Battery", ctype="Skill", cost=1, desc="Gain 7 Block. Gain 1 Energy next turn.", idx=0)
         dfn_plus = _make_card("DEFEND_DEFECT", "Defend+", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=1, is_upgraded=True)
-        en_atk6 = _make_enemy("E6", "Louse", hp=30, max_hp=30, dmg=6)
+        en_atk6 = _make_enemy("E6", "Louse Progenitor", hp=30, max_hp=30, dmg=6)
         adv_next_e = build_combat_advisor({
             "state_type": "monster",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [en_atk6]},
@@ -2180,7 +2180,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         )
 
         # 4. Bug 3: Lagavulin Matriarch (ASLEEP_POWER amount=3, Block=12) avoids breaking Block to wake early, reports Asleep=3
-        lagavulin = {
+        lagavulin_matriarch = {
             "entity_id": "LAGAVULIN_MATRIARCH_0",
             "id": "LAGAVULIN_MATRIARCH_BOSS",
             "name": "Lagavulin Matriarch",
@@ -2196,7 +2196,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         honing = _make_card("HONING", "Honing", ctype="Power", cost=3, desc="Arrows deal 50% additional damage.", idx=3, target_type="Self")
         adv_laga = build_combat_advisor({
             "state_type": "boss",
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin_matriarch]},
             "player": {
                 "character": "The Fool",
                 "hp": 58,
@@ -2218,7 +2218,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         # With Honing (Power) + Foolish Shot, advisor picks Honing setup and never wakes Boss early
         adv_laga_pwr = build_combat_advisor({
             "state_type": "boss",
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin_matriarch]},
             "player": {
                 "character": "The Fool",
                 "hp": 58,
@@ -2235,7 +2235,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(rec_laga_pwr, ["HONING"])
 
         # When Asleep=1 (waking naturally at EOT anyway), attacking through Block IS allowed!
-        lagavulin_1 = dict(lagavulin, statuses=[{"id": "ASLEEP_POWER", "name": "Asleep", "amount": 1}])
+        lagavulin_1 = dict(lagavulin_matriarch, statuses=[{"id": "ASLEEP_POWER", "name": "Asleep", "amount": 1}])
         adv_laga_1 = build_combat_advisor({
             "state_type": "boss",
             "battle": {"round": 3, "is_play_phase": True, "enemies": [lagavulin_1]},
@@ -2402,7 +2402,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertTrue(adv_fresh["has_guaranteed_lethal"])
 
         # Mid-turn Strength gain under Weak also scales by 0.75x (4 + int(2 * 0.75) = 5 < 6)
-        en_6 = _make_enemy("E6", "Louse", hp=6, max_hp=10, dmg=0)
+        en_6 = _make_enemy("E6", "Louse Progenitor", hp=6, max_hp=10, dmg=0)
         inflame = _make_card("INFLAME", "Inflame", ctype="Power", cost=1, desc="Gain 2 Strength.", idx=0, target_type="Self")
         strike_weak = _make_card("STRIKE_IRONCLAD", "Strike", cost=1, desc="Deal 4 damage.", idx=1)
         adv_str_weak = build_combat_advisor({

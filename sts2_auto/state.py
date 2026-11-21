@@ -130,11 +130,22 @@ def get_active_batch_info(recap_dir=None, force_reload=False):
     return batch_num, current_count
 
 
+_TEST_DEVNULL = None
+
 def log(msg, batch_num=None):
+    global _TEST_DEVNULL
     t = time.strftime("%H:%M:%S")
     line = f"[{t}] {msg}"
-    target_stream = _LOG_STREAM if _LOG_STREAM is not None else sys.stdout
-    print(line, file=target_stream, flush=True)
+    is_test_env = "unittest" in sys.modules or "pytest" in sys.modules
+    if is_test_env and (_LOG_STREAM is None or _LOG_STREAM in (sys.stdout, sys.stderr)):
+        if _TEST_DEVNULL is None:
+            _TEST_DEVNULL = open(os.devnull, "w")
+        target_stream = _TEST_DEVNULL
+    elif _LOG_STREAM is not None:
+        target_stream = _LOG_STREAM
+    else:
+        target_stream = sys.stdout
+    print(line, file=target_stream, flush=not is_test_env)
     if not _LOG_WRITE_FILES:
         return
     if os.environ.get("STS2_LOG_WRITE_FILES", "").strip().lower() in ("0", "false", "no"):

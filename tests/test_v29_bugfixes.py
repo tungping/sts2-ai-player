@@ -556,7 +556,7 @@ class TestV29Bugfixes(unittest.TestCase):
         handle_combat(
             {
                 "state_type": "monster",
-                "battle": {"round": 4, "is_play_phase": True, "enemies": [_make_enemy("M1", "Louse", hp=20, dmg=20)]},
+                "battle": {"round": 4, "is_play_phase": True, "enemies": [_make_enemy("M1", "Louse Progenitor", hp=20, dmg=20)]},
                 "player": {"character": "The Fool", "hp": 40, "max_hp": 77, "block": 0, "energy": 0, "hand": [defend], "potions": [regen_pot]},
             },
             api_post_fn=lambda p: (posted_short.append(p), {"status": "ok"})[1],
@@ -582,7 +582,7 @@ class TestV29Bugfixes(unittest.TestCase):
         handle_combat(
             {
                 "state_type": "monster",
-                "battle": {"round": 4, "is_play_phase": True, "enemies": [_make_enemy("M1", "Louse", hp=20, dmg=12)]},
+                "battle": {"round": 4, "is_play_phase": True, "enemies": [_make_enemy("M1", "Louse Progenitor", hp=20, dmg=12)]},
                 "player": {"character": "The Fool", "hp": 10, "max_hp": 77, "block": 0, "energy": 0, "hand": [defend], "potions": [regen_pot]},
             },
             api_post_fn=lambda p: (posted_save.append(p), {"status": "ok"})[1],
@@ -602,7 +602,7 @@ class TestV29Bugfixes(unittest.TestCase):
         adv_hold = build_combat_advisor(
             {
                 "state_type": "monster",
-                "battle": {"round": 4, "enemies": [_make_enemy("M1", "Louse", hp=20, dmg=10)]},
+                "battle": {"round": 4, "enemies": [_make_enemy("M1", "Louse Progenitor", hp=20, dmg=10)]},
                 "player": {"character": "The Fool", "hp": 60, "max_hp": 77, "block": 0, "energy": 0, "hand": [defend], "potions": [regen_pot]},
             }
         )
@@ -829,7 +829,7 @@ class TestV29Bugfixes(unittest.TestCase):
                     "potions": [ambergris],
                     "hand": [_make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=0)],
                 },
-                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("LOUSE_0", "Louse", hp=35, max_hp=35, dmg=6)]},
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("LOUSE_0", "Louse Progenitor", hp=35, max_hp=35, dmg=6)]},
             },
             api_post_fn=lambda p: (posted_s.append(dict(p)), {"status": "ok"})[1],
             yield_for_agent=False,

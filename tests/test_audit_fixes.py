@@ -436,6 +436,7 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
     def test_full_codebase_ast_typing_scanner(self):
         import ast
         import os
+        import re
         from sts2_auto.config import PROJECT_DIR, PACKAGE_DIR
 
         typing_symbols = {"Tuple", "List", "Dict", "Optional", "Union", "Set", "Callable", "Any"}
@@ -446,20 +447,45 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
                     py_files.append(os.path.join(root, f))
         py_files.append(os.path.join(PROJECT_DIR, "autoplay.py"))
 
+        annot_re = re.compile(r'(?::\s*|->\s*|\[\s*)([A-Z][a-zA-Z0-9_]*)')
+        import_from_re = re.compile(r'from\s+typing\s+import\s+([^\n]+)')
+
         for fpath in py_files:
             with open(fpath, "r", encoding="utf-8") as fp:
                 code = fp.read()
             if not any(sym in code for sym in typing_symbols):
                 continue
+
+            m = import_from_re.search(code)
+            fast_imported = set()
+            if m:
+                for item in m.group(1).split(","):
+                    fast_imported.add(item.strip().split()[0])
+            if "import typing" in code:
+                fast_imported.add("typing")
+
+            needs_ast = False
+            for line in code.splitlines():
+                if line.strip().startswith("#"):
+                    continue
+                for sym in annot_re.findall(line):
+                    if sym in typing_symbols and sym not in fast_imported:
+                        needs_ast = True
+                        break
+                if needs_ast:
+                    break
+            if not needs_ast:
+                continue
+
             tree = ast.parse(code, filename=fpath)
 
             imported = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "typing":
-                    for alias in node.names:
+            for stmt in tree.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module == "typing":
+                    for alias in stmt.names:
                         imported.add(alias.name)
-                elif isinstance(node, ast.Import):
-                    for alias in node.names:
+                elif isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
                         if alias.name == "typing":
                             imported.add("typing")
 
@@ -1569,7 +1595,7 @@ class TestFix06CombatEngineLethalAndEotPrecision(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"jaw_worm": 0},
+            enemy_threats={"spiny_toad": 0},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=0,
@@ -2550,7 +2576,7 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"jaw_worm": 12},
+            enemy_threats={"spiny_toad": 12},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=0,
@@ -2645,7 +2671,7 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"jaw_worm": 20},
+            enemy_threats={"spiny_toad": 20},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=0,
@@ -2807,7 +2833,7 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             stars=0,
             player=player,
             alive_enemies=[enemy],
-            enemy_threats={"jaw_worm": 0},
+            enemy_threats={"spiny_toad": 0},
             enemy_priority_fn=lambda e: 10.0,
             is_minion_fn=lambda e: False,
             effective_block=0,
@@ -3641,9 +3667,9 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
 - **种子**：{b}SEED123{b}
 - **对局结果**：战败
 - **止步层数**：第 1 幕 第 15 层
-- **战败原因**：【Slime Boss】(-20血)
-- **事件选择**：第 5 层【Cursed Tome:Read】(-10血)
-- **道中大战损**：第 8 层【Louse】(-12血)
+- **战败原因**：【Soul Fysh】(-20血)
+- **事件选择**：第 5 层【WATERLOGGED_SCRIPTORIUM:Prickly Sponge】(-10血)
+- **道中大战损**：第 8 层【Louse Progenitor】(-12血)
 - **AI 复盘结论**：战败
 - **模型版本**：test
 """
@@ -3653,8 +3679,8 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
         try:
             runs = parse_recap_markdown_runs(fpath)
             self.assertEqual(len(runs), 1)
-            self.assertIn((12, "Louse"), runs[0]["damage_events"])
-            self.assertNotIn((10, "Cursed Tome:Read"), runs[0]["damage_events"])
+            self.assertIn((12, "Louse Progenitor"), runs[0]["damage_events"])
+            self.assertNotIn((10, "WATERLOGGED_SCRIPTORIUM:Prickly Sponge"), runs[0]["damage_events"])
             self.assertEqual(len(runs[0]["damage_events"]), 1)
         finally:
             if os.path.exists(fpath):

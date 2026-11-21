@@ -205,7 +205,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
     def test_2_jit_slope_and_sequence_hooks_in_beam_search(self):
         enemy = {
             "entity_id": "e_jit",
-            "name": "Lagavulin",
+            "name": "Automaton Sentry",
             "hp": 60,
             "max_hp": 60,
             "block": 0,
@@ -355,7 +355,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
     def test_3_information_first_rng_card_generation(self):
         enemy = {
             "entity_id": "e1",
-            "name": "Louse",
+            "name": "Louse Progenitor",
             "hp": 45,
             "max_hp": 45,
             "block": 0,
@@ -947,7 +947,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         }
         low_enemy = {
             "entity_id": "e_goopy",
-            "name": "Louse",
+            "name": "Louse Progenitor",
             "hp": 12,
             "max_hp": 30,
             "block": 0,
@@ -1240,7 +1240,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
 
     def test_11_e2e_harvest_lock_secondary_guard_and_3_turn_timeout(self):
         grave_moth = {"entity_id": "e_moth", "name": "Grave Moth", "hp": 25, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
-        louse = {"entity_id": "e_louse", "name": "Louse Progenitor", "hp": 6, "max_hp": 24, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
+        louse_prog = {"entity_id": "e_progenitor", "name": "Louse Progenitor", "hp": 6, "max_hp": 24, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
         strike = {"id": "STRIKE_IRONCLAD", "name": "Strike", "cost": 1, "type": "Attack", "target_type": "AnyEnemy", "can_play": True, "index": 0, "description": "Deal 6 damage."}
         defend = {"id": "DEFEND_IRONCLAD", "name": "Defend", "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "index": 1, "description": "Gain 5 Block."}
         defend2 = {"id": "DEFEND_IRONCLAD", "name": "Defend", "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "index": 2, "description": "Gain 5 Block."}
@@ -1249,7 +1249,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         def _make_harvest_state(rnd):
             return {
                 "state_type": "monster",
-                "battle": {"is_play_phase": True, "round": rnd, "enemies": [dict(grave_moth), dict(louse)]},
+                "battle": {"is_play_phase": True, "round": rnd, "enemies": [dict(grave_moth), dict(louse_prog)]},
                 "player": {
                     "hp": 60,
                     "max_hp": 80,
@@ -1265,7 +1265,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
                 },
             }
 
-        # Rounds 1..3: Must NEVER snipe secondary 6 HP Louse with Strike (defends & stalls up to 3 turns)
+        # Rounds 1..3: Must NEVER snipe secondary 6 HP Louse Progenitor with Strike (defends & stalls up to 3 turns)
         for rnd in (1, 2, 3):
             posted_r = []
             combat_facade.handle_combat(
@@ -1274,16 +1274,16 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
             self.assertNotEqual(
                 (posted_r[0].get("action"), posted_r[0].get("card_index")),
                 ("play_card", 0),
-                f"Round {rnd} illegally sniped Louse via Strike: {posted_r}",
+                f"Round {rnd} illegally sniped Louse Progenitor via Strike: {posted_r}",
             )
 
-        # Round 4 (after 3 stalled turns): Harvest Lock auto-unlocks and executes Strike lethal on Louse!
+        # Round 4 (after 3 stalled turns): Harvest Lock auto-unlocks and executes Strike lethal on Louse Progenitor!
         self.assertGreaterEqual(run_history.get("harvest_stall_turns", 0), 3)
         posted_r4 = []
         combat_facade.handle_combat(
             _make_harvest_state(4), api_post_fn=lambda p: (posted_r4.append(p), {"status": "ok"})[1]
         )
-        self.assertEqual(posted_r4[0], {"action": "play_card", "card_index": 0, "target": "e_louse"})
+        self.assertEqual(posted_r4[0], {"action": "play_card", "card_index": 0, "target": "e_progenitor"})
 
     def test_12_e2e_potion_and_popup_yield_consume_resume(self):
         # 1. POTION_STOP_LOSS yields once, then injecting 'hold' in SessionCache resumes turn without re-yielding

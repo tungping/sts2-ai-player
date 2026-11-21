@@ -335,9 +335,7 @@ class TestM1SieveAndMacro(unittest.TestCase):
         - Zero legacy STS1 terms across codebase.
         """
         self.assertFalse(hasattr(adaptive, "compute_card_semantic_signature"))
-        self.assertFalse(
-            adaptive.check_and_handle_card_rework({"id": "BASH", "description": "Deal 8 damage."}, "Attack")
-        )
+        self.assertFalse(hasattr(adaptive, "check_and_handle_card_rework"))
 
         # Real persisted shared_knowledge.json keeps 74 runs and omits signature tables
         with open(adaptive.SHARED_KNOWLEDGE_PATH, "r", encoding="utf-8") as sfp:

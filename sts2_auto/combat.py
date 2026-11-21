@@ -4,10 +4,15 @@ Re-exports combat engine functions and forwards `api_post` dynamically to preser
 """
 
 import sys
-from .state import api_post, log, run_history
+from .state import api_post
 from .core import combat_engine as _ce
 from .core.combat_engine import *  # noqa: F401, F403
-from .core.combat_engine import build_combat_advisor  # noqa: F401
+from .core.combat_engine import (
+    _init_turn_action_state,
+    _evaluate_turn_sim_state,
+    _decide_combat_potions,
+    build_combat_advisor,
+)
 
 
 def play_card_safely(card, target_id=None, api_post_fn=None):
@@ -24,11 +29,27 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     )
 
 
+_EXCLUDED_TYPING = {
+    "List", "Dict", "Any", "Optional", "Tuple", "Set", "Callable", "Union", "Iterable", "Sequence", "Mapping"
+}
+
 __all__ = sorted(
-    {
-        k
-        for k in dir(_ce)
-        if not k.startswith("_") and not isinstance(getattr(_ce, k), type(sys))
-    }
-    | {"play_card_safely", "handle_combat", "build_combat_advisor"}
+    (
+        {
+            k
+            for k in dir(_ce)
+            if not k.startswith("_")
+            and k not in _EXCLUDED_TYPING
+            and not isinstance(getattr(_ce, k), type(sys))
+        }
+        | {
+            "play_card_safely",
+            "handle_combat",
+            "build_combat_advisor",
+            "_init_turn_action_state",
+            "_evaluate_turn_sim_state",
+            "_decide_combat_potions",
+        }
+    )
+    - _EXCLUDED_TYPING
 )

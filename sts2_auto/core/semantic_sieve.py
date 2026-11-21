@@ -148,6 +148,9 @@ def _normalize_skeleton(clauses: List[str]) -> List[str]:
     )
 
 
+_SIEVE_CACHE: Dict[Any, Dict[str, Any]] = {}
+
+
 def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, Any]:
     """
     Sieves card text into pure atomic primitives and isolated residual clauses
@@ -175,6 +178,13 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     ctype = str(card.get("type") or card.get("card_type") or "").strip().title()
     card_id = str(card.get("id") or card.get("card_id") or "").upper()
     card_name = str(card.get("name") or card.get("card_name") or "").upper()
+    kw_raw = card.get("keywords")
+    kw_key = tuple(str(k) for k in kw_raw) if isinstance(kw_raw, (list, tuple)) else None
+
+    cache_key = (desc, ctype, card_id, card_name, in_combat, kw_key)
+    cached = _SIEVE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     atomic: Dict[str, Any] = {
         "damage": 0,
@@ -588,9 +598,17 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         if ctype == "Power" or has_rule_operator or is_dredge_or_retrieval or creates_random_card:
             is_pure = False
 
-    return {
+    res = {
         "atomic": atomic,
         "residual_clauses": residual_clauses,
+        "is_pure_atomic": is_pure,
+        "context_sensitive": context_sensitive,
+        "creates_random_card": creates_random_card,
+    }
+    _SIEVE_CACHE[cache_key] = res
+    return {
+        "atomic": dict(atomic),
+        "residual_clauses": list(residual_clauses),
         "is_pure_atomic": is_pure,
         "context_sensitive": context_sensitive,
         "creates_random_card": creates_random_card,

@@ -25,7 +25,7 @@ def _make_card(cid, name, ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0, 
     }
 
 
-def _make_enemy(eid="louse_1", name="Louse", hp=12, dmg=6):
+def _make_enemy(eid="louse_1", name="Louse Progenitor", hp=12, dmg=6):
     return {
         "entity_id": eid,
         "name": name,

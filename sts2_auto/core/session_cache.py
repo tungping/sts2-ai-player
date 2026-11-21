@@ -156,12 +156,15 @@ class SessionCache:
 
     def __init__(self, cache_path: Optional[str] = None, seed: str = ""):
         self.cache_path = cache_path or os.environ.get("STS2_SESSION_CACHE_PATH") or DEFAULT_SESSION_CACHE_PATH
+        self._dir_ensured = False
         self.run_seed: str = str(seed or "").strip()
         self.static_scalars: Dict[str, Dict[str, Any]] = {}
         self.context_scalars: Dict[str, Dict[str, Any]] = {}
         self.transient_combat_decisions: Dict[str, Any] = {}
         self.last_yield: Optional[Dict[str, Any]] = None
         self.run_state: Dict[str, Any] = {}
+        self._dirty: bool = False
+        self._last_saved_payload_str: Optional[str] = None
         self._load()
 
     def _hash_text(self, text: str) -> str:
@@ -199,9 +202,9 @@ class SessionCache:
             self.run_state = {}
 
     def _save(self) -> None:
+        if not self._dirty and os.path.exists(self.cache_path):
+            return
         try:
-            cache_dir = os.path.dirname(os.path.abspath(self.cache_path))
-            os.makedirs(cache_dir, exist_ok=True)
             payload = {
                 "run_seed": self.run_seed,
                 "static_scalars": self.static_scalars,
@@ -210,10 +213,19 @@ class SessionCache:
                 "last_yield": self.last_yield,
                 "run_state": self.run_state,
             }
-            tmp_path = f"{self.cache_path}.tmp.{os.getpid()}"
-            with open(tmp_path, "w", encoding="utf-8") as fp:
-                json.dump(payload, fp, separators=(",", ":"), ensure_ascii=False)
-            os.replace(tmp_path, self.cache_path)
+            payload_str = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+            if payload_str == self._last_saved_payload_str and os.path.exists(self.cache_path):
+                self._dirty = False
+                return
+            if not self._dir_ensured:
+                cache_dir = os.path.dirname(os.path.abspath(self.cache_path))
+                if not os.path.exists(cache_dir):
+                    os.makedirs(cache_dir, exist_ok=True)
+                self._dir_ensured = True
+            with open(self.cache_path, "w", encoding="utf-8") as fp:
+                fp.write(payload_str)
+            self._dirty = False
+            self._last_saved_payload_str = payload_str
         except Exception:
             pass
 
@@ -229,20 +241,25 @@ class SessionCache:
             had_old_seed = bool(self.run_seed)
             self.run_seed = seed_str
             if had_old_seed:
+                had_data = bool(self.static_scalars or self.context_scalars or self.transient_combat_decisions or self.last_yield or self.run_state)
                 self.static_scalars.clear()
                 self.context_scalars.clear()
                 self.transient_combat_decisions.clear()
                 self.last_yield = None
                 self.run_state.clear()
-            self._save()
+                self._dirty = True
+                if had_data:
+                    self._save()
 
-    def save_run_state(self, snapshot: Dict[str, Any]) -> None:
+    def save_run_state(self, snapshot: Dict[str, Any], save: bool = True) -> None:
         """Persists lightweight cross-process run_history snapshot bound to run_seed."""
         snap_dict = dict(snapshot or {})
         if self.run_state == snap_dict:
             return
         self.run_state = snap_dict
-        self._save()
+        self._dirty = True
+        if save:
+            self._save()
 
     def load_run_state(self) -> Dict[str, Any]:
         """Returns persisted run_state dictionary (empty dict if none)."""
@@ -257,6 +274,7 @@ class SessionCache:
         self.last_yield = None
         if clear_seed:
             self.run_seed = ""
+        self._dirty = True
         self._save()
 
     def set_last_yield(self, yield_payload: Optional[Dict[str, Any]]) -> None:
@@ -264,6 +282,7 @@ class SessionCache:
         if self.last_yield == yield_payload:
             return
         self.last_yield = yield_payload
+        self._dirty = True
         self._save()
 
     def get_last_yield(self) -> Optional[Dict[str, Any]]:
@@ -274,6 +293,7 @@ class SessionCache:
         """Clears the persisted last yield metadata."""
         if self.last_yield is not None:
             self.last_yield = None
+            self._dirty = True
             self._save()
 
     def clear_combat_potion_decisions(
@@ -330,6 +350,7 @@ class SessionCache:
                 self.transient_combat_decisions.pop(k, None)
                 removed += 1
         if removed:
+            self._dirty = True
             self._save()
         return removed
 
@@ -344,7 +365,7 @@ class SessionCache:
             "has_pending_yield": bool(self.last_yield),
         }
 
-    def set_combat_decision(self, decision_type: str, key: str, value: Any) -> None:
+    def set_combat_decision(self, decision_type: str, key: str, value: Any, save: bool = True) -> None:
         """Stores a transient in-combat yield decision (potion hold/use or popup pick)."""
         dtype = str(decision_type or "").strip().lower()
         dkey = str(key or "default").strip()
@@ -352,7 +373,9 @@ class SessionCache:
         if self.transient_combat_decisions.get(full_k) == value:
             return
         self.transient_combat_decisions[full_k] = value
-        self._save()
+        self._dirty = True
+        if save:
+            self._save()
 
     def get_combat_decision(self, decision_type: str, key: str) -> Optional[Any]:
         """Reads a transient in-combat decision without removing it."""
@@ -360,14 +383,16 @@ class SessionCache:
         dkey = str(key or "default").strip()
         return self.transient_combat_decisions.get(f"{dtype}::{dkey}")
 
-    def consume_combat_decision(self, decision_type: str, key: str) -> Optional[Any]:
+    def consume_combat_decision(self, decision_type: str, key: str, save: bool = True) -> Optional[Any]:
         """Pops and consumes a transient in-combat decision cleanly."""
         dtype = str(decision_type or "").strip().lower()
         dkey = str(key or "default").strip()
         full_k = f"{dtype}::{dkey}"
         if full_k in self.transient_combat_decisions:
             val = self.transient_combat_decisions.pop(full_k)
-            self._save()
+            self._dirty = True
+            if save:
+                self._save()
             return val
         return None
 
@@ -443,6 +468,7 @@ class SessionCache:
             if self.context_scalars.get(ctx_key) == entry:
                 return
             self.context_scalars[ctx_key] = entry
+        self._dirty = True
         self._save()
 
     def compute_combat_state_bucket(

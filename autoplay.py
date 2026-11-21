@@ -29,7 +29,7 @@ from sts2_auto.state import (
     ShopStateSerializationError,
     is_shop_serialization_error_payload,
 )
-from sts2_auto.cards import evaluate_card
+from sts2_auto.cards import evaluate_card  # noqa: F401
 from sts2_auto.combat import (
     handle_combat,
     build_combat_advisor,
@@ -194,22 +194,25 @@ def _extract_model_from_payload(data: Any) -> str:
     return ""
 
 
-def _set_run_model_version(model_val: Any, session_cache: Optional[SessionCache] = None) -> str:
+def _set_run_model_version(model_val: Any, session_cache: Optional[SessionCache] = None, save: bool = True) -> str:
     """Records a non-empty AI model version into run_history (and persists to cache if provided)."""
     cleaned = _clean_model_version(model_val)
     if cleaned:
         run_history["model_version"] = cleaned
-        if session_cache is not None and hasattr(session_cache, "save_run_state"):
+        if save and session_cache is not None and hasattr(session_cache, "save_run_state"):
             save_run_history_to_cache(session_cache)
     return str(run_history.get("model_version") or "")
+
+
 def _resolve_combat_mode(
     combat_mode: Optional[str] = None,
     session_cache: Optional[SessionCache] = None,
+    save: bool = True,
 ) -> str:
     explicit = str(combat_mode or "").strip().lower()
     if explicit in INTERNAL_COMBAT_MODES:
         run_history["combat_mode"] = explicit
-        if session_cache is not None and hasattr(session_cache, "save_run_state"):
+        if save and session_cache is not None and hasattr(session_cache, "save_run_state"):
             save_run_history_to_cache(session_cache)
         return explicit
     persisted = str(run_history.get("combat_mode") or "").strip().lower()
@@ -221,11 +224,12 @@ def _resolve_combat_mode(
 def _resolve_autonomy_mode(
     mode: Optional[str] = None,
     session_cache: Optional[SessionCache] = None,
+    save: bool = True,
 ) -> str:
     explicit = str(mode or "").strip().lower()
     if explicit in VALID_AUTONOMY_MODES:
         run_history["autonomy_mode"] = explicit
-        if session_cache is not None and hasattr(session_cache, "save_run_state"):
+        if save and session_cache is not None and hasattr(session_cache, "save_run_state"):
             save_run_history_to_cache(session_cache)
         return explicit
     persisted = str(run_history.get("autonomy_mode") or "").strip().lower()
@@ -507,7 +511,7 @@ def restore_run_history_from_cache(session_cache: Optional[SessionCache]) -> boo
     return True
 
 
-def save_run_history_to_cache(session_cache: Optional[SessionCache]) -> None:
+def save_run_history_to_cache(session_cache: Optional[SessionCache], save: bool = True) -> None:
     """Persists critical run_history telemetry into SessionCache for next CLI process."""
     if session_cache is None or not hasattr(session_cache, "save_run_state"):
         return
@@ -523,7 +527,7 @@ def save_run_history_to_cache(session_cache: Optional[SessionCache]) -> None:
                 snap[k] = sorted(val)
             else:
                 snap[k] = val
-    session_cache.save_run_state(snap)
+    session_cache.save_run_state(snap, save=save)
 
 
 def _restore_if_cold_process(session_cache: Optional[SessionCache]) -> None:
@@ -2194,8 +2198,8 @@ def step_autopilot(
         and not bool(run_history.get("setup_confirmed"))
     )
 
-    autonomy_mode = _resolve_autonomy_mode(mode, session_cache=cache)
-    eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=cache)
+    autonomy_mode = _resolve_autonomy_mode(mode, session_cache=cache, save=False)
+    eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=cache, save=False)
     if game_mode:
         ngm = _normalize_game_mode_option(game_mode)
         run_history["game_mode"] = ngm
@@ -2211,7 +2215,7 @@ def step_autopilot(
 
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     if cli_or_env_model:
-        _set_run_model_version(cli_or_env_model)
+        _set_run_model_version(cli_or_env_model, session_cache=cache, save=False)
     save_run_history_to_cache(cache)
 
     is_mock = (api_post_fn is not None or api_get_fn is not None)
@@ -2454,7 +2458,7 @@ def step_autopilot(
                         time.sleep(poll_delay)
                     continue
             if stype != "menu":
-                save_run_history_to_cache(cache)
+                save_run_history_to_cache(cache, save=False)
             envelope = build_yield_envelope(
                 outcome["payload"],
                 state,
@@ -2484,7 +2488,7 @@ def step_autopilot(
                 )
                 if inj_recap is None:
                     run_history["loss_recap_pending"] = True
-                    save_run_history_to_cache(cache)
+                    save_run_history_to_cache(cache, save=False)
                     player = state.get("player") or {}
                     deck_profile = compile_deck_profile(
                         get_current_deck(state),
@@ -2603,9 +2607,6 @@ def step_autopilot(
                 "autonomy_mode": autonomy_mode,
                 "steps_executed": steps,
             }
-
-        if stype != "menu":
-            save_run_history_to_cache(cache)
 
         steps += 1
 
@@ -3194,12 +3195,18 @@ def inject_and_continue(
     """
     cache = _resolve_session_cache(session_cache, cache_path=cache_path)
     _restore_if_cold_process(cache)
+    dirty = False
     if mode:
-        _resolve_autonomy_mode(mode, session_cache=cache)
+        _resolve_autonomy_mode(mode, session_cache=cache, save=False)
+        dirty = True
     if combat_mode:
-        _resolve_combat_mode(combat_mode, session_cache=cache)
+        _resolve_combat_mode(combat_mode, session_cache=cache, save=False)
+        dirty = True
     if _clean_model_version(model_version):
-        _set_run_model_version(model_version, session_cache=cache)
+        _set_run_model_version(model_version, session_cache=cache, save=False)
+        dirty = True
+    if dirty and cache is not None and hasattr(cache, "save_run_state"):
+        save_run_history_to_cache(cache)
     cur_state = None
     last_y = cache.get_last_yield()
 
@@ -3489,6 +3496,34 @@ def _handle_watch_game_over(
     return go_sig, True
 
 
+def _poll_watch_state(
+    api_get: Callable[[], Dict[str, Any]],
+    tag: str,
+    disconnected_logged: bool,
+    delay: float,
+    is_mock: bool,
+) -> Tuple[Optional[Dict[str, Any]], bool, bool]:
+    """
+    Common polling helper for watch loops:
+    Returns (state, is_shop_err, disconnected_logged).
+    If state is None, connection failed and caller should continue next cycle.
+    """
+    try:
+        raw_state = api_get()
+        is_shop_err, _ = _detect_shop_serialization_error(raw_state)
+        return ({"state_type": "shop"} if is_shop_err or not isinstance(raw_state, dict) else raw_state), is_shop_err, False
+    except Exception as exc:
+        is_shop_err, _ = _detect_shop_serialization_error(exc)
+        if is_shop_err:
+            return {"state_type": "shop"}, True, False
+        if not disconnected_logged:
+            log(f"{tag} Waiting for game API connection: {exc}")
+            disconnected_logged = True
+        if not is_mock:
+            time.sleep(delay)
+        return None, False, disconnected_logged
+
+
 def watch_combat_only(
     api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
     api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -3516,11 +3551,13 @@ def watch_combat_only(
     cmb_delay = max(0.02, float(combat_poll_interval or 0.15))
 
     _restore_if_cold_process(cache)
-    _resolve_autonomy_mode("combat_only", session_cache=cache)
-    _resolve_combat_mode("heuristic", session_cache=cache)
+    _resolve_autonomy_mode("combat_only", session_cache=cache, save=False)
+    _resolve_combat_mode("heuristic", session_cache=cache, save=False)
     cli_or_env_model = _clean_model_version(model_version) or _clean_model_version(os.environ.get("STS2_AI_MODEL"))
     if cli_or_env_model:
-        _set_run_model_version(cli_or_env_model, session_cache=cache)
+        _set_run_model_version(cli_or_env_model, session_cache=cache, save=False)
+    if cache is not None and hasattr(cache, "save_run_state"):
+        save_run_history_to_cache(cache)
 
     effective_recap_dir = recap_dir or (_state_mod.RECAP_DIR if _state_mod.RECAP_DIR != _DEFAULT_RECAP_DIR else None)
     should_write_recap = (not is_mock) or (effective_recap_dir is not None)
@@ -3537,26 +3574,11 @@ def watch_combat_only(
     try:
         while max_cycles is None or cycles < max_cycles:
             cycles += 1
-            is_shop_err = False
-            try:
-                state = api_get()
-                is_shop_err, _ = _detect_shop_serialization_error(state)
-                disconnected_logged = False
-            except Exception as exc:
-                is_shop_err, _ = _detect_shop_serialization_error(exc)
-                if is_shop_err:
-                    state = {"state_type": "shop"}
-                    disconnected_logged = False
-                else:
-                    if not disconnected_logged:
-                        log(f"[watch] Waiting for game API connection: {exc}")
-                        disconnected_logged = True
-                    if not is_mock:
-                        time.sleep(ooc_delay)
-                    continue
-
-            if is_shop_err or not isinstance(state, dict):
-                state = {"state_type": "shop"}
+            state, is_shop_err, disconnected_logged = _poll_watch_state(
+                api_get, "[watch]", disconnected_logged, ooc_delay, is_mock
+            )
+            if state is None:
+                continue
 
             stype = str(state.get("state_type") or "unknown").lower()
             if stype == "menu":
@@ -3709,32 +3731,16 @@ def watch_ooc_only(
     try:
         while max_cycles is None or cycles < max_cycles:
             cycles += 1
-            is_shop_err = False
-            try:
-                state = api_get()
-                is_shop_err, _ = _detect_shop_serialization_error(state)
-                disconnected_logged = False
-            except Exception as exc:
-                is_shop_err, _ = _detect_shop_serialization_error(exc)
-                if is_shop_err:
-                    state = {"state_type": "shop"}
-                    disconnected_logged = False
-                else:
-                    if not disconnected_logged:
-                        log(f"[watch-ooc] Waiting for game API connection: {exc}")
-                        disconnected_logged = True
-                    if not is_mock:
-                        time.sleep(cmb_delay)
-                    continue
+            state, is_shop_err, disconnected_logged = _poll_watch_state(
+                api_get, "[watch-ooc]", disconnected_logged, cmb_delay, is_mock
+            )
+            if state is None:
+                continue
 
             if is_shop_err:
                 if last_combat_label != "shop_err":
                     log("[watch-ooc] Shop serialization error detected; waiting for user to exit shop in-game...")
                     last_combat_label = "shop_err"
-                if not is_mock:
-                    time.sleep(cmb_delay)
-                continue
-            if not isinstance(state, dict):
                 if not is_mock:
                     time.sleep(cmb_delay)
                 continue

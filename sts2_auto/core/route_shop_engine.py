@@ -5,7 +5,7 @@ from ..state import log, api_post as _default_api_post, run_history, get_current
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
 from .draft_engine import is_card_upgradable, analyze_deck_archetype
 from .combat_engine import player_has_relic
-from ..adaptive import get_macro_param, compute_deck_relic_synergy
+from ..adaptive import get_macro_param
 from .context_compiler import (
     compile_deck_profile,
     compile_route_outlook,
@@ -1065,9 +1065,7 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
     if _is_fake_snecko_eye(it):
         return -999.0
     if _is_miniature_tent_item(it):
-        score = 250.0
-        score += compute_deck_relic_synergy(it, deck=deck, held_relics=held_relics, character=character)
-        return score
+        return 250.0
     score = 72
 
     if "CHEMICAL_X" in rid:
@@ -1099,7 +1097,6 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
         score = 92
     elif any(w in rdesc for w in ["strength", "dexterity", "energy", "focus", "block", "draw", "heal", "vulnerable", "weak"]):
         score = 84
-    score += compute_deck_relic_synergy(it, deck=deck, held_relics=held_relics, character=character)
     return score
 
 def _is_shop_item_purchasable(it, gold=None):

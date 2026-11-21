@@ -33,7 +33,7 @@ def _make_card(
     }
 
 
-def _make_enemy(eid="louse_1", name="Louse", hp=12, dmg=6):
+def _make_enemy(eid="louse_1", name="Louse Progenitor", hp=12, dmg=6):
     return {
         "entity_id": eid,
         "name": name,
@@ -236,7 +236,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("nob_1", "Lagavulin", hp=6, dmg=10)],
+                "enemies": [_make_enemy("enemy_1", "Automaton Sentry", hp=6, dmg=10)],
             },
         }
         rewards_s2 = {
@@ -416,7 +416,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("e_1", "Lagavulin", hp=20, dmg=8)],
+                "enemies": [_make_enemy("e_1", "Automaton Sentry", hp=20, dmg=8)],
             },
         }
         res = autoplay.inject_and_continue(
@@ -438,7 +438,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
         """
         autoplay.py watch companion loop:
         - waits silently at menu/map/shop (0 OOC posts)
-        - auto-fights monster combat (plays Strike, kills Louse)
+        - auto-fights monster combat (plays Strike, kills Louse Progenitor)
         - auto-loots gold on rewards without clicking card/proceed
         - syncs user-bought deck/relics on next combat
         - writes recap exactly once on game_over without clicking main_menu
@@ -472,7 +472,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
                 "battle": {
                     "round": 1,
                     "is_play_phase": True,
-                    "enemies": [_make_enemy("louse_w", "Louse", hp=6, dmg=5)],
+                    "enemies": [_make_enemy("louse_w", "Louse Progenitor", hp=6, dmg=5)],
                 },
             },
             {

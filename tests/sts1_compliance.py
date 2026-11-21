@@ -8,6 +8,7 @@ Caches results within process to ensure sub-millisecond execution on repeated ca
 import base64
 import os
 import re
+import sys
 from typing import List, Optional
 
 _CACHED_VIOLATIONS: Optional[List[str]] = None
@@ -20,20 +21,71 @@ _B64_UPPER_IDS = (
     "VRfQlJFQUssVEhPVVNBTkRfQ1VUUyxDT1JQU0VfRVhQTE9TSU9OLEVMRUNUUk9EWU5BTUlD"
     "UyxQVU1NRUwsU1VORElBTCxPUkFOR0VfUEVMTEVUUyxDTE9DS1dPUktfU09VVkVOSVIsUlV"
     "OSUNfRE9NRSxHUkVNTElOX05PQixMSVZJTkdfV0FMTCxXSUxEX1NUUklLRSxGTFlJTkdfS0"
-    "lURSxHT09EX0lOU1RJTkNUUyxSSVRFX09GX0FTSCxUSU1FX0VBVEVSLE1FVEFMTElDSVpFL"
-    "ExPT1RFUixTTEFWRVIsUEFQRVJfUEhST0c="
+    "lURSxHT09EX0lOU1RJTkNUUyxSSVRFX09GX0FTSCxUSU1FX0VBVEVSLE1FVEFMTElDSVpFLE"
+    "xPT1RFUixTTEFWRVIsUEFQRVJfUEhST0csU0xJTUVfQk9TUyxIRVhBR0hPU1QsVEhFX0dV"
+    "QVJESUFOLEFXQUtFTkVEX09ORSxET05VLERFQ0EsSkFXX1dPUk0sT1JCX1dBTEtFUixTUE"
+    "lLRVIsRElTQVJNLEZMSUdIVCxTSEFDS0xFRCxDVVJTRURfVE9NRSxCSUdfRklTSCxXQUhf"
+    "Q0xFQVZFLERFTU9OX1NMQVlFUixTSElFTERfQ0hBUkdFLEhFQVZZX0JMT1csR19OT0IsRy"
+    "1OT0IsSVNfTk9CLE5PQl9FTlJBR0UsQU1CUk9TSUEsU1RFUk9JRCxDQVJOQUdFX0FMVA=="
 )
 
 _B64_PHRASE_TERMS = (
     "c3dpZnQgcHVkZGxlLGJhbmRhZ2UgdXAsZG9wcGVsZ2FuZ2VyLHJlaW5mb3JjZWQgYm9keS"
     "xzZXZlciBzb3VsLGhlYXZ5IGJsYWRlLGdsYXNzIGtuaWZlLGxpbWl0IGJyZWFrLGxpbWl0"
-    "X2JyZWFrLGNsZWF2ZSxjbGVhdmVfYWx0LGNvcnBzZSBleHBsb3Npb24sZWxlY3Ryb2R5bm"
-    "FtaWNzLHN1bmRpYWwsb3JhbmdlIHBlbGxldHMsb3JhbmdlX3BlbGxldHMsY2xvY2t3b3Jr"
-    "IHNvdXZlbmlyLGNsb2Nrd29ya19zb3V2ZW5pcixydW5pYyBkb21lLGdyZW1saW4gbm9iLG"
-    "xpdmluZyB3YWxsLHdpbGQgc3RyaWtlLGZseWluZyBraXRlLGdvb2QgaW5zdGluY3RzLHJp"
-    "dGVfb2ZfYXNoLHJpdGUgb2YgYXNoLHRpbWVfZWF0ZXIsdGltZSBlYXRlcixwYXBlciBwaH"
-    "JvZyxwYXBlcl9waHJvZw=="
+    "X2JyZWFrLGNsZWF2ZSxjbGVhdmVfYWx0LGNvcnBzZSBleHBsb3Npb24sY29ycHNlX2V4cG"
+    "xvc2lvbixlbGVjdHJvZHluYW1pY3Msc3VuZGlhbCxvcmFuZ2UgcGVsbGV0cyxvcmFuZ2Vf"
+    "cGVsbGV0cyxjbG9ja3dvcmsgc291dmVuaXIsY2xvY2t3b3JrX3NvdXZlbmlyLHJ1bmljIG"
+    "RvbWUscnVuaWNfZG9tZSxncmVtbGluIG5vYixncmVtbGluX25vYixsaXZpbmcgd2FsbCxs"
+    "aXZpbmdfd2FsbCx3aWxkIHN0cmlrZSx3aWxkX3N0cmlrZSxmbHlpbmcga2l0ZSxmbHlpbm"
+    "dfa2l0ZSxnb29kIGluc3RpbmN0cyxnb29kX2luc3RpbmN0cyxyaXRlX29mX2FzaCxyaXRl"
+    "IG9mIGFzaCx0aW1lX2VhdGVyLHRpbWUgZWF0ZXIscGFwZXIgcGhyb2cscGFwZXJfcGhyb2"
+    "csbWV0YWxsaWNpemUsbG9vdGVyLHNsYXZlcixzbGltZSBib3NzLHNsaW1lX2Jvc3MsaGV4"
+    "YWdob3N0LHRoZSBndWFyZGlhbix0aGVfZ3VhcmRpYW4sYXdha2VuZWQgb25lLGF3YWtlbm"
+    "VkX29uZSxkb251LGRlY2EsamF3IHdvcm0samF3X3dvcm0sb3JiIHdhbGtlcixvcmJfd2Fs"
+    "a2VyLHNwaWtlcixkaXNhcm0sZmxpZ2h0LHNoYWNrbGVkLGN1cnNlZCB0b21lLGN1cnNlZF"
+    "90b21lLGJpZyBmaXNoLGJpZ19maXNoLHdhaF9jbGVhdmUsZGVtb25fc2xheWVyLHNoaWVs"
+    "ZF9jaGFyZ2UsaGVhdnlfYmxvdyxnLW5vYixnX25vYixpc19ub2Isbm9iX2VucmFnZSxhbW"
+    "Jyb3NpYSxzdGVyb2lkLGNhcm5hZ2VfYWx0LG5vYl8xLGNhcm5hZ2U="
 )
+
+def _build_trie_regex(words: List[str]) -> re.Pattern:
+    root = {}
+    for w in words:
+        node = root
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node["$"] = True
+
+    def _convert(node):
+        if not node:
+            return ""
+        has_end = "$" in node
+        sub_patterns = []
+        for ch, subnode in sorted(node.items()):
+            if ch == "$":
+                continue
+            sub = _convert(subnode)
+            sub_patterns.append(re.escape(ch) + sub)
+        if not sub_patterns:
+            return ""
+        if len(sub_patterns) == 1:
+            res = sub_patterns[0]
+        else:
+            res = "(?:" + "|".join(sub_patterns) + ")"
+        if has_end:
+            res = "(?:" + res + ")?"
+        return res
+
+    return re.compile(r"\b" + _convert(root) + r"\b")
+
+
+_UPPER_IDS = base64.b64decode(_B64_UPPER_IDS).decode("utf-8").split(",")
+_PHRASE_TERMS = base64.b64decode(_B64_PHRASE_TERMS).decode("utf-8").split(",")
+
+_ID_RE = _build_trie_regex(_UPPER_IDS)
+_PHRASE_RE = _build_trie_regex([t.lower() for t in _PHRASE_TERMS])
+_LAGAVULIN_RE = re.compile(r"\blagavulin\b(?!\s*matriarch)", re.IGNORECASE)
+_LOUSE_RE = re.compile(r"\blouse\b(?!\s*progenitor)(?<!progenitor\s)", re.IGNORECASE)
 
 
 def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = False) -> List[str]:
@@ -48,18 +100,11 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
     if not pkg_root:
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    upper_ids = base64.b64decode(_B64_UPPER_IDS).decode("utf-8").split(",")
-    phrase_terms = base64.b64decode(_B64_PHRASE_TERMS).decode("utf-8").split(",")
-
-    id_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in upper_ids) + r")\b")
-    phrase_re = re.compile(r"\b(" + "|".join(re.escape(t.lower()) for t in phrase_terms) + r")\b")
-
     skip_files = {
-        "test_audit_step3.py",
-        "test_m1_sieve_and_macro.py",
-        "test_m5_e2e_scaffold.py",
         "sts1_compliance.py",
     }
+    skip_dirs = {"bin", "obj", "__pycache__", ".git", ".vs"}
+
     targets = [
         os.path.join(pkg_root, "autoplay.py"),
         os.path.join(pkg_root, "README.md"),
@@ -71,7 +116,8 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
         os.path.join(pkg_root, ".agents", "skills"),
     ]
     for d in scan_dirs:
-        for root, _, files in os.walk(d):
+        for root, dirs, files in os.walk(d):
+            dirs[:] = [sub for sub in dirs if sub not in skip_dirs]
             for fname in files:
                 if fname in skip_files or fname.endswith((".pyc", ".lock", ".dll", ".pck", ".log")):
                     continue
@@ -84,17 +130,47 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
             with open(path, "r", encoding="utf-8", errors="ignore") as fp:
                 content = fp.read()
             c_low = content.lower()
-            if not id_re.search(content) and not phrase_re.search(c_low):
+            has_laga = ("lagavulin" in c_low) and bool(_LAGAVULIN_RE.search(c_low))
+            has_louse = ("louse" in c_low) and bool(_LOUSE_RE.search(c_low))
+            has_id = bool(_ID_RE.search(content))
+            has_phrase = bool(_PHRASE_RE.search(c_low))
+
+            if not (has_id or has_phrase or has_laga or has_louse):
                 continue
+
             for lineno, line in enumerate(content.splitlines(), 1):
-                m1 = id_re.search(line)
+                l_low = line.lower()
+                m1 = _ID_RE.search(line)
                 if m1:
-                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m1.group(1)}")
-                m2 = phrase_re.search(line.lower())
-                if m2 and (not m1 or m1.group(1).lower() != m2.group(1).lower()):
-                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(1)}")
+                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m1.group(0)}")
+                m2 = _PHRASE_RE.search(l_low)
+                if m2 and (not m1 or m1.group(0).lower() != m2.group(0).lower()):
+                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(0)}")
+                if "lagavulin" in l_low:
+                    m3 = _LAGAVULIN_RE.search(l_low)
+                    if m3 and not (m1 and "lagavulin" in m1.group(0).lower()):
+                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> lagavulin")
+                if "louse" in l_low:
+                    m4 = _LOUSE_RE.search(l_low)
+                    if m4 and "louse_progenitor" not in l_low and "louse progenitor" not in l_low and "louse_prog" not in l_low:
+                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated louse")
         except Exception:
             pass
 
     _CACHED_VIOLATIONS = violations
     return violations
+
+
+_CACHED_VIOLATIONS = get_sts1_violations()
+
+
+if __name__ == "__main__":
+    v_list = get_sts1_violations(force_rescan=True)
+    if not v_list:
+        print("PASSED: 0 STS1 violations found across codebase.")
+        sys.exit(0)
+    else:
+        print(f"FAILED: {len(v_list)} STS1 violations found:")
+        for v in v_list:
+            print(f"  - {v}")
+        sys.exit(1)

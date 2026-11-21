@@ -8,13 +8,18 @@ from typing import Dict, Any, List, Optional
 import re
 
 
+_RE_NORM_SEP = re.compile(r"[\s\-]+")
+
+
 def _norm(s: Any) -> str:
     if isinstance(s, dict):
         raw = s.get("entity_id") or s.get("id") or s.get("name") or ""
     else:
         raw = str(s or "")
     raw = raw.upper().replace("MONSTER.", "").replace("ENCOUNTER.", "").strip()
-    return re.sub(r"[\s\-]+", "_", raw)
+    if " " not in raw and "-" not in raw:
+        return raw
+    return _RE_NORM_SEP.sub("_", raw)
 
 
 def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:

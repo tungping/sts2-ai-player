@@ -233,8 +233,6 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
   - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`model_version`、`max_reflection_chars: 300`；
   - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **游戏版本**：...`、`- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；随后（非 `--mode combat_only` 模式下）自动按阶段点击离开 `game_over` 返回主菜单；**通关局也会写入 `- **游戏版本**：...` 与 `- **模型版本**：...`，随后自动返回主菜单并直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**（`--mode combat_only` 保持局外零操作边界，不自动点击离开结算页）。
 
-> **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
-
 ---
 
 ## 3. 战斗标量与算子系数硬性量纲锚点（Reference Anchors）

@@ -704,7 +704,7 @@ class CombatSequenceExecutor:
                         cs_bind["target_card_ids"] = step["target_card_ids"]
                     if step.get("target_card_index") is not None:
                         cs_bind["index"] = step["target_card_index"]
-                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind)
+                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind, save=False)
 
             csnap = run_history.get("combat_entry_snapshot")
             if isinstance(csnap, dict):
@@ -938,26 +938,27 @@ class CombatSequenceExecutor:
                 or "at the end of your turn" in desc_low
                 or "next turn" in desc_low
             )
-            immediate_clauses = [
-                cl.strip()
-                for cl in re.split(r"[.;!\n]+", desc_low)
-                if cl.strip()
-                and not any(
-                    tok in cl
-                    for tok in (
-                        "next turn",
-                        "whenever ",
-                        "when you ",
-                        "at the start of your turn",
-                        "at the end of your turn",
-                        "cannot draw",
+            has_immediate_draw_text = False
+            if "SWIFT" in _extract_card_enchantment(resolved_card):
+                has_immediate_draw_text = True
+            elif ctype != "Power" and "draw" in desc_low:
+                immediate_clauses = [
+                    cl.strip()
+                    for cl in re.split(r"[.;!\n]+", desc_low)
+                    if cl.strip()
+                    and not any(
+                        tok in cl
+                        for tok in (
+                            "next turn",
+                            "whenever ",
+                            "when you ",
+                            "at the start of your turn",
+                            "at the end of your turn",
+                            "cannot draw",
+                        )
                     )
-                )
-            ]
-            has_immediate_draw_text = (
-                (ctype != "Power" and any(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", cl) for cl in immediate_clauses))
-                or ("SWIFT" in _extract_card_enchantment(resolved_card))
-            )
+                ]
+                has_immediate_draw_text = any(re.search(r"\bdraw\s+(?:\d+|a|an)\s+cards?\b", cl) for cl in immediate_clauses)
             is_impaled_conditional_draw = (
                 norm_cid in ("WREST", "KI_HOP")
                 or "if the enemy is impaled" in desc_low
@@ -1128,7 +1129,7 @@ class CombatSequenceExecutor:
                         cs_bind["target_card_ids"] = step["target_card_ids"]
                     if step.get("target_card_index") is not None:
                         cs_bind["index"] = step["target_card_index"]
-                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind)
+                    session_cache.set_combat_decision("combat_card_select", "active", cs_bind, save=False)
             log(
                 f"[TurnPlan] Played {resolved_card.get('name', norm_cid)} (idx={resolved_card['index']}"
                 f"{f', target={bound_target_id}' if bound_target_id else ''}) -> ok"

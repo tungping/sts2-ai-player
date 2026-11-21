@@ -14,6 +14,7 @@ Covers:
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -29,9 +30,11 @@ from sts2_auto.core.route_shop_engine import (
     _resolve_shop_step_index,
     handle_shop,
 )
+from sts2_auto.config import PROJECT_DIR
 from sts2_auto.core.event_engine import handle_crystal_sphere
 from sts2_auto.adaptive import (
     bootstrap_from_existing_recaps,
+    parse_recap_markdown_runs,
 )
 import autoplay
 
@@ -89,7 +92,7 @@ class TestFix15BlindSpots(unittest.TestCase):
             return {"status": "ok"}
 
         state = {
-            "screen_type": "shop",
+            "state_type": "shop",
             "shop": {
                 "is_open": True,
                 "can_proceed": True,
@@ -154,14 +157,14 @@ class TestFix15BlindSpots(unittest.TestCase):
             if call_count == 2:
                 raise ConnectionError("Connection refused by STS2_MCP host")
             # Third call returns menu to finish max_cycles
-            return {"screen_type": "menu", "game_over": False}
+            return {"state_type": "menu", "game_over": False}
 
         cache = SessionCache(self.cache_path)
         res = autoplay.watch_combat_only(
             api_get_fn=flappy_api_get,
             session_cache=cache,
             max_cycles=3,
-            poll_interval=0.001,
+            poll_interval=0.0,
         )
         self.assertEqual(res.get("status"), "WATCH_STOPPED")
         self.assertEqual(res.get("cycles"), 3)
@@ -174,7 +177,7 @@ class TestFix15BlindSpots(unittest.TestCase):
             return {"status": "ok"}
 
         state_rewards = {
-            "screen_type": "rewards",
+            "state_type": "rewards",
             "in_combat": False,
             "rewards": {
                 "items": [{"index": 0, "type": "gold", "amount": 25}]
@@ -182,8 +185,9 @@ class TestFix15BlindSpots(unittest.TestCase):
             "run": {"act": 1, "floor": 2},
         }
 
+        # Case A: auto_loot_gold=False -> skips gold looting
         call_idx = 0
-        def fake_get():
+        def fake_get_no_loot():
             nonlocal call_idx
             call_idx += 1
             if call_idx == 1:
@@ -192,20 +196,39 @@ class TestFix15BlindSpots(unittest.TestCase):
 
         cache = SessionCache(self.cache_path)
         res = autoplay.watch_combat_only(
-            api_get_fn=fake_get,
+            api_get_fn=fake_get_no_loot,
             api_post_fn=fake_post,
             session_cache=cache,
             auto_loot_gold=False,
-            poll_interval=0.001,
+            poll_interval=0.0,
         )
         self.assertEqual(res.get("status"), "WATCH_STOPPED")
-        # Ensure gold loot action was NOT called
         self.assertEqual(posted_actions, [])
+
+        # Case B: auto_loot_gold=True -> claims gold reward
+        posted_actions.clear()
+        call_idx = 0
+        def fake_get_loot():
+            nonlocal call_idx
+            call_idx += 1
+            if call_idx == 1:
+                return state_rewards
+            raise KeyboardInterrupt()
+
+        res_loot = autoplay.watch_combat_only(
+            api_get_fn=fake_get_loot,
+            api_post_fn=fake_post,
+            session_cache=cache,
+            auto_loot_gold=True,
+            poll_interval=0.0,
+        )
+        self.assertEqual(res_loot.get("status"), "WATCH_STOPPED")
+        self.assertEqual(posted_actions, [{"action": "claim_reward", "index": 0}])
 
     def test_3c_watch_ooc_only_daemon_exits_cleanly_on_max_cycles(self):
         """watch_ooc_only runs up to max_cycles and returns cleanly."""
         state_combat = {
-            "screen_type": "combat",
+            "state_type": "combat",
             "in_combat": True,
             "run": {"act": 1, "floor": 1},
         }
@@ -214,7 +237,7 @@ class TestFix15BlindSpots(unittest.TestCase):
             api_get_fn=lambda: state_combat,
             session_cache=cache,
             max_cycles=2,
-            poll_interval=0.001,
+            poll_interval=0.0,
         )
         self.assertEqual(res.get("status"), "WATCH_OOC_STOPPED")
         self.assertEqual(res.get("cycles"), 2)
@@ -291,51 +314,71 @@ class TestFix15BlindSpots(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_6_python_csharp_json_contract_conformance(self):
         """Validates that actions emitted by Python conform to McpMod.Actions.cs contract."""
-        known_csharp_actions = {
-            "play_card": {"card_index"},
-            "use_potion": {"slot"},
-            "discard_potion": {"slot"},
-            "end_turn": set(),
-            "choose_map_node": {"col", "row"},
-            "choose_event_option": set(),
-            "advance_dialogue": set(),
-            "choose_rest_option": set(),
-            "shop_purchase": set(),
-            "claim_reward": set(),
-            "select_card_reward": set(),
-            "skip_card_reward": set(),
-            "proceed": set(),
-            "select_card": set(),
-            "confirm_selection": set(),
-            "cancel_selection": set(),
-            "select_bundle": {"bundle_index"},
-            "confirm_bundle_selection": set(),
-            "cancel_bundle_selection": set(),
-            "select_relic": {"relic_index"},
-            "skip_relic_selection": set(),
-            "claim_treasure_relic": {"relic_index"},
-            "crystal_sphere_click_cell": {"x", "y"},
-            "crystal_sphere_proceed": set(),
-        }
+        actions_cs_path = os.path.join(PROJECT_DIR, "mod", "STS2_MCP", "McpMod.Actions.cs")
+        self.assertTrue(os.path.exists(actions_cs_path), "McpMod.Actions.cs must exist")
 
+        with open(actions_cs_path, "r", encoding="utf-8") as f:
+            cs_content = f.read()
+
+        # Parse C# switch expression in ExecuteAction
+        switch_m = re.search(r"action\s+switch\s*\{([\s\S]*?)\n\s*\};", cs_content)
+        self.assertIsNotNone(switch_m, "action switch expression must be found in McpMod.Actions.cs")
+        cases = re.findall(r'"([a-z0-9_]+)"\s*=>\s*Execute([A-Za-z0-9_]+)\(', switch_m.group(1))
+        self.assertGreaterEqual(len(cases), 20, "Should have parsed at least 20 C# action dispatches")
+        action_to_method = dict(cases)
+
+        # Parse parameters extracted via data.TryGetValue for each Execute* method
+        csharp_action_params = {}
+        for act, method in action_to_method.items():
+            m_def = re.search(r"Execute" + method + r"\s*\([^)]*\)\s*\{([\s\S]*?)\n    \}", cs_content)
+            if m_def:
+                body = m_def.group(1)
+                csharp_action_params[act] = set(re.findall(r'data\.TryGetValue\("([a-z0-9_]+)"', body))
+            else:
+                csharp_action_params[act] = set()
+
+        # Core assertions: verify actual extracted parameters match real C# contract
+        self.assertIn("index", csharp_action_params["choose_map_node"])
+        self.assertNotIn("col", csharp_action_params["choose_map_node"])
+        self.assertNotIn("row", csharp_action_params["choose_map_node"])
+
+        self.assertIn("index", csharp_action_params["select_bundle"])
+        self.assertNotIn("bundle_index", csharp_action_params["select_bundle"])
+
+        self.assertIn("index", csharp_action_params["select_relic"])
+        self.assertNotIn("relic_index", csharp_action_params["select_relic"])
+
+        self.assertIn("card_index", csharp_action_params["play_card"])
+        self.assertIn("target", csharp_action_params["play_card"])
+        self.assertNotIn("target_id", csharp_action_params["play_card"])
+
+        # Validate that actual sample actions generated by Python conform to the contract
         sample_actions = [
-            {"action": "play_card", "card_index": 0, "target_id": "e_01"},
-            {"action": "use_potion", "slot": 0},
+            {"action": "play_card", "card_index": 0, "target": "e_01"},
+            {"action": "use_potion", "slot": 0, "target": "e_01"},
             {"action": "discard_potion", "slot": 1},
             {"action": "end_turn"},
-            {"action": "choose_map_node", "col": 1, "row": 2},
-            {"action": "select_bundle", "bundle_index": 0},
-            {"action": "select_relic", "relic_index": 2},
+            {"action": "choose_map_node", "index": 2},
+            {"action": "select_bundle", "index": 0},
+            {"action": "select_relic", "index": 2},
+            {"action": "select_card", "index": 0},
+            {"action": "choose_event_option", "index": 1},
+            {"action": "choose_rest_option", "index": 0},
+            {"action": "shop_purchase", "index": 0},
+            {"action": "claim_reward", "index": 0},
             {"action": "crystal_sphere_click_cell", "x": 1, "y": 2},
             {"action": "crystal_sphere_proceed"},
+            {"action": "proceed"},
+            {"action": "advance_dialogue"},
         ]
 
         for act in sample_actions:
             name = act["action"]
-            self.assertIn(name, known_csharp_actions, f"Action '{name}' unknown in McpMod.Actions.cs")
-            required_keys = known_csharp_actions[name]
-            for rk in required_keys:
-                self.assertIn(rk, act, f"Action '{name}' missing required contract key '{rk}'")
+            self.assertIn(name, action_to_method, f"Action '{name}' unknown in McpMod.Actions.cs")
+            expected_keys = csharp_action_params[name]
+            for key in act:
+                if key != "action":
+                    self.assertIn(key, expected_keys, f"Action '{name}' parameter '{key}' not in C# contract")
 
     # -------------------------------------------------------------------------
     # 7. bootstrap_from_existing_recaps isolated parsing
@@ -354,27 +397,37 @@ class TestFix15BlindSpots(unittest.TestCase):
 ---
 
 ### 对局 1
-- **角色**：Ironclad
-- **种子**：BOOTSTRAP_SEED_01
+- **职业**：Ironclad
+- **种子**：`BOOTSTRAP_SEED_01`
 - **进阶**：进阶 0
-- **结局**：战败 (第 12 层)
-- **击杀者**：Gremlin (伤害 14)
+- **对局结果**：战败
+- **止步层数**：第 1 幕 第 12 层
+- **战败原因**：【Automaton Sentry】(-14血)
 - **初始古董**：DARV
-- **抓牌记录**：Bash, Strike, Defend, Carnage_Alt
-- **遭遇事件**：
-  - 第 3 层：Big Fish (Banana)
-- **主要损血**：
-  - 第 5 层：战斗掉血 8
-  - 第 12 层：致命伤害 14
+- **抓牌记录**：Bash, Strike, Defend, Bloodletting
+- **道中大战损**：第 5 层【Louse Progenitor】(-8血)
+- **AI 复盘结论**：战败
+- **模型版本**：Test-Model
+- **游戏版本**：v0.113.1
+- **运行模式**：full_auto
+- **游戏内模式**：standard
 
 ---
 """
         with open(recap_file, "w", encoding="utf-8") as fp:
             fp.write(recap_content)
 
+        runs = parse_recap_markdown_runs(recap_file)
+        self.assertGreaterEqual(len(runs), 1)
+        self.assertEqual(runs[0]["character"], "Ironclad")
+        self.assertEqual(runs[0]["seed"], "BOOTSTRAP_SEED_01")
+        self.assertEqual(runs[0]["floor"], 12)
+
         params = bootstrap_from_existing_recaps(recap_dir=recap_dir)
         self.assertIsNotNone(params)
         self.assertIn("macro_params", params)
+        self.assertGreaterEqual(params.get("total_runs_calibrated", 0), 1)
+        self.assertIn("BOOTSTRAP_SEED_01", params.get("processed_run_seeds", []))
 
 
 if __name__ == "__main__":
