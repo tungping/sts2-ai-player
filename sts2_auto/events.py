@@ -3,15 +3,12 @@ Façade for STS2 Event and Reward Decision Engine.
 Re-exports event functions and forwards `api_post` dynamically to preserve mock points.
 """
 
-from .state import api_post, log, run_history, get_current_deck
+from .state import api_post
 from .core import event_engine as _ee
 from .core.event_engine import (
     evaluate_ancient_option,
     combat_card_select_score,
 )
-
-
-from .core.context_compiler import compile_deck_profile
 
 
 def handle_rewards(state, api_post_fn=None):

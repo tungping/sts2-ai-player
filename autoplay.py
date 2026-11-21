@@ -21,34 +21,16 @@ from sts2_auto.state import (
     api_get,
     api_post,
     api_get_profile,
-    get_wiki_card,
     reset_run_history,
     init_tracked_deck,
     get_current_deck,
     write_run_recap,
-    write_loss_recap,
-    record_victory_telemetry,
     get_game_version,
     ShopStateSerializationError,
     is_shop_serialization_error_payload,
 )
-from sts2_auto.cards import (
-    get_card_energy_cost,
-    get_card_star_cost,
-    is_block_card,
-    applies_vulnerable,
-    applies_weak_or_str_down,
-    analyze_deck_archetype,
-    evaluate_card,
-    evaluate_card_upgrade,
-    evaluate_retain_target,
-)
+from sts2_auto.cards import evaluate_card
 from sts2_auto.combat import (
-    get_enemy_thorns,
-    estimate_card_block,
-    estimate_card_damage,
-    solve_lethal_knapsack,
-    play_card_safely,
     handle_combat,
     build_combat_advisor,
 )
@@ -68,7 +50,6 @@ from sts2_auto.core.route_shop_engine import flush_shop_session_summary
 from sts2_auto.events import (
     handle_rewards,
     handle_card_reward,
-    evaluate_ancient_option,
     handle_event,
     handle_bundle_select,
     handle_card_select,
@@ -3446,6 +3427,68 @@ def run_continuous(target_runs: int = 1) -> None:
 
 
 
+def _handle_watch_game_over(
+    state: Dict[str, Any],
+    cache: SessionCache,
+    last_game_over_sig: Optional[str],
+    cli_or_env_model: Optional[str],
+    should_write_recap: bool,
+    effective_recap_dir: Optional[str],
+    is_mock: bool,
+    autonomy_mode: str,
+    combat_mode: str,
+    default_game_mode: str = "standard",
+    log_tag: str = "[watch]",
+) -> Tuple[Optional[str], bool]:
+    """
+    Shared game_over handler for companion watch loops (watch_combat_only and watch_ooc_only).
+    Synchronizes state, flushes shop summary, records run recap, and resets transient state once.
+    Returns (updated_game_over_sig, run_just_completed).
+    """
+    run_data = state.get("run") or {}
+    r_seed = run_data.get("seed") or run_history.get("seed") or ""
+    r_act = run_data.get("act") or run_history.get("act") or 1
+    r_floor = run_data.get("floor") or run_history.get("floor") or 1
+    go_sig = f"{r_seed}:{r_act}:{r_floor}"
+    if go_sig == last_game_over_sig:
+        return go_sig, False
+
+    sync_run_history_from_state(state, session_cache=cache)
+    if cli_or_env_model and not run_history.get("model_version"):
+        run_history["model_version"] = cli_or_env_model
+    flush_shop_session_summary()
+    go_data = state.get("game_over") or {}
+    is_win, _ = _resolve_game_over_victory(state)
+    raw_killer = str(go_data.get("killer") or go_data.get("killed_by") or "").strip()
+    if (not is_win) and raw_killer and raw_killer.upper() not in ("NONE", "NONE.NONE"):
+        run_history["last_enemy"] = raw_killer
+    resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
+    if should_write_recap:
+        write_run_recap(
+            is_win=is_win,
+            model_version=resolved_model or None,
+            recap_dir=effective_recap_dir,
+            sleep_delay=(0.0 if is_mock else None),
+            autonomy_mode=autonomy_mode,
+            game_mode=run_history.get("game_mode") or default_game_mode,
+            combat_mode=combat_mode,
+            ascension=run_history.get("ascension"),
+        )
+    log(f"{log_tag} Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
+    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
+    cache.clear_run_state()
+    cache.clear_last_yield()
+    _cleanup_act_handoff_file(cache)
+    reset_run_history()
+    _resolve_autonomy_mode(autonomy_mode, session_cache=cache)
+    if autonomy_mode == "combat_only":
+        _resolve_combat_mode("heuristic", session_cache=cache)
+    elif autonomy_mode == "ooc_only":
+        run_history["target_game_mode"] = default_game_mode
+        run_history["game_mode"] = default_game_mode
+    return go_sig, True
+
+
 def watch_combat_only(
     api_get_fn: Optional[Callable[[], Dict[str, Any]]] = None,
     api_post_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -3528,43 +3571,21 @@ def watch_combat_only(
                 continue
 
             if stype == "game_over":
-                run_data = state.get("run") or {}
-                r_seed = run_data.get("seed") or run_history.get("seed") or ""
-                r_act = run_data.get("act") or run_history.get("act") or 1
-                r_floor = run_data.get("floor") or run_history.get("floor") or 1
-                go_sig = f"{r_seed}:{r_act}:{r_floor}"
-                if go_sig != last_game_over_sig:
-                    last_game_over_sig = go_sig
-                    sync_run_history_from_state(state, session_cache=cache)
-                    if cli_or_env_model and not run_history.get("model_version"):
-                        run_history["model_version"] = cli_or_env_model
-                    flush_shop_session_summary()
-                    go_data = state.get("game_over") or {}
-                    is_win, _ = _resolve_game_over_victory(state)
-                    raw_killer = str(go_data.get("killer") or go_data.get("killed_by") or "").strip()
-                    if (not is_win) and raw_killer and raw_killer.upper() not in ("NONE", "NONE.NONE"):
-                        run_history["last_enemy"] = raw_killer
-                    resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
-                    if should_write_recap:
-                        write_run_recap(
-                            is_win=is_win,
-                            model_version=resolved_model or None,
-                            recap_dir=effective_recap_dir,
-                            sleep_delay=(0.0 if is_mock else None),
-                            autonomy_mode="combat_only",
-                            game_mode=run_history.get("game_mode") or "standard",
-                            combat_mode="heuristic",
-                            ascension=run_history.get("ascension"),
-                        )
+                last_game_over_sig, just_done = _handle_watch_game_over(
+                    state=state,
+                    cache=cache,
+                    last_game_over_sig=last_game_over_sig,
+                    cli_or_env_model=cli_or_env_model,
+                    should_write_recap=should_write_recap,
+                    effective_recap_dir=effective_recap_dir,
+                    is_mock=is_mock,
+                    autonomy_mode="combat_only",
+                    combat_mode="heuristic",
+                    default_game_mode="standard",
+                    log_tag="[watch]",
+                )
+                if just_done:
                     runs_completed += 1
-                    log(f"[watch] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
-                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
-                    cache.clear_run_state()
-                    cache.clear_last_yield()
-                    _cleanup_act_handoff_file(cache)
-                    reset_run_history()
-                    _resolve_autonomy_mode("combat_only", session_cache=cache)
-                    _resolve_combat_mode("heuristic", session_cache=cache)
                 last_ooc_label = "game_over"
                 if not is_mock:
                     time.sleep(ooc_delay)
@@ -3745,44 +3766,21 @@ def watch_ooc_only(
                 continue
 
             if stype == "game_over":
-                run_data = state.get("run") or {}
-                r_seed = run_data.get("seed") or run_history.get("seed") or ""
-                r_act = run_data.get("act") or run_history.get("act") or 1
-                r_floor = run_data.get("floor") or run_history.get("floor") or 1
-                go_sig = f"{r_seed}:{r_act}:{r_floor}"
-                if go_sig != last_game_over_sig:
-                    last_game_over_sig = go_sig
-                    sync_run_history_from_state(state, session_cache=cache)
-                    if cli_or_env_model and not run_history.get("model_version"):
-                        run_history["model_version"] = cli_or_env_model
-                    flush_shop_session_summary()
-                    go_data = state.get("game_over") or {}
-                    is_win, _ = _resolve_game_over_victory(state)
-                    raw_killer = str(go_data.get("killer") or go_data.get("killed_by") or "").strip()
-                    if (not is_win) and raw_killer and raw_killer.upper() not in ("NONE", "NONE.NONE"):
-                        run_history["last_enemy"] = raw_killer
-                    resolved_model = _clean_model_version(run_history.get("model_version")) or cli_or_env_model
-                    if should_write_recap:
-                        write_run_recap(
-                            is_win=is_win,
-                            model_version=resolved_model or None,
-                            recap_dir=effective_recap_dir,
-                            sleep_delay=(0.0 if is_mock else None),
-                            autonomy_mode="ooc_only",
-                            game_mode=run_history.get("game_mode") or eff_gm,
-                            combat_mode="manual (ooc_only)",
-                            ascension=run_history.get("ascension"),
-                        )
+                last_game_over_sig, just_done = _handle_watch_game_over(
+                    state=state,
+                    cache=cache,
+                    last_game_over_sig=last_game_over_sig,
+                    cli_or_env_model=cli_or_env_model,
+                    should_write_recap=should_write_recap,
+                    effective_recap_dir=effective_recap_dir,
+                    is_mock=is_mock,
+                    autonomy_mode="ooc_only",
+                    combat_mode="manual (ooc_only)",
+                    default_game_mode=eff_gm,
+                    log_tag="[watch-ooc]",
+                )
+                if just_done:
                     runs_completed += 1
-                    log(f"[watch-ooc] Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
-                    cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
-                    cache.clear_run_state()
-                    cache.clear_last_yield()
-                    _cleanup_act_handoff_file(cache)
-                    reset_run_history()
-                    _resolve_autonomy_mode("ooc_only", session_cache=cache)
-                    run_history["target_game_mode"] = eff_gm
-                    run_history["game_mode"] = eff_gm
                 last_combat_label = "game_over"
                 if not is_mock:
                     time.sleep(cmb_delay)

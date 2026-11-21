@@ -68,7 +68,7 @@ python3 autoplay.py watch-ooc --model "<实际模型版本>"
 - `.session_cache.json` 自动同步绑定 `run_seed` 的持久化结构（顶层键：`static_scalars`、`context_scalars`、`transient_combat_decisions`、`last_yield`、`run_state`）：
   - `static_scalars` / `context_scalars`：静态与上下文敏感的战斗残余牌/敌方状态标量；
   - `transient_combat_decisions` / `last_yield`：瞬时战斗弹窗与药水决议、最近一次挂起上下文；
-  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `tracked_deck`、`picked_cards`、`route_context`、`skipped_card_rewards_count`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`harvest_stall_turns`、`_potion_held_rounds`，以及局内因果账本 `decision_journal`、`act_digests`、`last_acknowledged_act` 与 `loss_recap_pending`。
+  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`seed`、`act`、`floor`、`tracked_deck`、`picked_cards`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`route_context`、`skipped_card_rewards_count`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`shop_cards_bought_on_floor`、`harvest_stall_turns`、`_potion_held_rounds`，以及局内因果账本 `decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act` 与 `loss_recap_pending`。
   - `run_state` 同步持久化 `combat_mode`（`heuristic` / `smart` / `full_ai`），跨冷进程调用不带 `--combat-mode` 的 `inject` 时自动沿用。
 - 每次新 `seed` 或 `GAME_OVER` 时自动清空旧局残留，Agent 无需跨 CLI 调用手动重传卡组或跳牌计数。
 
@@ -203,18 +203,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `RUN_SETUP_PROMPT` | 启动配置挂起（不带 `--mode` 的冷启动或 `--ask-setup`），要求 AI 以单选提问向用户确认运行模式、游戏内模式、角色与进阶（**仅列出当前存档已解锁项**） | `{"run_mode": "coach\|full_auto\|co_pilot\|combat_only\|ooc_only", "game_mode": "standard", "combat_mode": "smart", "character": "<已解锁角色>", "ascension": "MAX", "model": "<实际模型版本>"}` |
 | `USER_IN_COMBAT` | `--mode ooc_only` 下处于战斗或战斗内弹窗（脚本零战斗操作，等玩家手动打完） | 玩家打完战斗后重新运行 `step --mode ooc_only`，或注入 `{"decision": "resume"}` |
 
-### 2.4 `ACT_TRANSITION` 与 `LOSS_RECAP_SUMMARY` 专项 Schema 说明
-
-- **`ACT_TRANSITION`**（`screen_type: "act_transition"`）：
-  - `state_context` 携带：`from_act`、`to_act`、`act_digest`（`act`, `end_hp`, `max_hp`, `gold`, `deck_size`, `key_cards`, `highlights`）、完整 `act_digests`、`decision_journal`、`deck_profile` 与 `compaction_recommended: true`；
-  - `inject` 响应后脚本将 `last_acknowledged_act` 更新为 `to_act`（并将 `act_note` 记入上一幕 `act_digest.agent_note`），跨进程同幕不再重复触发；**从第 2/3 幕中途接管存档时会自动初始化为当前幕数，绝不误触发**。
-- **`LOSS_RECAP_SUMMARY`**（`screen_type: "game_over"`，仅战败触发）：
-  - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`model_version`、`max_reflection_chars: 300`；
-  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **游戏版本**：...`、`- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；随后（非 `--mode combat_only` 模式下）自动按阶段点击离开 `game_over` 返回主菜单；**通关局也会写入 `- **游戏版本**：...` 与 `- **模型版本**：...`，随后自动返回主菜单并直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**（`--mode combat_only` 保持局外零操作边界，不自动点击离开结算页）。
-
----
-
-### 2.3 `OUT_OF_COMBAT_DECISION`（全 10 类局外与菜单屏幕）
+### 2.3 `OUT_OF_COMBAT_DECISION`（全 11 类局外与菜单屏幕）
 
 | `screen_type` | `state_context` 核心字段 | 合法 `inject` 载荷格式 |
 | :--- | :--- | :--- |
@@ -226,8 +215,23 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `event` | `event_id`, `title`, `description`, `options`, `deck_profile`, `actuarial_advisory` | `{"option_index": 0, "target_card_ids": ["<可选后续多选卡牌 ID>"]}` |
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |
 | `card_select` | `prompt`, `screen_mode`, `target_count`, `is_up_to`, 候选牌池 | `{"target_card_ids": ["CARD_ID"]}` / `{"indices": [0]}` / `{"indices": []}`（早停跳过）/ `{"decision": "confirm"}` |
+| `hand_select` | `prompt`, `min_select`, `max_select`, 候选手牌池 | `{"indices": [0]}` / `{"indices": []}` / `{"decision": "confirm"}` |
 | `relic_select` | 遗物候选列表、`deck_profile` | `{"relic_index": 0}` 或 `{"decision": "skip"}` |
+| `crystal_sphere` | `clickable_cells`, `grid_width`, `grid_height`, `can_proceed` | `{"action": "crystal_sphere_click_cell", "x": 2, "y": 2}` 或 `{"action": "crystal_sphere_proceed"}` |
 | `menu` | `options`（如 `start_new_run`, `continue`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "game_mode": "standard", "ascension": "MAX", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` |
+
+> **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
+
+---
+
+### 2.4 `ACT_TRANSITION` 与 `LOSS_RECAP_SUMMARY` 专项 Schema 说明
+
+- **`ACT_TRANSITION`**（`screen_type: "act_transition"`）：
+  - `state_context` 携带：`from_act`、`to_act`、`act_digest`（`act`, `end_hp`, `max_hp`, `gold`, `deck_size`, `key_cards`, `highlights`）、完整 `act_digests`、`decision_journal`、`deck_profile` 与 `compaction_recommended: true`；
+  - `inject` 响应后脚本将 `last_acknowledged_act` 更新为 `to_act`（并将 `act_note` 记入上一幕 `act_digest.agent_note`），跨进程同幕不再重复触发；**从第 2/3 幕中途接管存档时会自动初始化为当前幕数，绝不误触发**。
+- **`LOSS_RECAP_SUMMARY`**（`screen_type: "game_over"`，仅战败触发）：
+  - `state_context` 携带：《败局因果案卷》含 `act`、`floor`、`character`、`seed`、`killer`、`death_cause`、`ancient_choice`、`picked_cards`、`act_digests`、`decision_journal`、`deck_profile`、`model_version`、`max_reflection_chars: 300`；
+  - `inject` 提交 `{"model": "<实际模型版本>", "reflection": "..."}` 后，脚本会折叠空白换行并硬截断至 $\le 300$ 字，将 `- **游戏版本**：...`、`- **模型版本**：...` 与 `- **AI 复盘结论**：...` 写入 `recap_batch_<N>.md` 并清理本局缓存；随后（非 `--mode combat_only` 模式下）自动按阶段点击离开 `game_over` 返回主菜单；**通关局也会写入 `- **游戏版本**：...` 与 `- **模型版本**：...`，随后自动返回主菜单并直接返回 `RUN_COMPLETE`，绝不写入任何战败复盘字段**（`--mode combat_only` 保持局外零操作边界，不自动点击离开结算页）。
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 
@@ -298,8 +302,8 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
    - **`Bound` 约束与战中抽牌堆选卡**：携带 `Bound` 关键词的牌存在同回合出牌顺序/条件约束；`Ki Chant` 等检视抽牌堆顶选卡效果会触发战斗内 `card_select` 子交互重挂起。
 10. **`BURROWED`（掘地潜行，如 Act 2 `Tunneler`）**：
    - 敌人格挡在回合初不衰减，但**击破其全部格挡（含伤害恰好将格挡归零）立即触发眩晕**并取消本回合攻击；高伤回合优先寻找破盾眩晕线路，而非盲目全防吃伤。
-11. **`Delicate Frond` 药水槽管理与 `Fruit Juice` 例外**：
-   - 持有 `Delicate Frond` 时，优先保留高价值保命或大额减伤药水（如 `Fairy in a Bottle`、`Ambergris`、`Ghost in a Jar`），勿为腾空药水槽而随意饮用或丢弃；`Fruit Juice` 拾取即生效不占药水槽，不纳入药水清理规则。
+11. **`Delicate Frond` 药水槽管理与 `Fruit Juice` 饮用规则**：
+   - 持有 `Delicate Frond` 时，优先保留高价值保命或大额减伤药水（如 `Fairy in a Bottle`、`Ambergris`、`Ghost in a Jar`），勿为腾空药水槽而随意饮用或丢弃；`Fruit Juice` 在二代仍占据药水槽，拾取后应在局外安全时段第一时间饮用以永久增加最大生命值并释放药水槽。
 
 ---
 

@@ -495,7 +495,7 @@ def get_latest_run_data(expected_seed=None):
         return None
 
 
-def get_game_version(run_file_data=None, default="v0.113.0"):
+def get_game_version(run_file_data=None, default="v0.113.1"):
     """
     Resolves the exact STS2 build_id/game_version.
     Priority:
@@ -503,7 +503,7 @@ def get_game_version(run_file_data=None, default="v0.113.0"):
     2. run_history.get('game_version')
     3. build_id from the latest Steam run file on disk
     4. Environment variable STS2_GAME_VERSION
-    5. Fallback default ('v0.113.0')
+    5. Fallback default ('v0.113.1')
     """
     if isinstance(run_file_data, dict) and run_file_data.get("build_id"):
         return str(run_file_data["build_id"]).strip()
@@ -697,7 +697,7 @@ def write_run_recap(
         or (run_file_data.get("build_id") if isinstance(run_file_data, dict) else None)
         or get_game_version(run_file_data=run_file_data)
     )
-    clean_game_ver = re.sub(r"\s+", " ", str(raw_game_ver or "")).strip() or "v0.113.0"
+    clean_game_ver = re.sub(r"\s+", " ", str(raw_game_ver or "")).strip() or "v0.113.1"
 
     if run_file_data:
         t = _extract_telemetry_from_run_file(run_file_data)

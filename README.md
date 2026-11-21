@@ -12,9 +12,10 @@
 
 1. **Python 环境**：Python 3.9+（仅使用标准库，零第三方依赖）。
 2. **游戏与模组**：
-   - 启动《杀戮尖塔 2》（macOS Steam 版），并加载 **STS2 MCP Mod**（`STS2_MCP.dll`）。
-   - 游戏启动后会在本地监听单人模式与百科 REST API：
+   - 启动《杀戮尖塔 2》（macOS Steam 版，当前支持基线 `v0.113.1`），并加载 **STS2 MCP Mod**（`STS2_MCP.dll`）。
+   - 游戏启动后会在本地监听单人模式、档案与百科 REST API：
      - 状态与指令接口：`http://127.0.0.1:15526/api/v1/singleplayer`
+     - 存档与解锁档案接口：`http://127.0.0.1:15526/api/v1/profile`
      - 实时卡牌/遗物百科接口：`http://127.0.0.1:15526/api/v1/wiki`
 
 ---
@@ -100,11 +101,13 @@ python3 -u autoplay.py 10
 
 ```text
 .
-├── autoplay.py                              # 断点协程 CLI (step/inject/status) 与连续运行顶层入口
+├── autoplay.py                              # 断点协程 CLI (step/inject/status/watch/watch-ooc) 与连续运行顶层入口
 ├── .agents/
-│   ├── AGENTS.md                            # 严格二代机制范围规范
+│   ├── AGENTS.md                            # 严格二代机制范围、实机异常与 Bug 交接闭环规范
 │   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
-├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0)
+├── mod/
+│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建与动作执行）
+├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0, 对齐游戏 v0.113.1)
 │   ├── __init__.py
 │   ├── config.py                            # 全局路径配置与 STS2 基础常量
 │   ├── state.py                             # API/Wiki 通信、run_history 状态追踪、日志与战报输出
@@ -115,22 +118,20 @@ python3 -u autoplay.py 10
 │   │   ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
 │   │   ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
 │   │   ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
-│   │   ├── turn_planner.py                  # M7：smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
+│   │   ├── turn_planner.py                  # smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
 │   │   ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
 │   │   ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
 │   │   ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
 │   │   └── monster_engine.py                # 怪物机制与威胁辅助建模
 │   └── params/                              # 职业宏观参数与精算基线配置
-├── tests/                                   # 离线全链路回归测试套件（总耗时 < 0.5s）
-│   ├── test_m1_sieve_and_macro.py           # M1：词条剥离、升级差分、缓存与宏观裁剪验收
-│   ├── test_m2_combat_jit.py                # M2：超几何抽牌、JIT 顺序钩子、5 大战术与战斗弹窗验收
-│   ├── test_m3_out_of_combat.py             # M3：情报汇总、shop_plan、DAG 分叉与 up-to-K 早停验收
-│   ├── test_m4_cli_harness.py               # M4：CLI 协程挂起/注入、跨进程持久与三档模式验收
-│   ├── test_m5_e2e_scaffold.py              # M5：端到端迷你爬塔模拟、SKILL 对齐与全仓门禁验收
-│   ├── test_m6_recap_and_compaction.py      # M6：因果账本、跨幕上下文瘦身断点与战败 <=300 字复盘验收
-│   └── test_m7_combat_turn_plan.py          # M7：0 伤拒烧、地图防连点、精算参谋、模式门控与步进护栏验收
-├── IMPLEMENTATION_PLAN.md                   # M7 (v2.7.0) 实施蓝图与验收台账
-├── handover.md                              # 架构设计演进与各里程碑审计记录
+├── tests/                                   # 离线全链路回归测试套件（280+ 项全量通过，严格隔离）
+│   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
+│   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
+│   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
+│   ├── test_m1_sieve_and_macro.py ~ test_m10_ooc_only_and_setup.py     # 里程碑 M1~M10 回归套件
+│   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
+├── IMPLEMENTATION_PLAN.md                   # 实施蓝图与验收台账
+├── handover.md                              # 现场定位、Bug 交接闭环与审查记录（纳入版本跟踪）
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
 ├── .session_cache.json                      # 运行时断点缓存（.gitignore 忽略）
 ├── logs/                                    # 运行日志目录（.gitignore 忽略）

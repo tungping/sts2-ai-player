@@ -23,9 +23,6 @@ strategy_params.json
 .sts2_act_handoff.md
 sts2_auto/params/*.json
 
-# Frequently changed files
-handover.md
-
 # Mod C# build artifacts
 mod/**/bin/
 mod/**/obj/

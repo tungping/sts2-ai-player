@@ -689,7 +689,6 @@ def update_from_run_telemetry(
     prev_avg_dmg = float(char_base.get("avg_combat_dmg", default_base.get("avg_combat_dmg", 12.0)))
 
     effective_floor = max(1, int(total_floor or 1)) + (15 if is_win else 0)
-    floor_diff = effective_floor - prev_avg_floor
 
     card_local_dmg_bonus = {}
     if floor_records:

@@ -3392,57 +3392,35 @@ def should_trigger_potion_stop_loss(
     }
 
 
-def beam_search_best_turn_action(
-    hand,
-    energy,
-    stars,
-    player,
-    alive_enemies,
-    enemy_threats,
-    enemy_priority_fn,
-    is_minion_fn,
-    effective_block,
-    hand_status_dmg,
-    orbs=None,
-    orb_empty_slots=0,
-    round_num=1,
-    is_dps_race=False,
-    has_enrage=False,
-    acceptable_chip=2,
-    begone_skip=False,
-    has_fogmog_alive=False,
-    session_cache=None,
-    state_bucket=None,
-    _out_details: Optional[Dict[str, Any]] = None,
+def _init_turn_action_state(
+    hand: List[Dict[str, Any]],
+    energy: int,
+    stars: int,
+    player: Dict[str, Any],
+    alive_enemies: List[Dict[str, Any]],
+    enemy_threats: Dict[Any, int],
+    enemy_priority_fn: Any,
+    is_minion_fn: Any,
+    effective_block: int,
+    hand_status_dmg: int,
+    orbs: Any = None,
+    orb_empty_slots: int = 0,
+    round_num: int = 1,
+    is_dps_race: bool = False,
+    has_enrage: bool = False,
+    acceptable_chip: int = 2,
+    begone_skip: bool = False,
+    has_fogmog_alive: bool = False,
+    session_cache: Any = None,
+    state_bucket: Any = None,
     max_cards_to_play: Optional[int] = None,
-):
+    _out_details: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     """
-    Turn-level Forward Beam Search + Transposition Table (State Deduplication).
-    Jointly optimizes multi-card play sequences across:
-    - Strength / Dexterity / Focus / Rage buffs before Attacks / Blocks
-    - Vulnerable setup before Attacks (1.5x / 1.75x damage amplification)
-    - Weak / Strength-down debuffs on attacking enemies (25% / flat per-hit incoming damage reduction)
-    - Pre-attack enemy kills (immediately zeroing out killed enemies' incoming attack damage!)
-    - Star generation (Venerate / Glow / Solar Strike / Gather Light) unlocking Star-cost cards in the same turn
-    - Osty sequencing (Sic 'Em / High Five boosting subsequent Osty attacks)
-    - Skill-punish / Enrage penalty (+attack per Skill played) & Thorns self-damage tracking
-    - Live Hypergeometric Draw EV, JIT residual scalar injection, and 5 Advanced Combat Tactics
-    Returns (best_first_card, best_first_target_id, best_score, best_trace, best_unblocked) or (None, None, None, [], 0).
+    Initializes turn-level forward beam search context, enemy baseline snapshots,
+    threat matrices, JIT scalars, harvest contexts, and target candidate indices.
+    Returns structured context dictionary, or None if no playable cards / alive enemies.
     """
-    if not get_macro_param("beam_search_enabled", True):
-        if isinstance(_out_details, dict):
-            _out_details.clear()
-            _out_details.update({
-                "best_plan_steps": [],
-                "best_score": 0.0,
-                "best_unblocked": 0,
-                "init_unblk": 0,
-                "has_guaranteed_lethal": False,
-                "lethal_plan_steps": [],
-                "harvest_ctx": {},
-            })
-        return None, None, None, [], 0
-
     beam_width = int(get_macro_param("beam_search_width", 24))
     max_depth = int(get_macro_param("beam_search_max_depth", 6))
     has_enrage_active = has_enrage or any(enemy_has_status(e, "ENRAGE") for e in (alive_enemies or []))
@@ -3471,7 +3449,7 @@ def beam_search_best_turn_action(
                 "lethal_plan_steps": [],
                 "harvest_ctx": {},
             })
-        return None, None, None, [], 0
+        return None
 
     _has_finisher = any(
         _is_finisher_card(c.get("id", "").upper(), (c.get("description") or "").lower())
@@ -3674,6 +3652,897 @@ def beam_search_best_turn_action(
         if _b_en.get("burrowed") and _b_idx not in cand_target_indices:
             cand_target_indices.append(_b_idx)
 
+
+    return {
+        "beam_width": beam_width,
+        "max_depth": max_depth,
+        "has_enrage_active": has_enrage_active,
+        "playable_cards": playable_cards,
+        "init_enemies": init_enemies,
+        "cand_target_indices": cand_target_indices,
+        "can_zero_dmg_stall": can_zero_dmg_stall,
+        "hp": hp,
+        "max_hp": max_hp,
+        "hp_pct": hp_pct,
+        "accel_amt": accel_amt,
+        "acceptable_chip": acceptable_chip,
+        "card_sieves": card_sieves,
+        "card_jit_map": card_jit_map,
+        "harvest_ctx": harvest_ctx,
+        "draw_pile_cards": draw_pile_cards,
+        "has_high_star_in_draw": has_high_star_in_draw,
+        "draw_pile_def_density": draw_pile_def_density,
+        "expected_next_turn_draw_dmg": expected_next_turn_draw_dmg,
+        "init_raw_block": init_raw_block,
+        "init_facing": init_facing,
+        "init_stretch": init_stretch,
+        "init_vambrace": init_vambrace,
+        "init_orichalcum_active": init_orichalcum_active,
+        "init_raw_threat_sum": init_raw_threat_sum,
+        "cruelty_pct": cruelty_pct,
+        "has_debuff_in_deck": has_debuff_in_deck,
+        "player": player,
+        "hand": hand,
+        "energy": energy,
+        "stars": stars,
+        "orbs": orbs,
+        "round_num": round_num,
+        "is_dps_race": is_dps_race,
+        "begone_skip": begone_skip,
+        "has_fogmog_alive": has_fogmog_alive,
+        "session_cache": session_cache,
+        "resolved_bucket": resolved_bucket,
+        "init_unplayable_all": init_unplayable_all,
+        "init_unplayable_non_atk": init_unplayable_non_atk,
+        "_has_finisher": _has_finisher,
+        "max_cards_to_play": max_cards_to_play,
+    }
+
+
+init_turn_action_state = _init_turn_action_state
+
+def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[float, int]:
+    """
+    Evaluates and scores a simulated turn state node during beam search.
+    Computes incoming damage, unblocked damage, lethal rewards, minion penalties,
+    status/debuff damage, and tactical heuristics (Gambit, Harvest lock, cross-turn resources).
+    Returns (total_score, unblocked).
+    """
+    player = ctx["player"]
+    hp = ctx["hp"]
+    hp_pct = ctx["hp_pct"]
+    accel_amt = ctx["accel_amt"]
+    acceptable_chip = ctx["acceptable_chip"]
+    can_zero_dmg_stall = ctx["can_zero_dmg_stall"]
+    harvest_ctx = ctx["harvest_ctx"]
+    has_high_star_in_draw = ctx["has_high_star_in_draw"]
+    osty_hp = ctx["osty_hp"]
+    draw_pile_cards = ctx["draw_pile_cards"]
+    expected_next_turn_draw_dmg = ctx["expected_next_turn_draw_dmg"]
+    draw_pile_def_density = ctx["draw_pile_def_density"]
+    hand = ctx["hand"]
+    track_arrows_bs = ctx.get("track_arrows_bs", False)
+    playable_cards = ctx["playable_cards"]
+    init_enemies = ctx["init_enemies"]
+    is_enemy_dead_pre_attack = ctx["is_enemy_dead_pre_attack_fn"]
+    is_enemy_doomed_post_attack = ctx["is_enemy_doomed_post_attack_fn"]
+    _sim_pre_attack_hp_loss = ctx["sim_pre_attack_hp_loss_fn"]
+
+    cur_accel = accel_amt + sim["bonus_accel"]
+    total_inc = 0
+    kills_pre = 0
+    kills_post_doom = 0
+    minion_kills = 0
+    dmg_score = 0.0
+    vuln_setup_bonus = 0.0
+    non_minion_kills_count = 0
+    non_minion_kill_score = 0.0
+
+    for en in sim["enemies"]:
+        dead_pre = is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+        doomed_post = is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim)
+        other_non_minion_alive = any(
+            not oe["is_minion"] and oe["id"] != en["id"] and not is_enemy_dead_pre_attack(oe, cur_accel, sim_node=sim)
+            for oe in sim["enemies"]
+        )
+        if en.get("unblocked_hit_pen", 0.0) > 0 and en.get("hp_hits_taken", 0) > 0:
+            dmg_score -= en["unblocked_hit_pen"] * en["hp_hits_taken"]
+        if (dead_pre or doomed_post) and en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive:
+            dmg_score -= en["avoid_kill_pen"]
+
+        if dead_pre:
+            if en["is_minion"]:
+                if not en["is_eye"] and not (en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive):
+                    minion_kills += 1
+            else:
+                kills_pre += 1
+                non_minion_kills_count += 1
+                _ksc = 175.0 + max(0.0, en["prio"]) * 0.65
+                dmg_score += _ksc
+                non_minion_kill_score += _ksc
+        else:
+            # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Nob Enrage / JIT Skill Enrage)
+            has_krane = player_has_relic(player, "PAPER_KRANE")
+            weak_mult = 0.60 if has_krane else 0.75
+            total_inc += _compute_sim_enemy_threat(en, sim, player, weak_mult)
+            if doomed_post:
+                if not en["is_minion"]:
+                    kills_post_doom += 1
+                    non_minion_kills_count += 1
+                    _ksc_d = 115.0 + max(0.0, en["prio"]) * 0.45
+                    dmg_score += _ksc_d
+                    non_minion_kill_score += _ksc_d
+            elif en.get("is_dying"):
+                pass
+            else:
+                pre_loss = _sim_pre_attack_hp_loss(en, cur_accel, sim_node=sim)
+                eff_hp_lost = max(0, en["init_hp"] - max(0, en["hp"] - pre_loss))
+                blk_broken = max(0, en["init_block"] - en["block"])
+                if not en["is_minion"]:
+                    prio_mult = 1.0 + max(0.0, min(200.0, en["prio"])) / 250.0
+                    dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 1.1 * prio_mult
+                    if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
+                        vuln_setup_bonus += 10.0
+                elif not en["is_eye"]:
+                    minion_dmg_w = 0.25 if (en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive) else 0.9
+                    dmg_score += eff_hp_lost * minion_dmg_w
+    # End-of-turn status cards damage / HP loss
+    combat_killed_by_player_now = all(
+        en["hp"] <= 0
+        for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
+    ) and not any(
+        monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {})
+        or monster_engine.does_enemy_respawn_on_death(en.get("raw_ref") or {})
+        for en in sim["enemies"]
+    )
+
+    all_enemies_dead = all(
+        is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim) or (is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim) and total_inc <= (sim["block"] + compute_sim_eot_auto_block(sim, player)))
+        for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
+    )
+    if all_enemies_dead:
+        for en in sim["enemies"]:
+            raw_en = en.get("raw_ref") or {}
+            if monster_engine.does_enemy_split_on_death(raw_en) or monster_engine.does_enemy_respawn_on_death(raw_en):
+                all_enemies_dead = False
+                break
+
+    # Split timing adjustment (Gremlin Merc)
+    for en in sim["enemies"]:
+        if monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}):
+            if en["hp"] <= 0 and en["init_hp"] > 0:
+                has_unplayed_zero_atk = any(
+                    (playable_cards[c_idx2].get("cost", 1) == 0 or get_card_energy_cost(playable_cards[c_idx2], sim["energy"]) == 0)
+                    and playable_cards[c_idx2].get("type") == "Attack"
+                    for c_idx2 in sim["remaining"]
+                )
+                dmg_score += monster_engine.get_split_kill_reward(
+                    sim["energy"], hp_pct, has_unplayed_zero_cost=has_unplayed_zero_atk
+                )
+
+    # Slumbering Beetle penalty
+    for en in sim["enemies"]:
+        if monster_engine.is_slumbering_beetle(en.get("raw_ref") or {}) and en.get("slumber", 0) > 0:
+            init_slumber = en.get("slumber", 0)
+            hp_hits_taken = en.get("hp_hits_taken", 0)
+            beetle_damaged_hp = (en["hp"] < en["init_hp"])
+            # 回合末自然减 1 层，每次受未格挡 HP 伤害额外减 1 层；仅当 init_slumber >= 2 且因为挨打导致本回合末层数提前 <= 0 时，才算“被玩家提前打醒”！
+            slumber_woke_up_early = (init_slumber >= 2 and hp_hits_taken > 0 and (init_slumber - hp_hits_taken - 1) <= 0)
+            other_enemies_alive = any(
+                not e.get("is_dead") and e["hp"] > 0 and not (monster_engine.is_slumbering_beetle(e.get("raw_ref") or {}) and e.get("slumber", 0) > 0)
+                for e in sim["enemies"]
+            )
+            beetle_penalty = monster_engine.evaluate_slumbering_beetle_penalty(
+                beetle_damaged_hp=beetle_damaged_hp,
+                slumber_woke_up=slumber_woke_up_early,
+                other_enemies_alive=other_enemies_alive,
+                beetle_hp=en["hp"],
+                beetle_max_hp=en["init_hp"],
+            )
+            dmg_score += beetle_penalty
+        elif en.get("asleep", 0) > 0:
+            init_asleep = en.get("asleep", 0)
+            asleep_damaged_hp = (en["hp"] < en["init_hp"])
+            other_enemies_alive = any(
+                not e.get("is_dead") and e["hp"] > 0 and e["id"] != en["id"] and not monster_engine.is_enemy_asleep_state(e.get("raw_ref") or {})
+                for e in sim["enemies"]
+            )
+            asleep_max_hp = max(en["init_hp"], int((en.get("raw_ref") or {}).get("max_hp") or en["init_hp"]))
+            dmg_score += monster_engine.evaluate_asleep_wake_penalty(
+                damaged_hp=asleep_damaged_hp,
+                init_asleep=init_asleep,
+                other_enemies_alive=other_enemies_alive,
+                enemy_hp=en["hp"],
+                enemy_max_hp=asleep_max_hp,
+            )
+    eot_status_dmg = 0
+    eot_hp_loss = 0
+    if not combat_killed_by_player_now:
+        for st in sim.get("bad_statuses", ()):
+            if st == "BECKON":
+                eot_hp_loss += 6
+            elif st == "BAD_LUCK":
+                eot_hp_loss += 13
+            elif st == "REGRET":
+                eot_hp_loss += len(sim["remaining"]) + len(sim.get("bad_statuses", ()))
+            elif st == "TOXIC":
+                eot_status_dmg += 5
+            elif st == "DISINTEGRATION":
+                eot_status_dmg += 6
+            elif st in ["BURN", "DECAY"]:
+                eot_status_dmg += 2
+            elif st in ["INFECTION", "WITHER"]:
+                eot_status_dmg += 3
+        debuff_eot_dmg, debuff_hp_loss = _compute_player_debuff_eot_damage(
+            player,
+            init_enemies=init_enemies,
+            sim_enemies=sim["enemies"],
+            is_dead_pre_fn=lambda hen: is_enemy_dead_pre_attack(hen, cur_accel, sim_node=sim),
+        )
+        eot_status_dmg += debuff_eot_dmg
+        eot_hp_loss += debuff_hp_loss
+
+    total_inc += eot_status_dmg
+
+    # Incoming damage is absorbed first by Osty (meat shield), then by player block
+    osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
+    inc_after_osty = max(0, total_inc - osty_pool)
+    eot_auto_blk = compute_sim_eot_auto_block(sim, player)
+    combat_unblk = max(0, inc_after_osty - (sim["block"] + eot_auto_blk)) + int(sim.get("self_dmg_unblk", 0))
+    unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
+
+    # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
+    has_gambit = (
+        get_player_status_amount(player, "GAMBIT") > 0
+        or sim.get("gambit_played", False)
+    )
+    if has_gambit and combat_unblk > 0:
+        return -100000.0 - combat_unblk * 500.0, unblk
+
+    # Hard anti-suicide guard
+    if unblk >= hp:
+        # If immediate self HP loss / unblocked self damage caused an otherwise survivable turn to become fatal, penalize heavily
+        immediate_self_loss = sim["self_hp_loss"] + int(sim.get("self_dmg_unblk", 0))
+        if immediate_self_loss > 0 and (unblk - immediate_self_loss) < hp:
+            return -150000.0 - unblk * 200.0, unblk
+        struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
+        return -100000.0 - unblk * 200.0 + struggle_tiebreak, unblk
+
+    # Tactic 4: Harvest Lock Stalling (Feed / Hand of Greed)
+    harvest_adj = 0.0
+    if harvest_ctx.get("active") and harvest_ctx.get("has_harvest_card"):
+        harvest_kills = int(sim.get("harvest_kills", 0))
+        non_harvest_kills = max(0, non_minion_kills_count - harvest_kills)
+        if harvest_kills > 0:
+            harvest_adj += 350.0 * harvest_kills
+        if non_harvest_kills > 0 and (unblk == 0 or can_zero_dmg_stall):
+            stolen_kill_bonus = non_minion_kill_score * (non_harvest_kills / max(1, non_minion_kills_count))
+            harvest_adj -= (200.0 * non_harvest_kills + stolen_kill_bonus)
+        elif unblk == 0 and not all_enemies_dead and non_minion_kills_count == 0:
+            harvest_adj += 120.0
+
+    # Tactic 3: Cross-Turn Resource Preservation & 1st-Order Lookahead
+    preservation_bonus = 0.0
+    if not all_enemies_dead:
+        if has_high_star_in_draw and sim["stars"] > 0:
+            preservation_bonus += sim["stars"] * 10.0
+        if sim.get("osty_alive") and sim.get("osty_hp", 0) > 0:
+            preservation_bonus += sim["osty_hp"] * 1.2
+        if sim.get("osty_sacrificed"):
+            osty_lost = max(0, int(osty_hp or 0) - (int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0))
+            if osty_lost > 0:
+                preservation_bonus -= osty_lost * 2.6
+        focus_tot = get_player_status_amount(player, "FOCUS") + sim["focus"]
+        for _o in sim.get("orbs", ()):
+            _ok = _orb_kind(_o)
+            if _ok == "frost":
+                preservation_bonus += max(1.0, (2 + focus_tot) * 1.5)
+            elif _ok == "dark":
+                _ev_amt = int(_o.get("evoke_val") or _o.get("evoke_amount") or _o.get("amount") or 6)
+                if _ev_amt >= 12:
+                    preservation_bonus += _ev_amt * 0.65
+        if draw_pile_cards:
+            rem_non_minion_ehp = sum(
+                max(0, en["hp"] + en["block"] - en["poison"] - en["doom"])
+                for en in sim["enemies"]
+                if not en["is_minion"] and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+            )
+            if rem_non_minion_ehp > 0 and rem_non_minion_ehp <= expected_next_turn_draw_dmg and combat_unblk <= acceptable_chip:
+                preservation_bonus += 6.0
+            if draw_pile_def_density < 0.25 and combat_unblk > 0:
+                preservation_bonus -= combat_unblk * 1.5
+        if sim.get("next_turn_energy", 0) > 0:
+            preservation_bonus += float(sim["next_turn_energy"]) * 8.5
+        if sim.get("aim_bonus", 0) > 0 and (
+            "fool" in str(player.get("character") or "").lower()
+            or any(_card_shoots_arrow(c) for c in hand)
+        ):
+            preservation_bonus += float(sim["aim_bonus"]) * 0.85
+        if sim.get("dazed_added", 0) > 0:
+            preservation_bonus -= float(sim["dazed_added"]) * 14.0
+        if sim.get("stretch", 0) > 0:
+            preservation_bonus += float(sim["stretch"]) * 0.9
+        if sim.get("bounce_returned", 0) > 0:
+            preservation_bonus += float(sim["bounce_returned"]) * 3.5
+        if track_arrows_bs and sim.get("arrows") is not None and sim["arrows"] > 0:
+            preservation_bonus += float(sim["arrows"]) * 3.0
+    # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
+    danger_mult = 26.0 if (hp - unblk <= 18 or hp_pct <= 0.38) else (18.0 if hp_pct <= 0.60 else 13.5)
+    eot_loss_pen = eot_hp_loss * danger_mult
+    if combat_unblk <= acceptable_chip:
+        hp_penalty = combat_unblk * 3.2 + sim["self_hp_loss"] * (8.5 if hp_pct <= 0.45 else 4.0) + eot_loss_pen
+    else:
+        excess = combat_unblk - acceptable_chip
+        hp_penalty = acceptable_chip * 3.2 + excess * danger_mult + sim["self_hp_loss"] * (14.0 if hp_pct <= 0.45 else 6.5) + eot_loss_pen
+    total_score = (
+        dmg_score
+        + minion_kills * 65.0
+        + vuln_setup_bonus
+        + harvest_adj
+        + preservation_bonus
+        + sim["utility_bonus"]
+        - hp_penalty
+        + sim["energy"] * 0.15  # Tie-breaker: prefer spending less energy for identical outcome
+        - len(sim["trace"]) * 0.05  # Tie-breaker: avoid pointless 0-effect card spam
+    )
+    return total_score, unblk
+
+
+
+evaluate_turn_sim_state = _evaluate_turn_sim_state
+
+def _decide_combat_potions(
+    state: Dict[str, Any],
+    player: Dict[str, Any],
+    alive_enemies: List[Dict[str, Any]],
+    attack_target: Optional[Dict[str, Any]],
+    target_id: Optional[Any],
+    hand: List[Dict[str, Any]],
+    energy: int,
+    stars: int,
+    unblocked: int,
+    effective_block: int,
+    hand_status_dmg: int,
+    round_num: int,
+    is_dps_race: bool,
+    has_enrage_enemy: bool,
+    has_fogmog_alive: bool,
+    can_attack: bool,
+    is_lethal_primary: bool,
+    yield_for_agent: bool,
+    allow_proactive_potions: bool,
+    session_cache: Any,
+    api_post_fn: Any,
+    enemy_priority_fn: Any,
+    is_minion_fn: Any,
+    enemy_threats: Dict[Any, int],
+    enemy_will_die_before_attack_fn: Any,
+    potions: Optional[List[Dict[str, Any]]] = None,
+    state_bucket: Optional[str] = None,
+    orbs: Any = None,
+    orb_empty_slots: int = 0,
+    acceptable_chip: int = 2,
+    _should_sleep: bool = True,
+) -> Optional[Any]:
+    """
+    Decides and executes combat potion actions:
+    - Injected / cached potion decisions (from user / agent / session cache)
+    - Tactic 5 stop-loss yield checks for external agent intervention
+    - Potion-assisted lethal solver and proactive combat potions
+    Returns True if a potion was used, a yield dict if stop-loss triggered,
+    or None if combat should continue to card play.
+    """
+    hp = max(1, int(player.get("hp") or 1))
+    max_hp = max(1, int(player.get("max_hp") or 75))
+    hp_pct = hp / max_hp
+    stype = str(state.get("screen_type") or state.get("state_type") or "").lower()
+    if potions is None:
+        potions = player.get("potions", [])
+    if state_bucket is None:
+        state_bucket = compute_combat_state_bucket(player, alive_enemies)
+
+    # === POTIONS (Includes Tactic 5 Stop-Loss Yield + Potion-Assisted Lethal Solver + Proactive Combat Potions) ===
+    potions = player.get("potions", [])
+    already_lethal_all = (can_attack and is_lethal_primary and all(is_minion_fn(e) or enemy_will_die_before_attack_fn(e) or e.get("entity_id") == target_id for e in alive_enemies))
+    state_bucket = compute_combat_state_bucket(player, alive_enemies)
+    _pot_bucket_key = f"{round_num}::{state_bucket}"
+    _pot_decision = state.get("injected_potion_decision") or state.get("potion_decision")
+    _pot_from_cache = False
+    if _pot_decision is None and session_cache is not None:
+        for _pk in (_pot_bucket_key, str(round_num), "active"):
+            _cand = session_cache.get_combat_decision("potion", _pk)
+            if _cand is not None:
+                _pot_decision = _cand
+                _pot_from_cache = _pk
+                break
+
+    _potion_held_this_bucket = False
+    if _pot_decision is not None:
+        if isinstance(_pot_decision, str):
+            _pd_norm = _pot_decision.strip().lower()
+            _pd_dict = {"decision": _pd_norm}
+        elif isinstance(_pot_decision, dict):
+            _pd_dict = _pot_decision
+            _pd_norm = str(_pd_dict.get("decision") or _pd_dict.get("action") or "").strip().lower()
+        else:
+            _pd_dict = {}
+            _pd_norm = ""
+
+        if _pd_norm in ("use", "use_potion") and _pd_dict.get("slot") is not None:
+            _use_payload = {"action": "use_potion", "slot": _pd_dict["slot"]}
+            _use_target = _pd_dict.get("target") or _pd_dict.get("target_id")
+            _chosen_pot = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
+            _pot_ttype = str((_chosen_pot or {}).get("target_type") or "").strip().lower()
+            if isinstance(_use_target, str) and _use_target.strip().lower() in ("anyplayer", "self", "player", "none", "") and _pot_ttype != "anyenemy":
+                _use_target = None
+            if _use_target is None and _chosen_pot and _chosen_pot.get("target_type") == "AnyEnemy":
+                _use_target = target_id
+            if _use_target is not None and _pot_ttype not in ("anyplayer", "self", "allplayers"):
+                _use_payload["target"] = _use_target
+            if session_cache is not None and _pot_from_cache:
+                session_cache.consume_combat_decision("potion", _pot_from_cache)
+            res = api_post_fn(_use_payload)
+            _cp_id = str((_chosen_pot or {}).get("id") or "").upper()
+            _cp_desc = str((_chosen_pot or {}).get("description") or "").lower()
+            if isinstance(res, dict) and res.get("status") == "ok" and (
+                "LIQUID_MEMORIES" in _cp_id or "free to play" in _cp_desc or "costs 0" in _cp_desc or "cost 0" in _cp_desc
+            ):
+                run_history["pending_combat_free_select"] = True
+            _csnap = run_history.get("combat_entry_snapshot")
+            if isinstance(_csnap, dict):
+                _csnap["used_potion"] = True
+                _used_pot_obj = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
+                _used_pname = str((_used_pot_obj or {}).get("name") or (_used_pot_obj or {}).get("id") or "").strip()
+                _hpots = list(_csnap.get("held_potions") or [])
+                if _used_pname and _used_pname in _hpots:
+                    _hpots.remove(_used_pname)
+                _csnap["held_potions"] = _hpots
+            log(f"*** Injected Potion Decision -> used slot {_pd_dict['slot']} ({res.get('status')}) ***")
+            if _should_sleep:
+                time.sleep(0.5)
+            return True
+        if _pd_norm in ("hold", "hold_potions", "skip", "none", "decline"):
+            _potion_held_this_bucket = True
+            _csnap = run_history.get("combat_entry_snapshot")
+            if isinstance(_csnap, dict):
+                _csnap["explicit_hold"] = True
+            _held_rounds = run_history.setdefault("_potion_held_rounds", [])
+            if str(round_num) not in _held_rounds:
+                _held_rounds.append(str(round_num))
+            if session_cache is not None:
+                if _pot_from_cache == "active":
+                    session_cache.consume_combat_decision("potion", "active")
+                session_cache.set_combat_decision("potion", _pot_bucket_key, "hold")
+                session_cache.set_combat_decision("potion", str(round_num), "hold")
+        elif _pd_dict.get("held") or _pd_dict.get("hold"):
+            _potion_held_this_bucket = True
+
+    if not _potion_held_this_bucket:
+        _held_mem = run_history.get("_potion_held_buckets") or set()
+        _held_rounds = run_history.get("_potion_held_rounds") or []
+        if _pot_bucket_key in _held_mem or str(round_num) in _held_rounds:
+            _potion_held_this_bucket = True
+
+    if potions and not already_lethal_all and yield_for_agent and not _potion_held_this_bucket:
+        _, _, _, _, _bs_unblk_pot = beam_search_best_turn_action(
+            hand=hand,
+            energy=energy,
+            stars=stars,
+            player=player,
+            alive_enemies=alive_enemies,
+            enemy_threats=dict(enemy_threats),
+            enemy_priority_fn=enemy_priority_fn,
+            is_minion_fn=is_minion_fn,
+            effective_block=effective_block,
+            hand_status_dmg=hand_status_dmg,
+            orbs=orbs,
+            orb_empty_slots=orb_empty_slots,
+            round_num=round_num,
+            is_dps_race=is_dps_race,
+            has_enrage=has_enrage_enemy,
+            acceptable_chip=2,
+            has_fogmog_alive=has_fogmog_alive,
+            session_cache=session_cache,
+            state_bucket=state_bucket,
+        )
+        _best_burst = max(
+            (
+                estimate_card_damage(
+                    c, current_energy=energy, enemy=attack_target, player=player, alive_enemies=alive_enemies, orbs=orbs
+                )
+                for c in hand
+                if c.get("can_play")
+            ),
+            default=0,
+        )
+        stop_loss = should_trigger_potion_stop_loss(
+            state, predicted_unblocked=_bs_unblk_pot, best_attack_dmg=int(_best_burst)
+        )
+        if stop_loss.get("should_yield"):
+            return {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "POTION_STOP_LOSS",
+                "reasons": stop_loss["reasons"],
+                "predicted_unblocked": stop_loss["predicted_unblocked"],
+                "potions": [p for p in potions if p and p.get("can_use_in_combat", True)],
+                "state_bucket": state_bucket,
+                "round": round_num,
+            }
+    if potions and not already_lethal_all and not _potion_held_this_bucket:
+        character = player.get("character", run_history.get("character", ""))
+        max_potions = player.get("max_potion_slots", 3)
+        potions_full = len(potions) >= max_potions
+
+        # 0. POTION-ASSISTED LETHAL CHECK: If hand alone is not lethal on `attack_target`, check if throwing an offensive potion + hand achieves lethal!
+        def _sync_potion_use_to_snapshot(slot_num: int, p_obj: Optional[Dict[str, Any]] = None):
+            _csnap = run_history.get("combat_entry_snapshot")
+            if isinstance(_csnap, dict):
+                _csnap["used_potion"] = True
+                _obj = p_obj or next((p for p in potions if p and p.get("slot") == slot_num), None)
+                _name = str((_obj or {}).get("name") or (_obj or {}).get("id") or "").strip()
+                _hpots = list(_csnap.get("held_potions") or [])
+                if _name and _name in _hpots:
+                    _hpots.remove(_name)
+                _csnap["held_potions"] = _hpots
+
+        if can_attack and not is_lethal_primary and not enemy_will_die_before_attack_fn(attack_target):
+            for pot in potions:
+                if not pot.get("can_use_in_combat"):
+                    continue
+                pid = str(pot.get("id") or "").upper()
+                pdesc = str(pot.get("description") or "")
+                pdesc_low = pdesc.lower()
+                sim_enemy = dict(attack_target)
+                sim_enemy["status"] = [dict(s) for s in (attack_target.get("status") or attack_target.get("statuses") or attack_target.get("powers") or [])]
+                modified = False
+                if "FOUL_POTION" in pid and (hp <= 12 or (hp - 12) <= unblocked):
+                    continue
+                m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
+                if m_pdmg:
+                    pdmg = int(m_pdmg.group(1))
+                    eblk = int(sim_enemy.get("block") or 0)
+                    if pdmg <= eblk:
+                        sim_enemy["block"] = eblk - pdmg
+                    else:
+                        sim_enemy["block"] = 0
+                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - (pdmg - eblk))
+                    modified = True
+                m_ppois = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", pdesc)
+                if m_ppois:
+                    p_add = int(m_ppois.group(1)) + (1 if player_has_relic(player, "SNECKO_SKULL") else 0)
+                    sim_enemy["status"].append({"id": "POISON_POWER", "name": "Poison", "amount": p_add})
+                    modified = True
+                if "vulnerable" in pdesc_low:
+                    sim_enemy["status"].append({"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2})
+                    modified = True
+                m_pdoom = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", pdesc)
+                if m_pdoom and unblocked == 0:
+                    sim_enemy["status"].append({"id": "DOOM_POWER", "name": "Doom", "amount": int(m_pdoom.group(1))})
+                    modified = True
+                if modified:
+                    pot_kills_alone = (int(sim_enemy.get("hp") or 0) <= 0) or enemy_will_die_before_attack_fn(sim_enemy)
+                    pot_lethal, _, _, _, _ = solve_lethal_knapsack(
+                        hand, energy, stars, sim_enemy, orbs=orbs, alive_enemy_count=len(alive_enemies),
+                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
+                    )
+                    if pot_kills_alone or pot_lethal:
+                        payload = {"action": "use_potion", "slot": pot["slot"]}
+                        if pot.get("target_type") == "AnyEnemy":
+                            payload["target"] = target_id
+                        res = api_post_fn(payload)
+                        if res.get("status") == "ok":
+                            _sync_potion_use_to_snapshot(pot["slot"], pot)
+                            log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
+                            if _should_sleep:
+                                time.sleep(0.5)
+                            return True
+
+        total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
+        is_emergency = unblocked >= (hp - 4) or (hp_pct <= 0.45 and unblocked >= 8)
+        is_elite_boss_opener = stype in ["elite", "boss"] and round_num <= 2
+        has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
+        playable_hand_block = sum(estimate_card_block(c, current_energy=energy, player=player) for c in hand if c.get("can_play") and is_block_card(c) and get_card_energy_cost(c, energy) <= energy)
+        effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
+        playable_attacks = [c for c in hand if c.get("can_play") and c.get("type") == "Attack" and get_card_energy_cost(c, energy) <= energy]
+        playable_attack_count = len(playable_attacks)
+        discard_count = len(player.get("discard_pile", [])) or player.get("discard_pile_count", 0)
+
+        def potion_order(p):
+            pd = (p.get("description") or "").lower()
+            if any(k in pd for k in ["dexterity", "strength", "focus", "weak", "vulnerable", "energy", "draw"]):
+                return (0, evaluate_potion_quality(p, character))
+            return (1, evaluate_potion_quality(p, character))
+        has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
+        floor_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
+        act_num = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
+        is_final_boss_combat = (act_num >= 3 or floor_num >= 45) and stype == "boss"
+        for pot in sorted(potions, key=potion_order):
+            if not pot.get("can_use_in_combat"):
+                continue
+            if (not allow_proactive_potions) and (not is_emergency):
+                continue
+            pname = (pot.get("name") or pot.get("id") or "").lower()
+            pdesc = (pot.get("description") or "").lower()
+            pot_q = evaluate_potion_quality(pot, character)
+            is_frond_protected = _is_delicate_frond_protected_potion(pot, player=player, character=character)
+            frond_expendable = bool(has_delicate_frond and not is_frond_protected)
+            if "fairy" in pname or "revive" in pdesc:
+                continue
+            if "FOUL_POTION" in str(pot.get("id") or "").upper() or "foul" in pname:
+                if hp <= 12 or (hp - 12) <= effective_unblocked_after_hand:
+                    continue
+            if ("AMBERGRIS" in str(pot.get("id") or "").upper() or "ambergris" in pname or ("50% of your max hp" in pdesc and "extra turn" in pdesc)):
+                if not is_emergency and stype != "boss":
+                    continue
+            if ("ghost" in pname or "intangible" in pdesc or "GHOST_IN_A_JAR" in str(pot.get("id") or "").upper()):
+                if not is_emergency and effective_unblocked_after_hand < 18:
+                    continue
+            if ("discard pile" in pdesc or "liquid memories" in pname) and (discard_count == 0 or round_num <= 1):
+                continue
+            if "orb slot" in pdesc and "defect" not in character.lower() and not orbs:
+                continue
+            if ("block" in pname or "block" in pdesc) and unblocked == 0 and "dexterity" not in pdesc:
+                continue
+            is_regen_potion = (
+                "REGEN_POTION" in str(pot.get("id") or "").upper()
+                or "regen" in pname
+                or ("regen" in pdesc and "potion" in pname)
+                or re.search(r"\bgain\s+\d+\s+regen\b", pdesc) is not None
+            )
+            if is_regen_potion:
+                missing_hp = max(0, max_hp - hp)
+                regen_lethal_save = (effective_unblocked_after_hand >= hp and effective_unblocked_after_hand < hp + 5)
+                expected_long_fight = (
+                    stype == "boss"
+                    or (stype == "elite" and total_enemy_hp >= 55)
+                    or (total_enemy_hp >= 45 and round_num <= 2)
+                    or (has_delicate_frond and total_enemy_hp >= 22 and round_num <= 3)
+                )
+                min_missing_regen = 10 if has_delicate_frond else 12
+                if not regen_lethal_save and (missing_hp < min_missing_regen or not expected_long_fight):
+                    continue
+            elif ("heal" in pdesc or "blood" in pname):
+                missing_hp = max(0, max_hp - hp)
+                if has_delicate_frond and ("blood" in pname or "BLOOD_POTION" in str(pot.get("id") or "").upper()):
+                    if missing_hp < max(10, int(max_hp * 0.16)):
+                        continue
+                elif hp_pct > 0.65:
+                    continue
+            is_mult_block_potion = ("fortifier" in pname or "triple" in pdesc or "double your block" in pdesc or "triple your block" in pdesc)
+            if is_mult_block_potion:
+                # 三倍/翻倍格挡药水：必须已有格挡且仍有未格挡伤害才使用，绝不在 block == 0 时空交！
+                if block < 6 or unblocked <= 2:
+                    continue
+            if ("block" in pname or "block" in pdesc) and not is_mult_block_potion and "dexterity" not in pdesc:
+                # 伤害极低或手牌格挡已足够全防时，不要白交 Ship in a Bottle / Block Potion！
+                min_blk_unblk = 2 if frond_expendable else 3
+                if unblocked <= min_blk_unblk or (playable_hand_block >= unblocked and energy >= 2 and not is_emergency):
+                    continue
+
+            is_dex_potion = "dexterity" in pdesc or "speed" in pname
+            # 敏捷/速度药水：必须手牌有格挡牌且扣除手牌已有格挡后仍面临实质伤害才喝，避免 3 伤刮痧白喝 Speed Potion！
+            min_dex_unblk = 2 if frond_expendable else 3
+            if is_dex_potion and (
+                unblocked <= min_dex_unblk
+                or not has_block_in_hand
+                or (effective_unblocked_after_hand <= min_dex_unblk and not is_emergency and stype not in ("elite", "boss"))
+            ):
+                continue
+
+            is_temp_str_potion = (
+                "flex" in pname
+                or ("strength" in pdesc and ("lose" in pdesc or "end of your turn" in pdesc or "this turn" in pdesc))
+            )
+            if is_temp_str_potion:
+                if playable_attack_count == 0 or (energy <= 1 and playable_attack_count <= 1 and not is_emergency):
+                    continue
+                if unblocked == 0 and energy <= 1 and not is_emergency:
+                    continue
+
+            is_card_gen_potion = (
+                any(k in pname for k in ("power potion", "attack potion", "skill potion", "colorless potion"))
+                or (("choose 1 of" in pdesc or "add a random" in pdesc) and "card" in pdesc)
+            )
+            if is_card_gen_potion and not is_emergency:
+                if unblocked == 0 and energy <= 1 and not potions_full and not frond_expendable:
+                    continue
+
+            is_glowwater = (
+                "GLOWWATER" in str(pot.get("id") or "").upper()
+                or "glowwater" in pname
+                or ("exhaust your hand" in pdesc and "draw" in pdesc)
+            )
+            if is_glowwater:
+                if get_player_status_amount(player, "NO_DRAW") > 0:
+                    continue
+                glowwater_needed = (
+                    is_emergency
+                    or (effective_unblocked_after_hand >= 18 and hp_pct <= 0.65)
+                    or (effective_unblocked_after_hand >= max(12, hp // 3))
+                ) and (playable_hand_block < unblocked) and (len(hand) >= 2 or unblocked >= hp - 4)
+                if not glowwater_needed:
+                    continue
+
+            # High-tier / S-tier potions (q >= 75, e.g. Entropic Brew, Blessing of the Forge, Lucky Tonic):
+            # STRICTLY locked to emergencies or elite/boss openers! Never blown in routine hallway fights.
+            if pot_q >= 75 and not is_emergency and not (stype in ("elite", "boss") and is_elite_boss_opener):
+                continue
+
+            # Low-tier potions (q <= 55): only use to cover real unblocked chip (>= 5 after hand block)
+            # or accelerate Round 1-2 combat when player still has enough energy (>= 2) and hasn't already full-blocked.
+            proactive_low_tier = (pot_q <= 55) and (
+                effective_unblocked_after_hand >= 5
+                or (
+                    round_num <= 2
+                    and total_enemy_hp >= 36
+                    and energy >= 2
+                    and (stype in ("elite", "boss") or potions_full or effective_unblocked_after_hand >= 4)
+                )
+            )
+            # Mid-tier potions (q <= 74): use when taking >= 9 unblocked damage or against multi-enemy waves
+            # 高价值持续药水 (q >= 70, 如 Strength/Dexterity)：不要在单怪/低威胁普通战第一回合随意交掉！
+            proactive_mid_tier = (
+                (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
+                or (pot_q <= 74 and (potions_full or stype in ["elite", "boss"] or effective_unblocked_after_hand >= 14))
+            )
+            # Delicate Frond expendable tier (non-protected potions): consume proactively for real HP/tempo gain so empty slot refills next fight!
+            proactive_frond_expendable = frond_expendable and not is_final_boss_combat and (
+                effective_unblocked_after_hand >= 2
+                or (round_num <= 3 and total_enemy_hp >= 24 and energy >= 1)
+                or is_regen_potion
+                or ("blood" in pname or "BLOOD_POTION" in str(pot.get("id") or "").upper())
+            )
+            # Boss preparation potion lock:
+            # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
+            # (Disabled for expendable potions when Delicate Frond is active, since slots refill every combat!)
+            is_near_boss = (monster_engine.compute_act_relative_floor(floor_num, act=run_history.get("act")) >= 11) or run_history.get("next_node_is_boss", False)
+            if is_near_boss and stype not in ["elite", "boss"] and not frond_expendable:
+                if hp_pct > 0.45 and unblocked < (hp - 15):
+                    if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):
+                        continue
+
+            should_use = (
+                is_emergency
+                or (is_elite_boss_opener and not is_glowwater and not is_frond_protected)
+                or proactive_low_tier
+                or proactive_mid_tier
+                or proactive_frond_expendable
+                or (is_dex_potion and effective_unblocked_after_hand >= 4 and has_block_in_hand)
+                or is_glowwater
+            )
+            if not should_use:
+                continue
+            payload = {"action": "use_potion", "slot": pot["slot"]}
+            if pot.get("target_type") == "AnyEnemy":
+                payload["target"] = target_id
+            res = api_post_fn(payload)
+            if res.get("status") == "ok":
+                _sync_potion_use_to_snapshot(pot["slot"], pot)
+                _p_id = str(pot.get("id") or "").upper()
+                if "LIQUID_MEMORIES" in _p_id or "free to play" in pdesc or "costs 0" in pdesc or "cost 0" in pdesc:
+                    run_history["pending_combat_free_select"] = True
+                log(f"Combat Potion used: {pot.get('name')} (q={pot_q}) -> ok")
+                if _should_sleep:
+                    time.sleep(0.5)
+                return True
+    return None
+
+
+_decide_proactive_potions = _decide_combat_potions
+decide_proactive_potions = _decide_combat_potions
+decide_combat_potions = _decide_combat_potions
+
+def beam_search_best_turn_action(
+    hand,
+    energy,
+    stars,
+    player,
+    alive_enemies,
+    enemy_threats,
+    enemy_priority_fn,
+    is_minion_fn,
+    effective_block,
+    hand_status_dmg,
+    orbs=None,
+    orb_empty_slots=0,
+    round_num=1,
+    is_dps_race=False,
+    has_enrage=False,
+    acceptable_chip=2,
+    begone_skip=False,
+    has_fogmog_alive=False,
+    session_cache=None,
+    state_bucket=None,
+    _out_details: Optional[Dict[str, Any]] = None,
+    max_cards_to_play: Optional[int] = None,
+):
+    """
+    Turn-level Forward Beam Search + Transposition Table (State Deduplication).
+    Jointly optimizes multi-card play sequences across:
+    - Strength / Dexterity / Focus / Rage buffs before Attacks / Blocks
+    - Vulnerable setup before Attacks (1.5x / 1.75x damage amplification)
+    - Weak / Strength-down debuffs on attacking enemies (25% / flat per-hit incoming damage reduction)
+    - Pre-attack enemy kills (immediately zeroing out killed enemies' incoming attack damage!)
+    - Star generation (Venerate / Glow / Solar Strike / Gather Light) unlocking Star-cost cards in the same turn
+    - Osty sequencing (Sic 'Em / High Five boosting subsequent Osty attacks)
+    - Skill-punish / Enrage penalty (+attack per Skill played) & Thorns self-damage tracking
+    - Live Hypergeometric Draw EV, JIT residual scalar injection, and 5 Advanced Combat Tactics
+    Returns (best_first_card, best_first_target_id, best_score, best_trace, best_unblocked) or (None, None, None, [], 0).
+    """
+    if not get_macro_param("beam_search_enabled", True):
+        if isinstance(_out_details, dict):
+            _out_details.clear()
+            _out_details.update({
+                "best_plan_steps": [],
+                "best_score": 0.0,
+                "best_unblocked": 0,
+                "init_unblk": 0,
+                "has_guaranteed_lethal": False,
+                "lethal_plan_steps": [],
+                "harvest_ctx": {},
+            })
+        return None, None, None, [], 0
+
+    ctx = _init_turn_action_state(
+        hand=hand,
+        energy=energy,
+        stars=stars,
+        player=player,
+        alive_enemies=alive_enemies,
+        enemy_threats=enemy_threats,
+        enemy_priority_fn=enemy_priority_fn,
+        is_minion_fn=is_minion_fn,
+        effective_block=effective_block,
+        hand_status_dmg=hand_status_dmg,
+        orbs=orbs,
+        orb_empty_slots=orb_empty_slots,
+        round_num=round_num,
+        is_dps_race=is_dps_race,
+        has_enrage=has_enrage,
+        acceptable_chip=acceptable_chip,
+        begone_skip=begone_skip,
+        has_fogmog_alive=has_fogmog_alive,
+        session_cache=session_cache,
+        state_bucket=state_bucket,
+        max_cards_to_play=max_cards_to_play,
+        _out_details=_out_details,
+    )
+    if ctx is None:
+        return None, None, None, [], 0
+
+    beam_width = ctx["beam_width"]
+    max_depth = ctx["max_depth"]
+    has_enrage_active = ctx["has_enrage_active"]
+    playable_cards = ctx["playable_cards"]
+    init_enemies = ctx["init_enemies"]
+    cand_target_indices = ctx["cand_target_indices"]
+    can_zero_dmg_stall = ctx["can_zero_dmg_stall"]
+    hp = ctx["hp"]
+    max_hp = ctx["max_hp"]
+    hp_pct = ctx["hp_pct"]
+    accel_amt = ctx["accel_amt"]
+    acceptable_chip = ctx["acceptable_chip"]
+    card_sieves = ctx["card_sieves"]
+    card_jit_map = ctx["card_jit_map"]
+    harvest_ctx = ctx["harvest_ctx"]
+    draw_pile_cards = ctx["draw_pile_cards"]
+    has_high_star_in_draw = ctx["has_high_star_in_draw"]
+    draw_pile_def_density = ctx["draw_pile_def_density"]
+    expected_next_turn_draw_dmg = ctx["expected_next_turn_draw_dmg"]
+    init_raw_block = ctx["init_raw_block"]
+    init_facing = ctx["init_facing"]
+    init_stretch = ctx["init_stretch"]
+    init_vambrace = ctx["init_vambrace"]
+    init_orichalcum_active = ctx["init_orichalcum_active"]
+    init_raw_threat_sum = ctx["init_raw_threat_sum"]
+    cruelty_pct = ctx["cruelty_pct"]
+    has_debuff_in_deck = ctx["has_debuff_in_deck"]
+    resolved_bucket = ctx["resolved_bucket"]
+    init_unplayable_all = ctx["init_unplayable_all"]
+    init_unplayable_non_atk = ctx["init_unplayable_non_atk"]
+    _has_finisher = ctx["_has_finisher"]
+    max_cards_to_play = ctx["max_cards_to_play"]
+
     def _apply_sim_damage_to_enemy(hen, raw_dmg, hits=1, blockable=True, count_hit=True, is_powered_attack=False):
         if not hen or raw_dmg <= 0:
             return
@@ -3768,265 +4637,30 @@ def beam_search_best_turn_action(
         if rem <= 0:
             return False
         return (rem - en["demise"]) <= en["doom"] and (en["doom"] > 0 or en["demise"] > 0)
+    search_ctx = {
+        "player": player,
+        "hp": hp,
+        "max_hp": max_hp,
+        "hp_pct": hp_pct,
+        "accel_amt": accel_amt,
+        "acceptable_chip": acceptable_chip,
+        "can_zero_dmg_stall": can_zero_dmg_stall,
+        "harvest_ctx": harvest_ctx,
+        "has_high_star_in_draw": has_high_star_in_draw,
+        "osty_hp": int(player.get("pets", [{}])[0].get("hp", 0) if player.get("pets") else 0),
+        "draw_pile_cards": draw_pile_cards,
+        "expected_next_turn_draw_dmg": expected_next_turn_draw_dmg,
+        "draw_pile_def_density": draw_pile_def_density,
+        "hand": hand,
+        "track_arrows_bs": ("fool" in str(player.get("character", "")).lower() or any(_card_shoots_arrow(c) for c in hand)),
+        "playable_cards": playable_cards,
+        "init_enemies": init_enemies,
+        "is_enemy_dead_pre_attack_fn": is_enemy_dead_pre_attack,
+        "is_enemy_doomed_post_attack_fn": is_enemy_doomed_post_attack,
+        "sim_pre_attack_hp_loss_fn": _sim_pre_attack_hp_loss,
+    }
     def evaluate_sim_node(sim):
-        cur_accel = accel_amt + sim["bonus_accel"]
-        total_inc = 0
-        kills_pre = 0
-        kills_post_doom = 0
-        minion_kills = 0
-        dmg_score = 0.0
-        vuln_setup_bonus = 0.0
-        non_minion_kills_count = 0
-        non_minion_kill_score = 0.0
-
-        for en in sim["enemies"]:
-            dead_pre = is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
-            doomed_post = is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim)
-            other_non_minion_alive = any(
-                not oe["is_minion"] and oe["id"] != en["id"] and not is_enemy_dead_pre_attack(oe, cur_accel, sim_node=sim)
-                for oe in sim["enemies"]
-            )
-            if en.get("unblocked_hit_pen", 0.0) > 0 and en.get("hp_hits_taken", 0) > 0:
-                dmg_score -= en["unblocked_hit_pen"] * en["hp_hits_taken"]
-            if (dead_pre or doomed_post) and en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive:
-                dmg_score -= en["avoid_kill_pen"]
-
-            if dead_pre:
-                if en["is_minion"]:
-                    if not en["is_eye"] and not (en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive):
-                        minion_kills += 1
-                else:
-                    kills_pre += 1
-                    non_minion_kills_count += 1
-                    _ksc = 175.0 + max(0.0, en["prio"]) * 0.65
-                    dmg_score += _ksc
-                    non_minion_kill_score += _ksc
-            else:
-                # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Nob Enrage / JIT Skill Enrage)
-                has_krane = player_has_relic(player, "PAPER_KRANE")
-                weak_mult = 0.60 if has_krane else 0.75
-                total_inc += _compute_sim_enemy_threat(en, sim, player, weak_mult)
-                if doomed_post:
-                    if not en["is_minion"]:
-                        kills_post_doom += 1
-                        non_minion_kills_count += 1
-                        _ksc_d = 115.0 + max(0.0, en["prio"]) * 0.45
-                        dmg_score += _ksc_d
-                        non_minion_kill_score += _ksc_d
-                elif en.get("is_dying"):
-                    pass
-                else:
-                    pre_loss = _sim_pre_attack_hp_loss(en, cur_accel, sim_node=sim)
-                    eff_hp_lost = max(0, en["init_hp"] - max(0, en["hp"] - pre_loss))
-                    blk_broken = max(0, en["init_block"] - en["block"])
-                    if not en["is_minion"]:
-                        prio_mult = 1.0 + max(0.0, min(200.0, en["prio"])) / 250.0
-                        dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 1.1 * prio_mult
-                        if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
-                            vuln_setup_bonus += 10.0
-                    elif not en["is_eye"]:
-                        minion_dmg_w = 0.25 if (en.get("avoid_kill_pen", 0.0) > 0 and other_non_minion_alive) else 0.9
-                        dmg_score += eff_hp_lost * minion_dmg_w
-        # End-of-turn status cards damage / HP loss
-        combat_killed_by_player_now = all(
-            en["hp"] <= 0
-            for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
-        ) and not any(
-            monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {})
-            or monster_engine.does_enemy_respawn_on_death(en.get("raw_ref") or {})
-            for en in sim["enemies"]
-        )
-
-        all_enemies_dead = all(
-            is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim) or (is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim) and total_inc <= (sim["block"] + compute_sim_eot_auto_block(sim, player)))
-            for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
-        )
-        if all_enemies_dead:
-            for en in sim["enemies"]:
-                raw_en = en.get("raw_ref") or {}
-                if monster_engine.does_enemy_split_on_death(raw_en) or monster_engine.does_enemy_respawn_on_death(raw_en):
-                    all_enemies_dead = False
-                    break
-
-        # Split timing adjustment (Gremlin Merc)
-        for en in sim["enemies"]:
-            if monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {}):
-                if en["hp"] <= 0 and en["init_hp"] > 0:
-                    has_unplayed_zero_atk = any(
-                        (playable_cards[c_idx2].get("cost", 1) == 0 or get_card_energy_cost(playable_cards[c_idx2], sim["energy"]) == 0)
-                        and playable_cards[c_idx2].get("type") == "Attack"
-                        for c_idx2 in sim["remaining"]
-                    )
-                    dmg_score += monster_engine.get_split_kill_reward(
-                        sim["energy"], hp_pct, has_unplayed_zero_cost=has_unplayed_zero_atk
-                    )
-
-        # Slumbering Beetle penalty
-        for en in sim["enemies"]:
-            if monster_engine.is_slumbering_beetle(en.get("raw_ref") or {}) and en.get("slumber", 0) > 0:
-                init_slumber = en.get("slumber", 0)
-                hp_hits_taken = en.get("hp_hits_taken", 0)
-                beetle_damaged_hp = (en["hp"] < en["init_hp"])
-                # 回合末自然减 1 层，每次受未格挡 HP 伤害额外减 1 层；仅当 init_slumber >= 2 且因为挨打导致本回合末层数提前 <= 0 时，才算“被玩家提前打醒”！
-                slumber_woke_up_early = (init_slumber >= 2 and hp_hits_taken > 0 and (init_slumber - hp_hits_taken - 1) <= 0)
-                other_enemies_alive = any(
-                    not e.get("is_dead") and e["hp"] > 0 and not (monster_engine.is_slumbering_beetle(e.get("raw_ref") or {}) and e.get("slumber", 0) > 0)
-                    for e in sim["enemies"]
-                )
-                beetle_penalty = monster_engine.evaluate_slumbering_beetle_penalty(
-                    beetle_damaged_hp=beetle_damaged_hp,
-                    slumber_woke_up=slumber_woke_up_early,
-                    other_enemies_alive=other_enemies_alive,
-                    beetle_hp=en["hp"],
-                    beetle_max_hp=en["init_hp"],
-                )
-                dmg_score += beetle_penalty
-            elif en.get("asleep", 0) > 0:
-                init_asleep = en.get("asleep", 0)
-                asleep_damaged_hp = (en["hp"] < en["init_hp"])
-                other_enemies_alive = any(
-                    not e.get("is_dead") and e["hp"] > 0 and e["id"] != en["id"] and not monster_engine.is_enemy_asleep_state(e.get("raw_ref") or {})
-                    for e in sim["enemies"]
-                )
-                asleep_max_hp = max(en["init_hp"], int((en.get("raw_ref") or {}).get("max_hp") or en["init_hp"]))
-                dmg_score += monster_engine.evaluate_asleep_wake_penalty(
-                    damaged_hp=asleep_damaged_hp,
-                    init_asleep=init_asleep,
-                    other_enemies_alive=other_enemies_alive,
-                    enemy_hp=en["hp"],
-                    enemy_max_hp=asleep_max_hp,
-                )
-        eot_status_dmg = 0
-        eot_hp_loss = 0
-        if not combat_killed_by_player_now:
-            for st in sim.get("bad_statuses", ()):
-                if st == "BECKON":
-                    eot_hp_loss += 6
-                elif st == "BAD_LUCK":
-                    eot_hp_loss += 13
-                elif st == "REGRET":
-                    eot_hp_loss += len(sim["remaining"]) + len(sim.get("bad_statuses", ()))
-                elif st == "TOXIC":
-                    eot_status_dmg += 5
-                elif st == "DISINTEGRATION":
-                    eot_status_dmg += 6
-                elif st in ["BURN", "DECAY"]:
-                    eot_status_dmg += 2
-                elif st in ["INFECTION", "WITHER"]:
-                    eot_status_dmg += 3
-            debuff_eot_dmg, debuff_hp_loss = _compute_player_debuff_eot_damage(
-                player,
-                init_enemies=init_enemies,
-                sim_enemies=sim["enemies"],
-                is_dead_pre_fn=lambda hen: is_enemy_dead_pre_attack(hen, cur_accel, sim_node=sim),
-            )
-            eot_status_dmg += debuff_eot_dmg
-            eot_hp_loss += debuff_hp_loss
-
-        total_inc += eot_status_dmg
-
-        # Incoming damage is absorbed first by Osty (meat shield), then by player block
-        osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
-        inc_after_osty = max(0, total_inc - osty_pool)
-        eot_auto_blk = compute_sim_eot_auto_block(sim, player)
-        combat_unblk = max(0, inc_after_osty - (sim["block"] + eot_auto_blk)) + int(sim.get("self_dmg_unblk", 0))
-        unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
-
-        # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
-        has_gambit = (
-            get_player_status_amount(player, "GAMBIT") > 0
-            or sim.get("gambit_played", False)
-        )
-        if has_gambit and combat_unblk > 0:
-            return -100000.0 - combat_unblk * 500.0, unblk
-
-        # Hard anti-suicide guard
-        if unblk >= hp:
-            # If immediate self HP loss / unblocked self damage caused an otherwise survivable turn to become fatal, penalize heavily
-            immediate_self_loss = sim["self_hp_loss"] + int(sim.get("self_dmg_unblk", 0))
-            if immediate_self_loss > 0 and (unblk - immediate_self_loss) < hp:
-                return -150000.0 - unblk * 200.0, unblk
-            struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
-            return -100000.0 - unblk * 200.0 + struggle_tiebreak, unblk
-
-        # Tactic 4: Harvest Lock Stalling (Feed / Hand of Greed)
-        harvest_adj = 0.0
-        if harvest_ctx.get("active") and harvest_ctx.get("has_harvest_card"):
-            harvest_kills = int(sim.get("harvest_kills", 0))
-            non_harvest_kills = max(0, non_minion_kills_count - harvest_kills)
-            if harvest_kills > 0:
-                harvest_adj += 350.0 * harvest_kills
-            if non_harvest_kills > 0 and (unblk == 0 or can_zero_dmg_stall):
-                stolen_kill_bonus = non_minion_kill_score * (non_harvest_kills / max(1, non_minion_kills_count))
-                harvest_adj -= (200.0 * non_harvest_kills + stolen_kill_bonus)
-            elif unblk == 0 and not all_enemies_dead and non_minion_kills_count == 0:
-                harvest_adj += 120.0
-
-        # Tactic 3: Cross-Turn Resource Preservation & 1st-Order Lookahead
-        preservation_bonus = 0.0
-        if not all_enemies_dead:
-            if has_high_star_in_draw and sim["stars"] > 0:
-                preservation_bonus += sim["stars"] * 10.0
-            if sim.get("osty_alive") and sim.get("osty_hp", 0) > 0:
-                preservation_bonus += sim["osty_hp"] * 1.2
-            if sim.get("osty_sacrificed"):
-                osty_lost = max(0, int(osty_hp or 0) - (int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0))
-                if osty_lost > 0:
-                    preservation_bonus -= osty_lost * 2.6
-            focus_tot = get_player_status_amount(player, "FOCUS") + sim["focus"]
-            for _o in sim.get("orbs", ()):
-                _ok = _orb_kind(_o)
-                if _ok == "frost":
-                    preservation_bonus += max(1.0, (2 + focus_tot) * 1.5)
-                elif _ok == "dark":
-                    _ev_amt = int(_o.get("evoke_val") or _o.get("evoke_amount") or _o.get("amount") or 6)
-                    if _ev_amt >= 12:
-                        preservation_bonus += _ev_amt * 0.65
-            if draw_pile_cards:
-                rem_non_minion_ehp = sum(
-                    max(0, en["hp"] + en["block"] - en["poison"] - en["doom"])
-                    for en in sim["enemies"]
-                    if not en["is_minion"] and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
-                )
-                if rem_non_minion_ehp > 0 and rem_non_minion_ehp <= expected_next_turn_draw_dmg and combat_unblk <= acceptable_chip:
-                    preservation_bonus += 6.0
-                if draw_pile_def_density < 0.25 and combat_unblk > 0:
-                    preservation_bonus -= combat_unblk * 1.5
-            if sim.get("next_turn_energy", 0) > 0:
-                preservation_bonus += float(sim["next_turn_energy"]) * 8.5
-            if sim.get("aim_bonus", 0) > 0 and (
-                "fool" in str(player.get("character") or "").lower()
-                or any(_card_shoots_arrow(c) for c in hand)
-            ):
-                preservation_bonus += float(sim["aim_bonus"]) * 0.85
-            if sim.get("dazed_added", 0) > 0:
-                preservation_bonus -= float(sim["dazed_added"]) * 14.0
-            if sim.get("stretch", 0) > 0:
-                preservation_bonus += float(sim["stretch"]) * 0.9
-            if sim.get("bounce_returned", 0) > 0:
-                preservation_bonus += float(sim["bounce_returned"]) * 3.5
-            if track_arrows_bs and sim.get("arrows") is not None and sim["arrows"] > 0:
-                preservation_bonus += float(sim["arrows"]) * 3.0
-        # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
-        danger_mult = 26.0 if (hp - unblk <= 18 or hp_pct <= 0.38) else (18.0 if hp_pct <= 0.60 else 13.5)
-        eot_loss_pen = eot_hp_loss * danger_mult
-        if combat_unblk <= acceptable_chip:
-            hp_penalty = combat_unblk * 3.2 + sim["self_hp_loss"] * (8.5 if hp_pct <= 0.45 else 4.0) + eot_loss_pen
-        else:
-            excess = combat_unblk - acceptable_chip
-            hp_penalty = acceptable_chip * 3.2 + excess * danger_mult + sim["self_hp_loss"] * (14.0 if hp_pct <= 0.45 else 6.5) + eot_loss_pen
-        total_score = (
-            dmg_score
-            + minion_kills * 65.0
-            + vuln_setup_bonus
-            + harvest_adj
-            + preservation_bonus
-            + sim["utility_bonus"]
-            - hp_penalty
-            + sim["energy"] * 0.15  # Tie-breaker: prefer spending less energy for identical outcome
-            - len(sim["trace"]) * 0.05  # Tie-breaker: avoid pointless 0-effect card spam
-        )
-        return total_score, unblk
+        return _evaluate_turn_sim_state(sim, search_ctx)
 
     def state_signature(sim):
         en_sig = tuple(
@@ -6101,390 +6735,46 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                         log(f"*** 护甲不足挡反伤且无格挡牌可打，暂不攻击反伤怪 {attack_target.get('name')} ***")
                         can_attack = False
 
-    # === POTIONS (Includes Tactic 5 Stop-Loss Yield + Potion-Assisted Lethal Solver + Proactive Combat Potions) ===
     potions = player.get("potions", [])
-    already_lethal_all = (can_attack and is_lethal_primary and all(is_minion_enemy(e) or enemy_will_die_before_attack(e) or e.get("entity_id") == target_id for e in alive_enemies))
     state_bucket = compute_combat_state_bucket(player, alive_enemies)
-    _pot_bucket_key = f"{round_num}::{state_bucket}"
-    _pot_decision = state.get("injected_potion_decision") or state.get("potion_decision")
-    _pot_from_cache = False
-    if _pot_decision is None and session_cache is not None:
-        for _pk in (_pot_bucket_key, str(round_num), "active"):
-            _cand = session_cache.get_combat_decision("potion", _pk)
-            if _cand is not None:
-                _pot_decision = _cand
-                _pot_from_cache = _pk
-                break
+    pot_outcome = _decide_combat_potions(
+        state=state,
+        player=player,
+        alive_enemies=alive_enemies,
+        attack_target=attack_target,
+        target_id=target_id,
+        hand=hand,
+        energy=energy,
+        stars=stars,
+        unblocked=unblocked,
+        effective_block=effective_block,
+        hand_status_dmg=hand_status_dmg,
+        round_num=round_num,
+        is_dps_race=is_dps_race,
+        has_enrage_enemy=has_enrage_enemy,
+        has_fogmog_alive=has_fogmog_alive,
+        can_attack=can_attack,
+        is_lethal_primary=is_lethal_primary,
+        yield_for_agent=yield_for_agent,
+        allow_proactive_potions=allow_proactive_potions,
+        session_cache=session_cache,
+        api_post_fn=api_post,
+        enemy_priority_fn=enemy_priority,
+        is_minion_fn=is_minion_enemy,
+        enemy_threats=enemy_threats,
+        enemy_will_die_before_attack_fn=enemy_will_die_before_attack,
+        potions=potions,
+        state_bucket=state_bucket,
+        orbs=orbs,
+        orb_empty_slots=orb_empty_slots,
+        acceptable_chip=2,
+        _should_sleep=_should_sleep,
+    )
+    if pot_outcome is not None:
+        if isinstance(pot_outcome, dict):
+            return pot_outcome
+        return
 
-    _potion_held_this_bucket = False
-    if _pot_decision is not None:
-        if isinstance(_pot_decision, str):
-            _pd_norm = _pot_decision.strip().lower()
-            _pd_dict = {"decision": _pd_norm}
-        elif isinstance(_pot_decision, dict):
-            _pd_dict = _pot_decision
-            _pd_norm = str(_pd_dict.get("decision") or _pd_dict.get("action") or "").strip().lower()
-        else:
-            _pd_dict = {}
-            _pd_norm = ""
-
-        if _pd_norm in ("use", "use_potion") and _pd_dict.get("slot") is not None:
-            _use_payload = {"action": "use_potion", "slot": _pd_dict["slot"]}
-            _use_target = _pd_dict.get("target") or _pd_dict.get("target_id")
-            _chosen_pot = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
-            _pot_ttype = str((_chosen_pot or {}).get("target_type") or "").strip().lower()
-            if isinstance(_use_target, str) and _use_target.strip().lower() in ("anyplayer", "self", "player", "none", "") and _pot_ttype != "anyenemy":
-                _use_target = None
-            if _use_target is None and _chosen_pot and _chosen_pot.get("target_type") == "AnyEnemy":
-                _use_target = target_id
-            if _use_target is not None and _pot_ttype not in ("anyplayer", "self", "allplayers"):
-                _use_payload["target"] = _use_target
-            if session_cache is not None and _pot_from_cache:
-                session_cache.consume_combat_decision("potion", _pot_from_cache)
-            res = api_post(_use_payload)
-            _cp_id = str((_chosen_pot or {}).get("id") or "").upper()
-            _cp_desc = str((_chosen_pot or {}).get("description") or "").lower()
-            if isinstance(res, dict) and res.get("status") == "ok" and (
-                "LIQUID_MEMORIES" in _cp_id or "free to play" in _cp_desc or "costs 0" in _cp_desc or "cost 0" in _cp_desc
-            ):
-                run_history["pending_combat_free_select"] = True
-            _csnap = run_history.get("combat_entry_snapshot")
-            if isinstance(_csnap, dict):
-                _csnap["used_potion"] = True
-                _used_pot_obj = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
-                _used_pname = str((_used_pot_obj or {}).get("name") or (_used_pot_obj or {}).get("id") or "").strip()
-                _hpots = list(_csnap.get("held_potions") or [])
-                if _used_pname and _used_pname in _hpots:
-                    _hpots.remove(_used_pname)
-                _csnap["held_potions"] = _hpots
-            log(f"*** Injected Potion Decision -> used slot {_pd_dict['slot']} ({res.get('status')}) ***")
-            if _should_sleep:
-                time.sleep(0.5)
-            return
-        if _pd_norm in ("hold", "hold_potions", "skip", "none", "decline"):
-            _potion_held_this_bucket = True
-            _csnap = run_history.get("combat_entry_snapshot")
-            if isinstance(_csnap, dict):
-                _csnap["explicit_hold"] = True
-            _held_rounds = run_history.setdefault("_potion_held_rounds", [])
-            if str(round_num) not in _held_rounds:
-                _held_rounds.append(str(round_num))
-            if session_cache is not None:
-                if _pot_from_cache == "active":
-                    session_cache.consume_combat_decision("potion", "active")
-                session_cache.set_combat_decision("potion", _pot_bucket_key, "hold")
-                session_cache.set_combat_decision("potion", str(round_num), "hold")
-        elif _pd_dict.get("held") or _pd_dict.get("hold"):
-            _potion_held_this_bucket = True
-
-    if not _potion_held_this_bucket:
-        _held_mem = run_history.get("_potion_held_buckets") or set()
-        _held_rounds = run_history.get("_potion_held_rounds") or []
-        if _pot_bucket_key in _held_mem or str(round_num) in _held_rounds:
-            _potion_held_this_bucket = True
-
-    if potions and not already_lethal_all and yield_for_agent and not _potion_held_this_bucket:
-        _, _, _, _, _bs_unblk_pot = beam_search_best_turn_action(
-            hand=hand,
-            energy=energy,
-            stars=stars,
-            player=player,
-            alive_enemies=alive_enemies,
-            enemy_threats=dict(enemy_threats),
-            enemy_priority_fn=enemy_priority,
-            is_minion_fn=is_minion_enemy,
-            effective_block=effective_block,
-            hand_status_dmg=hand_status_dmg,
-            orbs=orbs,
-            orb_empty_slots=orb_empty_slots,
-            round_num=round_num,
-            is_dps_race=is_dps_race,
-            has_enrage=has_enrage_enemy,
-            acceptable_chip=2,
-            has_fogmog_alive=has_fogmog_alive,
-            session_cache=session_cache,
-            state_bucket=state_bucket,
-        )
-        _best_burst = max(
-            (
-                estimate_card_damage(
-                    c, current_energy=energy, enemy=attack_target, player=player, alive_enemies=alive_enemies, orbs=orbs
-                )
-                for c in hand
-                if c.get("can_play")
-            ),
-            default=0,
-        )
-        stop_loss = should_trigger_potion_stop_loss(
-            state, predicted_unblocked=_bs_unblk_pot, best_attack_dmg=int(_best_burst)
-        )
-        if stop_loss.get("should_yield"):
-            return {
-                "status": "YIELD_FOR_AGENT",
-                "yield_type": "POTION_STOP_LOSS",
-                "reasons": stop_loss["reasons"],
-                "predicted_unblocked": stop_loss["predicted_unblocked"],
-                "potions": [p for p in potions if p and p.get("can_use_in_combat", True)],
-                "state_bucket": state_bucket,
-                "round": round_num,
-            }
-    if potions and not already_lethal_all and not _potion_held_this_bucket:
-        character = player.get("character", run_history.get("character", ""))
-        max_potions = player.get("max_potion_slots", 3)
-        potions_full = len(potions) >= max_potions
-
-        # 0. POTION-ASSISTED LETHAL CHECK: If hand alone is not lethal on `attack_target`, check if throwing an offensive potion + hand achieves lethal!
-        def _sync_potion_use_to_snapshot(slot_num: int, p_obj: Optional[Dict[str, Any]] = None):
-            _csnap = run_history.get("combat_entry_snapshot")
-            if isinstance(_csnap, dict):
-                _csnap["used_potion"] = True
-                _obj = p_obj or next((p for p in potions if p and p.get("slot") == slot_num), None)
-                _name = str((_obj or {}).get("name") or (_obj or {}).get("id") or "").strip()
-                _hpots = list(_csnap.get("held_potions") or [])
-                if _name and _name in _hpots:
-                    _hpots.remove(_name)
-                _csnap["held_potions"] = _hpots
-
-        if can_attack and not is_lethal_primary and not enemy_will_die_before_attack(attack_target):
-            for pot in potions:
-                if not pot.get("can_use_in_combat"):
-                    continue
-                pid = str(pot.get("id") or "").upper()
-                pdesc = str(pot.get("description") or "")
-                pdesc_low = pdesc.lower()
-                sim_enemy = dict(attack_target)
-                sim_enemy["status"] = [dict(s) for s in (attack_target.get("status") or attack_target.get("statuses") or attack_target.get("powers") or [])]
-                modified = False
-                if "FOUL_POTION" in pid and (hp <= 12 or (hp - 12) <= unblocked):
-                    continue
-                m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
-                if m_pdmg:
-                    pdmg = int(m_pdmg.group(1))
-                    eblk = int(sim_enemy.get("block") or 0)
-                    if pdmg <= eblk:
-                        sim_enemy["block"] = eblk - pdmg
-                    else:
-                        sim_enemy["block"] = 0
-                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - (pdmg - eblk))
-                    modified = True
-                m_ppois = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", pdesc)
-                if m_ppois:
-                    p_add = int(m_ppois.group(1)) + (1 if player_has_relic(player, "SNECKO_SKULL") else 0)
-                    sim_enemy["status"].append({"id": "POISON_POWER", "name": "Poison", "amount": p_add})
-                    modified = True
-                if "vulnerable" in pdesc_low:
-                    sim_enemy["status"].append({"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2})
-                    modified = True
-                m_pdoom = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", pdesc)
-                if m_pdoom and unblocked == 0:
-                    sim_enemy["status"].append({"id": "DOOM_POWER", "name": "Doom", "amount": int(m_pdoom.group(1))})
-                    modified = True
-                if modified:
-                    pot_kills_alone = (int(sim_enemy.get("hp") or 0) <= 0) or enemy_will_die_before_attack(sim_enemy)
-                    pot_lethal, _, _, _, _ = solve_lethal_knapsack(
-                        hand, energy, stars, sim_enemy, orbs=orbs, alive_enemy_count=len(alive_enemies),
-                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
-                    )
-                    if pot_kills_alone or pot_lethal:
-                        payload = {"action": "use_potion", "slot": pot["slot"]}
-                        if pot.get("target_type") == "AnyEnemy":
-                            payload["target"] = target_id
-                        res = api_post(payload)
-                        if res.get("status") == "ok":
-                            _sync_potion_use_to_snapshot(pot["slot"], pot)
-                            log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
-                            if _should_sleep:
-                                time.sleep(0.5)
-                            return
-
-        total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
-        is_emergency = unblocked >= (hp - 4) or (hp_pct <= 0.45 and unblocked >= 8)
-        is_elite_boss_opener = stype in ["elite", "boss"] and round_num <= 2
-        has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
-        playable_hand_block = sum(estimate_card_block(c, current_energy=energy, player=player) for c in hand if c.get("can_play") and is_block_card(c) and get_card_energy_cost(c, energy) <= energy)
-        effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
-        playable_attacks = [c for c in hand if c.get("can_play") and c.get("type") == "Attack" and get_card_energy_cost(c, energy) <= energy]
-        playable_attack_count = len(playable_attacks)
-        discard_count = len(player.get("discard_pile", [])) or player.get("discard_pile_count", 0)
-
-        def potion_order(p):
-            pd = (p.get("description") or "").lower()
-            if any(k in pd for k in ["dexterity", "strength", "focus", "weak", "vulnerable", "energy", "draw"]):
-                return (0, evaluate_potion_quality(p, character))
-            return (1, evaluate_potion_quality(p, character))
-        has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
-        floor_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
-        act_num = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
-        is_final_boss_combat = (act_num >= 3 or floor_num >= 45) and stype == "boss"
-        for pot in sorted(potions, key=potion_order):
-            if not pot.get("can_use_in_combat"):
-                continue
-            if (not allow_proactive_potions) and (not is_emergency):
-                continue
-            pname = (pot.get("name") or pot.get("id") or "").lower()
-            pdesc = (pot.get("description") or "").lower()
-            pot_q = evaluate_potion_quality(pot, character)
-            is_frond_protected = _is_delicate_frond_protected_potion(pot, player=player, character=character)
-            frond_expendable = bool(has_delicate_frond and not is_frond_protected)
-            if "fairy" in pname or "revive" in pdesc:
-                continue
-            if "FOUL_POTION" in str(pot.get("id") or "").upper() or "foul" in pname:
-                if hp <= 12 or (hp - 12) <= effective_unblocked_after_hand:
-                    continue
-            if ("AMBERGRIS" in str(pot.get("id") or "").upper() or "ambergris" in pname or ("50% of your max hp" in pdesc and "extra turn" in pdesc)):
-                if not is_emergency and stype != "boss":
-                    continue
-            if ("ghost" in pname or "intangible" in pdesc or "GHOST_IN_A_JAR" in str(pot.get("id") or "").upper()):
-                if not is_emergency and effective_unblocked_after_hand < 18:
-                    continue
-            if ("discard pile" in pdesc or "liquid memories" in pname) and (discard_count == 0 or round_num <= 1):
-                continue
-            if "orb slot" in pdesc and "defect" not in character.lower() and not orbs:
-                continue
-            if ("block" in pname or "block" in pdesc) and unblocked == 0 and "dexterity" not in pdesc:
-                continue
-            is_regen_potion = (
-                "REGEN_POTION" in str(pot.get("id") or "").upper()
-                or "regen" in pname
-                or ("regen" in pdesc and "potion" in pname)
-                or re.search(r"\bgain\s+\d+\s+regen\b", pdesc) is not None
-            )
-            if is_regen_potion:
-                missing_hp = max(0, max_hp - hp)
-                regen_lethal_save = (effective_unblocked_after_hand >= hp and effective_unblocked_after_hand < hp + 5)
-                expected_long_fight = (
-                    stype == "boss"
-                    or (stype == "elite" and total_enemy_hp >= 55)
-                    or (total_enemy_hp >= 45 and round_num <= 2)
-                    or (has_delicate_frond and total_enemy_hp >= 22 and round_num <= 3)
-                )
-                min_missing_regen = 10 if has_delicate_frond else 12
-                if not regen_lethal_save and (missing_hp < min_missing_regen or not expected_long_fight):
-                    continue
-            elif ("heal" in pdesc or "blood" in pname):
-                missing_hp = max(0, max_hp - hp)
-                if has_delicate_frond and ("blood" in pname or "BLOOD_POTION" in str(pot.get("id") or "").upper()):
-                    if missing_hp < max(10, int(max_hp * 0.16)):
-                        continue
-                elif hp_pct > 0.65:
-                    continue
-            is_mult_block_potion = ("fortifier" in pname or "triple" in pdesc or "double your block" in pdesc or "triple your block" in pdesc)
-            if is_mult_block_potion:
-                # 三倍/翻倍格挡药水：必须已有格挡且仍有未格挡伤害才使用，绝不在 block == 0 时空交！
-                if block < 6 or unblocked <= 2:
-                    continue
-            if ("block" in pname or "block" in pdesc) and not is_mult_block_potion and "dexterity" not in pdesc:
-                # 伤害极低或手牌格挡已足够全防时，不要白交 Ship in a Bottle / Block Potion！
-                min_blk_unblk = 2 if frond_expendable else 3
-                if unblocked <= min_blk_unblk or (playable_hand_block >= unblocked and energy >= 2 and not is_emergency):
-                    continue
-
-            is_dex_potion = "dexterity" in pdesc or "speed" in pname
-            # 敏捷/速度药水：必须手牌有格挡牌且扣除手牌已有格挡后仍面临实质伤害才喝，避免 3 伤刮痧白喝 Speed Potion！
-            min_dex_unblk = 2 if frond_expendable else 3
-            if is_dex_potion and (
-                unblocked <= min_dex_unblk
-                or not has_block_in_hand
-                or (effective_unblocked_after_hand <= min_dex_unblk and not is_emergency and stype not in ("elite", "boss"))
-            ):
-                continue
-
-            is_temp_str_potion = (
-                "flex" in pname
-                or ("strength" in pdesc and ("lose" in pdesc or "end of your turn" in pdesc or "this turn" in pdesc))
-            )
-            if is_temp_str_potion:
-                if playable_attack_count == 0 or (energy <= 1 and playable_attack_count <= 1 and not is_emergency):
-                    continue
-                if unblocked == 0 and energy <= 1 and not is_emergency:
-                    continue
-
-            is_card_gen_potion = (
-                any(k in pname for k in ("power potion", "attack potion", "skill potion", "colorless potion"))
-                or (("choose 1 of" in pdesc or "add a random" in pdesc) and "card" in pdesc)
-            )
-            if is_card_gen_potion and not is_emergency:
-                if unblocked == 0 and energy <= 1 and not potions_full and not frond_expendable:
-                    continue
-
-            is_glowwater = (
-                "GLOWWATER" in str(pot.get("id") or "").upper()
-                or "glowwater" in pname
-                or ("exhaust your hand" in pdesc and "draw" in pdesc)
-            )
-            if is_glowwater:
-                if get_player_status_amount(player, "NO_DRAW") > 0:
-                    continue
-                glowwater_needed = (
-                    is_emergency
-                    or (effective_unblocked_after_hand >= 18 and hp_pct <= 0.65)
-                    or (effective_unblocked_after_hand >= max(12, hp // 3))
-                ) and (playable_hand_block < unblocked) and (len(hand) >= 2 or unblocked >= hp - 4)
-                if not glowwater_needed:
-                    continue
-
-            # High-tier / S-tier potions (q >= 75, e.g. Entropic Brew, Blessing of the Forge, Lucky Tonic):
-            # STRICTLY locked to emergencies or elite/boss openers! Never blown in routine hallway fights.
-            if pot_q >= 75 and not is_emergency and not (stype in ("elite", "boss") and is_elite_boss_opener):
-                continue
-
-            # Low-tier potions (q <= 55): only use to cover real unblocked chip (>= 5 after hand block)
-            # or accelerate Round 1-2 combat when player still has enough energy (>= 2) and hasn't already full-blocked.
-            proactive_low_tier = (pot_q <= 55) and (
-                effective_unblocked_after_hand >= 5
-                or (
-                    round_num <= 2
-                    and total_enemy_hp >= 36
-                    and energy >= 2
-                    and (stype in ("elite", "boss") or potions_full or effective_unblocked_after_hand >= 4)
-                )
-            )
-            # Mid-tier potions (q <= 74): use when taking >= 9 unblocked damage or against multi-enemy waves
-            # 高价值持续药水 (q >= 70, 如 Strength/Dexterity)：不要在单怪/低威胁普通战第一回合随意交掉！
-            proactive_mid_tier = (
-                (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
-                or (pot_q <= 74 and (potions_full or stype in ["elite", "boss"] or effective_unblocked_after_hand >= 14))
-            )
-            # Delicate Frond expendable tier (non-protected potions): consume proactively for real HP/tempo gain so empty slot refills next fight!
-            proactive_frond_expendable = frond_expendable and not is_final_boss_combat and (
-                effective_unblocked_after_hand >= 2
-                or (round_num <= 3 and total_enemy_hp >= 24 and energy >= 1)
-                or is_regen_potion
-                or ("blood" in pname or "BLOOD_POTION" in str(pot.get("id") or "").upper())
-            )
-            # Boss preparation potion lock:
-            # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
-            # (Disabled for expendable potions when Delicate Frond is active, since slots refill every combat!)
-            is_near_boss = (monster_engine.compute_act_relative_floor(floor_num, act=run_history.get("act")) >= 11) or run_history.get("next_node_is_boss", False)
-            if is_near_boss and stype not in ["elite", "boss"] and not frond_expendable:
-                if hp_pct > 0.45 and unblocked < (hp - 15):
-                    if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):
-                        continue
-
-            should_use = (
-                is_emergency
-                or (is_elite_boss_opener and not is_glowwater and not is_frond_protected)
-                or proactive_low_tier
-                or proactive_mid_tier
-                or proactive_frond_expendable
-                or (is_dex_potion and effective_unblocked_after_hand >= 4 and has_block_in_hand)
-                or is_glowwater
-            )
-            if not should_use:
-                continue
-            payload = {"action": "use_potion", "slot": pot["slot"]}
-            if pot.get("target_type") == "AnyEnemy":
-                payload["target"] = target_id
-            res = api_post(payload)
-            if res.get("status") == "ok":
-                _sync_potion_use_to_snapshot(pot["slot"], pot)
-                _p_id = str(pot.get("id") or "").upper()
-                if "LIQUID_MEMORIES" in _p_id or "free to play" in pdesc or "costs 0" in pdesc or "cost 0" in pdesc:
-                    run_history["pending_combat_free_select"] = True
-                log(f"Combat Potion used: {pot.get('name')} (q={pot_q}) -> ok")
-                if _should_sleep:
-                    time.sleep(0.5)
-                return
     # Mandatory Play-First Curse (Enthralled: "must be played before other cards")
     for card in hand:
         if card.get("can_play") and "ENTHRALLED" in card.get("id", "").upper():
