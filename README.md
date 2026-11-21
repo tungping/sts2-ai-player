@@ -150,4 +150,4 @@ python3 -u autoplay.py 10
 python3 -m unittest discover -s tests
 ```
 
-全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时 `< 0.5s` 且不污染工作区文件。
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时 `< 1s` 且不污染工作区文件。

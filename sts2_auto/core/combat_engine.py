@@ -119,14 +119,7 @@ def get_enemy_status_amount(enemy, keyword):
     s_list = enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []
     if not s_list:
         return 0
-    kw_cache = enemy.get("_status_kw_cache")
-    if kw_cache is None or enemy.get("_status_kw_src") is not s_list:
-        kw_cache = {}
-        enemy["_status_kw_cache"] = kw_cache
-        enemy["_status_kw_src"] = s_list
     kw = str(keyword or "").upper()
-    if kw in kw_cache:
-        return kw_cache[kw]
     total = 0
     is_signed = kw in _SIGNED_STATUS_IDS
     for s in s_list:
@@ -139,7 +132,6 @@ def get_enemy_status_amount(enemy, keyword):
         elif isinstance(s, str):
             if _status_matches_keyword(s.upper(), "", kw):
                 total += 1
-    kw_cache[kw] = total
     return total
 
 
@@ -153,14 +145,7 @@ def get_player_status_amount(player, keyword):
     s_list = player.get("status") or player.get("statuses") or player.get("powers") or []
     if not s_list:
         return 0
-    kw_cache = player.get("_status_kw_cache")
-    if kw_cache is None or player.get("_status_kw_src") is not s_list:
-        kw_cache = {}
-        player["_status_kw_cache"] = kw_cache
-        player["_status_kw_src"] = s_list
     kw = str(keyword or "").upper()
-    if kw in kw_cache:
-        return kw_cache[kw]
     total = 0
     is_signed = kw in _SIGNED_STATUS_IDS
     for s in s_list:
@@ -173,7 +158,6 @@ def get_player_status_amount(player, keyword):
         elif isinstance(s, str):
             if _status_matches_keyword(s.upper(), "", kw):
                 total += 1
-    kw_cache[kw] = total
     return total
 
 def _compute_player_debuff_eot_damage(player, init_enemies=None, sim_enemies=None, is_dead_pre_fn=None):

@@ -556,6 +556,101 @@ class TestFix15BlindSpots(unittest.TestCase):
                 with open(fp, "rb") as fp_in:
                     self.assertEqual(fp_in.read(), content, f"Production param file {fn} was mutated!")
 
+    # -------------------------------------------------------------------------
+    # 8. is_block_card fallback and summon detection
+    # -------------------------------------------------------------------------
+    def test_8_is_block_card_fallback_and_summon(self):
+        """is_block_card correctly identifies cards without description and Necrobinder summon cards."""
+        from sts2_auto.core.draft_engine import is_block_card
+
+        # 1. Defend cards without description (fallback table)
+        defend_ironclad = {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill"}
+        self.assertTrue(is_block_card(defend_ironclad))
+
+        # 2. Glacier without description (fallback table)
+        glacier = {"id": "GLACIER", "name": "Glacier", "type": "Skill"}
+        self.assertTrue(is_block_card(glacier))
+
+        # 3. Necrobinder Bodyguard (summon provides block/Osty protection)
+        bodyguard = {"id": "BODYGUARD", "name": "Bodyguard", "type": "Skill", "description": "Summon 5."}
+        self.assertTrue(is_block_card(bodyguard))
+
+        # 4. Standard attack card
+        strike = {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "description": "Deal 6 damage."}
+        self.assertFalse(is_block_card(strike))
+
+        # 5. Standard defend with description
+        defend_with_desc = {"id": "DEFEND", "name": "Defend", "type": "Skill", "description": "Gain 5 block."}
+        self.assertTrue(is_block_card(defend_with_desc))
+
+    # -------------------------------------------------------------------------
+    # 9. semantic_sieve cache-hit isolation
+    # -------------------------------------------------------------------------
+    def test_9_semantic_sieve_cache_hit_isolation(self):
+        """Mutating the result of a sieve_card_text call does not corrupt cached entries."""
+        from sts2_auto.core.semantic_sieve import sieve_card_text
+
+        card = {
+            "id": "DARK_ORB_CARD",
+            "name": "Dark Test",
+            "type": "Skill",
+            "description": "Deal 10 damage. Channel 1 Dark. Custom residual effect.",
+        }
+
+        # First call populates cache
+        r1 = sieve_card_text(card)
+        self.assertEqual(r1["atomic"]["damage"], 10)
+        self.assertEqual(r1["atomic"]["channel"], ["dark"])
+        self.assertIn("Custom residual effect", r1["residual_clauses"])
+
+        # Mutate r1 in place
+        r1["atomic"]["damage"] = 999
+        r1["atomic"]["channel"].append("CORRUPTED")
+        r1["residual_clauses"].append("POLLUTED")
+
+        # Second call hits cache
+        r2 = sieve_card_text(card)
+        self.assertEqual(r2["atomic"]["damage"], 10)
+        self.assertEqual(r2["atomic"]["channel"], ["dark"])
+        self.assertNotIn("CORRUPTED", r2["atomic"]["channel"])
+        self.assertNotIn("POLLUTED", r2["residual_clauses"])
+
+    # -------------------------------------------------------------------------
+    # 10. SessionCache initial sync_seed and dirty yield flush
+    # -------------------------------------------------------------------------
+    def test_10_session_cache_sync_seed_and_dirty_yield_flush(self):
+        """SessionCache atomically flushes on first sync_seed and flushes dirty state on identical last_yield."""
+        cache_path = os.path.join(self.tmpdir.name, "test_sc_sync_and_dirty.json")
+        sc = SessionCache(cache_path=cache_path)
+        self.assertFalse(os.path.exists(cache_path))
+
+        # 1. Empty cache initial sync_seed must immediately write to disk
+        sc.sync_seed("SEED_RECOVERY_999")
+        self.assertTrue(os.path.exists(cache_path))
+        sc_reloaded1 = SessionCache(cache_path=cache_path)
+        self.assertEqual(sc_reloaded1.run_seed, "SEED_RECOVERY_999")
+
+        # 2. Establish last_yield
+        yield_envelope = {"status": "YIELD_FOR_AGENT", "action": "event_choice"}
+        sc.set_last_yield(yield_envelope)
+        self.assertEqual(sc.last_yield, yield_envelope)
+
+        # 3. Stage run_state change with save=False, making cache dirty
+        sc.save_run_state({"loss_recap_pending": True, "floor": 16, "act": 1}, save=False)
+        self.assertTrue(sc._dirty)
+
+        # 4. Calling set_last_yield with the SAME payload must trigger dirty flush
+        sc.set_last_yield(yield_envelope)
+        self.assertFalse(sc._dirty)
+
+        # 5. Reload from disk in a fresh instance to guarantee persistence across processes
+        sc_reloaded2 = SessionCache(cache_path=cache_path)
+        persisted_state = sc_reloaded2.load_run_state()
+        self.assertEqual(persisted_state.get("loss_recap_pending"), True)
+        self.assertEqual(persisted_state.get("floor"), 16)
+        self.assertEqual(persisted_state.get("act"), 1)
+        self.assertEqual(sc_reloaded2.last_yield, yield_envelope)
+
 
 if __name__ == "__main__":
     unittest.main()
