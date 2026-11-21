@@ -387,7 +387,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             cache_path=cache_b,
         )
         y_dead = autoplay.inject_and_continue(
-            {"plan": [{"action": "use_potion", "slot": 0, "target_id": "dead_louse"}]},
+            {"plan": [{"action": "use_potion", "slot": 0, "target_id": "dead_progenitor"}]},
             continue_run=True,
             mode="coach",
             max_steps=5,
@@ -2247,10 +2247,10 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(rec_laga_pwr, ["HONING"])
 
         # When Asleep=1 (waking naturally at EOT anyway), attacking through Block IS allowed!
-        lagavulin_1 = dict(lagavulin_matriarch, statuses=[{"id": "ASLEEP_POWER", "name": "Asleep", "amount": 1}])
+        matriarch_asleep_1 = dict(lagavulin_matriarch, statuses=[{"id": "ASLEEP_POWER", "name": "Asleep", "amount": 1}])
         adv_laga_1 = build_combat_advisor({
             "state_type": "boss",
-            "battle": {"round": 3, "is_play_phase": True, "enemies": [lagavulin_1]},
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [matriarch_asleep_1]},
             "player": {
                 "character": "The Fool",
                 "hp": 58,

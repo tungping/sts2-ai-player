@@ -162,7 +162,7 @@ class TestM5E2EScaffold(unittest.TestCase):
                         "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
                         "potions": [],
                     },
-                    "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("louse_1", "Louse Progenitor", hp=sim["f1_hp"], dmg=6)]},
+                    "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("louse_progenitor_1", "Louse Progenitor", hp=sim["f1_hp"], dmg=6)]},
                 }
             if p == "f1_rewards":
                 return {

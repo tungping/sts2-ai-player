@@ -128,7 +128,19 @@ public static partial class McpMod
                     int tagEnd = text.IndexOf(']', i);
                     if (tagEnd > i)
                     {
-                        // Check if there is a closing [/img]
+                        // Self-contained tag like [img=res://path/to/file.png] must be matched before scanning ahead for [/img]
+                        string tagContent = text[(i + 4)..tagEnd];
+                        if (tagContent.StartsWith("="))
+                        {
+                            string path = tagContent[1..];
+                            int lastSlash = path.LastIndexOf('/');
+                            string filename = lastSlash >= 0 ? path[(lastSlash + 1)..] : path;
+                            sb.Append('[').Append(filename).Append(']');
+                            i = tagEnd + 1;
+                            continue;
+                        }
+
+                        // Check for paired [img]...[/img]
                         int closeTag = text.IndexOf("[/img]", tagEnd + 1, StringComparison.OrdinalIgnoreCase);
                         if (closeTag >= 0)
                         {
@@ -139,20 +151,8 @@ public static partial class McpMod
                             i = closeTag + 6; // length of "[/img]"
                             continue;
                         }
-                        else
-                        {
-                            // Self-contained tag like [img=res://path/to/file.png]
-                            string tagContent = text[(i + 4)..tagEnd];
-                            if (tagContent.StartsWith("="))
-                            {
-                                string path = tagContent[1..];
-                                int lastSlash = path.LastIndexOf('/');
-                                string filename = lastSlash >= 0 ? path[(lastSlash + 1)..] : path;
-                                sb.Append('[').Append(filename).Append(']');
-                            }
-                            i = tagEnd + 1;
-                            continue;
-                        }
+                        i = tagEnd + 1;
+                        continue;
                     }
                 }
 

@@ -1240,7 +1240,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
 
     def test_11_e2e_harvest_lock_secondary_guard_and_3_turn_timeout(self):
         grave_moth = {"entity_id": "e_moth", "name": "Grave Moth", "hp": 25, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
-        louse_prog = {"entity_id": "e_progenitor", "name": "Louse Progenitor", "hp": 6, "max_hp": 24, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
+        progenitor_e = {"entity_id": "e_progenitor", "name": "Louse Progenitor", "hp": 6, "max_hp": 24, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
         strike = {"id": "STRIKE_IRONCLAD", "name": "Strike", "cost": 1, "type": "Attack", "target_type": "AnyEnemy", "can_play": True, "index": 0, "description": "Deal 6 damage."}
         defend = {"id": "DEFEND_IRONCLAD", "name": "Defend", "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "index": 1, "description": "Gain 5 Block."}
         defend2 = {"id": "DEFEND_IRONCLAD", "name": "Defend", "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "index": 2, "description": "Gain 5 Block."}
@@ -1249,7 +1249,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         def _make_harvest_state(rnd):
             return {
                 "state_type": "monster",
-                "battle": {"is_play_phase": True, "round": rnd, "enemies": [dict(grave_moth), dict(louse_prog)]},
+                "battle": {"is_play_phase": True, "round": rnd, "enemies": [dict(grave_moth), dict(progenitor_e)]},
                 "player": {
                     "hp": 60,
                     "max_hp": 80,

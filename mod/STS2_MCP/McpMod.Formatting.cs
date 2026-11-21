@@ -488,7 +488,7 @@ public static partial class McpMod
     private static void FormatPileMarkdown(StringBuilder sb, Dictionary<string, object?> player,
         string pileKey, string countKey, string label, string suffix = "")
     {
-        sb.AppendLine($"#### {label} ({player[countKey]} cards{(suffix.Length > 0 ? "," : "")}{suffix})");
+        sb.AppendLine($"#### {label} ({player.GetStr(countKey, "0")} cards{(suffix.Length > 0 ? "," : "")}{suffix})");
         if (player.TryGetValue(pileKey, out var pileObj) && pileObj is List<Dictionary<string, object?>> pile && pile.Count > 0)
         {
             foreach (var card in pile)

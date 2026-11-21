@@ -39,6 +39,9 @@ run_history = {
     "next_node_is_boss": False,
     "last_combat_state": {},
     "act_boss": "",
+    "act_bosses": [],
+    "_last_seen_map_act": 0,
+    "entered_card_reward_screen": False,
     "pending_enchant_type": None,
     "shop_cards_bought_on_floor": {},
     "skipped_special_card_floor": -1,
@@ -303,6 +306,9 @@ def reset_run_history(preserve_config: bool = False):
         "next_node_is_boss": False,
         "last_combat_state": {},
         "act_boss": "",
+        "act_bosses": [],
+        "_last_seen_map_act": 0,
+        "entered_card_reward_screen": False,
         "pending_enchant_type": None,
         "shop_cards_bought_on_floor": {},
         "skipped_special_card_floor": -1,
@@ -636,7 +642,7 @@ def _extract_telemetry_from_run_file(run_file_data):
     ancient_name = ancient_relic.replace("_", " ").title() if ancient_relic else run_history.get("ancient_choice", "")
     relics_obtained = [
         str(r.get("id", "")).replace("RELIC.", "")
-        for r in first_player.get("relics", [])
+        for r in (first_player.get("relics") or [])
         if isinstance(r, dict) and r.get("id")
     ]
     game_version = str(run_file_data.get("build_id") or "").strip()

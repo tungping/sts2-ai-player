@@ -513,7 +513,7 @@ def compute_act_relative_floor(cur_floor: int = 1, act: Optional[int] = None) ->
     if act == 1 or (act is None and f <= 17):
         return f
     elif act == 2 or (act is None and 18 <= f <= 33):
-        return f - 17
+        return max(1, f - 17)
     elif act is not None and act >= 3:
         return max(1, f - 33)
     elif f >= 34:
@@ -818,10 +818,13 @@ def is_known_enemy_status(norm_sid: str) -> bool:
         return True
     if norm_sid in KNOWN_ENEMY_STATUS_IDS:
         return True
-    return any(
-        norm_sid.startswith(tok + "_") or norm_sid.endswith("_" + tok)
-        for tok in KNOWN_ENEMY_STATUS_IDS
-    )
+    for pref in ("ENEMY_", "MONSTER_", "BOSS_"):
+        if norm_sid.startswith(pref) and norm_sid[len(pref):] in KNOWN_ENEMY_STATUS_IDS:
+            return True
+    for tok in KNOWN_ENEMY_STATUS_IDS:
+        if norm_sid.startswith(tok + "_") and norm_sid[len(tok) + 1:].isdigit():
+            return True
+    return False
 
 
 def find_unknown_enemy_statuses(alive_enemies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

@@ -884,7 +884,11 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
         if not o:
             return
         kind = _orb_kind(o)
-        ev_val = max(0, int(o.get("evoke_val") or o.get("evoke_amount") or o.get("amount") or 0))
+        raw_ev = int(o.get("evoke_val") or o.get("evoke_amount") or o.get("amount") or 0)
+        if kind in ("lightning", "frost") and focus_delta != 0:
+            ev_val = max(0, raw_ev + (focus_delta - int(o.get("_focus_baked_delta", 0))))
+        else:
+            ev_val = max(0, raw_ev)
         for _ in range(times):
             if kind == "glass":
                 aoe_dmg += ev_val
@@ -926,7 +930,13 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
         mult = 2 if (is_upg or "twice" in desc_low) else 1
         for o in cur_orbs:
             if _orb_kind(o) == "lightning":
-                target_dmg += max(0, int(o.get("passive_val") or 0)) * mult
+                raw_p = int(o.get("passive_val") or o.get("passive_amount") or 0)
+                p_val_eff = (
+                    max(0, raw_p + (focus_delta - int(o.get("_focus_baked_delta", 0))))
+                    if focus_delta != 0
+                    else max(0, raw_p)
+                )
+                target_dmg += p_val_eff * mult
         return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
 
     # 2. Channel cards
@@ -978,6 +988,7 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
             "base_p": base_p,
             "base_e": base_e,
             "_channeled_in_sim": True,
+            "_focus_baked_delta": focus_delta if ctype_orb != "plasma" else 0,
         }
         if len(cur_orbs) >= m_slots:
             evoked = cur_orbs.pop(0)
@@ -1380,7 +1391,7 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
     return 1
 
 
-def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None):
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
         return 0
@@ -1444,7 +1455,11 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         cur_blk = current_player_block if current_player_block is not None else int((player or {}).get("block", 0))
         base_dmg = cur_blk
     elif cid == "TIMES_UP":
-        dyn_doom = int((enemy.get("doom") if isinstance(enemy, dict) else 0) or get_enemy_status_amount(enemy, "DOOM"))
+        dyn_doom = (
+            int(enemy_doom_override)
+            if enemy_doom_override is not None
+            else int((enemy.get("doom") if isinstance(enemy, dict) else 0) or get_enemy_status_amount(enemy, "DOOM"))
+        )
         if dyn_doom > 0:
             base_dmg = dyn_doom
         else:
@@ -1542,7 +1557,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                 base_dmg = int(per_h * 0.5) * eff_flutter + per_h * (hits - eff_flutter) + rem_h
 
     # Enemy Intangible / Slippery caps each hit to 1 damage
-    is_intangible = bool(enemy_has_status(enemy, "INTANGIBLE")) if enemy is not None else False
+    is_intangible = bool(apply_enemy_caps and enemy is not None and enemy_has_status(enemy, "INTANGIBLE"))
     slip = get_enemy_status_amount(enemy, "SLIPPERY") if (apply_enemy_caps and enemy is not None and enemy_has_status(enemy, "SLIPPERY")) else 0
 
     def _apply_hit_caps(d_val: int) -> int:
@@ -1887,6 +1902,22 @@ def solve_lethal_knapsack(
         and not _is_finisher_card(card.get("id", "").upper(), (card.get("description") or "").lower())
         for card in hand
     )
+    has_doom_in_hand = any(
+        card.get("can_play") and estimate_card_doom(card, enemy=enemy, player=player)[0] > 0
+        for card in hand
+    )
+    has_times_up_in_hand = any(
+        card.get("can_play") and _norm_card_id(card.get("id")) == "TIMES_UP"
+        for card in hand
+    )
+    has_melody_payoff_in_hand = any(
+        card.get("can_play")
+        and (
+            _norm_card_id(card.get("id")) in ("MELODIC_SHOT", "RHYTHM_STRIKE", "CODA")
+            or "additional time for each melody" in (card.get("description") or "").lower()
+        )
+        for card in hand
+    )
     player_hp = int((player or {}).get("hp") or 50)
     osty_hp = 0
     has_pets_field = bool(player and ("pets" in player or "osty_hp" in player))
@@ -1923,6 +1954,7 @@ def solve_lethal_knapsack(
             stars_gained_this_turn=(2 if cid == "RADIATE" and has_star_gen_in_hand else 0),
             attacks_played_this_turn=(2 if _is_finisher_card(cid, desc_low) and has_other_atk_in_hand else 0),
             arrows_available=1,
+            enemy_doom_override=(max(20, int(get_enemy_status_amount(enemy, "DOOM"))) if cid == "TIMES_UP" and has_doom_in_hand else None),
         )
         c_pois, c_acc, _ = estimate_card_poison(c, enemy=enemy, player=player, alive_enemy_count=alive_enemy_count)
         c_doom, c_imm_doom = estimate_card_doom(c, enemy=enemy, player=player, attack_dmg_dealt=c_dmg)
@@ -1933,12 +1965,13 @@ def solve_lethal_knapsack(
             or _card_aim_gain_now(c, energy, player=player) > 0
             or (track_arrows and (_card_dislodges_arrow(c) or cid == "QUIVER"))
             or bool(re.search(r"[Ss]ummon\s+\d+", c.get("description") or ""))
+            or (bool(_card_melodies(c)) and (has_melody_payoff_in_hand or violent_chord_amt_knap > 0))
         )
         if (
             c_dmg > 0
             or c_pois > 0
             or c_acc > 0
-            or (c_doom > 0 and (allow_post_attack_doom or c_imm_doom))
+            or (c_doom > 0 and (allow_post_attack_doom or c_imm_doom or has_times_up_in_hand))
             or c_imm_doom
             or trig_blk > 0
             or trig_hp > 0
@@ -1951,6 +1984,7 @@ def solve_lethal_knapsack(
         return False, None, 0, 0, 0
 
     already_vuln = enemy_has_status(enemy, "VULNERABLE")
+    enemy_is_intangible = enemy_has_status(enemy, "INTANGIBLE")
     init_artifact_knap = get_enemy_status_amount(enemy, "ARTIFACT")
 
     pen_nib_r_knap = get_player_relic(player, "PEN_NIB")
@@ -1967,6 +2001,7 @@ def solve_lethal_knapsack(
             attacks_played_this_turn=attacks_played_this_turn,
             aim_consumed=aim_consumed, aim_bonus=aim_bonus, force_impaled=(cur_impaled > 0), apply_enemy_caps=False,
             bonus_melodies=bonus_melodies, arrows_available=cur_arrows, flutter_override=cur_flutter,
+            enemy_doom_override=cur_doom,
         )
         c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies, player=player))
         c_replay = 1 + get_card_replay_count(c)
@@ -1984,6 +2019,8 @@ def solve_lethal_knapsack(
                 next_pen += 1
         if hard_to_kill_cap > 0 and dmg > 0:
             dmg = min(dmg, hard_to_kill_cap * c_hits * c_replay)
+        if enemy_is_intangible and dmg > 0:
+            dmg = min(dmg, c_hits * c_replay)
         trig_blk, trig_hp = compute_per_card_trigger_damage(c, enemy, player, alive_enemy_count=alive_enemy_count, include_kusarigama=False)
         next_kusa = cur_kusa
         if c.get("type") == "Attack" and cur_kusa >= 0:
@@ -2001,6 +2038,11 @@ def solve_lethal_knapsack(
                 trig_blk = min(trig_blk, hard_to_kill_cap * c_replay)
             if trig_hp > 0:
                 trig_hp = min(trig_hp, hard_to_kill_cap * c_replay)
+        if enemy_is_intangible:
+            if trig_blk > 0:
+                trig_blk = min(trig_blk, c_replay)
+            if trig_hp > 0:
+                trig_hp = min(trig_hp, c_replay)
         p_add, acc_add, p_now = estimate_card_poison(c, enemy=enemy, player=player, alive_enemy_count=alive_enemy_count)
         if c.get("type") == "Attack" and dmg > enemy_blk and envenom_per_atk > 0:
             p_add += envenom_per_atk
@@ -2081,7 +2123,11 @@ def solve_lethal_knapsack(
                     extra_blk_s += curl_up_blk
             ok, tot_dmg, overkill = evaluate_state_lethal(b_dmg, d_hp, n_pois, n_acc, n_doom, imm_d, cur_orbs=single_next_orbs, extra_blk=extra_blk_s)
             if ok:
-                c_atk_hits = 1 if (c.get("type") == "Attack" and b_dmg > 0) else 0
+                c_atk_hits = (
+                    max(1, _estimate_card_hit_count(c, current_energy=energy, orbs=orbs, player=player) * c_replay_s)
+                    if (c.get("type") == "Attack" and b_dmg > 0)
+                    else 0
+                )
                 single_lethals.append((c_cost, s_cost, overkill, tot_dmg, c, c_cost, c_atk_hits))
 
     if single_lethals:
@@ -2105,9 +2151,11 @@ def solve_lethal_knapsack(
             return 5.8
         if _is_finisher_card(cid, desc_l) or cid == "END_OF_DAYS" or "kill enemies with at least as much doom" in desc_l or "trigger doom immediately" in desc_l:
             return 5.5
+        if cid == "TIMES_UP":
+            return 5.4
         if cid == "RADIATE" and "(hits 0 times)" in desc_l:
             return 5
-        if cid in ["RHYTHM_STRIKE", "CODA"]:
+        if cid in ["RHYTHM_STRIKE", "CODA", "MELODIC_SHOT"]:
             return 5.2
         if cid == "SNAP":
             return 4
@@ -2127,7 +2175,7 @@ def solve_lethal_knapsack(
             return 0.1
         if _card_star_gain_now(c) > 0:
             return 0.1
-        if (_card_melodies(c) or cid == "MELODIC_SHOT") and cid not in ["RHYTHM_STRIKE", "CODA"]:
+        if _card_melodies(c) and cid not in ["RHYTHM_STRIKE", "CODA", "MELODIC_SHOT"]:
             return 0.5
         if cid in ["SIC_EM", "HIGH_FIVE"] or ("summon " in desc_l and "next turn" not in desc_l):
             return 0
@@ -2305,14 +2353,6 @@ def solve_lethal_knapsack(
             elif cid == "BORROWED_TIME":
                 cost_add_delta = 1
             next_cost_delta = turn_cost_delta + cost_add_delta
-            next_atk_hits = atk_hits + (1 if c.get("type") == "Attack" and b_dmg > 0 else 0)
-            next_attacks_played = attacks_played + ((1 + get_card_replay_count(c)) if c.get("type") == "Attack" else 0)
-            next_bound_played = bound_played or _is_bound_card(c)
-            pre_impaled = cur_impaled
-            next_arrows = arrows_rem
-            next_impaled = cur_impaled
-            next_aim_used = aim_used
-            next_aim_bonus = aim_bonus
             c_hits_knap = max(0, _estimate_card_hit_count(
                 c, current_energy=rem_e,
                 orbs=cur_orbs if cur_orbs is not None else orbs,
@@ -2321,6 +2361,16 @@ def solve_lethal_knapsack(
                 bonus_melodies=new_melodies_cnt,
                 player=player,
             ))
+            next_atk_hits = atk_hits + (
+                max(1, c_hits_knap) * c_replay_knap if (c.get("type") == "Attack" and b_dmg > 0) else 0
+            )
+            next_attacks_played = attacks_played + ((1 + get_card_replay_count(c)) if c.get("type") == "Attack" else 0)
+            next_bound_played = bound_played or _is_bound_card(c)
+            pre_impaled = cur_impaled
+            next_arrows = arrows_rem
+            next_impaled = cur_impaled
+            next_aim_used = aim_used
+            next_aim_bonus = aim_bonus
             dislodged_now = 0
             if _card_shoots_arrow(c):
                 if next_arrows is not None:
@@ -2339,7 +2389,7 @@ def solve_lethal_knapsack(
                 dislodged_now = ((pre_impaled + 2) // 3) - ((next_impaled + 2) // 3)
                 if next_arrows is not None and dislodged_now > 0:
                     next_arrows += dislodged_now
-            aim_gain_c = _card_aim_gain_now(c, rem_e)
+            aim_gain_c = _card_aim_gain_now(c, rem_e, player=player)
             if aim_gain_c > 0:
                 next_aim_bonus += aim_gain_c
             if cid == "QUIVER" and next_arrows is not None:
@@ -2417,11 +2467,12 @@ def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     _should_sleep = api_post is _default_api_post
     payload = {"action": "play_card", "card_index": card["index"]}
     if card.get("target_type") == "AnyEnemy":
-        if target_id:
+        if target_id is not None and target_id != "":
             payload["target"] = target_id
     res = api_post(payload)
     if res.get("status") == "ok":
-        log(f"Played {card.get('type')}: {card['name']}{f' on {target_id}' if target_id and card.get('target_type') == 'AnyEnemy' else ''} -> ok")
+        has_tgt = target_id is not None and target_id != "" and card.get("target_type") == "AnyEnemy"
+        log(f"Played {card.get('type')}: {card['name']}{f' on {target_id}' if has_tgt else ''} -> ok")
         if _should_sleep:
             if card.get("target_type") == "AllEnemies" or "all enemies" in (card.get("description") or "").lower():
                 time.sleep(0.65)  # AOE: 等待敌人死亡结算完成，避免下一拍 "Target not found among alive enemies"
@@ -4091,6 +4142,7 @@ def _decide_combat_potions(
     hp = max(1, int(player.get("hp") or 1))
     max_hp = max(1, int(player.get("max_hp") or 75))
     hp_pct = hp / max_hp
+    block = int(player.get("block") or 0)
     stype = str(state.get("screen_type") or state.get("state_type") or "").lower()
     if potions is None:
         potions = player.get("potions", [])
@@ -4098,9 +4150,7 @@ def _decide_combat_potions(
         state_bucket = compute_combat_state_bucket(player, alive_enemies)
 
     # === POTIONS (Includes Tactic 5 Stop-Loss Yield + Potion-Assisted Lethal Solver + Proactive Combat Potions) ===
-    potions = player.get("potions", [])
     already_lethal_all = (can_attack and is_lethal_primary and all(is_minion_fn(e) or enemy_will_die_before_attack_fn(e) or e.get("entity_id") == target_id for e in alive_enemies))
-    state_bucket = compute_combat_state_bucket(player, alive_enemies)
     _pot_bucket_key = f"{round_num}::{state_bucket}"
     _pot_decision = state.get("injected_potion_decision") or state.get("potion_decision")
     _pot_from_cache = False
@@ -4126,7 +4176,7 @@ def _decide_combat_potions(
 
         if _pd_norm in ("use", "use_potion") and _pd_dict.get("slot") is not None:
             _use_payload = {"action": "use_potion", "slot": _pd_dict["slot"]}
-            _use_target = _pd_dict.get("target") or _pd_dict.get("target_id")
+            _use_target = _pd_dict.get("target") if _pd_dict.get("target") is not None else _pd_dict.get("target_id")
             _chosen_pot = next((p for p in potions if p and p.get("slot") == _pd_dict["slot"]), None)
             _pot_ttype = str((_chosen_pot or {}).get("target_type") or "").strip().lower()
             if isinstance(_use_target, str) and _use_target.strip().lower() in ("anyplayer", "self", "player", "none", "") and _pot_ttype != "anyenemy":
@@ -5073,28 +5123,34 @@ def _expand_sim_beam_candidates(
             # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
             new_stretch = int(sim.get("stretch", 0))
             new_vambrace_active = bool(sim.get("vambrace_active", False))
+            deferred_post_dmg_blk = 0
+            is_fisticuffs_blk = (norm_cid == "FISTICUFFS" or "gain block equal to" in desc_low)
             if is_block_card(card) and not _is_summon_only_card(card):
                 blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk, arrows_available=sim.get("arrows"))
                 blk_apps_bs = _estimate_card_block_applications(card, player=player, arrows_available=sim.get("arrows"))
                 if blk_gain > 0:
-                    if norm_cid not in ("ENTRENCH", "MIRAGE"):
-                        frail_mult = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
-                        blk_gain = max(0, blk_gain + int((new_stretch - init_stretch) * frail_mult) * blk_apps_bs * replay_mult)
-                        if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
-                            new_stretch = 0
-                    if new_dex > 0:
-                        dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
-                        blk_gain += dex_blk_add * blk_apps_bs * replay_mult
-                    if new_unmovable:
-                        blk_single = blk_gain // replay_mult
-                        blk_gain += blk_single
-                        new_unmovable = False
-                    if new_vambrace_active:
-                        blk_single = blk_gain // replay_mult
-                        blk_gain += blk_single
-                        new_vambrace_active = False
-                    new_orichalcum = False
-                    new_blk += blk_gain
+                    if is_fisticuffs_blk:
+                        # Fisticuffs grants Block AFTER attack hits and Thorns triggers.
+                        deferred_post_dmg_blk = blk_gain
+                    else:
+                        if norm_cid not in ("ENTRENCH", "MIRAGE"):
+                            frail_mult = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
+                            blk_gain = max(0, blk_gain + int((new_stretch - init_stretch) * frail_mult) * blk_apps_bs * replay_mult)
+                            if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
+                                new_stretch = 0
+                        if new_dex > 0:
+                            dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                            blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                        if new_unmovable:
+                            blk_single = blk_gain // replay_mult
+                            blk_gain += blk_single
+                            new_unmovable = False
+                        if new_vambrace_active:
+                            blk_single = blk_gain // replay_mult
+                            blk_gain += blk_single
+                            new_vambrace_active = False
+                        new_orichalcum = False
+                        new_blk += blk_gain
             stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
             if stretch_gain_bs > 0:
                 new_stretch += stretch_gain_bs
@@ -5143,6 +5199,7 @@ def _expand_sim_beam_candidates(
                     card_hits = int(m_times.group(1))
 
             # Attack & Skill Damage (includes dynamic Strength, Vulnerable, Osty bonus, and Rage block!)
+            pre_vigor_used = bool(new_vigor_used)
             dmg_dealt = estimate_card_damage(
                 card,
                 current_energy=sim["energy"],
@@ -5152,7 +5209,7 @@ def _expand_sim_beam_candidates(
                 orb_empty_slots=max(0, sim["orb_slots"] - len(sim["orbs"])),
                 alive_enemies=alive_enemies,
                 player=player,
-                vigor_consumed=new_vigor_used,
+                vigor_consumed=pre_vigor_used,
                 osty_hp_bonus=new_osty,
                 accuracy=eff_acc,
                 stars_gained_this_turn=new_stars_gained,
@@ -5166,6 +5223,7 @@ def _expand_sim_beam_candidates(
                 arrows_available=sim.get("arrows"),
                 flutter_override=t_en.get("flutter", 0),
                 current_player_block=new_blk,
+                enemy_doom_override=t_en.get("doom", 0),
             )
             if cid == "FIEND_FIRE":
                 dmg_dealt = 0
@@ -5176,8 +5234,10 @@ def _expand_sim_beam_candidates(
 
             new_pen_nib = sim.get("pen_nib_cnt", -1)
             new_pen_nib_consumed = bool(sim.get("pen_nib_consumed", False))
+            pre_pen_nib_cnt = new_pen_nib
+            pre_pen_nib_consumed = new_pen_nib_consumed
+            pen_nib_active_on_this_card = (ctype == "Attack" and pre_pen_nib_cnt == 9)
             new_kusa_cnt = sim.get("kusa_cnt", -1)
-            pen_nib_triggered = False
             if ctype == "Attack":
                 if pen_nib_baked_in and new_pen_nib_consumed and new_pen_nib != 9:
                     dmg_dealt = dmg_dealt // 2
@@ -5186,7 +5246,6 @@ def _expand_sim_beam_candidates(
                         dmg_dealt *= 2
                     new_pen_nib = 0
                     new_pen_nib_consumed = True
-                    pen_nib_triggered = True
                 elif new_pen_nib >= 0:
                     new_pen_nib += 1
 
@@ -5199,7 +5258,7 @@ def _expand_sim_beam_candidates(
                         v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                         w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                         str_add = int(new_str * card_hits * w_mult * v_mult) * replay_mult
-                        if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
+                        if pen_nib_active_on_this_card:
                             str_add *= 2
                         dmg_dealt += str_add
 
@@ -5233,9 +5292,10 @@ def _expand_sim_beam_candidates(
             is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
             hit_targets = new_enemies if is_aoe else [t_en]
             _pre_t_hp_rain = t_en["hp"] if (norm_cid == "RAIN_SHOT" and t_en) else 0
+            _pre_t_hp_fist = t_en["hp"] if (deferred_post_dmg_blk > 0 and t_en) else 0
             is_blossom_stretch = (norm_cid == "BLOSSOM_SHOT") or ("gain stretch equal to" in desc_low and "damage dealt" in desc_low)
             _pre_t_hp_blossom = t_en["hp"] if (is_blossom_stretch and t_en) else 0
-            pre_target_intangible = bool(t_en and enemy_has_status(t_en["raw_ref"], "INTANGIBLE"))
+            pre_target_intangible = bool(t_en and (t_en.get("intangible", 0) > 0 or enemy_has_status(t_en["raw_ref"], "INTANGIBLE")))
             is_powered_atk_bs = (ctype == "Attack") or ("BLADE_DANCE" in cid) or ("CLOAK_AND_DAGGER" in cid)
 
             _thorns_pruned = False
@@ -5247,6 +5307,9 @@ def _expand_sim_beam_candidates(
                     if is_aoe and len(hit_targets) > 1 and (
                         int(hen.get("flutter", 0)) != int(t_en.get("flutter", 0))
                         or (hen["vuln"] > 0) != (t_en["vuln"] > 0)
+                        or (hen.get("intangible", 0) > 0) != (t_en.get("intangible", 0) > 0)
+                        or (cid == "TIMES_UP" and int(hen.get("doom", 0)) != int(t_en.get("doom", 0)))
+                        or (cid == "WAH_HAMMER" and (hen.get("impaled", 0) > 0) != (t_en.get("impaled", 0) > 0))
                     ):
                         eff_d = estimate_card_damage(
                             card,
@@ -5257,7 +5320,7 @@ def _expand_sim_beam_candidates(
                             orb_empty_slots=max(0, sim["orb_slots"] - len(sim["orbs"])),
                             alive_enemies=alive_enemies,
                             player=player,
-                            vigor_consumed=new_vigor_used,
+                            vigor_consumed=pre_vigor_used,
                             osty_hp_bonus=new_osty,
                             accuracy=eff_acc,
                             stars_gained_this_turn=new_stars_gained,
@@ -5271,24 +5334,26 @@ def _expand_sim_beam_candidates(
                             arrows_available=sim.get("arrows"),
                             flutter_override=hen.get("flutter", 0),
                             current_player_block=new_blk,
+                            enemy_doom_override=hen.get("doom", 0),
                         )
                         if cid == "MAUL":
                             hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
                             hen_w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                             eff_d += int(sim.get("maul_bonus", 0) * 2 * replay_mult * hen_w_mult * hen_v_mult)
-                        if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
-                            eff_d *= 2
+                        if ctype == "Attack":
+                            if pen_nib_baked_in and pre_pen_nib_consumed and pre_pen_nib_cnt != 9:
+                                eff_d = eff_d // 2
+                            if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
+                                eff_d *= 2
                         if new_str > 0 and ctype == "Attack":
                             hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
                             hen_w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                             hen_str_add = int(new_str * card_hits * hen_w_mult * hen_v_mult) * replay_mult
-                            if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
+                            if pen_nib_active_on_this_card:
                                 hen_str_add *= 2
                             eff_d += hen_str_add
                         if jit_dmg_delta != 0:
                             eff_d = max(0, eff_d + jit_dmg_delta)
-                        if hen.get("intangible", 0) > 0:
-                            eff_d = min(eff_d, max(1, card_hits * replay_mult))
                     total_hits_atk = max(1, card_hits * replay_mult)
                     pre_hen_stun = bool(hen.get("stunned", False))
                     if ctype == "Attack" and hen["curl_up"] > 0:
@@ -5325,6 +5390,12 @@ def _expand_sim_beam_candidates(
                         new_dazed_added += int(hen["personal_hive"]) * total_hits_atk
                 if _thorns_pruned:
                     continue
+                if deferred_post_dmg_blk > 0 and t_en:
+                    fist_hp_dmg = max(0, _pre_t_hp_fist - t_en["hp"])
+                    eff_fist_blk = min(deferred_post_dmg_blk, fist_hp_dmg) if "unblocked" in desc_low else (deferred_post_dmg_blk if dmg_dealt > 0 else 0)
+                    if eff_fist_blk > 0:
+                        new_blk += eff_fist_blk
+                        new_orichalcum = False
                 if norm_cid == "RAIN_SHOT" and t_en:
                     rain_splash = max(0, _pre_t_hp_rain - t_en["hp"])
                     if rain_splash > 0:
@@ -5795,7 +5866,7 @@ def _expand_sim_beam_candidates(
                     ff_vuln_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                     ff_weak_mult = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
                     hit_ff = int(base_hit * ff_weak_mult * ff_vuln_mult)
-                    if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
+                    if pen_nib_active_on_this_card:
                         hit_ff *= 2
                     ff_dmg = hit_ff * total_ff_hits if total_ff_hits > 0 else 0
                     if fnp_amt > 0:
@@ -6182,6 +6253,15 @@ def beam_search_best_turn_action(
         if rem <= 0:
             return False
         return (rem - en["demise"]) <= en["doom"] and (en["doom"] > 0 or en["demise"] > 0)
+    osty_hp = 0
+    for p in player.get("pets", []):
+        if "osty" in str(p.get("name") or p.get("id") or "").lower() and p.get("alive"):
+            osty_hp = int(p.get("hp", 0) + p.get("block", 0))
+            break
+    if osty_hp == 0 and "osty" in str(player.get("character", "")).lower():
+        osty_hp = int(player.get("osty_hp", 0))
+    osty_alive = (osty_hp > 0)
+
     search_ctx = {
         "player": player,
         "hp": hp,
@@ -6192,7 +6272,7 @@ def beam_search_best_turn_action(
         "can_zero_dmg_stall": can_zero_dmg_stall,
         "harvest_ctx": harvest_ctx,
         "has_high_star_in_draw": has_high_star_in_draw,
-        "osty_hp": int(player.get("pets", [{}])[0].get("hp", 0) if player.get("pets") else 0),
+        "osty_hp": osty_hp,
         "draw_pile_cards": draw_pile_cards,
         "expected_next_turn_draw_dmg": expected_next_turn_draw_dmg,
         "draw_pile_def_density": draw_pile_def_density,
@@ -6248,6 +6328,7 @@ def beam_search_best_turn_action(
             sim["colossus"],
             sim["str"],
             sim["dex"],
+            sim.get("focus", 0),
             sim["rage"],
             sim["osty_bonus"],
             int(sim.get("osty_hp", 0)),
@@ -6295,15 +6376,6 @@ def beam_search_best_turn_action(
         for c in hand
         if _norm_card_id(c.get("id")) in ["BECKON", "BAD_LUCK", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER", "DISINTEGRATION"]
     )
-
-    osty_hp = 0
-    for p in player.get("pets", []):
-        if "osty" in str(p.get("name") or p.get("id") or "").lower() and p.get("alive"):
-            osty_hp = int(p.get("hp", 0) + p.get("block", 0))
-            break
-    if osty_hp == 0 and "osty" in str(player.get("character", "")).lower():
-        osty_hp = int(player.get("osty_hp", 0))
-    osty_alive = (osty_hp > 0)
 
     pen_nib_r = get_player_relic(player, "PEN_NIB")
     pen_nib_init = int(pen_nib_r.get("counter", 0)) if pen_nib_r else -1
@@ -6462,6 +6534,7 @@ def beam_search_best_turn_action(
         "pen_nib_baked_in": pen_nib_baked_in,
         "violent_chord_amt_bs": violent_chord_amt_bs,
         "begone_skip": begone_skip,
+        "init_unblk": init_unblk,
     })
 
     card_fast_meta = []
@@ -7403,7 +7476,14 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     )
 
     # If all alive enemies are already guaranteed to die BEFORE attacking (via EOT Orbs/Powers or Start-of-Turn Poison) and hand_status_dmg is blocked, end turn!
-    if all(enemy_will_die_before_attack(e) for e in alive_enemies) and unblocked == 0:
+    if (
+        all(enemy_will_die_before_attack(e) for e in alive_enemies)
+        and unblocked == 0
+        and not any(
+            monster_engine.does_enemy_split_on_death(e) or monster_engine.does_enemy_respawn_on_death(e)
+            for e in alive_enemies
+        )
+    ):
         log("*** All enemies will die to Passive Orbs / Powers / Poison before attacking! Ending turn ***")
         res = api_post({"action": "end_turn"})
         if _should_sleep:
@@ -7832,7 +7912,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
 
     if bs_card is not None:
         log(f"[Beam Search] Plan (score={bs_score}, est_unblocked={bs_unblk}): {' -> '.join(bs_trace)}")
-        if play_card_safely(bs_card, bs_target or target_id):
+        if play_card_safely(bs_card, bs_target if bs_target is not None else target_id):
             return
     elif get_macro_param("beam_search_enabled", True) and any(c.get("can_play") for c in hand):
         log("[Beam Search] Intentional hold (respecting non-play optimum). Ending turn.")

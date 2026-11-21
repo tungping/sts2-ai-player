@@ -552,28 +552,14 @@ public static partial class McpMod
             }
             else
             {
-                // After combat ends - reward/card overlays are caught by top-level checks above.
-                // Only handle map and the brief transition before rewards appear.
-                if (IsMapScreenOpenOrVisible())
-                {
-                    result["state_type"] = "map";
-                    result["map"] = BuildMapState(runState);
-                }
-                else
-                {
-                    result["state_type"] = combatRoom.RoomType.ToString().ToLower();
-                    result["message"] = "Combat ended. Waiting for rewards...";
-                }
+                // After combat ends - reward/card/map overlays are caught by top-level checks above.
+                result["state_type"] = combatRoom.RoomType.ToString().ToLower();
+                result["message"] = "Combat ended. Waiting for rewards...";
             }
         }
         else if (currentRoom is EventRoom eventRoom)
         {
-            if (IsMapScreenOpenOrVisible())
-            {
-                result["state_type"] = "map";
-                result["map"] = BuildMapState(runState);
-            }
-            else if (eventRoom.CanonicalEvent is FakeMerchant)
+            if (eventRoom.CanonicalEvent is FakeMerchant)
             {
                 result["state_type"] = "fake_merchant";
                 result["fake_merchant"] = BuildFakeMerchantState(eventRoom, runState);
@@ -591,42 +577,18 @@ public static partial class McpMod
         }
         else if (currentRoom is MerchantRoom merchantRoom)
         {
-            if (IsMapScreenOpenOrVisible())
-            {
-                result["state_type"] = "map";
-                result["map"] = BuildMapState(runState);
-            }
-            else
-            {
-                result["state_type"] = "shop";
-                result["shop"] = BuildShopState(merchantRoom, runState);
-            }
+            result["state_type"] = "shop";
+            result["shop"] = BuildShopState(merchantRoom, runState);
         }
         else if (currentRoom is RestSiteRoom restSiteRoom)
         {
-            if (IsMapScreenOpenOrVisible())
-            {
-                result["state_type"] = "map";
-                result["map"] = BuildMapState(runState);
-            }
-            else
-            {
-                result["state_type"] = "rest_site";
-                result["rest_site"] = BuildRestSiteState(restSiteRoom, runState);
-            }
+            result["state_type"] = "rest_site";
+            result["rest_site"] = BuildRestSiteState(restSiteRoom, runState);
         }
         else if (currentRoom is TreasureRoom treasureRoom)
         {
-            if (IsMapScreenOpenOrVisible())
-            {
-                result["state_type"] = "map";
-                result["map"] = BuildMapState(runState);
-            }
-            else
-            {
-                result["state_type"] = "treasure";
-                result["treasure"] = BuildTreasureState(treasureRoom, runState);
-            }
+            result["state_type"] = "treasure";
+            result["treasure"] = BuildTreasureState(treasureRoom, runState);
         }
         else if (currentRoom == null && tree?.Root != null)
         {
@@ -638,7 +600,7 @@ public static partial class McpMod
             else
             {
                 result["state_type"] = "unknown";
-                result["room_type"] = currentRoom?.GetType().Name;
+                result["room_type"] = null;
             }
         }
         else

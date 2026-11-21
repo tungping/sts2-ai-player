@@ -829,7 +829,7 @@ class TestV29Bugfixes(unittest.TestCase):
                     "potions": [ambergris],
                     "hand": [_make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=0)],
                 },
-                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("LOUSE_0", "Louse Progenitor", hp=35, max_hp=35, dmg=6)]},
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("LOUSE_PROGENITOR_0", "Louse Progenitor", hp=35, max_hp=35, dmg=6)]},
             },
             api_post_fn=lambda p: (posted_s.append(dict(p)), {"status": "ok"})[1],
             yield_for_agent=False,

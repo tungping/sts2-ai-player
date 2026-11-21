@@ -423,6 +423,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
                 time.sleep(0.6)
             return
         if _act in ("sacrifice", "sacrifice_card_reward", "paels_wing"):
+            run_history["current_pack_rerolled"] = False
             if pack_sig and pack_sig not in sacrificed_sigs:
                 sacrificed_sigs.append(pack_sig)
             if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
@@ -822,8 +823,6 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
             score = 90
         elif "SPIKED_GAUNTLETS" in relic_name:
             score = 80
-        else:
-            score = 80
 
     elif "NONUPEIPE" in event_id:
         if "SIGNET_RING" in relic_name:
@@ -840,8 +839,6 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
             score = 95
         elif "BLESSED_ANTLER" in relic_name:
             score = 90
-        else:
-            score = 80
 
     elif "VAKUU" in event_id:
         if "PRESERVED_FOG" in relic_name:
@@ -863,8 +860,6 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
                 score = 78.0
             else:
                 score = 122.0
-        else:
-            score = 70
 
     elif "DARV" in event_id:
         if "RUNIC_PYRAMID" in relic_name:
@@ -1318,7 +1313,11 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
             if "DENSE_VEGETATION" in event_id and "rest" in title:
                 score -= 45
             m_gold_ev = re.search(r"(\d+)\s+gold", desc)
-            is_losing_gold = any(w in desc for w in ["pay", "spend", "lose", "lost"]) or any(w in title for w in ["pay", "spend", "lose"])
+            is_losing_gold = bool(
+                re.search(r"\b(?:pay|spend|lose|lost|cost|costs|give|offer|sacrifice)\s+(?:all\s+|your\s+|\d+\s+)?gold\b", desc)
+                or re.search(r"\b(?:pay|spend|lose|lost)\s+(?:all\s+|your\s+|\d+\s+)?gold\b", title)
+                or re.search(r"-\s*\d+\s*gold\b", desc)
+            )
             if m_gold_ev:
                 g_amt = int(m_gold_ev.group(1))
                 if is_losing_gold:
@@ -1637,8 +1636,8 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
             return -300
         if (cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend") and replay_mult == 1:
             return -200 if unblocked == 0 else 15
-        # Pass deck=[] so cards already in our deck NEVER suffer draft duplicate penalties when retrieved by Headbutt!
-        return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + (15 if c.get("is_upgraded") else 0) + get_card_enchantment_bonus(c)
+        # evaluate_card already includes upgrade (+15) and enchantment bonuses
+        return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
 
     score = 0.0
     can_afford_now = (c_cost <= energy and s_cost <= stars)

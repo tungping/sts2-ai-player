@@ -277,7 +277,7 @@ public static partial class McpMod
                     string allyId = allyTargetElem.TryGetString(out var atid) ? atid ?? "" : allyTargetElem.ToString();
                     if (!string.IsNullOrWhiteSpace(allyId))
                     {
-                        target = combatState != null ? ResolveAllyTarget(combatState, player.RunState, allyId) : null;
+                        target = ResolveAllyTarget(combatState, player.RunState, allyId);
                         if (target == null)
                             return Error($"Ally target '{allyId}' not found among alive allies/players");
                     }
@@ -324,6 +324,12 @@ public static partial class McpMod
         var potion = player.GetPotionAtSlotIndex(slot);
         if (potion == null)
             return Error($"No potion in slot {slot}");
+        if (potion.IsQueued)
+            return Error($"Potion '{SafeGetText(() => potion.Title)}' is already queued for use");
+        if (player.Creature.IsDead)
+            return Error("Cannot discard potion - player creature is dead");
+        if (CombatManager.Instance?.IsInProgress == true && CombatManager.Instance.PlayerActionsDisabled)
+            return Error("Player actions are currently disabled");
 
         string potionName = SafeGetText(() => potion.Title) ?? "unknown";
         ObserveTask(PotionCmd.Discard(potion), "PotionCmd.Discard");
@@ -612,10 +618,16 @@ public static partial class McpMod
         bool hasExplicitIndex = false;
         if (data != null)
         {
-            if (data.TryGetValue("option", out var optElem) && optElem.TryGetString(out var optStr))
-                targetOption = optStr;
-            else if (data.TryGetValue("index", out var idxElem) && idxElem.TryGetInt32Safe(out var idxVal))
+            if (data.TryGetValue("option", out var optElem))
             {
+                if (!optElem.TryGetString(out var optStr))
+                    return Error("Invalid 'option' (card reward option must be a string)");
+                targetOption = optStr;
+            }
+            else if (data.TryGetValue("index", out var idxElem))
+            {
+                if (!idxElem.TryGetInt32Safe(out var idxVal))
+                    return Error("Invalid 'index' (card reward alternative index must be an integer)");
                 targetIdx = idxVal;
                 hasExplicitIndex = true;
             }
@@ -685,6 +697,7 @@ public static partial class McpMod
                 btn.ForceClick();
                 return new Dictionary<string, object?> { ["status"] = "ok", ["message"] = "Proceeding from rewards" };
             }
+            return Error("Rewards screen is open, but Proceed button is not enabled");
         }
 
         // Try rest site
@@ -1306,9 +1319,9 @@ public static partial class McpMod
         return null;
     }
 
-    private static Creature? ResolveAllyTarget(ICombatState combatState, IRunState runState, string targetId)
+    private static Creature? ResolveAllyTarget(ICombatState? combatState, IRunState runState, string targetId)
     {
-        if (uint.TryParse(targetId, out uint combatId))
+        if (combatState != null && uint.TryParse(targetId, out uint combatId))
         {
             var c = combatState.GetCreature(combatId);
             if (c is { IsAlive: true, Side: CombatSide.Player })
@@ -2087,7 +2100,11 @@ public static partial class McpMod
         if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
             string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
         {
-            TryApplySeed(cLobby, seed);
+            if (!string.IsNullOrWhiteSpace(seed))
+            {
+                if (!TryApplySeed(cLobby, seed.Trim()))
+                    return Error($"Failed to apply custom run seed '{seed.Trim()}'");
+            }
             return ClickMenuButtonField(customScreen, "_confirmButton", "Embarking on custom run", "Confirm button is not available");
         }
 
@@ -2152,7 +2169,11 @@ public static partial class McpMod
         if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
             string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
         {
-            TryApplySeed(bLobby, seed);
+            if (!string.IsNullOrWhiteSpace(seed))
+            {
+                if (!TryApplySeed(bLobby, seed.Trim()))
+                    return Error($"Failed to apply blitz run seed '{seed.Trim()}'");
+            }
             return ClickMenuButtonField(blitzScreen, "_embarkButton", "Embarking on blitz run", "Embark button not available — select a character first");
         }
         if (string.Equals(option, "RANDOM_CHARACTER", System.StringComparison.OrdinalIgnoreCase) ||
@@ -2201,7 +2222,11 @@ public static partial class McpMod
         if (string.Equals(option, "confirm", System.StringComparison.OrdinalIgnoreCase) ||
             string.Equals(option, "embark", System.StringComparison.OrdinalIgnoreCase))
         {
-            TryApplySeed(dreadScreen.Lobby, seed);
+            if (!string.IsNullOrWhiteSpace(seed))
+            {
+                if (!TryApplySeed(dreadScreen.Lobby, seed.Trim()))
+                    return Error($"Failed to apply dread run seed '{seed.Trim()}'");
+            }
             return ClickMenuButtonField(dreadScreen, "_embarkButton", "Embarking on dread run", "Embark button not available — select a character first");
         }
         var rotatingBtn = GetInstanceFieldValue(dreadScreen, "_rotatingCharacterButton") as NCharacterSelectButton;

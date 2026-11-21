@@ -3867,5 +3867,772 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
         self.assertEqual(compute_act_relative_floor(50), 17)
 
 
+class TestAuditRemediationRegressions(unittest.TestCase):
+    """Regression coverage for P0/P1 audit findings fixed across Python engines and tests."""
+
+    def setUp(self):
+        import io
+        import tempfile
+        import sts2_auto.state as _state_mod
+
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.cache_path = os.path.join(self.tmpdir.name, "cache.json")
+        self._orig_log_stream = _state_mod._LOG_STREAM
+        self._orig_log_write_files = _state_mod._LOG_WRITE_FILES
+        self.log_buf = io.StringIO()
+        _state_mod.set_log_options(stream=self.log_buf, write_files=False)
+        reset_run_history()
+        self.sleep_patcher = patch("time.sleep", return_value=None)
+        self.sleep_patcher.start()
+
+    def tearDown(self):
+        import sts2_auto.state as _state_mod
+
+        self.sleep_patcher.stop()
+        reset_run_history()
+        _state_mod.set_log_options(
+            stream=self._orig_log_stream,
+            write_files=self._orig_log_write_files,
+        )
+        self.tmpdir.cleanup()
+
+    def test_01_decide_combat_potions_fortifier_no_nameerror(self):
+        from sts2_auto.core.combat_engine import _decide_combat_potions
+
+        posted = []
+        player = {
+            "character": "IRONCLAD",
+            "hp": 40,
+            "max_hp": 80,
+            "block": 10,
+            "energy": 1,
+            "powers": [],
+            "relics": [],
+            "potions": [
+                {
+                    "slot": 0,
+                    "id": "FORTIFIER",
+                    "name": "Fortifier",
+                    "description": "Triple your Block.",
+                    "can_use_in_combat": True,
+                    "target_type": "Self",
+                }
+            ],
+        }
+        enemy = {
+            "entity_id": "e0",
+            "name": "Slime",
+            "hp": 40,
+            "max_hp": 40,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "25"}],
+        }
+        res = _decide_combat_potions(
+            state={"state_type": "monster", "player": player, "battle": {"enemies": [enemy]}},
+            player=player,
+            alive_enemies=[enemy],
+            attack_target=enemy,
+            target_id="e0",
+            hand=[],
+            energy=1,
+            stars=0,
+            unblocked=15,
+            effective_block=10,
+            hand_status_dmg=0,
+            round_num=1,
+            is_dps_race=False,
+            has_enrage_enemy=False,
+            has_fogmog_alive=False,
+            can_attack=False,
+            is_lethal_primary=False,
+            yield_for_agent=False,
+            allow_proactive_potions=True,
+            session_cache=None,
+            api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            enemy_threats={"e0": 25},
+            enemy_will_die_before_attack_fn=lambda e: False,
+            _should_sleep=False,
+        )
+        self.assertTrue(res)
+        self.assertEqual(posted, [{"action": "use_potion", "slot": 0}])
+
+    def test_02_handle_map_act2_unknown_row_gt_2_no_nameerror(self):
+        posted = []
+        state = {
+            "state_type": "map",
+            "run": {"act": 2, "floor": 22},
+            "map": {
+                "next_options": [
+                    {"index": 0, "type": "Unknown", "col": 1, "row": 4},
+                    {"index": 1, "type": "Monster", "col": 2, "row": 4},
+                ],
+                "nodes": [],
+            },
+            "player": {"hp": 60, "max_hp": 80, "gold": 120, "relics": [], "potions": []},
+            "deck": [],
+        }
+        handle_map(state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1])
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["action"], "choose_map_node")
+
+    def test_03_run_continuous_progress_breaker_and_shop_err_cap(self):
+        import autoplay
+        from sts2_auto.state import ShopStateSerializationError
+
+        class _StopTestLoop(BaseException):
+            pass
+
+        # A: 35 progressing combat frames do NOT trip circuit breaker
+        frame = [0]
+
+        def progressing_get():
+            frame[0] += 1
+            if frame[0] > 35:
+                raise _StopTestLoop()
+            return {
+                "state_type": "monster",
+                "battle": {
+                    "round": 1,
+                    "is_play_phase": True,
+                    "enemies": [{"entity_id": "e1", "hp": max(1, 50 - frame[0]), "block": 0}],
+                },
+                "player": {
+                    "hp": 80,
+                    "block": 0,
+                    "energy": 3,
+                    "hand": [{"id": "STRIKE"}],
+                },
+            }
+
+        with patch.object(autoplay, "_default_api_get", side_effect=progressing_get), \
+             patch.object(autoplay, "_default_api_post", return_value={"status": "ok"}), \
+             patch.object(autoplay, "dispatch_state", return_value={"kind": "STEPPED"}), \
+             patch.object(autoplay, "load_strategy_params", return_value={"total_runs_calibrated": 1, "macro_params": {}}):
+            with self.assertRaises(_StopTestLoop):
+                autoplay.run_continuous(target_runs=1)
+        self.assertEqual(frame[0], 36)
+
+        # B: 30 identical stagnant combat frames DO trip circuit breaker
+        stagnant_state = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [{"entity_id": "e1", "hp": 30, "block": 0}]},
+            "player": {"hp": 80, "block": 0, "energy": 0, "hand": []},
+        }
+        with patch.object(autoplay, "_default_api_get", return_value=stagnant_state), \
+             patch.object(autoplay, "_default_api_post", return_value={"status": "ok"}), \
+             patch.object(autoplay, "dispatch_state", return_value={"kind": "STEPPED"}), \
+             patch.object(autoplay, "load_strategy_params", return_value={"total_runs_calibrated": 1, "macro_params": {}}):
+            with self.assertRaisesRegex(RuntimeError, "stuck in state 'monster'"):
+                autoplay.run_continuous(target_runs=1)
+
+        # C: 30 consecutive ShopStateSerializationError exceptions trip shop circuit breaker
+        with patch.object(autoplay, "_default_api_get", side_effect=ShopStateSerializationError("shop broken")), \
+             patch.object(autoplay, "load_strategy_params", return_value={"total_runs_calibrated": 1, "macro_params": {}}):
+            with self.assertRaisesRegex(RuntimeError, "persistent shop serialization error"):
+                autoplay.run_continuous(target_runs=1)
+
+    def test_04_deathbringer_then_times_up_lethal(self):
+        player = {"hp": 50, "max_hp": 80, "energy": 2, "block": 0, "powers": [], "relics": []}
+        enemy = {
+            "entity_id": "doom_e",
+            "name": "Target",
+            "hp": 21,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "40"}],
+        }
+        deathbringer = {
+            "id": "DEATHBRINGER",
+            "name": "Deathbringer",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Apply 21 Doom.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        times_up = {
+            "id": "TIMES_UP",
+            "name": "Time's Up",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal damage equal to the enemy's Doom.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+
+        is_lethal, first_card, tot_dmg, _, _ = solve_lethal_knapsack(
+            [times_up, deathbringer],
+            energy=2,
+            stars=0,
+            enemy=enemy,
+            player=player,
+            allow_post_attack_doom=False,
+        )
+        self.assertTrue(is_lethal)
+        self.assertGreaterEqual(tot_dmg, 21)
+        self.assertIsNotNone(first_card)
+        self.assertEqual(first_card["id"], "DEATHBRINGER")
+
+        out_details = {}
+        _, _, _, trace, unblk = beam_search_best_turn_action(
+            hand=[times_up, deathbringer],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"doom_e": 40},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            _out_details=out_details,
+        )
+        self.assertTrue(out_details.get("has_guaranteed_lethal"))
+        self.assertEqual(unblk, 0)
+        self.assertEqual(
+            [s["card_id"] for s in out_details.get("best_plan_steps", []) if s.get("action") == "play_card"],
+            ["DEATHBRINGER", "TIMES_UP"],
+        )
+
+    def test_05_beam_search_aoe_vigor_pen_nib_and_mixed_intangible(self):
+        e_intan = {
+            "entity_id": "e_intan",
+            "name": "Ghost",
+            "hp": 2,
+            "max_hp": 10,
+            "block": 0,
+            "powers": [{"id": "INTANGIBLE", "amount": 1}],
+            "intents": [{"type": "Attack", "label": "5"}],
+        }
+
+        # Case A: Vigor 5 + AoE 8 against mixed Intangible (hp=2, cap 1) & Normal (hp=13)
+        player_vig = {
+            "hp": 50,
+            "max_hp": 80,
+            "energy": 1,
+            "block": 0,
+            "powers": [{"id": "VIGOR", "amount": 5}],
+            "relics": [],
+        }
+        e_norm_vig = {
+            "entity_id": "e_norm",
+            "name": "Brute",
+            "hp": 13,
+            "max_hp": 20,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "15"}],
+        }
+        aoe_vig = {
+            "id": "SWEEP_AOE",
+            "name": "Sweep",
+            "type": "Attack",
+            "cost": "1",
+            # Client card descriptions in hand already bake active Vigor (8 + 5 = 13).
+            "description": "Deal 13 damage to ALL enemies.",
+            "can_play": True,
+            "target_type": "AllEnemies",
+        }
+        out_vig = {}
+        best_vig, _, _, _, unblk_vig = beam_search_best_turn_action(
+            hand=[aoe_vig],
+            energy=1,
+            stars=0,
+            player=player_vig,
+            alive_enemies=[dict(e_intan), e_norm_vig],
+            enemy_threats={"e_intan": 5, "e_norm": 15},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            _out_details=out_vig,
+        )
+        self.assertIsNotNone(best_vig)
+        self.assertEqual(unblk_vig, 5)
+
+        # Case B: Pen Nib counter=9 (client bakes 2x = 16 into description) against mixed Intangible (hp=2) & Normal (hp=16)
+        player_pn = {
+            "hp": 50,
+            "max_hp": 80,
+            "energy": 1,
+            "block": 0,
+            "powers": [],
+            "relics": [{"id": "PEN_NIB", "counter": 9}],
+        }
+        e_norm_pn = {
+            "entity_id": "e_norm",
+            "name": "Brute",
+            "hp": 16,
+            "max_hp": 20,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "15"}],
+        }
+        aoe_pn = {
+            "id": "SWEEP_AOE",
+            "name": "Sweep",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 16 damage to ALL enemies.",
+            "can_play": True,
+            "target_type": "AllEnemies",
+        }
+        out_pn = {}
+        best_pn, _, _, _, unblk_pn = beam_search_best_turn_action(
+            hand=[aoe_pn],
+            energy=1,
+            stars=0,
+            player=player_pn,
+            alive_enemies=[dict(e_intan), e_norm_pn],
+            enemy_threats={"e_intan": 5, "e_norm": 15},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            _out_details=out_pn,
+        )
+        self.assertIsNotNone(best_pn)
+        self.assertEqual(unblk_pn, 5)
+        self.assertFalse(out_pn.get("has_guaranteed_lethal", False))
+
+    def test_06_fisticuffs_defers_block_until_after_thorns(self):
+        player = {"hp": 5, "max_hp": 80, "energy": 1, "block": 0, "powers": [], "relics": []}
+        thorns_enemy = {
+            "entity_id": "spiky",
+            "name": "Spiny",
+            "hp": 20,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [{"id": "THORNS", "amount": 6}],
+            "intents": [{"type": "Attack", "label": "10"}],
+        }
+        fisticuffs = {
+            "id": "FISTICUFFS",
+            "name": "Fisticuffs",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 7 damage. Gain Block equal to unblocked damage dealt.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        out_details = {}
+        best_card, _, _, _, _ = beam_search_best_turn_action(
+            hand=[fisticuffs],
+            energy=1,
+            stars=0,
+            player=player,
+            alive_enemies=[thorns_enemy],
+            enemy_threats={"spiky": 10},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            _out_details=out_details,
+        )
+        self.assertIsNone(best_card, "Fisticuffs at 5 HP vs 6 Thorns must be pruned (Thorns resolves before post-damage Block)")
+
+    def test_07_melodic_shot_wah_ordering_in_knapsack(self):
+        player = {"character": "FOOL", "hp": 60, "max_hp": 77, "energy": 2, "block": 0, "powers": [], "relics": []}
+        enemy = {
+            "entity_id": "boss0",
+            "name": "Target",
+            "hp": 16,
+            "max_hp": 50,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "20"}],
+        }
+        melodic_shot = {
+            "id": "MELODIC_SHOT",
+            "name": "Melodic Shot",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 8 damage an additional time for each Melody played this turn.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        wah_card = {
+            "id": "WAH_NOTE",
+            "name": "Wah Note",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Gain 4 Block. Play WAH.",
+            "can_play": True,
+            "target_type": "Self",
+        }
+        is_lethal, first_card, tot_dmg, _, _ = solve_lethal_knapsack(
+            [melodic_shot, wah_card],
+            energy=2,
+            stars=0,
+            enemy=enemy,
+            player=player,
+            allow_post_attack_doom=False,
+        )
+        self.assertTrue(is_lethal)
+        self.assertGreaterEqual(tot_dmg, 16)
+        self.assertIsNotNone(first_card)
+        self.assertEqual(first_card["id"], "WAH_NOTE")
+
+    def test_08_multihit_attack_lethal_atk_hits_counts_hits(self):
+        player = {"hp": 50, "max_hp": 80, "energy": 1, "block": 0, "powers": [], "relics": []}
+        enemy = {
+            "entity_id": "spiny",
+            "name": "Spiny",
+            "hp": 10,
+            "max_hp": 30,
+            "block": 0,
+            "powers": [{"id": "THORNS", "amount": 4}],
+            "intents": [{"type": "Attack", "label": "5"}],
+        }
+        twin = {
+            "id": "TWIN_STRIKE",
+            "name": "Twin Strike",
+            "type": "Attack",
+            "cost": "1",
+            "description": "Deal 6 damage twice.",
+            "can_play": True,
+            "target_type": "AnyEnemy",
+        }
+        is_lethal, _, tot_dmg, _, atk_hits = solve_lethal_knapsack(
+            [twin],
+            energy=1,
+            stars=0,
+            enemy=enemy,
+            player=player,
+        )
+        self.assertTrue(is_lethal)
+        self.assertEqual(tot_dmg, 12)
+        self.assertEqual(atk_hits, 2)
+
+    def test_09_handle_combat_skips_passive_lethal_on_adaptable_respawn(self):
+        from sts2_auto.combat import handle_combat
+
+        posted = []
+        adaptable_boss = {
+            "entity_id": "ts0",
+            "id": "TEST_SUBJECT_BOSS",
+            "name": "Test Subject",
+            "hp": 10,
+            "max_hp": 150,
+            "block": 0,
+            "powers": [{"id": "ADAPTABLE", "amount": 1}, {"id": "POISON", "amount": 25}],
+            "intents": [{"type": "Attack", "label": "10"}],
+        }
+        inflame = {
+            "id": "INFLAME",
+            "name": "Inflame",
+            "type": "Power",
+            "cost": "1",
+            "index": 0,
+            "description": "Gain 2 Strength.",
+            "can_play": True,
+            "target_type": "Self",
+        }
+        state = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 50},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [adaptable_boss]},
+            "player": {"character": "IRONCLAD", "hp": 40, "max_hp": 80, "block": 0, "energy": 1, "hand": [inflame], "powers": [], "relics": [], "potions": []},
+        }
+        handle_combat(state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1], yield_for_agent=False)
+        self.assertTrue(posted)
+        self.assertEqual(posted[0]["action"], "play_card", "Must not end_turn on passive Poison lethal vs ADAPTABLE Test Subject when Power Inflame can scale Phase 2")
+
+    def test_10_defragment_plus_dualcast_lightning_applies_focus_delta(self):
+        player = {"character": "DEFECT", "hp": 50, "max_hp": 75, "energy": 2, "orb_slots": 3, "block": 0, "powers": [], "relics": []}
+        enemy = {
+            "entity_id": "e0",
+            "name": "TargetDummy",
+            "hp": 20,
+            "max_hp": 40,
+            "block": 0,
+            "powers": [],
+            "intents": [{"type": "Attack", "label": "18"}],
+        }
+        defrag_plus = {
+            "id": "DEFRAGMENT",
+            "name": "Defragment+",
+            "type": "Power",
+            "cost": "1",
+            "description": "Gain 2 Focus.",
+            "is_upgraded": True,
+            "can_play": True,
+            "target_type": "Self",
+        }
+        dualcast = {
+            "id": "DUALCAST",
+            "name": "Dualcast",
+            "type": "Skill",
+            "cost": "1",
+            "description": "Evoke your next Orb twice.",
+            "can_play": True,
+            "target_type": "Self",
+        }
+        out_details = {}
+        _, _, _, _, unblk = beam_search_best_turn_action(
+            hand=[dualcast, defrag_plus],
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"e0": 18},
+            enemy_priority_fn=lambda e: 10.0,
+            is_minion_fn=lambda e: False,
+            effective_block=0,
+            hand_status_dmg=0,
+            orbs=[{"id": "Lightning", "name": "Lightning", "passive_val": 3, "evoke_val": 8}],
+            _out_details=out_details,
+        )
+        self.assertTrue(out_details.get("has_guaranteed_lethal"))
+        self.assertEqual(unblk, 0)
+        self.assertEqual(
+            [s["card_id"] for s in out_details.get("best_plan_steps", []) if s.get("action") == "play_card"],
+            ["DEFRAGMENT", "DUALCAST"],
+        )
+
+    def test_11_resolve_shop_step_index_rejects_unaffordable_or_sold_index_only_step(self):
+        from sts2_auto.core.route_shop_engine import _resolve_shop_step_index
+
+        items = [
+            {"index": 0, "category": "card", "id": "EXPENSIVE_RARE", "price": 150, "can_afford": False, "is_stocked": True},
+            {"index": 1, "category": "card", "id": "CHEAP_CARD", "price": 40, "can_afford": True, "is_stocked": True},
+        ]
+        # Index-only step without want_id must NOT fall back to index 1!
+        idx, item = _resolve_shop_step_index({"action": "buy_card", "index": 0}, items, gold=60)
+        self.assertIsNone(idx)
+        self.assertIsNone(item)
+
+        # Removal step without want_id still resolves card_removal item
+        items_rem = [
+            {"index": 0, "category": "card_removal", "id": "CARD_REMOVAL", "price": 75, "can_afford": True, "is_stocked": True},
+        ]
+        r_idx, r_item = _resolve_shop_step_index({"action": "buy_card_removal", "index": 0}, items_rem, gold=100)
+        self.assertEqual(r_idx, 0)
+        self.assertEqual(r_item["category"], "card_removal")
+
+    def test_12_is_in_combat_context_bottle_relic_ooc_card_select(self):
+        import autoplay
+
+        ooc_bottle_state = {
+            "state_type": "card_select",
+            "card_select": {
+                "prompt": "Choose an Attack card. Start each combat with this card in your hand (attack enemy in combat).",
+                "cards": [{"id": "BASH", "name": "Bash", "type": "Attack", "index": 0}],
+            },
+            "player": {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "deck": []},
+        }
+        self.assertFalse(autoplay.is_in_combat_context(ooc_bottle_state))
+
+    def test_13_handle_event_gold_proximity_prefers_lose_hp_gain_gold(self):
+        posted = []
+        ev_state = {
+            "state_type": "event",
+            "player": {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "gold": 50, "deck": [], "relics": []},
+            "event": {
+                "event_id": "GOLD_SHRINE_TEST",
+                "title": "Shrine",
+                "options": [
+                    {"index": 0, "title": "Offer Blood", "description": "Lose 10 HP."},
+                    {"index": 1, "title": "Take Tribute", "description": "Lose 10 HP. Gain 100 Gold."},
+                ],
+            },
+        }
+        handle_event(ev_state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1])
+        self.assertEqual(posted, [{"action": "choose_event_option", "index": 1}])
+
+    def test_14_session_cache_clear_run_state_and_sync_seed_flushes_scalars(self):
+        from sts2_auto.core.session_cache import SessionCache
+
+        sc = SessionCache(cache_path=self.cache_path, seed="RUN1")
+        sc.set_combat_scalar("MY_CARD", "residual", {"utility_delta": 5.0}, context_sensitive=False)
+        sc.set_combat_scalar("CTX_CARD", "ctx", {"dmg_delta": 3.0}, context_sensitive=True, state_bucket="B1")
+        self.assertEqual(len(sc.static_scalars), 1)
+        self.assertEqual(len(sc.context_scalars), 1)
+
+        # Case A: clear_seed=True immediately clears static_scalars & context_scalars and subsequent sync_seed stays clean
+        sc.clear_run_state(clear_seed=True)
+        self.assertEqual(sc.run_seed, "")
+        self.assertEqual(sc.static_scalars, {})
+        self.assertEqual(sc.context_scalars, {})
+        sc.sync_seed("RUN2")
+        self.assertEqual(sc.run_seed, "RUN2")
+        self.assertEqual(sc.static_scalars, {})
+        self.assertEqual(sc.context_scalars, {})
+
+        # Case B: clear_seed=False keeps seed & scalars bound until sync_seed("RUN3") flushes them
+        sc.set_combat_scalar("MY_CARD", "residual", {"utility_delta": 5.0}, context_sensitive=False)
+        sc.clear_run_state(clear_seed=False)
+        self.assertEqual(sc.run_seed, "RUN2")
+        self.assertEqual(len(sc.static_scalars), 1)
+        sc.sync_seed("RUN3")
+        self.assertEqual(sc.run_seed, "RUN3")
+        self.assertEqual(sc.static_scalars, {})
+
+    def test_15_draft_engine_empty_desc_enchant_no_double_and_armaments_no_extra_25(self):
+        from sts2_auto.core.draft_engine import evaluate_card_dynamic_semantics, evaluate_card_upgrade
+
+        plain_empty = {"id": "UNKNOWN_EMPTY", "name": "Mystery", "type": "Attack", "rarity": "Uncommon", "cost": "1", "description": ""}
+        sharp_empty = dict(plain_empty, enchantment="SHARP 3")
+
+        # evaluate_card_dynamic_semantics must not add enchantment bonus (handled once downstream in evaluate_card)
+        self.assertEqual(evaluate_card_dynamic_semantics(sharp_empty), evaluate_card_dynamic_semantics(plain_empty))
+        diff_eval = evaluate_card(sharp_empty, deck=[], character="IRONCLAD") - evaluate_card(plain_empty, deck=[], character="IRONCLAD")
+        self.assertAlmostEqual(diff_eval, 24.0, places=1)
+
+        arm = {"id": "ARMAMENTS", "name": "Armaments", "type": "Skill", "cost": "1", "description": "Gain 5 Block. Upgrade a card in your hand."}
+        wiki_base = {
+            "base": {"id": "ARMAMENTS", "cost": "1", "description": "Gain 5 Block. Upgrade a card in your hand for the rest of Combat."},
+            "upgraded": {"id": "ARMAMENTS", "cost": "1", "description": "Gain 5 Block. Upgrade ALL cards in your hand for the rest of Combat."},
+        }
+        with patch("sts2_auto.core.draft_engine.get_wiki_card", return_value=wiki_base):
+            arm_score = evaluate_card_upgrade(arm, deck=[], character="IRONCLAD")
+        # Should not add +25 fallback semantic_leap bonus for ARMAMENTS
+        wiki_same = {
+            "base": {"id": "ARMAMENTS", "cost": "1", "description": "Gain 5 Block. Upgrade a card in your hand for the rest of Combat."},
+            "upgraded": {"id": "ARMAMENTS", "cost": "1", "description": "Gain 5 Block. Upgrade a card in your hand for the rest of Combat."},
+        }
+        with patch("sts2_auto.core.draft_engine.get_wiki_card", return_value=wiki_same):
+            arm_no_leap_score = evaluate_card_upgrade(arm, deck=[], character="IRONCLAD")
+        self.assertAlmostEqual(arm_score, arm_no_leap_score, places=1)
+
+    def test_16_adaptive_isolation_default_key_and_unwritable_shared(self):
+        import json
+        import sts2_auto.adaptive as adaptive
+
+        orig_strat_cache = adaptive._CACHED_PARAMS
+        orig_char_cache = dict(adaptive._CACHED_CHAR_PARAMS)
+        orig_shared_cache = adaptive._CACHED_SHARED
+        try:
+            # A: Test isolation with fresh temp dir pretending to be prod path -> 0 writes
+            nonexistent_dir = os.path.join(self.tmpdir.name, "prod_like_params")
+            nonexistent_shared = os.path.join(nonexistent_dir, "shared_knowledge.json")
+            with patch.object(adaptive, "PARAMS_DIR", nonexistent_dir), \
+                 patch.object(adaptive, "SHARED_KNOWLEDGE_PATH", nonexistent_shared), \
+                 patch.object(adaptive, "is_test_isolation_active", return_value=True):
+                adaptive._CACHED_CHAR_PARAMS.clear()
+                adaptive._CACHED_SHARED = None
+                _ = adaptive.load_char_params("FOOL")
+                _ = adaptive.load_shared_knowledge()
+                self.assertFalse(os.path.exists(nonexistent_dir), "Isolated load must create 0 files on disk")
+
+            # B: DEFAULT character must not alias IRONCLAD
+            def_p = adaptive.load_char_params("UNKNOWN_CLASS")
+            self.assertEqual(def_p["character"], "DEFAULT")
+            adaptive.save_char_params("DEFAULT", def_p)
+
+            # C: Corrupt shared_knowledge.json (_unwritable=True) must NOT overwrite strategy_params.json
+            tdir = os.path.join(self.tmpdir.name, "temp_adaptive")
+            os.makedirs(tdir, exist_ok=True)
+            t_strat = os.path.join(tdir, "strategy_params.json")
+            t_shared = os.path.join(tdir, "shared_knowledge.json")
+            with open(t_strat, "w", encoding="utf-8") as fp:
+                json.dump({"version": 2, "total_runs_calibrated": 42, "processed_run_seeds": ["S1"], "macro_params": {}, "character_baselines": {}}, fp)
+            with open(t_shared, "w", encoding="utf-8") as fp:
+                fp.write("{CORRUPT_JSON")
+
+            with patch.dict(os.environ, {"STS2_ALLOW_PARAM_MUTATION": "1"}), \
+                 patch.object(adaptive, "PARAMS_DIR", tdir), \
+                 patch.object(adaptive, "STRATEGY_PARAMS_PATH", t_strat), \
+                 patch.object(adaptive, "SHARED_KNOWLEDGE_PATH", t_shared), \
+                 patch.object(adaptive, "is_test_isolation_active", return_value=False):
+                adaptive._CACHED_SHARED = None
+                adaptive._CACHED_PARAMS = None
+                adaptive._CACHED_CHAR_PARAMS.clear()
+                res = adaptive.update_from_run_telemetry(seed="NEW_RUN_X", character="DEFECT", total_floor=12, is_win=False)
+                self.assertTrue(res.get("_unwritable"))
+            with open(t_strat, "r", encoding="utf-8") as fp:
+                strat_after = json.load(fp)
+            self.assertEqual(strat_after["total_runs_calibrated"], 42, "Corrupt shared_knowledge must not wipe strategy_params.json")
+        finally:
+            adaptive._CACHED_PARAMS = orig_strat_cache
+            adaptive._CACHED_CHAR_PARAMS = orig_char_cache
+            adaptive._CACHED_SHARED = orig_shared_cache
+
+    def test_17_watch_game_over_empty_run_sacrifice_rest_card_id_act_floor_unknown_status(self):
+        import autoplay
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.event_engine import handle_card_reward
+        from sts2_auto.core.route_shop_engine import handle_rest_site
+        from sts2_auto.core.monster_engine import compute_act_relative_floor, is_known_enemy_status
+
+        # 1. _handle_watch_game_over with empty `run` does not write duplicate recap on frame 2
+        cache = SessionCache(cache_path=self.cache_path)
+        recap_dir = os.path.join(self.tmpdir.name, "recaps")
+        os.makedirs(recap_dir, exist_ok=True)
+        go_empty_run = {"state_type": "game_over", "run": {}, "game_over": {"victory": False}}
+        with patch("autoplay.write_run_recap") as mock_recap:
+            sig1, done1 = autoplay._handle_watch_game_over(
+                state=go_empty_run,
+                cache=cache,
+                last_game_over_sig=None,
+                cli_or_env_model="Test-Model",
+                should_write_recap=True,
+                effective_recap_dir=recap_dir,
+                is_mock=True,
+                autonomy_mode="combat_only",
+                combat_mode="heuristic",
+            )
+            self.assertTrue(done1)
+            sig2, done2 = autoplay._handle_watch_game_over(
+                state=go_empty_run,
+                cache=cache,
+                last_game_over_sig=sig1,
+                cli_or_env_model="Test-Model",
+                should_write_recap=True,
+                effective_recap_dir=recap_dir,
+                is_mock=True,
+                autonomy_mode="combat_only",
+                combat_mode="heuristic",
+            )
+            self.assertFalse(done2)
+            self.assertEqual(mock_recap.call_count, 1)
+
+        # 2. Injected `sacrifice` resets current_pack_rerolled = False
+        reset_run_history()
+        run_history["current_pack_rerolled"] = True
+        cr_posted = []
+        handle_card_reward(
+            {
+                "state_type": "card_reward",
+                "card_reward": {
+                    "cards": [{"id": "BASH", "name": "Bash", "index": 0}],
+                    "extra_options": [{"action": "sacrifice", "index": 0}],
+                },
+                "card_reward_decision": {"decision": "sacrifice"},
+            },
+            api_post_fn=lambda p: (cr_posted.append(p), {"status": "ok"})[1],
+        )
+        self.assertFalse(run_history["current_pack_rerolled"])
+
+        # 3. handle_rest_site respects `card_id` fallback in injected smith decision
+        reset_run_history()
+        rest_posted = []
+        sc_rest = SessionCache(cache_path=os.path.join(self.tmpdir.name, "rest_cache.json"))
+        handle_rest_site(
+            {
+                "state_type": "rest_site",
+                "run": {"act": 1, "floor": 6},
+                "player": {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "deck": [{"id": "BASH", "name": "Bash", "index": 0}]},
+                "rest_site": {"options": [{"index": 1, "id": "SMITH", "is_enabled": True}]},
+                "rest_decision": {"decision": "smith", "card_id": "BASH"},
+            },
+            api_post_fn=lambda p: (rest_posted.append(p), {"status": "ok"})[1],
+            session_cache=sc_rest,
+        )
+        self.assertEqual(rest_posted, [{"action": "choose_rest_option", "index": 1}])
+        self.assertEqual(sc_rest.get_combat_decision("ooc_binding", "rest_smith")["target_card_id"], "BASH")
+
+        # 4. compute_act_relative_floor(1, act=2) == 1
+        self.assertEqual(compute_act_relative_floor(1, act=2), 1)
+
+        # 5. Arbitrary DARK_STRENGTH is not falsely recognized via *_KNOWN suffix
+        self.assertFalse(is_known_enemy_status("DARK_STRENGTH"))
+        self.assertTrue(is_known_enemy_status("STRENGTH"))
+
+
 if __name__ == "__main__":
     unittest.main()

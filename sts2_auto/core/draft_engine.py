@@ -232,7 +232,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         return -1000
     desc = (c.get("description") or "").lower()
     if not desc.strip():
-        score = _fallback_structural_card_score(c) + get_card_enchantment_bonus(c)
+        score = _fallback_structural_card_score(c)
         return round(score, 1)
 
     sieved = sieve_card_text(c, in_combat=False)
@@ -931,6 +931,9 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
 
     # === DIMENSION 1C: DYNAMIC ENERGY CURVE SUPPLY/DEMAND & 0-COST DRAW-SLOT OPPORTUNITY COST ===
     boss_id = str(run_history.get("act_boss") or run_history.get("boss_id") or "").upper()
+    boss_ids = [str(b).upper() for b in (run_history.get("act_bosses") or []) if b]
+    if boss_id and boss_id not in boss_ids:
+        boss_ids.append(boss_id)
     if deck and len(deck) >= 5:
         cand_sieved = sieve_card_text(c, in_combat=False)
         cand_atomic = cand_sieved.get("atomic", {})
@@ -961,7 +964,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         energy_supply = int(arch.get("energy_gen_cards", 0)) + (2 if has_energy_relic else 0)
         high_cost_cnt = int(arch.get("high_cost_cards", 0))
         avg_cost = float(arch.get("avg_cost", 1.0))
-        play_cap_boss = any(bk in boss_id for bk in ("KNOWLEDGE_DEMON", "CEREMONIAL_BEAST", "TEST_SUBJECT"))
+        play_cap_boss = any(
+            any(bk in b_id for bk in ("KNOWLEDGE_DEMON", "CEREMONIAL_BEAST", "TEST_SUBJECT"))
+            for b_id in boss_ids
+        )
 
         if c_cost >= 2 and cand_e_gain == 0 and not has_snecko:
             congestion_thresh = 4 + energy_supply
@@ -989,7 +995,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             score += 5.0
 
     # === ACT BOSS TARGETED DRAFTING ===
-    score += monster_engine.get_boss_draft_bonus(c, boss_id, cur_floor)
+    if boss_ids:
+        score += max(monster_engine.get_boss_draft_bonus(c, b_id, cur_floor) for b_id in boss_ids)
+    else:
+        score += monster_engine.get_boss_draft_bonus(c, "", cur_floor)
     # === STRICT DUPLICATE PENALTY (Scaled by macro duplicate_penalty_scale) ===
     if include_duplicate_penalty:
         dup_scale = float(get_macro_param("duplicate_penalty_scale", 1.0))
@@ -1133,12 +1142,15 @@ def evaluate_card_upgrade(c, deck=None, character=""):
                 leap_txt = " ".join(str(item) for item in leap_val).lower()
             else:
                 leap_txt = str(leap_val).lower()
-            if "all cards" in leap_txt and cid != "ARMAMENTS":
-                delta_score += 60.0
-            elif "targeted" in leap_txt and cid != "TRUE_GRIT":
-                delta_score += 38.0
-            elif "ethereal" in leap_txt and cid != "APPARITION":
-                delta_score += 55.0
+            if "all cards" in leap_txt:
+                if cid != "ARMAMENTS":
+                    delta_score += 60.0
+            elif "targeted" in leap_txt:
+                if cid != "TRUE_GRIT":
+                    delta_score += 38.0
+            elif "ethereal" in leap_txt:
+                if cid != "APPARITION":
+                    delta_score += 55.0
             else:
                 delta_score += 25.0
 
@@ -1575,15 +1587,11 @@ def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False,
         return 10000
 
     # 4. Curses: NEVER transform, ONLY remove!
-    is_curse = (ctype == "Curse") or any(w in cid for w in [
-        "INJURY", "REGRET", "BAD_LUCK", "DECAY", "DOUBT", "SHAME",
-        "WRITHE", "CLUMSY", "POOR_SLEEP", "DEBT", "NORMALITY", "SPORE_MIND",
-        "CURSE_OF_THE_BELL", "FOLLY", "ENTHRALLED"
-    ])
+    is_curse = (ctype == "Curse") or is_status_or_curse_id(cid, ctype)
     if is_curse:
         if is_transform:
             return 10000
-        return -900 if any(w in cid for w in ["REGRET", "BAD_LUCK", "NORMALITY", "DECAY", "DOUBT", "SHAME", "ENTHRALLED"]) else -800
+        return -900 if cid in {"REGRET", "BAD_LUCK", "NORMALITY", "DECAY", "DOUBT", "SHAME", "ENTHRALLED"} else -800
 
     if arch is None:
         if deck is None:

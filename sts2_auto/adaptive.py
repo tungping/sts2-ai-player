@@ -118,8 +118,6 @@ _CACHED_SHARED_MTIME = 0.0
 
 def get_char_params_path(character):
     ck = normalize_char_key(character)
-    if ck == "DEFAULT":
-        ck = "IRONCLAD"
     return os.path.join(PARAMS_DIR, f"{ck.lower()}_params.json")
 
 
@@ -127,7 +125,21 @@ def load_char_params(character, force_reload=False):
     global _CACHED_CHAR_PARAMS, _CACHED_CHAR_MTIME
     ck = normalize_char_key(character)
     if ck == "DEFAULT":
-        ck = "IRONCLAD"
+        return {
+            "character": "DEFAULT",
+            "version": 2,
+            "last_updated": "",
+            "total_runs_calibrated": 0,
+            "macro_params": copy.deepcopy(DEFAULT_STRATEGY_PARAMS["macro_params"]),
+            "pending_runs": [],
+            "processed_run_seeds": [],
+            "batch_history": [],
+            "best_batch_snapshot": {
+                "batch_num": 0,
+                "fitness": 0.0,
+                "macro_params": None,
+            },
+        }
     fpath = get_char_params_path(ck)
     if not os.path.exists(fpath):
         prof = get_profile(ck)
@@ -146,10 +158,15 @@ def load_char_params(character, force_reload=False):
                 "macro_params": None,
             },
         }
-        os.makedirs(os.path.dirname(fpath), exist_ok=True)
-        with open(fpath, "w", encoding="utf-8") as fp:
-            json.dump(initial, fp, separators=(",", ":"), ensure_ascii=False)
         _CACHED_CHAR_PARAMS[ck] = initial
+        if is_test_isolation_active(fpath):
+            _CACHED_CHAR_MTIME[ck] = time.time()
+            return copy.deepcopy(initial)
+        os.makedirs(os.path.dirname(fpath), exist_ok=True)
+        tmp_path = f"{fpath}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as fp:
+            json.dump(initial, fp, separators=(",", ":"), ensure_ascii=False)
+        os.replace(tmp_path, fpath)
         _CACHED_CHAR_MTIME[ck] = os.path.getmtime(fpath)
         return copy.deepcopy(initial)
 
@@ -239,10 +256,15 @@ def load_shared_knowledge(force_reload=False):
 
     if not os.path.exists(SHARED_KNOWLEDGE_PATH):
         data = _migrate_from_strategy_params()
-        os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
-        with open(SHARED_KNOWLEDGE_PATH, "w", encoding="utf-8") as fp:
-            json.dump(data, fp, separators=(",", ":"), ensure_ascii=False)
         _CACHED_SHARED = data
+        if is_test_isolation_active(SHARED_KNOWLEDGE_PATH):
+            _CACHED_SHARED_MTIME = time.time()
+            return copy.deepcopy(data)
+        os.makedirs(os.path.dirname(SHARED_KNOWLEDGE_PATH), exist_ok=True)
+        tmp_path = f"{SHARED_KNOWLEDGE_PATH}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as fp:
+            json.dump(data, fp, separators=(",", ":"), ensure_ascii=False)
+        os.replace(tmp_path, SHARED_KNOWLEDGE_PATH)
         _CACHED_SHARED_MTIME = os.path.getmtime(SHARED_KNOWLEDGE_PATH)
         return copy.deepcopy(data)
 
@@ -579,51 +601,57 @@ def update_from_run_telemetry(
     """
     Online EMA / Bandit self-calibration from a completed run (.run file or run_history).
     """
-    if not allow_save or is_test_isolation_active(STRATEGY_PARAMS_PATH) or is_test_isolation_active(SHARED_KNOWLEDGE_PATH):
+    if (
+        not allow_save
+        or is_test_isolation_active(STRATEGY_PARAMS_PATH)
+        or is_test_isolation_active(SHARED_KNOWLEDGE_PATH)
+        or is_test_isolation_active(PARAMS_DIR)
+    ):
         return None
     char_key = normalize_char_key(character)
     seed_str = str(seed or "").strip()
 
     # 1. Update per-character pending runs & roll over if >= 10
-    char_params = load_char_params(char_key, force_reload=True)
-    c_seeds = char_params.setdefault("processed_run_seeds", [])
-    if not (seed_str and seed_str != "UNKNOWN" and seed_str in c_seeds):
-        total_major_dmg = sum(d for d, _ in (damage_events or [])) + int(killer_dmg or 0)
-        event_self_harm = any(ev_dmg >= 7 for _, _, ev_dmg in (event_choices or [])) or "BATHS" in str(killer_name or "").upper()
-        tf = int(total_floor or 1)
-        if is_win or tf >= 34:
-            act_val = 3
-        elif tf >= 18:
-            act_val = 2
-        else:
-            act_val = 1
+    if char_key != "DEFAULT":
+        char_params = load_char_params(char_key, force_reload=True)
+        c_seeds = char_params.setdefault("processed_run_seeds", [])
+        if not (seed_str and seed_str != "UNKNOWN" and seed_str in c_seeds):
+            total_major_dmg = sum(d for d, _ in (damage_events or [])) + int(killer_dmg or 0)
+            event_self_harm = any(ev_dmg >= 7 for _, _, ev_dmg in (event_choices or [])) or "BATHS" in str(killer_name or "").upper()
+            tf = int(total_floor or 1)
+            if is_win or tf >= 34:
+                act_val = 3
+            elif tf >= 18:
+                act_val = 2
+            else:
+                act_val = 1
 
-        run_summary = {
-            "seed": seed_str,
-            "character": char_key,
-            "act": act_val,
-            "floor": int(total_floor or 1),
-            "is_win": bool(is_win),
-            "major_dmg": int(total_major_dmg),
-            "killer_name": str(killer_name or ""),
-            "killer_dmg": int(killer_dmg or 0),
-            "picked_cards_count": len(picked_cards or []),
-            "event_self_harm": bool(event_self_harm),
-            "ancient_relic": str(ancient_relic or ""),
-        }
-        pending = char_params.setdefault("pending_runs", [])
-        pending.append(run_summary)
-        if seed_str and seed_str != "UNKNOWN":
-            c_seeds.append(seed_str)
-            if len(c_seeds) > 500:
-                char_params["processed_run_seeds"] = c_seeds[-500:]
+            run_summary = {
+                "seed": seed_str,
+                "character": char_key,
+                "act": act_val,
+                "floor": int(total_floor or 1),
+                "is_win": bool(is_win),
+                "major_dmg": int(total_major_dmg),
+                "killer_name": str(killer_name or ""),
+                "killer_dmg": int(killer_dmg or 0),
+                "picked_cards_count": len(picked_cards or []),
+                "event_self_harm": bool(event_self_harm),
+                "ancient_relic": str(ancient_relic or ""),
+            }
+            pending = char_params.setdefault("pending_runs", [])
+            pending.append(run_summary)
+            if seed_str and seed_str != "UNKNOWN":
+                c_seeds.append(seed_str)
+                if len(c_seeds) > 500:
+                    char_params["processed_run_seeds"] = c_seeds[-500:]
 
-        if len(char_params["pending_runs"]) >= 10:
-            batch_runs = char_params["pending_runs"][:10]
-            char_params["pending_runs"] = char_params["pending_runs"][10:]
-            _evolve_char_macro_params(char_key, char_params, batch_runs)
+            if len(char_params["pending_runs"]) >= 10:
+                batch_runs = char_params["pending_runs"][:10]
+                char_params["pending_runs"] = char_params["pending_runs"][10:]
+                _evolve_char_macro_params(char_key, char_params, batch_runs)
 
-        save_char_params(char_key, char_params)
+            save_char_params(char_key, char_params)
 
     shared = load_shared_knowledge(force_reload=True)
     seed_str = str(seed or "").strip()
@@ -693,11 +721,12 @@ def update_from_run_telemetry(
 
     save_shared_knowledge(shared)
 
-    params = load_strategy_params(force_reload=True)
-    params["total_runs_calibrated"] = shared["total_runs_calibrated"]
-    params["processed_run_seeds"] = shared["processed_run_seeds"]
-    params["character_baselines"] = shared["character_baselines"]
-    save_strategy_params(params)
+    if not shared.get("_unwritable"):
+        params = load_strategy_params(force_reload=True)
+        params["total_runs_calibrated"] = shared["total_runs_calibrated"]
+        params["processed_run_seeds"] = shared["processed_run_seeds"]
+        params["character_baselines"] = shared["character_baselines"]
+        save_strategy_params(params)
     return shared
 
 

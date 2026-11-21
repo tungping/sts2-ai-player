@@ -68,7 +68,7 @@ python3 autoplay.py watch-ooc --model "<实际模型版本>"
 - `.session_cache.json` 自动同步绑定 `run_seed` 的持久化结构（顶层键：`static_scalars`、`context_scalars`、`transient_combat_decisions`、`last_yield`、`run_state`）：
   - `static_scalars` / `context_scalars`：静态与上下文敏感的战斗残余牌/敌方状态标量；
   - `transient_combat_decisions` / `last_yield`：瞬时战斗弹窗与药水决议、最近一次挂起上下文；
-  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`seed`、`act`、`floor`、`tracked_deck`、`picked_cards`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`route_context`、`skipped_card_rewards_count`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`shop_cards_bought_on_floor`、`harvest_stall_turns`、`_potion_held_rounds`，以及局内因果账本 `decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act` 与 `loss_recap_pending`。
+  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`start_time`、`seed`、`act`、`floor`、`picked_cards`、`tracked_deck`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`act_bosses`、`route_context`、`next_node_is_boss`、`next_node_forced_elite`、`skipped_card_on_floor`、`skipped_card_rewards_floor`、`skipped_card_rewards_count`、`entered_card_reward_screen`、`last_claimed_card_items_count`、`current_pack_rerolled`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`skipped_potion_on_floor`、`skipped_special_card_floor`、`shop_cards_bought_on_floor`、`pending_enchant_type`、`pending_combat_free_select`、`harvest_stall_turns`、`last_enemy`、`death_cause`、`decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act`、`loss_recap_pending`、`last_alive_hp`、`model_version`、`game_version`、`ascension`、`autonomy_mode`、`combat_mode`、`game_mode`、`setup_confirmed`、`target_ascension`、`target_game_mode`、`target_character`、`seen_architect`，以及内部光标/轮次防抖键（`_journal_digest_cursor`、`_pending_map_transition`、`_last_seen_map_act`、`_turn_plan_acted_round`、`_harvest_*`、`_potion_held_rounds`、`_fruit_juice_failed_floor`、`_frond_ooc_failed_floor`）。
   - `run_state` 同步持久化 `combat_mode`（`heuristic` / `smart` / `full_ai`），跨冷进程调用不带 `--combat-mode` 的 `inject` 时自动沿用。
 - 每次新 `seed` 或 `GAME_OVER` 时自动清空旧局残留，Agent 无需跨 CLI 调用手动重传卡组或跳牌计数。
 
@@ -203,14 +203,14 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `RUN_SETUP_PROMPT` | 启动配置挂起（不带 `--mode` 的冷启动或 `--ask-setup`），要求 AI 以单选提问向用户确认运行模式、游戏内模式、角色与进阶（**仅列出当前存档已解锁项**） | `{"run_mode": "coach\|full_auto\|co_pilot\|combat_only\|ooc_only", "game_mode": "standard", "combat_mode": "smart", "character": "<已解锁角色>", "ascension": "MAX", "model": "<实际模型版本>"}` |
 | `USER_IN_COMBAT` | `--mode ooc_only` 下处于战斗或战斗内弹窗（脚本零战斗操作，等玩家手动打完） | 玩家打完战斗后重新运行 `step --mode ooc_only`，或注入 `{"decision": "resume"}` |
 
-### 2.3 `OUT_OF_COMBAT_DECISION`（全 11 类局外与菜单屏幕）
+### 2.3 `OUT_OF_COMBAT_DECISION`（全 12 类局外与菜单屏幕）
 
 | `screen_type` | `state_context` 核心字段 | 合法 `inject` 载荷格式 |
 | :--- | :--- | :--- |
 | `card_reward` | `cards`, `can_skip`, `can_reroll`, `can_sacrifice`, `deck_profile`, `actuarial_advisory` | `{"decision": "pick", "index": 0}` / `{"decision": "skip"}` / `{"decision": "reroll"}` / `{"decision": "sacrifice"}` |
-| `shop` | `shop_manifest`（金库、全商品与价格、前方路线与精算提示） | `{"shop_plan": [{"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "buy_potion", "index": 5, "replace_slot": 0}, {"action": "leave_shop"}]}` |
-| `fake_merchant` | 特供商品列表与价格 | `{"index": 0}` 或 `{"decision": "leave_shop"}` |
-| `rest_site` | 营火选项、`upgrade_candidates`、`deck_profile`、`actuarial_advisory` | `{"decision": "rest"}` / `{"decision": "smith", "target_card_id": "CARD_ID"}` / `{"option_index": 0}` |
+| `shop` | `shop_manifest`（金库、全商品与价格、前方路线与精算提示） | `{"shop_plan": [{"action": "use_potion", "slot": 0}, {"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "buy_potion", "index": 5, "replace_slot": 0}, {"action": "leave_shop"}]}` |
+| `fake_merchant` | 特供商品列表与价格 | `{"index": 0}` / `{"action": "use_potion", "slot": 0}` / `{"decision": "leave_shop"}` |
+| `rest_site` | 营火选项、`upgrade_candidates`、`deck_profile`、`actuarial_advisory` | `{"decision": "rest"}` / `{"decision": "smith", "target_card_id": "CARD_ID"}` / `{"decision": "cook", "target_card_ids": ["CARD_A", "CARD_B"]}` / `{"decision": "dig\|lift\|kindle\|clone\|hatch\|evolve\|restore\|proceed"}` / `{"option_index": 0}` |
 | `map` | `boss`, `route_outlook`（各分支 `elites_min`/`shops`/`rest_sites` 与飞靴消耗） | `{"node_index": 0}` |
 | `event` | `event_id`, `title`, `description`, `options`, `deck_profile`, `actuarial_advisory` | `{"option_index": 0, "target_card_ids": ["<可选后续多选卡牌 ID>"]}` |
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |

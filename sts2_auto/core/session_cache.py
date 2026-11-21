@@ -266,14 +266,21 @@ class SessionCache:
         return dict(self.run_state or {})
 
     def clear_run_state(self, clear_seed: bool = False) -> None:
-        """Clears persisted run_state snapshot and transient decisions on game over / new run."""
-        if not self.run_state and not self.transient_combat_decisions and self.last_yield is None and (not clear_seed or not self.run_seed):
+        """Clears persisted run_state snapshot and transient decisions (and combat scalars on clear_seed)."""
+        if (
+            not self.run_state
+            and not self.transient_combat_decisions
+            and self.last_yield is None
+            and (not clear_seed or (not self.run_seed and not self.static_scalars and not self.context_scalars))
+        ):
             return
         self.run_state.clear()
         self.transient_combat_decisions.clear()
         self.last_yield = None
         if clear_seed:
             self.run_seed = ""
+            self.static_scalars.clear()
+            self.context_scalars.clear()
         self._dirty = True
         self._save()
 
@@ -343,6 +350,8 @@ class SessionCache:
                 "bundle_select::",
                 "relic_select::",
                 "menu::",
+                "out_of_combat::",
+                "shop_degraded::",
             ])
         removed = 0
         for k in list(self.transient_combat_decisions.keys()):
@@ -457,7 +466,7 @@ class SessionCache:
                 self.context_scalars.pop(k, None)
             self.static_scalars[static_key] = entry
         else:
-            self.static_scalars.pop(static_key, None)
+            popped_static = self.static_scalars.pop(static_key, None)
             b_key = str(state_bucket or "DEFAULT")
             ctx_key = f"{cid}::{thash}::{b_key}"
             entry = {
@@ -468,6 +477,9 @@ class SessionCache:
                 "context_sensitive": True,
             }
             if self.context_scalars.get(ctx_key) == entry:
+                if popped_static is not None:
+                    self._dirty = True
+                    self._save()
                 return
             self.context_scalars[ctx_key] = entry
         self._dirty = True

@@ -126,8 +126,9 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     shop_hungry_gold = int(get_macro_param("shop_hungry_gold_threshold", 115))
 
     ready_for_elite = (hp_pct >= elite_min_hp_pct and (deck_power >= elite_min_deck_power or good_potions >= 1))
+    is_underdocks = False
     if cur_act == 1:
-        is_underdocks = any(k in boss_id for k in ["WATERFALL", "FYSH"])
+        is_underdocks = any(k in boss_id for k in ["WATERFALL", "FYSH", "LAGAVULIN_MATRIARCH"])
         act_biome = "UNDERDOCKS" if is_underdocks else "OVERGROWTH"
     elif cur_act == 2:
         act_biome = "ACT2"
@@ -191,6 +192,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "shop_distance": s_dist,
             "rest_distance": r_dist,
             "act_boss": eff_boss_id,
+            "act_bosses": list(run_history.get("act_bosses") or ([eff_boss_id] if eff_boss_id else [])),
             "boss_prep": boss_prep_brief,
         }
     inj_map = consume_ooc_decision(
@@ -274,6 +276,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "yield_type": "OUT_OF_COMBAT_DECISION",
             "screen_type": "map",
             "boss": eff_boss_id,
+            "bosses": list(run_history.get("act_bosses") or ([eff_boss_id] if eff_boss_id else [])),
             "boss_prep": boss_prep_brief,
             "route_outlook": outlook,
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
@@ -462,6 +465,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         "shop_distance": shop_dist,
         "rest_distance": rest_dist,
         "act_boss": eff_boss_id,
+        "act_bosses": list(run_history.get("act_bosses") or ([eff_boss_id] if eff_boss_id else [])),
         "boss_prep": boss_prep_brief,
     }
     opts_str = ", ".join([f"{o.get('type')}({o.get('col')},{o.get('row')}): {score_node(o)}" for o in next_options])
@@ -708,7 +712,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         if dec in ("smith", "upgrade"):
             target_opt = enabled_by_idx.get(opt_idx) or smith_opt
             if target_opt is not None:
-                smith_target_id = inj_rest.get("target_card_id") if isinstance(inj_rest, dict) else None
+                smith_target_id = (inj_rest.get("target_card_id") or inj_rest.get("card_id")) if isinstance(inj_rest, dict) else None
                 smith_target_idx = inj_rest.get("target_card_index") if isinstance(inj_rest, dict) else None
                 hp_cur = int(player.get("hp") or 0)
                 hp_max = max(1, int(player.get("max_hp") or 80))
@@ -865,7 +869,13 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
     forced_elite_ahead = run_history.get("next_node_forced_elite", False)
     act_num = state.get("run", {}).get("act", run_history.get("act", 1))
     act_boss = str(run_history.get("act_boss") or (state.get("route_context") or {}).get("act_boss") or "").upper()
-    boss_hp_delta = monster_engine.get_boss_rest_hp_delta(act_boss, cur_floor=current_floor, boss_ahead=boss_ahead)
+    boss_list = [str(b).upper() for b in (run_history.get("act_bosses") or (state.get("route_context") or {}).get("act_bosses") or []) if b]
+    if act_boss and act_boss not in boss_list:
+        boss_list.append(act_boss)
+    boss_hp_delta = max(
+        (monster_engine.get_boss_rest_hp_delta(b_id, cur_floor=current_floor, boss_ahead=boss_ahead) for b_id in boss_list),
+        default=0.0,
+    )
 
     rest_hp_thresh = float(get_macro_param("rest_hp_threshold", 0.48))
     act2_rest_thresh = float(get_macro_param("act2_rest_hp_threshold", 0.58)) + (boss_hp_delta if act_num >= 2 else 0.0)
@@ -1092,7 +1102,7 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
         "REGALITE", "STURDY_CLAMP", "THE_ABACUS", "TOUGH_BANDAGES", "TUNING_FORK",
         "UNDYING_SIGIL", "MINIATURE_TENT", "STONE_HUMIDIFIER", "REGAL_PILLOW",
         "TINY_MAILBOX", "DREAM_CATCHER", "VENERABLE_TEA_SET", "MEAT_CLEAVER",
-        "SHOVEL", "GIRYA"
+        "PAPER_KRANE", "SHOVEL", "GIRYA"
     ]):
         score = 92
     elif any(w in rdesc for w in ["strength", "dexterity", "energy", "focus", "block", "draw", "heal", "vulnerable", "weak"]):
@@ -1125,7 +1135,7 @@ def _resolve_shop_step_index(step, items, gold=None):
         want_cats = ("relic",)
     elif "potion" in act:
         want_cats = ("potion",)
-    elif "remove" in act or "purge" in act or raw_id == "CARD_REMOVAL":
+    elif "remove" in act or "removal" in act or "purge" in act or raw_id == "CARD_REMOVAL":
         want_cats = ("card_removal", "purge", "remove")
     elif "card" in act:
         want_cats = ("card",)
@@ -1175,6 +1185,8 @@ def _resolve_shop_step_index(step, items, gold=None):
                     if it_id != want_id:
                         break
                 return it.get("index"), it
+        if not want_id and want_cats != ("card_removal", "purge", "remove"):
+            return None, None
 
     for it in items:
         if not _is_shop_item_purchasable(it, gold=gold):
@@ -1226,6 +1238,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             if _should_sleep:
                 time.sleep(0.5)
             return {"status": "WAIT_FOR_SHOP_READY", "error": shop_error}
+        run_history["_shop_unready_retries"] = 0
         log(f"Shop unready timeout exceeded ({unready_retries} retries), falling through")
     else:
         run_history["_shop_unready_retries"] = 0
@@ -1451,10 +1464,17 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     max_potions = player.get("max_potion_slots", 3)
     scored_potions = []
     act_boss_shop = str(run_history.get("act_boss") or "").upper()
+    shop_boss_list = [str(b).upper() for b in (run_history.get("act_bosses") or []) if b]
+    if act_boss_shop and act_boss_shop not in shop_boss_list:
+        shop_boss_list.append(act_boss_shop)
     shop_floor = int(run_history.get("floor", 1) or 1)
     for it in items:
         if (it.get("category") == "potion" or it.get("type") == "potion") and it.get("is_stocked", True) and it.get("can_afford", False):
-            pq = evaluate_potion_quality(it, character) + monster_engine.get_boss_potion_bonus(it, act_boss_shop, cur_floor=shop_floor)
+            boss_pot_bonus = max(
+                (monster_engine.get_boss_potion_bonus(it, b_id, cur_floor=shop_floor) for b_id in shop_boss_list),
+                default=0.0,
+            )
+            pq = evaluate_potion_quality(it, character) + boss_pot_bonus
             scored_potions.append((pq, it))
     scored_potions.sort(key=lambda x: x[0], reverse=True)
     best_card_score = scored_cards[0][0] if scored_cards else -1
@@ -1637,6 +1657,7 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
             if _should_sleep:
                 time.sleep(0.5)
             return {"status": "WAIT_FOR_FAKE_MERCHANT_READY"}
+        run_history["_fake_merchant_unready_retries"] = 0
         log(f"Fake Merchant unready timeout exceeded ({unready_retries} retries), falling through")
     else:
         run_history["_fake_merchant_unready_retries"] = 0

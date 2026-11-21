@@ -18,9 +18,12 @@ import re
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
+import sts2_auto.state as _state_mod
 from sts2_auto.state import (
+    ShopStateSerializationError,
     reset_run_history,
     run_history,
     set_log_options,
@@ -43,6 +46,8 @@ class TestFix15BlindSpots(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.cache_path = os.path.join(self.tmpdir.name, "session_cache.json")
+        self._orig_log_stream = _state_mod._LOG_STREAM
+        self._orig_log_write_files = _state_mod._LOG_WRITE_FILES
         self.log_buf = io.StringIO()
         set_log_options(stream=self.log_buf, write_files=False)
         reset_run_history()
@@ -52,7 +57,7 @@ class TestFix15BlindSpots(unittest.TestCase):
     def tearDown(self):
         self.sleep_patcher.stop()
         reset_run_history()
-        set_log_options(stream=None, write_files=True)
+        set_log_options(stream=self._orig_log_stream, write_files=self._orig_log_write_files)
         self.tmpdir.cleanup()
 
     # -------------------------------------------------------------------------
@@ -147,27 +152,36 @@ class TestFix15BlindSpots(unittest.TestCase):
     # 3. watch / watch-ooc daemon error resiliency & CLI flags
     # -------------------------------------------------------------------------
     def test_3_watch_combat_only_handles_http_500_and_network_disconnect(self):
-        """watch_combat_only gracefully retries on HTTP 500 or network drops."""
+        """watch_combat_only gracefully retries on ShopStateSerializationError, HTTPError 500, and network drops."""
         call_count = 0
+
         def flappy_api_get():
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                return {"error": "Server error", "status_code": 500}
+                raise ShopStateSerializationError("NMerchantButton failed to serialize")
             if call_count == 2:
+                raise urllib.error.HTTPError(
+                    "http://127.0.0.1:15526/api/v1/state",
+                    500,
+                    "Internal Server Error",
+                    {},
+                    None,
+                )
+            if call_count == 3:
                 raise ConnectionError("Connection refused by STS2_MCP host")
-            # Third call returns menu to finish max_cycles
+            # Fourth call returns menu to finish max_cycles
             return {"state_type": "menu", "game_over": False}
 
         cache = SessionCache(self.cache_path)
         res = autoplay.watch_combat_only(
             api_get_fn=flappy_api_get,
             session_cache=cache,
-            max_cycles=3,
+            max_cycles=4,
             poll_interval=0.0,
         )
         self.assertEqual(res.get("status"), "WATCH_STOPPED")
-        self.assertEqual(res.get("cycles"), 3)
+        self.assertEqual(res.get("cycles"), 4)
 
     def test_3b_watch_combat_only_respects_no_gold_loot_and_keyboard_interrupt(self):
         """watch_combat_only skips gold looting when auto_loot_gold=False, handles SIGINT."""
@@ -242,6 +256,41 @@ class TestFix15BlindSpots(unittest.TestCase):
         self.assertEqual(res.get("status"), "WATCH_OOC_STOPPED")
         self.assertEqual(res.get("cycles"), 2)
         self.assertEqual(res.get("ooc_acted"), 0)
+
+    def test_3d_watch_ooc_only_resiliency_auto_start_and_interrupt(self):
+        """watch_ooc_only survives disconnects/shop errors, auto-starts from menu, and exits on KeyboardInterrupt."""
+        posted = []
+
+        def fake_post(payload):
+            posted.append(payload)
+            return {"status": "ok"}
+
+        call_idx = 0
+
+        def fake_get():
+            nonlocal call_idx
+            call_idx += 1
+            if call_idx == 1:
+                raise ConnectionError("STS2 host temporarily offline")
+            if call_idx == 2:
+                raise ShopStateSerializationError("Shop items serializing")
+            if call_idx == 3:
+                return {"state_type": "menu", "menu_screen": "main", "options": ["start_new_run"]}
+            raise KeyboardInterrupt()
+
+        cache = SessionCache(self.cache_path)
+        res = autoplay.watch_ooc_only(
+            api_get_fn=fake_get,
+            api_post_fn=fake_post,
+            session_cache=cache,
+            auto_start=True,
+            character="IRONCLAD",
+            poll_interval=0.0,
+            ooc_poll_interval=0.0,
+        )
+        self.assertEqual(res.get("status"), "WATCH_OOC_STOPPED")
+        self.assertGreaterEqual(res.get("ooc_acted", 0), 1)
+        self.assertTrue(any(p.get("action") == "menu_select" for p in posted))
 
     # -------------------------------------------------------------------------
     # 4. CLI main() exit codes on network/JSON errors
@@ -458,6 +507,34 @@ class TestFix15BlindSpots(unittest.TestCase):
             for key in act:
                 if key != "action":
                     self.assertIn(key, expected_keys, f"Action '{name}' parameter '{key}' not in C# contract")
+
+        # Also validate C# serialized state fields emitted by McpMod.StateBuilder.cs / McpMod.MultiplayerState.cs
+        sb_path = os.path.join(PROJECT_DIR, "mod", "STS2_MCP", "McpMod.StateBuilder.cs")
+        mp_path = os.path.join(PROJECT_DIR, "mod", "STS2_MCP", "McpMod.MultiplayerState.cs")
+        with open(sb_path, "r", encoding="utf-8") as f:
+            sb_content = f.read()
+        with open(mp_path, "r", encoding="utf-8") as f:
+            mp_content = f.read()
+        combined_state_cs = sb_content + "\n" + mp_content
+        required_state_keys = (
+            "seed",
+            "build_id",
+            "character_id",
+            "arrows",
+            "total_arrows",
+            "melodies_this_turn",
+            "melodies_played_this_turn",
+            "facing",
+            "min_select",
+            "max_select",
+            "selected_count",
+            "card_rarity",
+            "card_type",
+            "in_card_play",
+            "has_pending_revive",
+        )
+        for key in required_state_keys:
+            self.assertIn(f'"{key}"', combined_state_cs, f"Required state key '{key}' missing from C# StateBuilder contract")
 
     # -------------------------------------------------------------------------
     # 7. bootstrap_from_existing_recaps isolated parsing

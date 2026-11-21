@@ -392,10 +392,10 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
         C. Active Feed Harvest Lock with zero-damage stall suppresses has_guaranteed_lethal=False and emits Harvest Lock warning.
         """
         # Case A: Guaranteed lethal
-        louse_prog = _make_enemy(eid="louse_prog_1", name="Louse Progenitor", hp=12, dmg=6)
+        progenitor_e = _make_enemy(eid="louse_progenitor_1", name="Louse Progenitor", hp=12, dmg=6)
         lethal_state = {
             "state_type": "monster",
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [louse_prog]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [progenitor_e]},
             "player": {
                 "character": "Ironclad",
                 "hp": 70,
@@ -480,10 +480,10 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
         self.assertEqual(adv_b_suicide["recommended_sequence"], [{"action": "end_turn", "force": False, "label": "End Turn"}])
 
         # Case C: Feed in draw_pile with zero-damage stall suppresses has_guaranteed_lethal + emits Harvest Lock warning
-        harvest_louse = _make_enemy(eid="louse_h", name="Louse Progenitor", hp=8, dmg=5)
+        harvest_progenitor = _make_enemy(eid="louse_progenitor_h", name="Louse Progenitor", hp=8, dmg=5)
         harvest_state = {
             "state_type": "monster",
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [harvest_louse]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [harvest_progenitor]},
             "player": {
                 "character": "Ironclad",
                 "hp": 70,
@@ -512,7 +512,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
         )
 
         # Case D: Calculated Gamble + Strike must NEVER claim [Calculated Gamble, Strike] as lethal
-        gamble_enemy = _make_enemy(eid="louse_g", name="Louse Progenitor", hp=12, dmg=0)
+        gamble_enemy = _make_enemy(eid="louse_progenitor_g", name="Louse Progenitor", hp=12, dmg=0)
         gamble_state = {
             "state_type": "monster",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [gamble_enemy]},
@@ -576,7 +576,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
                 "battle": {
                     "round": 1,
                     "is_play_phase": True,
-                    "enemies": [_make_enemy("louse_1", "Louse Progenitor", hp=6, dmg=5)],
+                    "enemies": [_make_enemy("louse_progenitor_1", "Louse Progenitor", hp=6, dmg=5)],
                 },
             }
 
@@ -675,7 +675,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
                 [
                     "inject",
                     "--payload",
-                    json.dumps({"plan": [{"action": "play_card", "card_id": "STRIKE_IRONCLAD", "target_id": "louse_1"}, {"action": "end_turn"}]}),
+                    json.dumps({"plan": [{"action": "play_card", "card_id": "STRIKE_IRONCLAD", "target_id": "louse_progenitor_1"}, {"action": "end_turn"}]}),
                     "--continue",
                     "--cache-path",
                     full_cache,
@@ -1210,7 +1210,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
                 ],
                 "relics": [],
             },
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("louse_1", "Louse Progenitor", hp=10, dmg=0)]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("louse_progenitor_1", "Louse Progenitor", hp=10, dmg=0)]},
         }
         lethal_posted = []
         lethal_phase = {"step": "combat"}
@@ -1470,7 +1470,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("louse_h", "Louse Progenitor", hp=8, dmg=5)],
+                "enemies": [_make_enemy("louse_progenitor_h", "Louse Progenitor", hp=8, dmg=5)],
             },
         }
         harv_posted = []

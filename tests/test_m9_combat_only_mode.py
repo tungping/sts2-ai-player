@@ -33,7 +33,7 @@ def _make_card(
     }
 
 
-def _make_enemy(eid="louse_1", name="Louse Progenitor", hp=12, dmg=6):
+def _make_enemy(eid="louse_progenitor_1", name="Louse Progenitor", hp=12, dmg=6):
     return {
         "entity_id": eid,
         "name": name,
@@ -473,7 +473,7 @@ class TestM9CombatOnlyMode(unittest.TestCase):
                 "battle": {
                     "round": 1,
                     "is_play_phase": True,
-                    "enemies": [_make_enemy("louse_w", "Louse Progenitor", hp=6, dmg=5)],
+                    "enemies": [_make_enemy("louse_progenitor_w", "Louse Progenitor", hp=6, dmg=5)],
                 },
             },
             {

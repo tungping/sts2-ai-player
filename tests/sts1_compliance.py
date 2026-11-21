@@ -9,9 +9,9 @@ import base64
 import os
 import re
 import sys
-from typing import List, Optional
+from typing import Dict, List, Optional
 
-_CACHED_VIOLATIONS: Optional[List[str]] = None
+_CACHED_VIOLATIONS: Dict[str, List[str]] = {}
 
 # B64 encoded list of legacy STS1 forbidden terms to prevent self-matching in static scanners
 _B64_UPPER_IDS = (
@@ -45,7 +45,9 @@ _B64_PHRASE_TERMS = (
     "a2VyLHNwaWtlcixkaXNhcm0sZmxpZ2h0LHNoYWNrbGVkLGN1cnNlZCB0b21lLGN1cnNlZF"
     "90b21lLGJpZyBmaXNoLGJpZ19maXNoLHdhaF9jbGVhdmUsZGVtb25fc2xheWVyLHNoaWVs"
     "ZF9jaGFyZ2UsaGVhdnlfYmxvdyxnLW5vYixnX25vYixpc19ub2Isbm9iX2VucmFnZSxhbW"
-    "Jyb3NpYSxzdGVyb2lkLGNhcm5hZ2VfYWx0LG5vYl8xLGNhcm5hZ2U="
+    "Jyb3NpYSxzdGVyb2lkLGNhcm5hZ2VfYWx0LG5vYl8xLGNhcm5hZ2UsdGhvdXNhbmQgY3V0"
+    "cyx0aG91c2FuZF9jdXRzLHBhbmFjZWEsbWFkbmVzcyxwdW1tZWwscGFyYXNpdGUsY3VsdG"
+    "lzdA=="
 )
 
 def _build_trie_regex(words: List[str]) -> re.Pattern:
@@ -84,8 +86,8 @@ _PHRASE_TERMS = base64.b64decode(_B64_PHRASE_TERMS).decode("utf-8").split(",")
 
 _ID_RE = _build_trie_regex(_UPPER_IDS)
 _PHRASE_RE = _build_trie_regex([t.lower() for t in _PHRASE_TERMS])
-_LAGAVULIN_RE = re.compile(r"\blagavulin\b(?!\s*matriarch)", re.IGNORECASE)
-_LOUSE_RE = re.compile(r"\blouse\b(?!\s*progenitor)(?<!progenitor\s)", re.IGNORECASE)
+_LAGAVULIN_RE = re.compile(r"(?<![a-z0-9])lagavulin(?!(?:_|\s+)?matriarch(?![a-z]))", re.IGNORECASE)
+_LOUSE_RE = re.compile(r"(?<![a-z0-9])louse(?!(?:_|\s+)?progenitor(?![a-z]))", re.IGNORECASE)
 _NOB_RE = re.compile(r"\bnob\b", re.IGNORECASE)
 _AUTOMATON_SENTRY_RE = re.compile(r"\bautomaton\s+sentry\b", re.IGNORECASE)
 
@@ -103,12 +105,11 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
     Scans autoplay.py, sts2_auto/, tests/, mod/, and .agents/skills/ for forbidden STS1 terms.
     Returns a list of violation description strings. Empty list indicates 100% compliance.
     """
-    global _CACHED_VIOLATIONS
-    if _CACHED_VIOLATIONS is not None and not force_rescan:
-        return _CACHED_VIOLATIONS
-
     if not pkg_root:
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cache_key = os.path.abspath(pkg_root)
+    if cache_key in _CACHED_VIOLATIONS and not force_rescan:
+        return list(_CACHED_VIOLATIONS[cache_key])
 
     skip_files = {
         "sts1_compliance.py",
@@ -167,7 +168,7 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
                         violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> lagavulin")
                 if "louse" in l_low:
                     m4 = _LOUSE_RE.search(l_low)
-                    if m4 and "louse_progenitor" not in l_low and "louse progenitor" not in l_low and "louse_prog" not in l_low:
+                    if m4:
                         violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated louse")
                 if "nob" in l_low:
                     m5 = _NOB_RE.search(l_low)
@@ -180,8 +181,8 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
         except Exception:
             pass
 
-    _CACHED_VIOLATIONS = violations
-    return violations
+    _CACHED_VIOLATIONS[cache_key] = violations
+    return list(violations)
 
 
 if __name__ == "__main__":

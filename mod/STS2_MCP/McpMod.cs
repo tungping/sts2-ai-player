@@ -164,8 +164,7 @@ public static partial class McpMod
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_serverCts.Token);
         cts.CancelAfter(timeoutMs);
 
-        CancellationTokenRegistration reg = default;
-        reg = cts.Token.Register(() =>
+        var reg = cts.Token.Register(() =>
         {
             if (_serverCts.IsCancellationRequested)
             {
@@ -175,18 +174,19 @@ public static partial class McpMod
             {
                 tcs.TrySetException(new TimeoutException($"Operation on main thread timed out after {timeoutMs}ms."));
             }
-            reg.Dispose();
-            cts.Dispose();
         });
+
+        _ = tcs.Task.ContinueWith(_ =>
+        {
+            try { reg.Dispose(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }, TaskScheduler.Default);
 
         _mainThreadQueue.Enqueue(() =>
         {
             if (tcs.Task.IsCompleted)
-            {
-                reg.Dispose();
-                cts.Dispose();
                 return;
-            }
+
             try
             {
                 tcs.TrySetResult(func());
@@ -194,11 +194,6 @@ public static partial class McpMod
             catch (Exception ex)
             {
                 tcs.TrySetException(ex);
-            }
-            finally
-            {
-                reg.Dispose();
-                cts.Dispose();
             }
         });
 
@@ -239,6 +234,7 @@ public static partial class McpMod
             if (!string.IsNullOrEmpty(origin))
             {
                 if (Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+                    (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
                     (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)))
                 {
                     response.Headers.Add("Access-Control-Allow-Origin", origin);

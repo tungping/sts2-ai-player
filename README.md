@@ -113,24 +113,26 @@ python3 -u autoplay.py 10
 │   ├── state.py                             # API/Wiki 通信、run_history 状态追踪、日志与战报输出
 │   ├── adaptive.py                          # 宏观风控基线、批次级自校准与精算提示（零微观偏置表）
 │   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
-│   ├── core/
-│   │   ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
-│   │   ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
-│   │   ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
-│   │   ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
-│   │   ├── turn_planner.py                  # smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
-│   │   ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
-│   │   ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
-│   │   ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
-│   │   └── monster_engine.py                # 怪物机制与威胁辅助建模
-│   └── params/                              # 职业宏观参数与精算基线配置
+│   ├── profiles/                            # 6 角色静态与机制档案（Ironclad/Silent/Defect/Regent/Necrobinder/Fool）
+│   ├── params/                              # 分职业宏观参数与共享经验基线
+│   └── core/
+│       ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
+│       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
+│       ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
+│       ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
+│       ├── turn_planner.py                  # smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
+│       ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
+│       ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
+│       ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
+│       └── monster_engine.py                # 怪物机制与威胁辅助建模
+├── scripts/
+│   └── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
 ├── tests/                                   # 离线全链路回归测试套件（280+ 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
 │   ├── test_m1_sieve_and_macro.py ~ test_m10_ooc_only_and_setup.py     # 里程碑 M1~M10 回归套件
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
-├── IMPLEMENTATION_PLAN.md                   # 实施蓝图与验收台账
 ├── handover.md                              # 现场定位、Bug 交接闭环与审查记录（纳入版本跟踪）
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
 ├── .session_cache.json                      # 运行时断点缓存（.gitignore 忽略）

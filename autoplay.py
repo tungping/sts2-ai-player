@@ -91,6 +91,9 @@ PERSISTENT_RUN_STATE_KEYS = (
     "events",
     "ancient_choice",
     "act_boss",
+    "act_bosses",
+    "_last_seen_map_act",
+    "entered_card_reward_screen",
     "route_context",
     "next_node_is_boss",
     "next_node_forced_elite",
@@ -566,7 +569,12 @@ def sync_run_history_from_state(
     _restore_if_cold_process(session_cache)
 
     if run_data:
-        run_history["act"] = run_data.get("act", run_history.get("act", 1))
+        prev_act_rh = run_history.get("act")
+        new_act_rh = run_data.get("act", prev_act_rh or 1)
+        if prev_act_rh is not None and run_data.get("act") is not None and int(new_act_rh) != int(prev_act_rh):
+            run_history["act_boss"] = ""
+            run_history["act_bosses"] = []
+        run_history["act"] = new_act_rh
         run_history["floor"] = run_data.get("floor", run_history.get("floor", 0))
         if run_data.get("ascension") is not None:
             try:
@@ -704,14 +712,12 @@ def is_in_combat_context(state: Dict[str, Any]) -> bool:
         )
     if stype == "card_select":
         cs = state.get("card_select") or {}
-        prompt_l = str(cs.get("prompt") or "").lower()
         return bool(
             cs.get("in_combat")
             or state.get("battle")
             or player.get("hand")
             or player.get("draw_pile")
             or player.get("discard_pile")
-            or any(w in prompt_l for w in ("hand", "draw pile", "discard pile", "exhaust pile", "this turn"))
         )
     return False
 
@@ -801,10 +807,11 @@ def _extract_shop_gold(raw_yield: Dict[str, Any], state: Dict[str, Any]) -> int:
 
 
 def _has_heavy_event_risk_or_deck_alteration(raw_yield: Dict[str, Any], state: Dict[str, Any]) -> Optional[str]:
-    ev_id = str(raw_yield.get("event_id") or (state.get("event") or {}).get("id") or "").upper()
-    title = str(raw_yield.get("title") or (state.get("event") or {}).get("title") or "")
-    desc = str(raw_yield.get("description") or (state.get("event") or {}).get("description") or "")
-    options = raw_yield.get("options") or (state.get("event") or {}).get("options") or []
+    ev_obj = state.get("event") if isinstance(state.get("event"), dict) else {}
+    ev_id = str(raw_yield.get("event_id") or ev_obj.get("event_id") or ev_obj.get("id") or "").upper()
+    title = str(raw_yield.get("title") or ev_obj.get("event_name") or ev_obj.get("title") or "")
+    desc = str(raw_yield.get("description") or ev_obj.get("body") or ev_obj.get("description") or "")
+    options = raw_yield.get("options") or ev_obj.get("options") or []
 
     if "TINKER" in ev_id or "tinker time" in title.lower():
         return "Tinker Time custom card creation choice"
@@ -2594,7 +2601,7 @@ def step_autopilot(
                 except Exception as exc:
                     log(f"GAME_OVER main_menu return skipped: {exc}")
             cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
-            cache.clear_run_state(clear_seed=True)
+            cache.clear_run_state(clear_seed=False)
             cache.clear_last_yield()
             _cleanup_act_handoff_file(cache, is_mock=is_mock)
             reset_run_history(preserve_config=True)
@@ -3035,9 +3042,14 @@ def normalize_and_apply_injection(
     if isinstance(data, dict):
         has_direct_scalar_keys = any(k in data for k in COMBAT_JIT_SCALAR_KEYS | ENEMY_JIT_SCALAR_KEYS)
         has_pure_jit_envelope = any(k in data for k in ("card_scalars", "enemy_scalars", "unknown_cards", "unknown_enemy_statuses"))
+        ooc_action_decisions = {
+            "smith", "rest", "upgrade", "cook", "dig", "lift", "kindle", "clone", "hatch", "evolve", "restore",
+            "pick", "skip", "reroll", "sacrifice", "leave", "leave_shop", "proceed", "confirm", "ack", "continue",
+        }
+        dec_token = str(data.get("decision") or data.get("action") or "").strip().lower()
         if target_yield_type == "COMBAT_JIT_PRICING":
             is_jit_payload = True
-        elif not is_explicit_ooc_context:
+        elif not is_explicit_ooc_context and dec_token not in ooc_action_decisions:
             has_jit_envelope_keys = any(
                 k in data for k in ("card_scalars", "cards", "unknown_cards", "enemy_scalars", "enemy_statuses", "unknown_enemy_statuses", "scalars", "card_id")
             )
@@ -3362,19 +3374,52 @@ def run_continuous(target_runs: int = 1) -> None:
     )
 
     stuck_counter = 0
-    last_state_type = None
+    shop_err_counter = 0
+    last_progress_sig = None
+
+    def _run_continuous_progress_sig(st: Dict[str, Any]) -> Any:
+        stype_loc = str(st.get("state_type") or "unknown").lower()
+        if stype_loc in ("monster", "elite", "boss", "combat"):
+            battle = st.get("battle") or {}
+            player = st.get("player") or {}
+            enemies = battle.get("enemies") or []
+            return (
+                stype_loc,
+                int(battle.get("round") or 0),
+                bool(battle.get("is_play_phase")),
+                int(player.get("hp") or 0),
+                int(player.get("block") or 0),
+                int(player.get("energy") or 0),
+                len(player.get("hand") or ()),
+                tuple(
+                    (e.get("entity_id") or e.get("id"), int(e.get("hp") or 0), int(e.get("block") or 0))
+                    for e in enemies
+                ),
+            )
+        if stype_loc == "shop":
+            shop = st.get("shop") or {}
+            items = shop.get("items") or shop.get("entries") or []
+            stocked_cnt = sum(1 for it in items if isinstance(it, dict) and it.get("is_stocked", True))
+            return (stype_loc, int((st.get("player") or {}).get("gold") or 0), stocked_cnt)
+        return (stype_loc, (st.get("run") or {}).get("floor"), int((st.get("player") or {}).get("hp") or 0))
 
     while True:
         try:
             state = _default_api_get()
             is_shop_err, shop_err_detail = _detect_shop_serialization_error(state)
             if is_shop_err:
+                shop_err_counter += 1
+                if shop_err_counter >= 30:
+                    raise RuntimeError(f"Circuit breaker tripped: persistent shop serialization error ({shop_err_detail})")
                 log(f"[Shop Serialization] Detected {shop_err_detail}, backing off 1.0s...")
                 time.sleep(1.0)
                 continue
         except Exception as e:
             is_shop_err, shop_err_detail = _detect_shop_serialization_error(e)
             if is_shop_err:
+                shop_err_counter += 1
+                if shop_err_counter >= 30:
+                    raise RuntimeError(f"Circuit breaker tripped: persistent shop serialization error ({shop_err_detail})")
                 log(f"[Shop Serialization] Detected {shop_err_detail}, backing off 1.0s...")
                 time.sleep(1.0)
                 continue
@@ -3382,8 +3427,10 @@ def run_continuous(target_runs: int = 1) -> None:
             time.sleep(1.5)
             continue
 
+        shop_err_counter = 0
         stype = state.get("state_type", "unknown")
-        if stype == last_state_type:
+        progress_sig = _run_continuous_progress_sig(state)
+        if progress_sig == last_progress_sig:
             stuck_counter += 1
             if stuck_counter >= 30:
                 log(f"[CIRCUIT_BREAKER] Stuck loop detected in state '{stype}' (stuck_counter={stuck_counter}). Tripping circuit breaker.")
@@ -3395,7 +3442,7 @@ def run_continuous(target_runs: int = 1) -> None:
                 time.sleep(1)
         else:
             stuck_counter = 0
-            last_state_type = stype
+            last_progress_sig = progress_sig
 
         outcome = dispatch_state(state, session_cache=cache, yield_for_agent=False)
         if outcome["kind"] == "MENU":
@@ -3453,6 +3500,8 @@ def _handle_watch_game_over(
     Returns (updated_game_over_sig, run_just_completed).
     """
     run_data = state.get("run") or {}
+    if last_game_over_sig is not None and not run_data:
+        return last_game_over_sig, False
     r_seed = run_data.get("seed") or run_history.get("seed") or ""
     r_act = run_data.get("act") or run_history.get("act") or 1
     r_floor = run_data.get("floor") or run_history.get("floor") or 1
@@ -3483,9 +3532,9 @@ def _handle_watch_game_over(
         )
     log(f"{log_tag} Run complete ({'VICTORY' if is_win else 'DEFEAT'}, Floor {run_history.get('floor', 1)}) — leaving game_over screen for user.")
     cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
-    cache.clear_run_state()
+    cache.clear_run_state(clear_seed=False)
     cache.clear_last_yield()
-    _cleanup_act_handoff_file(cache)
+    _cleanup_act_handoff_file(cache, is_mock=is_mock)
     reset_run_history()
     _resolve_autonomy_mode(autonomy_mode, session_cache=cache)
     if autonomy_mode == "combat_only":
@@ -3583,7 +3632,7 @@ def watch_combat_only(
             stype = str(state.get("state_type") or "unknown").lower()
             if stype == "menu":
                 last_game_over_sig = None
-                _cleanup_act_handoff_file(cache)
+                _cleanup_act_handoff_file(cache, is_mock=is_mock)
                 label = "menu"
                 if last_ooc_label != label:
                     log("[watch] At menu — waiting for user to start or continue a run...")
@@ -3748,7 +3797,7 @@ def watch_ooc_only(
             stype = str(state.get("state_type") or "unknown").lower()
             if stype == "menu":
                 last_game_over_sig = None
-                _cleanup_act_handoff_file(cache)
+                _cleanup_act_handoff_file(cache, is_mock=is_mock)
                 if auto_start:
                     dispatch_state(
                         state,

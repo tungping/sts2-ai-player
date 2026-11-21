@@ -600,7 +600,7 @@ public static partial class McpMod
         catch { return null; }
     }
 
-    private static string? ResolveProfileProgressPath(int profileId)
+    private static string? ResolveProfileProgressPath(int profileId, string? activeSteamId = null)
     {
         var progressPath = GetProfileProgressPath(profileId);
         if (!string.IsNullOrWhiteSpace(progressPath) && Path.IsPathRooted(progressPath))
@@ -608,7 +608,7 @@ public static partial class McpMod
 
         var profileRoot = GetProfileRootFromProgressPath(progressPath, profileId);
 
-        foreach (var saveRoot in EnumerateSaveRoots())
+        foreach (var saveRoot in EnumerateSaveRoots(activeSteamId ?? GetActiveSteamId()))
         {
             var absolutePath = Path.Combine(saveRoot, profileRoot, "saves", "progress.save");
             if (File.Exists(absolutePath))
@@ -628,7 +628,7 @@ public static partial class McpMod
                 return currentRunPath;
         }
 
-        foreach (var saveRoot in EnumerateSaveRoots())
+        foreach (var saveRoot in EnumerateSaveRoots(snapshot.ActiveSteamId))
         {
             var absolutePath = Path.Combine(saveRoot, snapshot.ProfileRoot, "saves", "current_run.save");
             if (File.Exists(absolutePath))
