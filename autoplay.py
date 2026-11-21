@@ -1489,24 +1489,34 @@ def start_new_run(
             log(f"Abandoning previous saved run before starting new run -> {ab_res.get('status')}")
             if _should_sleep:
                 time.sleep(0.5)
+            if isinstance(ab_res, dict) and ab_res.get("status") == "error":
+                log(f"[WARNING] abandon_run error: {ab_res}")
+                return
             yes_res = api_post({"action": "menu_select", "option": "yes"})
             log(f"Confirmed abandon_run -> {yes_res.get('status')}")
             if _should_sleep:
                 time.sleep(0.6)
+            if isinstance(yes_res, dict) and yes_res.get("status") == "error":
+                log(f"[WARNING] confirm abandon_run error: {yes_res}")
+                return
         sp_res = api_post({"action": "menu_select", "option": "singleplayer"})
         if isinstance(sp_res, dict) and sp_res.get("status") == "error":
             log(f"[WARNING] singleplayer menu_select error: {sp_res}")
+            return
         if _should_sleep:
             time.sleep(0.6)
     gm_res = api_post({"action": "menu_select", "option": preserved_game_mode})
     if isinstance(gm_res, dict) and gm_res.get("status") == "error":
         log(f"[WARNING] {preserved_game_mode} menu_select error: {gm_res}")
+        return
     if _should_sleep:
         time.sleep(0.6)
     if preserved_game_mode == "daily":
         res2 = api_post({"action": "menu_select", "option": "embark"})
         log(f"Embarked on daily run: {res2.get('status')}")
         _mark_embark_in_flight(res2)
+        run_history["target_character"] = None
+        run_history["target_game_mode"] = None
         if _should_sleep:
             time.sleep(1.5)
         return
@@ -1518,6 +1528,8 @@ def start_new_run(
     res2 = api_post({"action": "menu_select", "option": "embark"})
     log(f"Embarked on run: {res2.get('status')}")
     _mark_embark_in_flight(res2)
+    run_history["target_character"] = None
+    run_history["target_game_mode"] = None
     if _should_sleep:
         time.sleep(1.5)
 def _archive_act_digest(act_num: int, state: Dict[str, Any]) -> Dict[str, Any]:
@@ -1674,10 +1686,11 @@ def dispatch_state(
                 return {"kind": "STEP"}
             run_history["_embark_in_flight"] = None
         eff_character = str(character or "").strip().upper()
+        eff_gm = str(game_mode or "").strip().lower()
         has_new_run_intent = (
             bool(auto_start)
-            or (bool(eff_character) and eff_character != "RANDOM_CHARACTER")
-            or (str(game_mode or "").strip().lower() not in ("", "standard", "continue"))
+            or bool(eff_character)
+            or (bool(eff_gm) and eff_gm != "continue")
         )
         if "continue" in options and not has_new_run_intent:
             res = api_post({"action": "menu_select", "option": "continue"})
@@ -2410,16 +2423,19 @@ def step_autopilot(
                 }
             elif stuck_counter > 25:
                 post_fn = post_for_dispatch or _default_api_post
-                log(f"[WARNING] Potential soft-lock in {stype} (stuck_counter={stuck_counter}), trying proceed...")
-                post_fn({"action": "proceed"})
+                if stype in ("rewards", "rest_site", "shop", "fake_merchant", "treasure", "overlay"):
+                    log(f"[WARNING] Potential soft-lock in {stype} (stuck_counter={stuck_counter}), trying proceed...")
+                    post_fn({"action": "proceed"})
+                else:
+                    log(f"[WARNING] Potential soft-lock in {stype} (stuck_counter={stuck_counter}), waiting for circuit breaker...")
         else:
             stuck_counter = 0
             last_state_type = stype
 
-        eff_char = character or run_history.get("target_character")
+        eff_char = character or run_history.get("target_character") or None
         if auto_start and not eff_char:
             eff_char = "RANDOM_CHARACTER"
-        eff_gm = game_mode or run_history.get("target_game_mode") or run_history.get("game_mode")
+        eff_gm = game_mode or run_history.get("target_game_mode") or None
         eff_asc = ascension if ascension is not None else run_history.get("target_ascension")
         outcome = dispatch_state(
             state,
@@ -3916,7 +3932,7 @@ def main(
         asc_val = getattr(args, "ascension", None)
         if asc_val is not None:
             s_asc = str(asc_val).strip().upper()
-            if s_asc != "MAX" and not s_asc.isdigit():
+            if s_asc != "MAX" and not (s_asc.isdigit() and 0 <= int(s_asc) <= 20):
                 print(_dump_json({"status": "ERROR", "error": f"Invalid --ascension '{asc_val}'. Expected 'MAX' or 0..20."}), flush=True)
                 return 1
 

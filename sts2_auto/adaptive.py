@@ -184,7 +184,7 @@ def save_char_params(character, params_data):
     global _CACHED_CHAR_PARAMS, _CACHED_CHAR_MTIME
     ck = normalize_char_key(character)
     if ck == "DEFAULT":
-        ck = "IRONCLAD"
+        return
     if params_data.get("character") == "DEFAULT":
         params_data["character"] = ck
     fpath = get_char_params_path(ck)
@@ -851,7 +851,9 @@ def parse_recap_markdown_runs(filepath):
                             event_choices.append((m_ev.group(1), m_ev.group(2), int(m_ev.group(3) or 0)))
 
             if not is_win:
-                for m_d in re.finditer(r"第\d+层【([^】]+)】\(-(\d+)血\)", blk_facts):
+                m_dmg_line = re.search(r"\*\*道中大战损\*\*：([^\n]+)", blk)
+                dmg_src = m_dmg_line.group(1) if m_dmg_line else re.sub(r"-\s*\*\*事件选择\*\*：[^\n]*", "", blk_facts)
+                for m_d in re.finditer(r"第\s*\d+\s*层【([^】]+)】\(-(\d+)血\)", dmg_src):
                     damage_events.append((int(m_d.group(2)), m_d.group(1)))
         runs.append({
             "seed": seed,

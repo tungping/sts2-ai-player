@@ -755,7 +755,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
             "state_type": "shop",
             "run": {"act": 1, "floor": 4},
             "player": {"character": "Ironclad", "hp": 70, "max_hp": 80, "gold": 12, "deck": []},
-            "shop": {"items": []},
+            "shop": {"items": [], "can_proceed": True},
         }
         posted = []
         handle_shop(empty_shop_state, api_post_fn=lambda p: posted.append(dict(p)) or {"status": "ok"}, yield_for_agent=True)

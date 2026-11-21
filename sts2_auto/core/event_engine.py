@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple, Set
 from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
@@ -223,9 +224,21 @@ def handle_rewards(state, api_post_fn=None):
         # Returning from card_reward screen:
         # If the reward button was NOT removed (i.e. normal Skip rather than Pick or Pael's Wing Sacrifice),
         # len(card_items) is still >= last_card_cnt, so advance past this skipped pack.
-        if isinstance(last_card_cnt, int) and last_card_cnt > 0 and len(card_items) >= last_card_cnt:
+        if (
+            isinstance(last_card_cnt, int)
+            and last_card_cnt > 0
+            and len(card_items) >= last_card_cnt
+            and run_history.get("entered_card_reward_screen")
+        ):
             run_history["skipped_card_rewards_count"] = run_history.get("skipped_card_rewards_count", 0) + 1
-        run_history["last_claimed_card_items_count"] = None
+            run_history["last_claimed_card_items_count"] = None
+            run_history["entered_card_reward_screen"] = False
+        elif run_history.get("entered_card_reward_screen") is False:
+            # 1-frame animation debounce: haven't entered card_reward yet, do not skip
+            pass
+        else:
+            run_history["last_claimed_card_items_count"] = None
+            run_history["entered_card_reward_screen"] = False
 
     skipped_card_cnt = max(0, int(run_history.get("skipped_card_rewards_count", 0)))
 
@@ -267,6 +280,8 @@ def handle_rewards(state, api_post_fn=None):
             log(f"{item.get('_replace_log')} -> {d_res.get('status')}")
             if _should_sleep:
                 time.sleep(0.4)
+            if isinstance(d_res, dict) and d_res.get("status") == "error":
+                return
         res = api_post({"action": "claim_reward", "index": idx})
         log(f"Claimed reward {itype} (idx {idx}) -> {res.get('status')}")
         if _should_sleep:
@@ -278,10 +293,12 @@ def handle_rewards(state, api_post_fn=None):
         item = unvisited_card_items[0]
         idx = item.get("index", 0)
         itype = item.get("type")
-        run_history["last_claimed_card_items_count"] = len(card_items)
-        run_history["current_pack_rerolled"] = False
         res = api_post({"action": "claim_reward", "index": idx})
         log(f"Claimed reward {itype} (idx {idx}, pack {skipped_card_cnt + 1}/{len(card_items)}) -> {res.get('status')}")
+        if isinstance(res, dict) and res.get("status") == "ok":
+            run_history["last_claimed_card_items_count"] = len(card_items)
+            run_history["entered_card_reward_screen"] = False
+        run_history["current_pack_rerolled"] = False
         if _should_sleep:
             time.sleep(0.6)
     elif rewards.get("can_proceed"):
@@ -307,11 +324,14 @@ def _trigger_card_reward_alternative(card_reward, option_id, api_post_fn=None):
         and "can_reroll" not in card_reward
         and "can_sacrifice" not in card_reward
     ):
-        os.system(
-            "osascript -e 'tell application \"SlayTheSpire2\" to activate' "
-            "-e 'delay 0.12' "
-            "-e 'tell application \"System Events\" to key code 7'"
-        )
+        if sys.platform == "darwin":
+            import subprocess
+            subprocess.run(
+                ["osascript", "-e", 'tell application "SlayTheSpire2" to activate', "-e", "delay 0.12", "-e", 'tell application "System Events" to key code 7'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
         return {"status": "ok", "option_id": option_id, "via": "hotkey_x"}
     return api_post({"action": "skip_card_reward", "option": option_id})
 
@@ -359,6 +379,7 @@ def _record_skipped_card_reward():
 def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
+    run_history["entered_card_reward_screen"] = True
     card_reward = state.get("card_reward", {})
     cards = card_reward.get("cards", [])
     battle = state.get("battle") or {}
@@ -876,7 +897,7 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
         elif "ECTOPLASM" in relic_name:
             score = 70
 
-    if score == 50 or "DARV" in event_id:
+    if score == 50:
         if "energy" in desc:
             score += 25
         if "draw" in desc:
@@ -952,10 +973,11 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
 
     inj_ev = consume_ooc_decision(state, session_cache, ("event", "out_of_combat"), ("event_decision",))
     if inj_ev is not None:
+        follow_ids = None
         if isinstance(inj_ev, dict):
-            follow_ids = inj_ev.get("target_card_ids") or inj_ev.get("follow_up_card_ids")
-            if isinstance(follow_ids, list):
-                set_ooc_binding(session_cache, "event_card_select", {"target_card_ids": list(follow_ids)})
+            raw_follow = inj_ev.get("target_card_ids") or inj_ev.get("follow_up_card_ids")
+            if isinstance(raw_follow, list):
+                follow_ids = list(raw_follow)
             opt_idx = inj_ev.get("option_index") if inj_ev.get("option_index") is not None else inj_ev.get("index")
         elif isinstance(inj_ev, int):
             opt_idx = inj_ev
@@ -971,7 +993,12 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 if not any(o.get("index") == opt_idx and o.get("is_locked") for o in options):
                     chosen = unlocked_options[opt_idx]
             if chosen is not None:
-                api_post({"action": "choose_event_option", "index": chosen["index"]})
+                res = api_post({"action": "choose_event_option", "index": chosen["index"]})
+                if isinstance(res, dict) and res.get("status") == "error":
+                    log(f"Event: Option selection failed -> {res}")
+                    return
+                if follow_ids is not None:
+                    set_ooc_binding(session_cache, "event_card_select", {"target_card_ids": follow_ids})
                 run_history["events"].append(chosen.get("title", "EventOption"))
                 chosen_label = _ev_opt_label(chosen, prefer_relic=is_ancient_ev)
                 alt_labels = [_ev_opt_label(o, prefer_relic=is_ancient_ev) for o in unlocked_options if o is not chosen]
@@ -1278,8 +1305,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 n_defends = sum(1 for dc in (deck or []) if (str(dc.get("id", "")).upper().startswith("DEFEND_") or str(dc.get("name", "")).replace("+", "").strip() == "Defend") and not dc.get("enchantment"))
                 relic_ids = [str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (player.get("relics") or [])]
                 has_dex_synergy = (
-                    ("dexterity" in arch.get("synergies", set()))
-                    or any("dexterity" in str(dc.get("description", "")).lower() for dc in (deck or []))
+                    any("dexterity" in str(dc.get("description", "")).lower() for dc in (deck or []))
                     or any(any(k in r for k in ["KUNAI", "ODDLY_SMOOTH_STONE", "FOOTWORK"]) for r in relic_ids)
                     or any("FOOTWORK" in str(dc.get("id", "")).upper() for dc in (deck or []))
                 )
@@ -1804,7 +1830,7 @@ def _execute_card_select_request(
                 shop_sum["expecting_removal"] = False
                 shop_sum.pop("pending_remove_target", None)
 
-    if newly_picked_cards or (is_exact_list and resolved_all and all(idx in selected_indices for idx in resolved_all)):
+    if newly_picked_cards or ((is_exact_list or is_up_to) and resolved_all and all(idx in selected_indices for idx in resolved_all)):
         all_targets_selected = bool(resolved_all) and all(idx in selected_indices for idx in resolved_all)
         should_confirm = allow_confirm and (
             (len(selected_indices) >= target_count)
@@ -2557,7 +2583,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     picked_ids = {id(c) for c in picked}
                     extras = sorted((c for c in cards if id(c) not in picked_ids), key=discard_priority)
                     picked.extend(extras[: min_select - len(picked)])
-                selected_targets = picked[:max_select]
+                selected_targets = picked[:max(0, max_select - len(selected_cards))]
                 target = None
             else:
                 target = min(cards, key=discard_priority)

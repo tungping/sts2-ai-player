@@ -6459,7 +6459,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             # Boss preparation potion lock:
             # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
             # (Disabled for expendable potions when Delicate Frond is active, since slots refill every combat!)
-            is_near_boss = (floor_num % 17 >= 11) or run_history.get("next_node_is_boss", False)
+            is_near_boss = (monster_engine.compute_act_relative_floor(floor_num, act=run_history.get("act")) >= 11) or run_history.get("next_node_is_boss", False)
             if is_near_boss and stype not in ["elite", "boss"] and not frond_expendable:
                 if hp_pct > 0.45 and unblocked < (hp - 15):
                     if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):

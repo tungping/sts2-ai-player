@@ -3229,7 +3229,7 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
             set_ooc_binding(session_cache, "shop_plan_queue", [{"index": 1, "want_id": "VAJRA"}])
             state = {
-                "shop": {"error": "Shop not initialized", "items": [], "can_proceed": False},
+                "shop": {"items": [], "can_proceed": False},
                 "player": {"gold": 300, "deck": []},
             }
             api_calls = []
@@ -3240,6 +3240,7 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             )
             # Shop unready should not execute purchase or proceed, and must preserve shop_plan_queue
             self.assertEqual(len(api_calls), 0)
+            self.assertEqual(res.get("status"), "WAIT_FOR_SHOP_READY")
             saved_q = get_ooc_binding(session_cache, "shop_plan_queue")
             self.assertEqual(len(saved_q), 1)
             self.assertEqual(saved_q[0]["want_id"], "VAJRA")
@@ -3270,26 +3271,66 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
         import os
         from sts2_auto.core.session_cache import SessionCache
         from sts2_auto.core.route_shop_engine import handle_rest_site
+        from sts2_auto.core.context_compiler import get_ooc_binding
 
         with tempfile.TemporaryDirectory() as td:
             session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
-            # Campfire with rest option and can_proceed False (Miniature Tent fallback)
-            state = {
+            # Case 1: Miniature Tent fallback when at full HP, deck has no non-innate upgradable cards, can_proceed=False
+            state_tent = {
                 "rest_site": {
                     "options": [{"id": "REST", "label": "Rest", "index": 0, "is_enabled": True}],
                     "can_proceed": False,
                 },
-                "player": {"hp": 20, "max_hp": 80, "deck": []},
+                "player": {
+                    "hp": 80,
+                    "max_hp": 80,
+                    "relics": [{"id": "MINIATURE_TENT", "name": "Miniature Tent"}],
+                    "deck": [{"id": "STRIKE", "is_upgraded": True, "upgrades": 1}],
+                },
             }
             api_calls = []
-            res = handle_rest_site(
-                state,
+            handle_rest_site(
+                state_tent,
                 api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
                 session_cache=session_cache,
             )
-            self.assertTrue(len(api_calls) >= 1)
+            self.assertEqual(len(api_calls), 1)
             self.assertEqual(api_calls[0].get("action"), "choose_rest_option")
             self.assertEqual(api_calls[0].get("index"), 0)
+
+            # Case 2: Injected smith decision using "index" alias (not "option_index")
+            session_cache.set_combat_decision("rest_site", "active", {"decision": "smith", "index": 1, "target_card_id": "STRIKE"})
+            state_smith = {
+                "rest_site": {
+                    "options": [
+                        {"id": "REST", "index": 0, "is_enabled": True},
+                        {"id": "SMITH", "index": 1, "is_enabled": True},
+                    ],
+                    "can_proceed": False,
+                },
+                "player": {"hp": 80, "max_hp": 80, "deck": []},
+            }
+            calls_smith = []
+            handle_rest_site(
+                state_smith,
+                api_post_fn=lambda p: (calls_smith.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            self.assertEqual(calls_smith, [{"action": "choose_rest_option", "index": 1}])
+            binding = get_ooc_binding(session_cache, "rest_smith")
+            self.assertIsNotNone(binding)
+            self.assertEqual(binding.get("target_card_id"), "STRIKE")
+
+            # Case 3: Smith api_post failure does NOT record binding
+            session_cache.set_combat_decision("rest_site", "active", {"decision": "smith", "index": 1, "target_card_id": "DEFEND"})
+            handle_rest_site(
+                state_smith,
+                api_post_fn=lambda p: {"status": "error", "error": "locked"},
+                session_cache=session_cache,
+            )
+            # Binding should remain the previous one, not DEFEND
+            binding2 = get_ooc_binding(session_cache, "rest_smith")
+            self.assertEqual(binding2.get("target_card_id"), "STRIKE")
 
     def test_reward_discard_potion_delayed_and_sozu(self):
         from sts2_auto.core.event_engine import handle_rewards
@@ -3386,31 +3427,39 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
         import os
         from sts2_auto.core.session_cache import SessionCache
         from sts2_auto.core.event_engine import handle_event
+        from sts2_auto.core.context_compiler import get_ooc_binding
 
         with tempfile.TemporaryDirectory() as td:
             session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
-            session_cache.set_combat_decision("event", "active", "Locked Gold")
             state = {
                 "event": {
                     "event_name": "Test Event Name",
                     "title": "Old Event Title",
                     "body": "Body description",
                     "options": [
-                        {"index": 0, "text": "Locked Gold", "is_locked": True},
-                        {"index": 1, "text": "Safe Rest", "is_locked": False},
+                        {"index": 0, "title": "Locked Gold", "is_locked": True},
+                        {"index": 1, "title": "Safe Rest", "is_locked": False},
                     ],
                 },
                 "player": {"hp": 50, "max_hp": 80, "gold": 100, "deck": []},
             }
+
+            # 1. yield_for_agent=True returns event_name and body
+            res_yield = handle_event(state, yield_for_agent=True, session_cache=session_cache)
+            self.assertEqual(res_yield.get("status"), "YIELD_FOR_AGENT")
+            self.assertEqual(res_yield.get("event_name"), "Test Event Name")
+            self.assertEqual(res_yield.get("body"), "Body description")
+
+            # 2. Injected locked index 0 rejected and no dirty event_card_select binding left
+            session_cache.set_combat_decision("event", "active", {"decision": 0, "index": 0, "target_card_ids": ["STRIKE"]})
             api_calls = []
             handle_event(
                 state,
                 api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
                 session_cache=session_cache,
             )
-            # Must reject locked injected option and pick valid option 1
-            self.assertEqual(len(api_calls), 1)
-            self.assertEqual(api_calls[0].get("index"), 1)
+            self.assertEqual(len(api_calls), 0)
+            self.assertIsNone(get_ooc_binding(session_cache, "event_card_select"))
 
     def test_hand_select_allowed_count_slice_and_put_positive_retain(self):
         import tempfile
@@ -3420,6 +3469,8 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+
+            # Case 1: Injected discard list sliced to [:allowed_count]
             session_cache.set_combat_decision("hand_select", "active", [0, 1, 2])
             state_slice = {
                 "hand_select": {
@@ -3440,12 +3491,209 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
                 api_post_fn=lambda p: (api_calls.append(p) or {"status": "ok"}),
                 session_cache=session_cache,
             )
-            # Only 1 card selected (sliced to [:1] which is index 0)
             select_calls = [c for c in api_calls if c.get("action") == "combat_select_card"]
             self.assertEqual(len(select_calls), 1)
             self.assertEqual(select_calls[0].get("card_index"), 0)
             confirm_calls = [c for c in api_calls if c.get("action") == "combat_confirm_selection"]
             self.assertEqual(len(confirm_calls), 1)
+
+            # Case 2: "put" prompt uses positive retention score (chooses high-value card Bludgeon over Strike)
+            state_put = {
+                "hand_select": {
+                    "prompt": "Choose 1 card to put on top of your draw pile.",
+                    "min_select": 1,
+                    "max_select": 1,
+                    "cards": [
+                        {"id": "STRIKE", "name": "Strike", "index": 0, "cost": "1", "type": "Attack"},
+                        {"id": "BLUDGEON", "name": "Bludgeon", "index": 1, "cost": "3", "type": "Attack", "description": "Deal 32 damage."},
+                    ],
+                },
+                "player": {"hp": 50, "max_hp": 80, "deck": []},
+            }
+            calls_put = []
+            handle_hand_select(
+                state_put,
+                api_post_fn=lambda p: (calls_put.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            self.assertTrue(any(c.get("card_index") == 1 for c in calls_put))
+
+            # Case 3: min_select == 0 and all cards high value -> confirms immediately without selecting cards
+            state_min0 = {
+                "hand_select": {
+                    "prompt": "Exhaust cards.",
+                    "min_select": 0,
+                    "max_select": 2,
+                    "cards": [
+                        {"id": "BLUDGEON", "name": "Bludgeon", "index": 0, "cost": "3", "type": "Attack"},
+                    ],
+                },
+                "player": {"hp": 50, "max_hp": 80, "deck": []},
+            }
+            calls_min0 = []
+            handle_hand_select(
+                state_min0,
+                api_post_fn=lambda p: (calls_min0.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            self.assertEqual(calls_min0, [{"action": "combat_confirm_selection"}])
+
+    def test_card_select_single_up_to_two_frame_confirm(self):
+        import tempfile
+        import os
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.event_engine import handle_card_select
+        from sts2_auto.core.context_compiler import get_ooc_binding
+
+        with tempfile.TemporaryDirectory() as td:
+            session_cache = SessionCache(cache_path=os.path.join(td, "cache.json"), seed="SEED")
+            session_cache.set_combat_decision("card_select", "active", {"index": 2})
+
+            # Frame 1: Agent injects single index 2 into up-to-3 selection, can_confirm is False
+            state_f1 = {
+                "card_select": {
+                    "prompt": "Choose up to 3 cards to remove",
+                    "min_select": 1,
+                    "max_select": 3,
+                    "is_up_to": True,
+                    "can_confirm": False,
+                    "cards": [
+                        {"id": "STRIKE", "index": 0},
+                        {"id": "DEFEND", "index": 1},
+                        {"id": "CURSE", "index": 2},
+                    ],
+                    "selected_cards": [],
+                },
+                "player": {"deck": []},
+            }
+            calls_f1 = []
+            handle_card_select(
+                state_f1,
+                api_post_fn=lambda p: (calls_f1.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            self.assertEqual(calls_f1, [{"action": "select_card", "index": 2}])
+            self.assertIsNotNone(get_ooc_binding(session_cache, "card_select_pending"))
+
+            # Frame 2: Selected cards refreshed, can_confirm is True -> must confirm and clear pending
+            state_f2 = {
+                "card_select": {
+                    "prompt": "Choose up to 3 cards to remove",
+                    "min_select": 1,
+                    "max_select": 3,
+                    "is_up_to": True,
+                    "can_confirm": True,
+                    "cards": [
+                        {"id": "STRIKE", "index": 0},
+                        {"id": "DEFEND", "index": 1},
+                        {"id": "CURSE", "index": 2},
+                    ],
+                    "selected_cards": [{"index": 2}],
+                },
+                "player": {"deck": []},
+            }
+            calls_f2 = []
+            handle_card_select(
+                state_f2,
+                api_post_fn=lambda p: (calls_f2.append(p) or {"status": "ok"}),
+                session_cache=session_cache,
+            )
+            self.assertEqual(calls_f2, [{"action": "confirm_selection"}])
+            self.assertIsNone(get_ooc_binding(session_cache, "card_select_pending"))
+
+    def test_save_char_params_default_rejected_and_recap_event_dmg_dedup(self):
+        import tempfile
+        import os
+        from sts2_auto.adaptive import save_char_params, parse_recap_markdown_runs
+
+        # 1. save_char_params with "DEFAULT" must return immediately without writing to ironclad_params.json
+        iron_path = os.path.join(os.path.dirname(__file__), "..", "sts2_auto", "params", "ironclad_params.json")
+        mtime_before = os.path.getmtime(iron_path) if os.path.exists(iron_path) else 0.0
+        save_char_params("DEFAULT", {"test_pollute": True})
+        save_char_params("default", {"test_pollute": True})
+        mtime_after = os.path.getmtime(iron_path) if os.path.exists(iron_path) else 0.0
+        self.assertEqual(mtime_before, mtime_after)
+
+        # 2. parse_recap_markdown_runs must not count event choice damage into damage_events
+        b = chr(96)
+        content = f"""# Recap Batch 1
+
+### 对局 1
+- **职业**：Ironclad
+- **种子**：{b}SEED123{b}
+- **对局结果**：战败
+- **止步层数**：第 1 幕 第 15 层
+- **战败原因**：【Slime Boss】(-20血)
+- **事件选择**：第 5 层【Cursed Tome:Read】(-10血)
+- **道中大战损**：第 8 层【Louse】(-12血)
+- **AI 复盘结论**：战败
+- **模型版本**：test
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(content)
+            fpath = f.name
+        try:
+            runs = parse_recap_markdown_runs(fpath)
+            self.assertEqual(len(runs), 1)
+            self.assertIn((12, "Louse"), runs[0]["damage_events"])
+            self.assertNotIn((10, "Cursed Tome:Read"), runs[0]["damage_events"])
+            self.assertEqual(len(runs[0]["damage_events"]), 1)
+        finally:
+            if os.path.exists(fpath):
+                os.remove(fpath)
+
+    def test_shop_card_cost_zero_preserved_and_ascension_range_check(self):
+        import tempfile
+        import os
+        import io
+        import json
+        from contextlib import redirect_stdout
+        import autoplay
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.route_shop_engine import handle_shop
+
+        # 1. Shop card_cost == 0 is preserved as "0" and evaluated appropriately
+        with tempfile.TemporaryDirectory() as td:
+            sc = SessionCache(cache_path=os.path.join(td, "cache.json"))
+            state = {
+                "shop": {
+                    "items": [
+                        {
+                            "id": "ANGER",
+                            "name": "Anger",
+                            "index": 0,
+                            "type": "card",
+                            "card_type": "Attack",
+                            "card_cost": 0,
+                            "is_stocked": True,
+                            "can_afford": True,
+                            "price": 50,
+                            "description": "Deal 6 damage.",
+                        },
+                    ],
+                    "can_proceed": True,
+                    "gold": 100,
+                },
+                "player": {"gold": 100, "hp": 80, "max_hp": 80, "character": "IRONCLAD", "deck": []},
+            }
+            calls = []
+            handle_shop(
+                state,
+                api_post_fn=lambda p: (calls.append(p) or {"status": "ok"}),
+                session_cache=sc,
+            )
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0], {"action": "shop_purchase", "index": 0})
+
+        # 2. CLI --ascension 99 and -1 rejected with exit code 1
+        for invalid_asc in ["99", "-1", "21"]:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = autoplay.main(["step", "--ascension", invalid_asc, "--cache-path", "/tmp/null"])
+            self.assertEqual(rc, 1)
+            res = json.loads(out.getvalue())
+            self.assertEqual(res.get("status"), "ERROR")
+            self.assertIn("Invalid --ascension", res.get("error", ""))
 
     def test_fix13_cli_main_invalid_ascension_returns_exit1_json(self):
         import io

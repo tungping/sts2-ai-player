@@ -694,7 +694,11 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             if isinstance(inj_rest, dict)
             else str(inj_rest).lower()
         )
-        opt_idx = inj_rest.get("option_index") if isinstance(inj_rest, dict) else None
+        opt_idx = (
+            inj_rest.get("option_index")
+            if (isinstance(inj_rest, dict) and inj_rest.get("option_index") is not None)
+            else (inj_rest.get("index") if isinstance(inj_rest, dict) else None)
+        )
         if dec in ("proceed", "skip", "leave"):
             api_post({"action": "proceed"})
             if _should_sleep:
@@ -755,21 +759,22 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         elif dec == "cook" or (opt_idx in enabled_by_idx and str(enabled_by_idx[opt_idx].get("id") or "").upper() == "COOK"):
             target_opt = enabled_by_idx.get(opt_idx) or enabled_by_id.get("COOK")
             if target_opt is not None:
-                if isinstance(inj_rest, dict) and (
-                    inj_rest.get("target_card_ids") or inj_rest.get("target_card_id") or inj_rest.get("target_card_index") is not None
-                ):
-                    set_ooc_binding(
-                        session_cache,
-                        "event_card_select",
-                        {
-                            "action": "cook",
-                            "target_card_ids": inj_rest.get("target_card_ids"),
-                            "target_card_id": inj_rest.get("target_card_id"),
-                            "target_card_index": inj_rest.get("target_card_index"),
-                        },
-                    )
                 res = api_post({"action": "choose_rest_option", "index": target_opt["index"]})
                 log(f"AI Campfire Cook -> {res.get('status')}")
+                if isinstance(res, dict) and res.get("status") == "ok":
+                    if isinstance(inj_rest, dict) and (
+                        inj_rest.get("target_card_ids") or inj_rest.get("target_card_id") or inj_rest.get("target_card_index") is not None
+                    ):
+                        set_ooc_binding(
+                            session_cache,
+                            "event_card_select",
+                            {
+                                "action": "cook",
+                                "target_card_ids": inj_rest.get("target_card_ids"),
+                                "target_card_id": inj_rest.get("target_card_id"),
+                                "target_card_index": inj_rest.get("target_card_index"),
+                            },
+                        )
                 if _should_sleep:
                     time.sleep(1.0)
                 return
@@ -1214,7 +1219,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     character = player.get("character", run_history.get("character", ""))
 
     shop_error = shop_data.get("error")
-    can_proceed = bool(state.get("can_proceed", True))
+    can_proceed = bool(shop_data.get("can_proceed") if "can_proceed" in shop_data else state.get("can_proceed", False))
     if shop_error or (not items and not can_proceed):
         unready_retries = int(run_history.get("_shop_unready_retries", 0)) + 1
         run_history["_shop_unready_retries"] = unready_retries
@@ -1426,7 +1431,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 "id": it.get("card_id") or it.get("id", ""),
                 "name": it.get("card_name") or it.get("name", ""),
                 "type": it.get("card_type") or it.get("type", "Skill"),
-                "cost": it.get("card_cost") or it.get("cost", "1"),
+                "cost": str(it.get("card_cost") if it.get("card_cost") is not None else it.get("cost", "1")),
                 "star_cost": it.get("card_star_cost"),
                 "rarity": it.get("card_rarity") or it.get("rarity", "Common"),
                 "description": it.get("card_description") or it.get("description", ""),
@@ -1624,12 +1629,18 @@ def handle_fake_merchant(state, api_post_fn=None, yield_for_agent=False, session
     shop_data = fm.get("shop", {})
     all_items = shop_data.get("items", []) or []
     fm_error = shop_data.get("error") or fm.get("error")
-    can_proceed = bool(state.get("can_proceed", True))
+    can_proceed = bool(shop_data.get("can_proceed") if "can_proceed" in shop_data else (fm.get("can_proceed") if "can_proceed" in fm else state.get("can_proceed", False)))
     if fm_error or (not all_items and not can_proceed):
-        log(f"Fake Merchant not ready yet (error={fm_error}, items={len(all_items)}, can_proceed={can_proceed}), waiting...")
-        if _should_sleep:
-            time.sleep(0.5)
-        return {"status": "WAIT_FOR_FAKE_MERCHANT_READY"}
+        unready_retries = int(run_history.get("_fake_merchant_unready_retries", 0)) + 1
+        run_history["_fake_merchant_unready_retries"] = unready_retries
+        if unready_retries <= 10:
+            log(f"Fake Merchant not ready yet (error={fm_error}, items={len(all_items)}, can_proceed={can_proceed}, retry={unready_retries}/10), waiting...")
+            if _should_sleep:
+                time.sleep(0.5)
+            return {"status": "WAIT_FOR_FAKE_MERCHANT_READY"}
+        log(f"Fake Merchant unready timeout exceeded ({unready_retries} retries), falling through")
+    else:
+        run_history["_fake_merchant_unready_retries"] = 0
 
     player = state.get("player", {})
     gold = int(shop_data.get("gold") if shop_data.get("gold") is not None else player.get("gold", 0) or 0)
