@@ -581,8 +581,8 @@ def sync_run_history_from_state(
     _restore_if_cold_process(session_cache)
 
     if run_data:
-        run_history["act"] = run_data.get("act", run_history["act"])
-        run_history["floor"] = run_data.get("floor", run_history["floor"])
+        run_history["act"] = run_data.get("act", run_history.get("act", 1))
+        run_history["floor"] = run_data.get("floor", run_history.get("floor", 0))
         if run_data.get("ascension") is not None:
             try:
                 run_history["ascension"] = int(run_data["ascension"])
@@ -3892,6 +3892,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--no-gold-loot", action="store_true", default=False, help="Disable auto-looting gold on rewards screen")
     p_watch.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
     p_watch.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
+    p_watch.add_argument("--recap-dir", default=None, help="Custom run recaps directory (mainly for tests)")
     p_watch.add_argument("--pretty", action="store_true", default=False)
     p_wooc = sub.add_parser("watch-ooc", help="Persistent ooc-only companion: user plays combat, script handles all out-of-combat decisions")
     p_wooc.add_argument("--cache-path", default=None)
@@ -3903,6 +3904,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_wooc.add_argument("--ascension", default=None)
     p_wooc.add_argument("--max-cycles", type=int, default=None, help="Optional max polling cycles (mainly for tests)")
     p_wooc.add_argument("--model", default=None, help="Declared AI model version written into run recaps")
+    p_wooc.add_argument("--recap-dir", default=None, help="Custom run recaps directory (mainly for tests)")
     p_wooc.add_argument("--pretty", action="store_true", default=False)
     return parser
 
@@ -4012,6 +4014,7 @@ def main(
                 auto_loot_gold=(not args.no_gold_loot),
                 model_version=args.model,
                 max_cycles=args.max_cycles,
+                recap_dir=getattr(args, "recap_dir", None),
             )
             print(_dump_json(res), flush=True)
             return 0
@@ -4029,6 +4032,7 @@ def main(
                 ascension=args.ascension,
                 model_version=args.model,
                 max_cycles=args.max_cycles,
+                recap_dir=getattr(args, "recap_dir", None),
             )
             print(_dump_json(res), flush=True)
             return 0

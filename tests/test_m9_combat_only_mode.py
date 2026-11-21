@@ -524,11 +524,12 @@ class TestM9CombatOnlyMode(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = autoplay.main(
-                ["watch", "--cache-path", self.cache_path, "--max-cycles", str(len(frames)), "--model", "Test-Watch-Model"],
+                ["watch", "--cache-path", self.cache_path, "--max-cycles", str(len(frames)), "--model", "Test-Watch-Model", "--recap-dir", self.recap_dir],
                 api_get_fn=lambda: next(it),
                 api_post_fn=lambda p: (posted.append(dict(p)), {"status": "ok"})[1],
             )
         self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.recap_dir, "recap_batch_1.md")))
         summary = json.loads(buf.getvalue())
         self.assertEqual(summary["status"], "WATCH_STOPPED")
         self.assertEqual(summary["autonomy_mode"], "combat_only")

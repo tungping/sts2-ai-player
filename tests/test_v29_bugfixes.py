@@ -849,7 +849,7 @@ class TestV29Bugfixes(unittest.TestCase):
                     "potions": [fire_pot],
                     "hand": [_make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self")],
                 },
-                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("JAW_WORM_0", "Jaw Worm", hp=44, max_hp=44, dmg=11)]},
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("SPINY_TOAD_0", "Spiny Toad", hp=44, max_hp=44, dmg=11)]},
             },
             api_post_fn=lambda p: (posted_exp.append(dict(p)), {"status": "ok"})[1],
             yield_for_agent=False,
@@ -888,7 +888,7 @@ class TestV29Bugfixes(unittest.TestCase):
         # With Wah active, Cho Limbs in draw_pile costs 0 and grants 10+ Block vs 20 incoming!
         adv = build_combat_advisor({
             "state_type": "monster",
-            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("JAW_WORM_0", "Jaw Worm", hp=50, max_hp=50, dmg=20)]},
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("SPINY_TOAD_0", "Spiny Toad", hp=50, max_hp=50, dmg=20)]},
             "player": {
                 "character": "The Fool", "hp": 40, "max_hp": 77, "block": 0, "energy": 1,
                 "melodies_played_this_turn": ["WAH"],
@@ -903,7 +903,7 @@ class TestV29Bugfixes(unittest.TestCase):
         # With 0 Skills in draw_pile, Secret Technique is NOT wasted
         adv_empty = build_combat_advisor({
             "state_type": "monster",
-            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("JAW_WORM_0", "Jaw Worm", hp=50, max_hp=50, dmg=20)]},
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("SPINY_TOAD_0", "Spiny Toad", hp=50, max_hp=50, dmg=20)]},
             "player": {
                 "character": "The Fool", "hp": 40, "max_hp": 77, "block": 0, "energy": 1,
                 "hand": [secret_tech, strike],

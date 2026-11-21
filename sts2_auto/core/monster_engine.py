@@ -72,7 +72,7 @@ def adjust_fog_and_gas_bombs(enemies: List[Dict[str, Any]], can_kill_fog_this_tu
     1. If Living Fog can be directly killed this turn, focus Fog.
     2. Otherwise, for any alive Gas Bomb:
        - Set synthetic threat >= 20 (prevent ignoring bomb due to non-attack intent).
-       - Disarm minion low-priority flag.
+       - Neutralize minion low-priority flag.
        - Inject +350.0 focus priority (idempotent).
     """
     fog = next((e for e in enemies if is_living_fog(e) and not e.get("is_dead") and int(e.get("hp", 0)) > 0), None)
@@ -442,7 +442,7 @@ def get_boss_draft_bonus(card: Dict[str, Any], boss_id: str, cur_floor: int) -> 
         bonus = 0.0
         if has_weak_or_str_down:
             bonus = max(bonus, 12.0)
-        if block_val >= 10 or (ctype == "Power" and any(w in desc for w in ["dexterity", "block", "metallicize", "plating", "focus"])):
+        if block_val >= 10 or (ctype == "Power" and any(w in desc for w in ["dexterity", "block", "plating", "focus"])):
             bonus = max(bonus, 11.0)
         elif "block" in desc and cost_val <= 1 and block_val >= 7:
             bonus = max(bonus, 7.0)
@@ -763,7 +763,6 @@ KNOWN_ENEMY_STATUS_IDS = frozenset(
         "STRENGTH",
         "DEXTERITY",
         "PLATING",
-        "METALLICIZE",
         "RITUAL",
         "BARRICADE",
         "ARTIFACT",
@@ -777,9 +776,7 @@ KNOWN_ENEMY_STATUS_IDS = frozenset(
         "ASLEEP",
         "STUN",
         "UNCONSCIOUS",
-        "FLIGHT",
         "STRANGLE",
-        "SHACKLED",
         "THIEVING",
         "PERSONAL_HIVE",
         "STOCK",

@@ -190,7 +190,7 @@ class TestAcceptanceGate1(unittest.TestCase):
             {"index": 2, "id": "RADIATE", "name": "Radiate", "cost": "1", "type": "Attack", "can_play": True, "target_type": "AllEnemies", "description": "Deal 4 damage to ALL enemies for each Star gained this turn. (Hits 0 times)"},
         ]
         player = {"hp": 60, "max_hp": 75, "block": 0, "status": []}
-        enemy = {"entity_id": "enemy_1", "name": "Spiker", "hp": 40, "block": 0, "status": [], "intents": [{"label": "5"}]}
+        enemy = {"entity_id": "enemy_1", "name": "Spiny Toad", "hp": 40, "block": 0, "status": [], "intents": [{"label": "5"}]}
         threats = {"enemy_1": 5}
 
         best_card, target, score, trace, unblk = beam_search_best_turn_action(
@@ -213,7 +213,7 @@ class TestAcceptanceGate1(unittest.TestCase):
         ]
         player = {"hp": 60, "max_hp": 75, "block": 0, "status": [], "orb_slots": 3}
         # 目标 25 HP: 第一张 Dualcast 激发 8*2=16 伤，第二张 Dualcast 因球位已空计 0 伤，总伤害 16 < 25，不可斩杀
-        enemy_25hp = {"entity_id": "enemy_1", "name": "Cultist", "hp": 25, "block": 0, "status": []}
+        enemy_25hp = {"entity_id": "enemy_1", "name": "Grave Moth", "hp": 25, "block": 0, "status": []}
 
         is_lethal, first_card, dmg, spent_e, hits = solve_lethal_knapsack(
             hand=hand, energy=3, stars=0, enemy=enemy_25hp, orbs=orbs, alive_enemy_count=1,
@@ -223,7 +223,7 @@ class TestAcceptanceGate1(unittest.TestCase):
         self.assertEqual(dmg, 16, f"Expected 16 damage (first Dualcast only), got {dmg}")
 
         # 目标 15 HP: 第一张 Dualcast 激发 16 伤即可单卡斩杀
-        enemy_15hp = {"entity_id": "enemy_2", "name": "Cultist", "hp": 15, "block": 0, "status": []}
+        enemy_15hp = {"entity_id": "enemy_2", "name": "Grave Moth", "hp": 15, "block": 0, "status": []}
         is_lethal_15, first_card_15, dmg_15, spent_e_15, hits_15 = solve_lethal_knapsack(
             hand=hand, energy=3, stars=0, enemy=enemy_15hp, orbs=orbs, alive_enemy_count=1,
             alive_enemies=[enemy_15hp], player=player
@@ -240,7 +240,7 @@ class TestAcceptanceGate1(unittest.TestCase):
             {"index": 1, "id": "SHRUG_IT_OFF", "name": "Shrug It Off", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 8 block. Draw 1 card."},
         ]
         player = {"hp": 50, "max_hp": 80, "block": 0, "status": []}
-        enemy = {"entity_id": "enemy_1", "name": "Slaver", "hp": 40, "block": 0, "status": [], "intents": [{"label": "15"}]}
+        enemy = {"entity_id": "enemy_1", "name": "Vantom", "hp": 40, "block": 0, "status": [], "intents": [{"label": "15"}]}
         threats = {"enemy_1": 15}
 
         best_card, target, score, trace, unblk = beam_search_best_turn_action(

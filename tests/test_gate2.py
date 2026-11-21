@@ -5,7 +5,7 @@ Validates Phase 2 (P1 Mid-term Optimization):
 2. Self-Help Book (Sharp 2) two-stage evaluation with Blade Dance.
 3. Morphic Grove (Loner vs Group) gold opportunity cost with 260 Gold & Shop ahead.
 4. Armaments upgrade valuation vs vanilla +3 damage attack upgrade.
-5. Pen Nib attack sequencing: small attacks pad to 9, Carnage deals double 40 damage.
+5. Pen Nib attack sequencing: small attacks pad to 9, Hand of Greed deals double 40 damage.
 6. Shop purchasing discipline: relic score decoupling, single-card quota, Strike removal advance.
 7. Chemical X and X-cost card bidirectional coupling.
 """
@@ -317,7 +317,7 @@ class TestGate2(unittest.TestCase):
             {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage.", "can_play": True},
             {"id": "HAND_OF_GREED", "name": "Hand of Greed", "type": "Attack", "cost": "2", "description": "Deal 20 damage. If Fatal, gain 20 Gold.", "can_play": True},
         ]
-        enemies = [{"id": "Cultist", "name": "Cultist", "hp": 100, "max_hp": 100, "block": 0, "intents": []}]
+        enemies = [{"id": "Vantom", "name": "Vantom", "hp": 100, "max_hp": 100, "block": 0, "intents": []}]
 
         card, target, score, trace, unblk = beam_search_best_turn_action(
             hand, 3, 0, player, enemies,
@@ -393,6 +393,23 @@ class TestGate2(unittest.TestCase):
             handle_shop(shop_state_removal)
 
         self.assertEqual(posted_actions[0], {"action": "shop_purchase", "index": 0})
+
+        # 3. Single-shop card quota: after buying 1 card on floor, threshold raises to 94
+        posted_actions.clear()
+        run_history["cards_bought_floor"] = 7
+        shop_state_quota = {
+            "shop": {
+                "items": [
+                    {"index": 0, "type": "card", "id": "POMMEL_STRIKE", "name": "Pommel Strike", "cost": 1, "price": 75, "can_afford": True, "is_stocked": True},
+                ],
+                "can_proceed": True,
+            },
+            "player": {"hp": 60, "max_hp": 80, "gold": 250, "relics": [], "potions": [], "deck": [{"id": "STRIKE_IRONCLAD", "name": "Strike"}]},
+            "deck": [{"id": "STRIKE_IRONCLAD", "name": "Strike"}],
+        }
+        with patch("sts2_auto.navigation.api_post", side_effect=mock_post):
+            handle_shop(shop_state_quota)
+        self.assertEqual(posted_actions[0], {"action": "proceed"})
 
     def test_7_chemical_x_and_x_cost_coupling(self):
         """

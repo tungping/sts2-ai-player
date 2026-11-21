@@ -1520,8 +1520,8 @@ class TestFix06CombatEngineLethalAndEotPrecision(unittest.TestCase):
             "relics": [],
         }
         enemy = {
-            "id": "jaw_worm",
-            "name": "Jaw Worm",
+            "id": "spiny_toad",
+            "name": "Spiny Toad",
             "hp": 10,
             "max_hp": 30,
             "block": 0,
@@ -2495,8 +2495,8 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             "orb_slots": 2,
         }
         enemy = {
-            "entity_id": "jaw_worm",
-            "name": "Jaw Worm",
+            "entity_id": "spiny_toad",
+            "name": "Spiny Toad",
             "hp": 11,
             "max_hp": 30,
             "block": 0,
@@ -2594,8 +2594,8 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
             "relics": [],
         }
         enemy = {
-            "entity_id": "jaw_worm",
-            "name": "Jaw Worm",
+            "entity_id": "spiny_toad",
+            "name": "Spiny Toad",
             "hp": 10,
             "max_hp": 30,
             "block": 0,
@@ -2757,8 +2757,8 @@ class TestCP2BatchAuditRemediations(unittest.TestCase):
         from sts2_auto.core.combat_engine import beam_search_best_turn_action
         player = {"hp": 10, "max_hp": 75, "energy": 1, "block": 0, "powers": [], "relics": []}
         enemy = {
-            "entity_id": "jaw_worm",
-            "name": "Jaw Worm",
+            "entity_id": "spiny_toad",
+            "name": "Spiny Toad",
             "hp": 20,
             "max_hp": 40,
             "block": 0,

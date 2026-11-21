@@ -1469,7 +1469,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         # Note: McpMod.StateBuilder.cs renders hand cards with PileType.Hand (without target), so Vulnerable is NOT yet multiplied in `desc`!
         is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
         if is_vuln:
-            vuln_mult = 1.75 if player_has_relic(player, "PAPER_PHROG") else 1.5
+            vuln_mult = 1.5
             cruelty = get_player_status_amount(player, "CRUELTY")
             if cruelty > 0:
                 vuln_mult += cruelty / 100.0
@@ -1536,7 +1536,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             vigor = get_player_status_amount(player, "VIGOR")
             if vigor > 0:
                 is_vuln = force_vulnerable or (enemy_has_status(enemy, "VULNERABLE") if enemy else False)
-                v_mult = ((1.75 if player_has_relic(player, "PAPER_PHROG") else 1.5) + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
+                v_mult = (1.5 + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
                 eff_flutter_v = (
                     max(0, int(flutter_override))
                     if flutter_override is not None
@@ -1552,7 +1552,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             if init_aim > 0:
                 aim_mult = 2 if cid == "HEAVY_SHOT" else 1
                 is_vuln = force_vulnerable or (enemy_has_status(enemy, "VULNERABLE") if enemy else False)
-                v_mult = ((1.75 if player_has_relic(player, "PAPER_PHROG") else 1.5) + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
+                v_mult = (1.5 + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
                 eff_flut = max(0, int(flutter_override)) if flutter_override is not None else (get_enemy_status_amount(enemy, "FLUTTER") if enemy else 0)
                 if eff_flut > 0:
                     v_mult *= 0.5
@@ -1707,9 +1707,9 @@ def solve_lethal_knapsack(
     """
     Energy & Star-constrained Knapsack Lethal Solver.
     Accounts for:
-    - Direct Attack & Skill damage + Vulnerable sequencing (`Paper Phrog`, `Cruelty`, `Vigor` single-attack consumption)
+    - Direct Attack & Skill damage + Vulnerable sequencing (`Cruelty`, `Vigor` single-attack consumption)
     - Defect Orb Evoke / Trigger / Channel-Overflow damage + End-of-Turn Orb Passive damage (`Glass` AOE, `Lightning` single-target, `Dark` lowest-HP, `Gold-Plated Cables`, `Consuming Shadow`, `Thunder`)
-    - End-of-Turn Passive Powers & Relics (`Hailstorm`, `The Bomb`, `Stone Calendar`) and per-card triggers (`Strangle`, `Unstable`, `A Thousand Cuts`, `Gravity`, `Serpent Form`, `Sleight of Flesh`, `Letter Opener`, `Lost Wisp`, `Kusarigama`)
+    - End-of-Turn Passive Powers & Relics (`Hailstorm`, `The Bomb`, `Stone Calendar`) and per-card triggers (`Strangle`, `Unstable`, `Gravity`, `Serpent Form`, `Sleight of Flesh`, `Letter Opener`, `Lost Wisp`, `Kusarigama`)
     - Poison (`PoisonPower` + `Accelerant` multi-tick + `Outbreak` immediate trigger + `Snecko Skull` + `Envenom`/`Concoct`), which triggers at the START of the enemy's turn (BEFORE the enemy attacks) and ignores enemy Block!
     - Doom (`DoomPower`):
       - `End of Days` triggers Doom kill IMMEDIATELY before enemy attacks.
@@ -2458,7 +2458,6 @@ _HARVEST_CARD_IDS = frozenset({"FEED", "HAND_OF_GREED"})
 _MALIGNANT_STATUS_IDS = frozenset(
     {
         "BECKON", "TOXIC", "BURN", "DECAY", "INFECTION", "WITHER", "REGRET",
-        "VOID", "PAIN", "NORMALITY", "SHAME", "DOUBT", "WRITHE", "PARASITE",
         "DEBT", "POOR_SLEEP", "DISINTEGRATION", "SOOT", "GUILTY", "MIND_ROT",
     }
 )
@@ -2863,7 +2862,6 @@ def _is_pure_temp_mitigation_exhaust_skill(
         for w in (
             "dexterity",
             "focus",
-            "metallicize",
             "plating",
             "thorns",
             "artifact",
@@ -3534,7 +3532,6 @@ def beam_search_best_turn_action(
         if e.get("threat") is not None:
             enemy_threats[eid] = max(enemy_threats.get(eid, 0), int(e.get("threat", 0)))
     has_debuff_in_deck = _has_any_debuff_card(player)
-    has_phrog = player_has_relic(player, "PAPER_PHROG")
     cruelty_pct = get_player_status_amount(player, "CRUELTY")
     init_raw_block = int(player.get("block") or 0)
     init_facing = _get_initial_facing(player)
@@ -4604,7 +4601,7 @@ def beam_search_best_turn_action(
                         util -= 0.8
                     new_no_draw = sim["no_draw"]
                     new_free_hand = sim["free_hand"]
-                    if "cannot draw additional cards" in desc_low or cid in ["BATTLE_TRANCE", "BULLET_TIME"]:
+                    if "cannot draw additional cards" in desc_low or cid == "BATTLE_TRANCE":
                         new_no_draw = True
                         unplayed_draws = sum(1 for idx2 in sim["remaining"] if idx2 != c_idx and "draw" in (playable_cards[idx2].get("description") or "").lower())
                         util -= unplayed_draws * 12.0
@@ -4860,7 +4857,7 @@ def beam_search_best_turn_action(
                     if cid == "FIEND_FIRE":
                         dmg_dealt = 0
                     elif cid == "MAUL":
-                        v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                        v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                         w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                         dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * w_mult * v_mult)
 
@@ -4886,7 +4883,7 @@ def beam_search_best_turn_action(
                                 new_blk += new_rage
                                 new_orichalcum = False
                             if new_str > 0:
-                                v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                                v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                                 w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                                 str_add = int(new_str * card_hits * w_mult * v_mult) * replay_mult
                                 if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
@@ -4963,13 +4960,13 @@ def beam_search_best_turn_action(
                                     current_player_block=new_blk,
                                 )
                                 if cid == "MAUL":
-                                    hen_v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                                    hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
                                     hen_w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                                     eff_d += int(sim.get("maul_bonus", 0) * 2 * replay_mult * hen_w_mult * hen_v_mult)
                                 if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
                                     eff_d *= 2
                                 if new_str > 0 and ctype == "Attack":
-                                    hen_v_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                                    hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
                                     hen_w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
                                     hen_str_add = int(new_str * card_hits * hen_w_mult * hen_v_mult) * replay_mult
                                     if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
@@ -5026,7 +5023,7 @@ def beam_search_best_turn_action(
                             if blossom_hp_dmg > 0:
                                 new_stretch += _estimate_stretch_gain(card, dmg_dealt=blossom_hp_dmg)
                     _resolve_enemy_deaths_post_dmg()
-                    # Per-card triggers (Thousand Cuts, Gravity, Strangle, Letter Opener, etc.)
+                    # Per-card triggers (Gravity, Strangle, Letter Opener, etc.)
                     cur_alive_count = sum(1 for e in new_enemies if e.get("hp", 0) > 0 and not e.get("is_dead"))
                     trig_aoe, trig_tgt, trig_hp = compute_per_card_trigger_damage(
                         card, t_en["raw_ref"], player, alive_enemy_count=cur_alive_count, include_kusarigama=False, split_aoe=True
@@ -5482,7 +5479,7 @@ def beam_search_best_turn_action(
                                 init_str = get_player_status_amount(player, "STRENGTH") if player else 0
                                 base_hit = (10 if is_upg else 7) + init_str + new_str + vigor_bonus
                             new_vigor_used = True
-                            ff_vuln_mult = ((1.75 if has_phrog else 1.5) + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                            ff_vuln_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                             ff_weak_mult = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
                             hit_ff = int(base_hit * ff_weak_mult * ff_vuln_mult)
                             if pen_nib_triggered or (pen_nib_baked_in and not new_pen_nib_consumed):
@@ -6394,7 +6391,6 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
 
             is_temp_str_potion = (
                 "flex" in pname
-                or "steroid" in pname
                 or ("strength" in pdesc and ("lose" in pdesc or "end of your turn" in pdesc or "this turn" in pdesc))
             )
             if is_temp_str_potion:

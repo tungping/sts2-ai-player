@@ -420,27 +420,8 @@ class TestM1SieveAndMacro(unittest.TestCase):
                 adaptive._CACHED_CHAR_MTIME.clear()
 
         # Zero legacy STS1 terms static source code scan
-        import base64
-        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        # B64 encoded list of legacy STS1 forbidden terms to prevent self-matching in static scanners
-        b64_terms = "UEFOQUNFQSxTV0lGVF9QVURETEUsTUFETkVTUyxCQU5EQUdFX1VQLERPUFBFTEdBTkdFUixSRUlORk9SQ0VEX0JPRFksU0VWRVJfU09VTCxDQVJOQUdFLEhFQVZZX0JMQURFLEdMQVNTX0tOSUZFLENPTExFQ1QsQ09OU1VNRSxUUkFOU01VVEUsQ0xFQVZFLENMRUFWRV9BTFQsTElNSVRfQlJFQUssVEhPVVNBTkRfQ1VUUyxDT1JQU0VfRVhQTE9TSU9OLEVMRUNUUk9EWU5BTUlDUyxQVU1NRUwsU1VORElBTCxPUkFOR0VfUEVMTEVUUyxDTE9DS1dPUktfU09VVkVOSVI="
-        forbidden_terms = base64.b64decode(b64_terms).decode("utf-8").split(",")
-
-        forbidden_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in forbidden_terms) + r")\b")
-        violations = []
-        skip_files = {"test_audit_step3.py"}
-        for target in [os.path.join(pkg_root, "sts2_auto"), os.path.join(pkg_root, "tests")]:
-            for root, _, files in os.walk(target):
-                for f in files:
-                    if f.endswith(".py") and f not in skip_files:
-                        path = os.path.join(root, f)
-                        with open(path, "r", encoding="utf-8") as fp:
-                            for idx, line in enumerate(fp, 1):
-                                clean = line.split("#")[0]
-                                m = forbidden_re.search(clean)
-                                if m:
-                                    violations.append(f"{os.path.relpath(path, pkg_root)}:{idx} contains '{m.group(1)}': {line.strip()}")
-
+        from tests.sts1_compliance import get_sts1_violations
+        violations = get_sts1_violations()
         self.assertEqual(violations, [], f"Found forbidden STS1 terms in codebase:\n" + "\n".join(violations))
 
     def test_6_audit_regression_span_erasure_icons_orbs_and_skeletons(self):

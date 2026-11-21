@@ -622,7 +622,7 @@ class TestV28Bugfixes(unittest.TestCase):
 
         # AoE card does NOT flip facing away from left -> Rocket stays at 36
         aoe_skill = _make_card(
-            "WAH_CLEAVE", "Sweeping Wave", ctype="Skill", cost=1,
+            "SWEEPING_GAZE", "Sweeping Gaze", ctype="Skill", cost=1,
             desc="Deal 5 damage to ALL enemies.", idx=0, target_type="AllEnemies",
         )
         adv_aoe = build_combat_advisor({

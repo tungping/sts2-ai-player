@@ -362,7 +362,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("alive_1", "Jaw Worm", hp=30, max_hp=40, dmg=11)],
+                "enemies": [_make_enemy("alive_1", "Spiny Toad", hp=30, max_hp=40, dmg=11)],
             },
         }
         cache_b = os.path.join(self.tmpdir.name, "m8_dead_pot.json")
@@ -1002,7 +1002,8 @@ class TestM8LiveBugfixes(unittest.TestCase):
 
     def test_12_unittest_log_isolation(self):
         log_dir_default = state_mod.LOG_DIR
-        default_log_file = os.path.join(log_dir_default, "log_batch_1.log")
+        batch_num, _ = state_mod.get_active_batch_info()
+        default_log_file = os.path.join(log_dir_default, f"log_batch_{batch_num}.log")
         before_size = os.path.getsize(default_log_file) if os.path.exists(default_log_file) else 0
 
         # Even with write_files=True in unittest, default LOG_DIR must NOT be touched
@@ -1407,7 +1408,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [{"entity_id": "CULTIST_0", "id": "CULTIST", "name": "Cultist", "hp": 45, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "10"}]}],
+                "enemies": [{"entity_id": "GRAVE_MOTH_0", "id": "GRAVE_MOTH", "name": "Grave Moth", "hp": 45, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "10"}]}],
             },
             "player": {
                 "character": "The Fool",
@@ -1497,7 +1498,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
 
         # 3. Pen Nib counter==9 at turn start: hand descriptions already have 2x baked in!
         # Snapshot Strike (12) + Heavy Strike (28): best order Heavy Strike (28) + Strike (12//2=6) = 34 dmg (NOT 62 or 38)
-        e_35 = _make_enemy("E35", "Cultist", hp=35, max_hp=50)
+        e_35 = _make_enemy("E35", "Grave Moth", hp=35, max_hp=50)
         p_nib_player = {
             "character": "The Fool",
             "hp": 70,
@@ -1512,7 +1513,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         }
         adv_nib = build_combat_advisor({"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [e_35]}, "player": p_nib_player})
         self.assertFalse(adv_nib["has_guaranteed_lethal"])
-        e_34 = _make_enemy("E34", "Cultist", hp=34, max_hp=50)
+        e_34 = _make_enemy("E34", "Grave Moth", hp=34, max_hp=50)
         adv_nib_34 = build_combat_advisor({"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [e_34]}, "player": p_nib_player})
         self.assertTrue(adv_nib_34["has_guaranteed_lethal"])
         self.assertEqual(adv_nib_34["lethal_sequence"][0]["card_id"], "HEAVY_STRIKE")
@@ -1718,7 +1719,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             _make_card(f"DEFEND_IRONCLAD_{i}", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.")
             for i in range(5)
         ]
-        cand_2cost = _make_card("HEAVY_BLOW", "Heavy Blow", ctype="Attack", cost=2, desc="Deal 15 damage.")
+        cand_2cost = _make_card("CARVE", "Carve", ctype="Attack", cost=2, desc="Deal 15 damage.")
         sc_heavy = evaluate_card(cand_2cost, deck=heavy_deck, character="Ironclad", relics=[])
         sc_lean = evaluate_card(cand_2cost, deck=lean_deck, character="Ironclad", relics=[])
         sc_heavy_relic = evaluate_card(
@@ -1760,8 +1761,8 @@ class TestM8LiveBugfixes(unittest.TestCase):
         #    Stage 1 must NOT fire Double Energy+ at 0 energy; Beam Search & Stage 1 must play Adrenaline first -> Double Energy+ -> Heavy Blow!
         dbl_e = _make_card("DOUBLE_ENERGY", "Double Energy+", ctype="Skill", cost=0, desc="Double your Energy.", idx=0, is_upgraded=True)
         adr = _make_card("ADRENALINE", "Adrenaline", ctype="Skill", cost=0, desc="Gain 1 Energy. Draw 1 card.", idx=1)
-        heavy = _make_card("HEAVY_BLOW", "Heavy Blow", ctype="Attack", cost=2, desc="Deal 24 damage.", idx=2)
-        en_24 = _make_enemy("E24", "Cultist", hp=24, max_hp=50)
+        heavy = _make_card("CARVE", "Carve", ctype="Attack", cost=2, desc="Deal 24 damage.", idx=2)
+        en_24 = _make_enemy("E24", "Grave Moth", hp=24, max_hp=50)
         st_dbl = {
             "state_type": "monster",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [en_24]},
@@ -1774,12 +1775,12 @@ class TestM8LiveBugfixes(unittest.TestCase):
 
         adv_dbl = build_combat_advisor(st_dbl)
         self.assertTrue(adv_dbl["has_guaranteed_lethal"])
-        self.assertEqual([s["card_id"] for s in adv_dbl["lethal_sequence"] if s["action"] == "play_card"], ["ADRENALINE", "DOUBLE_ENERGY", "HEAVY_BLOW"])
+        self.assertEqual([s["card_id"] for s in adv_dbl["lethal_sequence"] if s["action"] == "play_card"], ["ADRENALINE", "DOUBLE_ENERGY", "CARVE"])
 
         # 2. Turbo wasted side-effect guard: at 3 energy with only Strike(1-cost), Turbo is NOT played pointlessly
         turbo = _make_card("TURBO", "Turbo", ctype="Skill", cost=0, desc="Gain 2 Energy. Add a Void into your discard pile.", idx=0)
         strike = _make_card("STRIKE_DEFECT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1)
-        en_20 = _make_enemy("E20", "Cultist", hp=20, max_hp=50)
+        en_20 = _make_enemy("E20", "Grave Moth", hp=20, max_hp=50)
         adv_turbo_waste = build_combat_advisor({
             "state_type": "monster",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [en_20]},
@@ -1812,7 +1813,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             _make_card("HEAVY_A", "Heavy A", ctype="Attack", cost=2, desc="Deal 20 damage.", idx=8),
             _make_card("HEAVY_B", "Heavy B", ctype="Attack", cost=2, desc="Deal 20 damage.", idx=9),
         ]
-        en_40 = _make_enemy("E40", "Jaw Worm", hp=40, max_hp=40)
+        en_40 = _make_enemy("E40", "Spiny Toad", hp=40, max_hp=40)
         adv_wide = build_combat_advisor({
             "state_type": "monster",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [en_40]},
@@ -1844,7 +1845,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         hammer = _make_card("WAH_HAMMER", "Wah Hammer+", ctype="Attack", cost=1, desc="Deal 11 damage.", idx=1, is_upgraded=True)
         rshot = _make_card("RAPID_SHOT", "Rapid Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=2, is_upgraded=True)
         strike_f = _make_card("STRIKE_FOOL", "Strike+", ctype="Attack", cost=1, desc="Deal 9 damage.", idx=3, is_upgraded=True)
-        en_45 = _make_enemy("E45", "Orb Walker", hp=45, max_hp=100, dmg=10)
+        en_45 = _make_enemy("E45", "Waterfall Giant", hp=45, max_hp=100, dmg=10)
         adv_enc = build_combat_advisor({
             "state_type": "monster",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [en_45]},
@@ -1868,7 +1869,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertNotEqual(rec_ids_enc[0], "ENCORE")
 
         # 2b. At 0 energy, Encore+ (+1E = 1E) -> Card A (1E, 11 dmg, +1E) still cannot chain Card B (1E, 10 dmg) due to Encore's 1-more-card cap
-        en_20 = _make_enemy("E20", "Orb Walker", hp=20, max_hp=100, dmg=10)
+        en_20 = _make_enemy("E20", "Waterfall Giant", hp=20, max_hp=100, dmg=10)
         atk_refund = _make_card("REFUND_ATK", "Flying Knee+", ctype="Attack", cost=1, desc="Deal 11 damage. Gain [fool_energy_icon.png].", idx=1)
         atk_follow = _make_card("FOLLOW_ATK", "Strike+", ctype="Attack", cost=1, desc="Deal 10 damage.", idx=2)
         adv_enc_0e = build_combat_advisor({
@@ -2490,7 +2491,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             for _e in opened_errs:
                 _e.close()
         # 2. Wrest ordering: non-impaled target must play Shot BEFORE Wrest; un-impaled Wrest must NOT false-trigger NEW_CARD_INFO
-        en_41 = _make_enemy("C0", "Calcified Cultist", hp=41, max_hp=41, dmg=0)
+        en_41 = _make_enemy("C0", "Calcified Sentry", hp=41, max_hp=41, dmg=0)
         fshot = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 21 damage.", idx=0)
         wrest = _make_card("WREST", "Wrest", ctype="Skill", cost=0, desc="If the enemy is Impaled, Dislodge and draw 2 cards.", idx=1)
         strike = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=2)
@@ -3295,9 +3296,9 @@ class TestM8LiveBugfixes(unittest.TestCase):
         )
 
         # 4. Multi-enemy kill returns Impaled Arrow in beam search (even from non-Attack / Skill trigger or secondary kill)
-        enemy_impaled = _make_enemy("IMP_0", "Impaled Cultist", hp=5, max_hp=50, dmg=8)
+        enemy_impaled = _make_enemy("IMP_0", "Impaled Beetle", hp=5, max_hp=50, dmg=8)
         enemy_impaled["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 3}]
-        enemy_other = _make_enemy("OTHER_0", "Other Cultist", hp=40, max_hp=50, dmg=10)
+        enemy_other = _make_enemy("OTHER_0", "Other Beetle", hp=40, max_hp=50, dmg=10)
         zap_dmg = _make_card("WAH_SYMPHONY", "Wah Symphony", ctype="Skill", cost=1, desc="Deal 6 damage to ALL enemies.", idx=1, target_type="AllEnemies")
         adv_multi = build_combat_advisor({
             "state_type": "monster",

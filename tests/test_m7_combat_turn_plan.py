@@ -75,7 +75,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
         Floor 31 Spiny Toad Round 4 (HP: 9/81, Energy: 4, Incoming Dmg: 0):
         Even with PIERCING_WAIL cached at utility_delta=21.0 in SessionCache,
         beam_search_best_turn_action and handle_combat must NEVER play Piercing Wail.
-        Conversely, Disarm (permanent Strength loss, no 'this turn') IS allowed at Incoming Dmg == 0.
+        Conversely, permanent Strength loss (e.g. Malaise, no 'this turn') IS allowed at Incoming Dmg == 0.
         """
         spiny_toad = _make_enemy(
             eid="spiny_toad_0",
@@ -200,10 +200,10 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
         handle_combat(only_wail_state, api_post_fn=lambda p: posted.append(p) or {"status": "ok"}, session_cache=cache)
         self.assertEqual(posted, [{"action": "end_turn"}])
 
-        # Positive control: Disarm (permanent Strength loss, no 'this turn') is NOT blocked at Incoming Dmg == 0
-        disarm = _make_card(
-            "DISARM",
-            "Disarm",
+        # Positive control: Malaise (permanent Strength loss, no 'this turn') is NOT blocked at Incoming Dmg == 0
+        malaise = _make_card(
+            "MALAISE",
+            "Malaise",
             ctype="Skill",
             cost=1,
             desc="Enemy loses 2 Strength. Exhaust.",
@@ -211,31 +211,31 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
             target_type="AnyEnemy",
             keywords=[{"name": "Exhaust"}],
         )
-        disarm_player = {
-            "character": "Ironclad",
+        malaise_player = {
+            "character": "Silent",
             "hp": 40,
             "max_hp": 80,
             "block": 0,
             "energy": 3,
             "stars": 0,
-            "hand": [disarm],
+            "hand": [malaise],
             "relics": [],
             "potions": [],
         }
-        disarm_sv = sieve_card_text(disarm, in_combat=True)
-        disarm_res_key = "; ".join(disarm_sv.get("residual_clauses") or ())
+        malaise_sv = sieve_card_text(malaise, in_combat=True)
+        malaise_res_key = "; ".join(malaise_sv.get("residual_clauses") or ())
         cache.set_combat_scalar(
-            "DISARM",
-            disarm_res_key or disarm["description"],
+            "MALAISE",
+            malaise_res_key or malaise["description"],
             {"utility_delta": 21.0},
             context_sensitive=False,
-            state_bucket=compute_combat_state_bucket(disarm_player, [spiny_toad]),
+            state_bucket=compute_combat_state_bucket(malaise_player, [spiny_toad]),
         )
-        disarm_card, _, _, disarm_trace, _ = beam_search_best_turn_action(
-            hand=[disarm],
+        malaise_card, _, _, malaise_trace, _ = beam_search_best_turn_action(
+            hand=[malaise],
             energy=3,
             stars=0,
-            player=disarm_player,
+            player=malaise_player,
             alive_enemies=[spiny_toad],
             enemy_threats={"spiny_toad_0": 0},
             enemy_priority_fn=lambda e: 100,
@@ -246,23 +246,23 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
             acceptable_chip=2,
             session_cache=cache,
         )
-        self.assertIsNotNone(disarm_card)
-        self.assertEqual(disarm_card["id"], "DISARM")
-        self.assertTrue(any("Disarm" in step for step in disarm_trace))
+        self.assertIsNotNone(malaise_card)
+        self.assertEqual(malaise_card["id"], "MALAISE")
+        self.assertTrue(any("Malaise" in step for step in malaise_trace))
 
-        disarm_posted = []
+        malaise_posted = []
         handle_combat(
             {
                 "state_type": "monster",
                 "seed": "M7A_WAIL",
                 "battle": {"round": 4, "is_play_phase": True, "enemies": [spiny_toad]},
-                "player": disarm_player,
+                "player": malaise_player,
             },
-            api_post_fn=lambda p: disarm_posted.append(p) or {"status": "ok"},
+            api_post_fn=lambda p: malaise_posted.append(p) or {"status": "ok"},
             session_cache=cache,
         )
-        self.assertEqual(len(disarm_posted), 1)
-        self.assertEqual(disarm_posted[0]["action"], "play_card")
+        self.assertEqual(len(malaise_posted), 1)
+        self.assertEqual(malaise_posted[0]["action"], "play_card")
 
     def test_2_cli_map_transition_anti_spam_guard(self):
         """
@@ -698,7 +698,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
                 "state_type": "monster",
                 "run": {"act": 1, "floor": 2, "seed": "SG2"},
                 "player": {"character": "Ironclad", "hp": 70, "max_hp": 80, "block": 0, "energy": 1, "hand": [_make_card("STRIKE_IRONCLAD", "Strike", idx=0)], "relics": []},
-                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("m_2", "Cultist", hp=30, dmg=12)]},
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("m_2", "Grave Moth", hp=30, dmg=12)]},
             }),
             ("low_hp_danger", {
                 "state_type": "monster",
@@ -904,7 +904,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("e_dis", "Cultist", hp=50, dmg=0)],
+                "enemies": [_make_enemy("e_dis", "Grave Moth", hp=50, dmg=0)],
             },
         }
         dis_posted = []
@@ -1383,7 +1383,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
             "battle": {
                 "round": 1,
                 "is_play_phase": True,
-                "enemies": [_make_enemy("e_pot", "Cultist", hp=50, dmg=0)],
+                "enemies": [_make_enemy("e_pot", "Grave Moth", hp=50, dmg=0)],
             },
         }
         pot_posted = []

@@ -1525,7 +1525,7 @@ def evaluate_potion_quality(pot, character=""):
         return 85
     if "LIQUID_MEMORIES" in pid or "memories" in pname or ("discard pile into your hand" in pdesc and "free to play" in pdesc):
         return 85
-    if any(k in pname for k in ["cultist", "heart of iron", "capacity", "ambrosia", "essence", "droplet of precognition"]):
+    if any(k in pname for k in ["heart of iron", "capacity", "essence", "droplet of precognition"]):
         return 85
     if "DISTILLED_CHAOS" in pid or "distilled chaos" in pname or "BOTTLED_POTENTIAL" in pid or "bottled potential" in pname:
         return 82
@@ -1541,7 +1541,7 @@ def evaluate_potion_quality(pot, character=""):
         return 70
     if any(k in pname for k in ["radiant", "clarity", "binding", "stable serum", "potion-shaped rock", "rock"]):
         return 64
-    if any(k in pname for k in ["flex", "speed", "steroid", "weak", "fear", "vulnerable", "poison", "doom", "powdered demise", "cunning", "blessing of the forge"]):
+    if any(k in pname for k in ["flex", "speed", "weak", "vulnerable", "poison", "doom", "powdered demise", "cunning", "blessing of the forge"]):
         return 52
     if "FOUL_POTION" in pid or "foul potion" in pname:
         return 45

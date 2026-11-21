@@ -342,7 +342,7 @@ class TestV210LiveBugfixesAndGameOverAdvance(unittest.TestCase):
         self.assertEqual(advisor["est_unblocked"], 0)
 
         # Exact block break (14 damage vs 14 block) must also trigger AfterBlockBroken stun!
-        exact_strike = _card("HEAVY_BLOW", "Heavy Blow", ctype="Attack", cost="1", desc="Deal 14 damage.", idx=0)
+        exact_strike = _card("ASHEN_STRIKE", "Ashen Strike", ctype="Attack", cost="1", desc="Deal 14 damage.", idx=0)
         tunneler_no_vuln = _enemy(
             "tunneler_1",
             "TUNNELER",
@@ -357,7 +357,7 @@ class TestV210LiveBugfixesAndGameOverAdvance(unittest.TestCase):
             {"state_type": "monster", "battle": {"round": 4, "enemies": [tunneler_no_vuln]}, "player": player_exact}
         )
         exact_ids = [s.get("card_id") for s in adv_exact.get("recommended_sequence", []) if s.get("action") == "play_card"]
-        self.assertEqual(exact_ids[0], "HEAVY_BLOW")
+        self.assertEqual(exact_ids[0], "ASHEN_STRIKE")
         self.assertEqual(adv_exact["est_unblocked"], 0)
 
     # ------------------------------------------------------------------

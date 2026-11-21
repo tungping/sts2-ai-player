@@ -479,17 +479,15 @@ class TestAuditStep4(unittest.TestCase):
             {"id": "SLIMED", "name": "Slimed", "type": "Status"},
             {"id": "ASCENDERS_BANE", "name": "Ascender's Bane", "type": "Curse"},
         ]
-        test_picked = []
-        TOKEN_AND_CURSE_IDS = set(STATUS_AND_CURSE_IDS) | {"SHIV", "SOVEREIGN_BLADE", "SOUL", "SWEEPING_GAZE", "ASCENDERS_BANE"}
-        for c in resume_cards:
-            cname = c.get("name", "")
-            cid = str(c.get("id", "")).upper().replace("CARD.", "").strip()
-            ctype = c.get("type", "")
-            if ctype in ("Status", "Curse") or cid in TOKEN_AND_CURSE_IDS:
-                continue
-            if cname and cname not in STARTER_CARD_NAMES and not cid.startswith(("STRIKE_", "DEFEND_")) and cname not in test_picked:
-                test_picked.append(cname)
-        self.assertEqual(test_picked, ["Wisp", "Dredge"])
+        from autoplay import sync_run_history_from_state
+        from sts2_auto.state import reset_run_history, run_history
+        reset_run_history()
+        fake_state = {
+            "player": {"character": "Ironclad", "deck": resume_cards},
+            "run": {"act": 1, "floor": 1, "ascension": 0},
+        }
+        sync_run_history_from_state(fake_state)
+        self.assertEqual(run_history["picked_cards"], ["Wisp", "Dredge"])
 
 
 if __name__ == "__main__":

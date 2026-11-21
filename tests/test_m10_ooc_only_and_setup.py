@@ -418,7 +418,7 @@ class TestM10OocOnlyAndSetup(unittest.TestCase):
                     "state_type": "game_over",
                     "run": {"act": 1, "floor": 2, "seed": "M10_WOOC", "game_mode": "standard", "ascension": 4},
                     "player": {"character": "Ironclad", "hp": 0, "max_hp": 80, "deck": [], "relics": []},
-                    "game_over": {"killer": "Cultist"},
+                    "game_over": {"killer": "Vantom"},
                 },
             ]
         )
@@ -426,11 +426,12 @@ class TestM10OocOnlyAndSetup(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = autoplay.main(
-                ["watch-ooc", "--cache-path", self.cache_path, "--max-cycles", "5", "--model", "Test-WOOC-Model"],
+                ["watch-ooc", "--cache-path", self.cache_path, "--max-cycles", "5", "--model", "Test-WOOC-Model", "--recap-dir", self.recap_dir],
                 api_get_fn=lambda: next(frames),
                 api_post_fn=lambda p: (posted.append(dict(p)), {"status": "ok"})[1],
             )
         self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.recap_dir, "recap_batch_1.md")))
         summary = json.loads(buf.getvalue())
         self.assertEqual(summary["status"], "WATCH_OOC_STOPPED")
         self.assertEqual(summary["autonomy_mode"], "ooc_only")

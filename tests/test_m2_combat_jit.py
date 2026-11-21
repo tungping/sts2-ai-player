@@ -61,7 +61,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
     def test_1_live_draw_pile_hypergeometric_and_reshuffle(self):
         enemy = {
             "entity_id": "e1",
-            "name": "Jaw Worm",
+            "name": "Spiny Toad",
             "hp": 40,
             "max_hp": 40,
             "block": 0,
@@ -448,7 +448,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
     def test_4_combat_popup_sly_and_hologram_sim(self):
         enemy = {
             "entity_id": "e1",
-            "name": "Cultist",
+            "name": "Grave Moth",
             "hp": 45,
             "max_hp": 45,
             "block": 0,
@@ -547,7 +547,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         # Part A: Regent hoards 3 Stars when Big Bang (5 Stars) awaits in draw_pile and enemy is non-threatening
         chilling_enemy = {
             "entity_id": "e1",
-            "name": "Shell Parasite",
+            "name": "Dung Beetle",
             "hp": 50,
             "max_hp": 50,
             "block": 0,
@@ -650,7 +650,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
     def test_6_harvest_lock_stalling_for_feed_and_hand_of_greed(self):
         enemy = {
             "entity_id": "e_stall",
-            "name": "Cultist",
+            "name": "Grave Moth",
             "hp": 8,
             "max_hp": 50,
             "block": 0,
@@ -765,7 +765,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         pot = {"id": "FIRE_POTION", "name": "Fire Potion", "slot": 0, "can_use_in_combat": True, "description": "Deal 20 damage."}
         base_state = {
             "state_type": "monster",
-            "battle": {"round": 2, "enemies": [{"entity_id": "e1", "name": "Jaw Worm", "hp": 30, "block": 0, "threat": 10}]},
+            "battle": {"round": 2, "enemies": [{"entity_id": "e1", "name": "Spiny Toad", "hp": 30, "block": 0, "threat": 10}]},
             "player": {"hp": 45, "max_hp": 80, "block": 0, "max_potion_slots": 3, "potions": [pot]},
         }
         res_unblk = combat_engine.should_trigger_potion_stop_loss(base_state, predicted_unblocked=9, best_attack_dmg=0)
@@ -826,7 +826,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         # Verify handle_combat(yield_for_agent=True) emits full JIT pricing payload with draw/discard/exhaust lists
         jit_state = {
             "state_type": "monster",
-            "battle": {"is_play_phase": True, "round": 1, "enemies": [{"entity_id": "e1", "name": "Cultist", "hp": 50, "block": 0, "intents": [{"type": "Buff"}]}]},
+            "battle": {"is_play_phase": True, "round": 1, "enemies": [{"entity_id": "e1", "name": "Grave Moth", "hp": 50, "block": 0, "intents": [{"type": "Buff"}]}]},
             "player": {
                 "hp": 65,
                 "max_hp": 80,
@@ -1198,7 +1198,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         self.assertEqual(posted_bt_toxic, [{"action": "end_turn"}])
 
         # 3. Defect 24 evoke_val Dark orb is NOT squeezed out on non-lethal turn by low-value Channel card
-        boss_e = {"entity_id": "e_boss", "name": "Cultist", "hp": 80, "max_hp": 80, "block": 0, "intents": [{"type": "Attack", "label": "10"}], "status": []}
+        boss_e = {"entity_id": "e_boss", "name": "Grave Moth", "hp": 80, "max_hp": 80, "block": 0, "intents": [{"type": "Attack", "label": "10"}], "status": []}
         slime_e = {"entity_id": "e_slime", "name": "Slime", "hp": 50, "max_hp": 50, "block": 0, "intents": [], "status": []}
         dark_state = {
             "state_type": "monster",
@@ -1239,8 +1239,8 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         self.assertEqual(posted_dark, [{"action": "end_turn"}])
 
     def test_11_e2e_harvest_lock_secondary_guard_and_3_turn_timeout(self):
-        cultist = {"entity_id": "e_cult", "name": "Cultist", "hp": 25, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
-        louse = {"entity_id": "e_louse", "name": "Louse", "hp": 6, "max_hp": 24, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
+        grave_moth = {"entity_id": "e_moth", "name": "Grave Moth", "hp": 25, "max_hp": 45, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
+        louse = {"entity_id": "e_louse", "name": "Louse Progenitor", "hp": 6, "max_hp": 24, "block": 0, "intents": [{"type": "Attack", "label": "5"}], "status": []}
         strike = {"id": "STRIKE_IRONCLAD", "name": "Strike", "cost": 1, "type": "Attack", "target_type": "AnyEnemy", "can_play": True, "index": 0, "description": "Deal 6 damage."}
         defend = {"id": "DEFEND_IRONCLAD", "name": "Defend", "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "index": 1, "description": "Gain 5 Block."}
         defend2 = {"id": "DEFEND_IRONCLAD", "name": "Defend", "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "index": 2, "description": "Gain 5 Block."}
@@ -1249,7 +1249,7 @@ class TestM2CombatJitAndTactics(unittest.TestCase):
         def _make_harvest_state(rnd):
             return {
                 "state_type": "monster",
-                "battle": {"is_play_phase": True, "round": rnd, "enemies": [dict(cultist), dict(louse)]},
+                "battle": {"is_play_phase": True, "round": rnd, "enemies": [dict(grave_moth), dict(louse)]},
                 "player": {
                     "hp": 60,
                     "max_hp": 80,

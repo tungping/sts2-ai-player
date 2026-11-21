@@ -204,10 +204,6 @@ def save_char_params(character, params_data):
 def _clean_pollution_keys(data):
     if not isinstance(data, dict):
         return data
-    ef_map = data.get("learned_enemy_focus_deltas")
-    if isinstance(ef_map, dict):
-        ef_map.pop("LOOTER", None)
-        ef_map.pop("SLAVER", None)
     seeds = data.get("processed_run_seeds")
     if isinstance(seeds, list):
         data["processed_run_seeds"] = [

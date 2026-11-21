@@ -523,53 +523,10 @@ class TestAuditStep3(unittest.TestCase):
     def test_7_zero_legacy_sts1_terms_in_codebase(self):
         """
         Criterion 7: Zero legacy STS1 terms static source code scan:
-        Scans all .py files under sts2_auto/ and tests/ for forbidden STS1 and fabricated terms.
+        Scans all files under sts2_auto/, tests/, mod/, and docs for forbidden STS1 and fabricated terms.
         """
-        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-        forbidden_terms = [
-            "PANACEA",
-            "SWIFT_PUDDLE",
-            "MADNESS",
-            "BANDAGE_UP",
-            "DOPPELGANGER",
-            "REINFORCED_BODY",
-            "SEVER_SOUL",
-            "CARNAGE",
-            "HEAVY_BLADE",
-            "GLASS_KNIFE",
-            "COLLECT",
-            "CONSUME",
-            "TRANSMUTE",
-            "CLEAVE",
-            "CLEAVE_ALT",
-            "LIMIT_BREAK",
-            "THOUSAND_CUTS",
-            "CORPSE_EXPLOSION",
-            "ELECTRODYNAMICS",
-            "PUMMEL",
-        ]
-
-        forbidden_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in forbidden_terms) + r")\b")
-        violations = []
-        for target_dir in [os.path.join(pkg_root, "sts2_auto"), os.path.join(pkg_root, "tests")]:
-            for root, _, files in os.walk(target_dir):
-                for f in files:
-                    if f.endswith(".py"):
-                        fpath = os.path.join(root, f)
-                        # Skip this audit test file itself
-                        if os.path.basename(fpath) == "test_audit_step3.py":
-                            continue
-                        with open(fpath, "r", encoding="utf-8") as fp:
-                            for line_num, line in enumerate(fp, 1):
-                                # Skip pollution cleanup helper lines
-                                if "adaptive.py" in fpath and "_clean_pollution_keys" in line:
-                                    continue
-                                clean_line = line.split("#")[0]
-                                m = forbidden_re.search(clean_line)
-                                if m:
-                                    violations.append(f"{os.path.relpath(fpath, pkg_root)}:{line_num} contains '{m.group(1)}': {line.strip()}")
-
+        from tests.sts1_compliance import get_sts1_violations
+        violations = get_sts1_violations()
         self.assertEqual(violations, [], f"Found forbidden STS1 terms in codebase:\n" + "\n".join(violations))
 
 
@@ -636,7 +593,7 @@ class TestAuditStep3(unittest.TestCase):
             {"index": 1, "id": "VENERATE", "name": "Venerate", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 2 Stars."},
             {"index": 2, "id": "GLOW", "name": "Glow", "cost": "1", "type": "Skill", "can_play": True, "description": "Gain 1 Star."},
         ]
-        enemy_12hp = {"entity_id": "spiker_0", "name": "Spiker", "hp": 12, "block": 0, "status": []}
+        enemy_12hp = {"entity_id": "spiny_toad_0", "name": "Spiny Toad", "hp": 12, "block": 0, "status": []}
         is_l_rad, first_rad, dmg_rad, _, _ = solve_lethal_knapsack(
             hand=hand_rad, energy=3, stars=0, enemy=enemy_12hp, alive_enemy_count=1, alive_enemies=[enemy_12hp], player={"hp": 60, "max_hp": 75}
         )
@@ -649,7 +606,7 @@ class TestAuditStep3(unittest.TestCase):
             {"index": 0, "id": "BORROWED_TIME", "name": "Borrowed Time+", "cost": "1", "type": "Skill", "can_play": True, "is_upgraded": True, "description": "Gain [energy_icon.png]. Cards cost an additional 1 Energy this turn."},
             {"index": 1, "id": "BLUDGEON", "name": "Bludgeon", "cost": "3", "type": "Attack", "can_play": True, "target_type": "AnyEnemy", "description": "Deal 32 damage."},
         ]
-        enemy_30hp = {"entity_id": "cultist_0", "name": "Cultist", "hp": 30, "block": 0, "status": []}
+        enemy_30hp = {"entity_id": "grave_moth_0", "name": "Grave Moth", "hp": 30, "block": 0, "status": []}
         is_l_bt, first_bt, _, _, _ = solve_lethal_knapsack(
             hand=hand_bt, energy=1, stars=0, enemy=enemy_30hp, alive_enemy_count=1, alive_enemies=[enemy_30hp], player={"hp": 50, "max_hp": 66}
         )
@@ -659,7 +616,7 @@ class TestAuditStep3(unittest.TestCase):
 
         # 8.5: STEADY enchant card_select skips already-enchanted card
         run_history["pending_enchant_type"] = "STEADY"
-        c_already = {"index": 0, "id": "SHIELD_CHARGE", "name": "Shield Charge", "type": "Skill", "cost": "2", "enchantment": "STEADY", "description": "Gain 15 Block."}
+        c_already = {"index": 0, "id": "IRON_WAVE", "name": "Iron Wave", "type": "Attack", "cost": "1", "enchantment": "STEADY", "description": "Gain 5 Block. Deal 5 damage."}
         c_fresh = {"index": 1, "id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."}
         mock_state = {
             "card_select": {

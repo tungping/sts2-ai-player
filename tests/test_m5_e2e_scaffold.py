@@ -206,7 +206,7 @@ class TestM5E2EScaffold(unittest.TestCase):
                         "exhaust_pile": [],
                         "potions": [],
                     },
-                    "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("cultist_1", "Cultist", hp=sim["f2_hp"], dmg=6)]},
+                    "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("grave_moth_1", "Grave Moth", hp=sim["f2_hp"], dmg=6)]},
                 }
             if p == "f2_card_reward":
                 return {
@@ -671,49 +671,9 @@ class TestM5E2EScaffold(unittest.TestCase):
             self.assertIn(marker, content, f"SKILL.md missing key anchor/mechanism marker: {marker}")
 
     def test_3_zero_sts1_legacy_terms_across_entire_repo(self):
-        """Scans autoplay.py, sts2_auto/, tests/, docs, and .agents/skills/ for zero STS1 legacy card/relic terms."""
-        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        b64_upper_ids = "UEFOQUNFQSxTV0lGVF9QVURETEUsTUFETkVTUyxCQU5EQUdFX1VQLERPUFBFTEdBTkdFUixSRUlORk9SQ0VEX0JPRFksU0VWRVJfU09VTCxDQVJOQUdFLEhFQVZZX0JMQURFLEdMQVNTX0tOSUZFLENPTExFQ1QsQ09OU1VNRSxUUkFOU01VVEUsQ0xFQVZFLENMRUFWRV9BTFQsTElNSVRfQlJFQUssVEhPVVNBTkRfQ1VUUyxDT1JQU0VfRVhQTE9TSU9OLEVMRUNUUk9EWU5BTUlDUyxQVU1NRUwsU1VORElBTCxPUkFOR0VfUEVMTEVUUyxDTE9DS1dPUktfU09VVkVOSVIsUlVOSUNfRE9NRSxHUkVNTElOX05PQixMSVZJTkdfV0FMTCxXSUxEX1NUUklLRSxGTFlJTkdfS0lURSxHT09EX0lOU1RJTkNUUyxSSVRFX09GX0FTSCxUSU1FX0VBVEVS"
-        upper_ids = base64.b64decode(b64_upper_ids).decode("utf-8").split(",")
-
-        # Case-sensitive exact legacy IDs + unambiguous multi-word / distinct legacy names (case-insensitive)
-        b64_phrase_terms = "c3dpZnQgcHVkZGxlLGJhbmRhZ2UgdXAsZG9wcGVsZ2FuZ2VyLHJlaW5mb3JjZWQgYm9keSxzZXZlciBzb3VsLGhlYXZ5IGJsYWRlLGdsYXNzIGtuaWZlLGxpbWl0IGJyZWFrLGxpbWl0X2JyZWFrLGNsZWF2ZSxjbGVhdmVfYWx0LGNvcnBzZSBleHBsb3Npb24sZWxlY3Ryb2R5bmFtaWNzLHN1bmRpYWwsb3JhbmdlIHBlbGxldHMsb3JhbmdlX3BlbGxldHMsY2xvY2t3b3JrIHNvdXZlbmlyLGNsb2Nrd29ya19zb3V2ZW5pcixydW5pYyBkb21lLGdyZW1saW4gbm9iLGxpdmluZyB3YWxsLHdpbGQgc3RyaWtlLGZseWluZyBraXRlLGdvb2QgaW5zdGluY3RzLHJpdGVfb2ZfYXNoLHJpdGUgb2YgYXNoLHRpbWVfZWF0ZXIsdGltZSBlYXRlcg=="
-        phrase_terms = base64.b64decode(b64_phrase_terms).decode("utf-8").split(",")
-
-        id_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in upper_ids) + r")\b")
-        phrase_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in phrase_terms) + r")\b", re.IGNORECASE)
-
-        skip_test_files = {"test_audit_step3.py"}
-        targets = [
-            os.path.join(pkg_root, "autoplay.py"),
-            os.path.join(pkg_root, "IMPLEMENTATION_PLAN.md"),
-            os.path.join(pkg_root, "README.md"),
-        ]
-        scan_dirs = [
-            os.path.join(pkg_root, "sts2_auto"),
-            os.path.join(pkg_root, "tests"),
-            os.path.join(pkg_root, ".agents", "skills"),
-        ]
-        for d in scan_dirs:
-            for root, _, files in os.walk(d):
-                for fname in files:
-                    if fname in skip_test_files:
-                        continue
-                    if fname.endswith((".py", ".json", ".md")):
-                        targets.append(os.path.join(root, fname))
-
-        violations = []
-        for path in targets:
-            with open(path, "r", encoding="utf-8") as fp:
-                for lineno, line in enumerate(fp, 1):
-                    code_part = line.split("#")[0] if path.endswith(".py") else line
-                    m1 = id_re.search(code_part)
-                    if m1:
-                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m1.group(1)}")
-                    m2 = phrase_re.search(line if path.endswith(".md") else code_part)
-                    if m2:
-                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(1)}")
-
+        """Scans autoplay.py, sts2_auto/, tests/, mod/, and .agents/skills/ for zero STS1 legacy card/relic terms."""
+        from tests.sts1_compliance import get_sts1_violations
+        violations = get_sts1_violations()
         self.assertEqual(violations, [], "STS1 legacy violations detected:\n" + "\n".join(violations))
 
     def test_4_speed_and_clean_workspace_gate(self):
@@ -760,16 +720,14 @@ class TestM5E2EScaffold(unittest.TestCase):
         elapsed = time.perf_counter() - t0
         self.assertLess(elapsed, 0.25)
 
-        # Ensure workspace tracked parameter files remain clean if git is available
-        res = subprocess.run(
-            ["git", "status", "--porcelain", "--", "sts2_auto/params", ".session_cache.json"],
-            cwd=pkg_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0:
-            self.assertNotIn(".session_cache.json", res.stdout)
+        # Ensure workspace tracked parameter files remain clean and unpolluted
+        params_dir = os.path.join(pkg_root, "sts2_auto", "params")
+        self.assertTrue(os.path.isdir(params_dir))
+        for pf in os.listdir(params_dir):
+            if pf.endswith(".json"):
+                with open(os.path.join(params_dir, pf), "r", encoding="utf-8") as fp:
+                    pdata = json.load(fp)
+                    self.assertIsInstance(pdata, dict)
 
 
 if __name__ == "__main__":
