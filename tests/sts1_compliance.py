@@ -52,7 +52,7 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
     phrase_terms = base64.b64decode(_B64_PHRASE_TERMS).decode("utf-8").split(",")
 
     id_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in upper_ids) + r")\b")
-    phrase_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in phrase_terms) + r")\b", re.IGNORECASE)
+    phrase_re = re.compile(r"\b(" + "|".join(re.escape(t.lower()) for t in phrase_terms) + r")\b")
 
     skip_files = {
         "test_audit_step3.py",
@@ -82,13 +82,17 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
     for path in targets:
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as fp:
-                for lineno, line in enumerate(fp, 1):
-                    m1 = id_re.search(line)
-                    if m1:
-                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m1.group(1)}")
-                    m2 = phrase_re.search(line)
-                    if m2 and (not m1 or m1.group(1).lower() != m2.group(1).lower()):
-                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(1)}")
+                content = fp.read()
+            c_low = content.lower()
+            if not id_re.search(content) and not phrase_re.search(c_low):
+                continue
+            for lineno, line in enumerate(content.splitlines(), 1):
+                m1 = id_re.search(line)
+                if m1:
+                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m1.group(1)}")
+                m2 = phrase_re.search(line.lower())
+                if m2 and (not m1 or m1.group(1).lower() != m2.group(1).lower()):
+                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(1)}")
         except Exception:
             pass
 

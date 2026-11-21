@@ -3,7 +3,7 @@ import re
 from ..config import STATUS_AND_CURSE_IDS, is_status_or_curse_id
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import evaluate_card, evaluate_potion_quality, evaluate_deck_card_retention
-from .draft_engine import is_card_upgradable
+from .draft_engine import is_card_upgradable, analyze_deck_archetype
 from .combat_engine import player_has_relic
 from ..adaptive import get_macro_param, compute_deck_relic_synergy
 from .context_compiler import (
@@ -115,8 +115,9 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     good_potions = sum(1 for p in potions if evaluate_potion_quality(p, character) >= 48)
 
     deck = get_current_deck(state)
+    deck_arch = analyze_deck_archetype(deck, character) if deck else None
     has_removable_curse = any(
-        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) <= -500
+        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False, arch=deck_arch) <= -500
         for c in deck
     )
     elite_min_hp_pct = float(get_macro_param("elite_min_hp_pct", 0.72))
@@ -1464,8 +1465,9 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     best_pot_score = scored_potions[0][0] if scored_potions else -1
 
     hp = int(player.get("hp", 50))
+    deck_arch = analyze_deck_archetype(deck, character) if deck else None
     has_removable_curse = any(
-        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False) <= -500
+        evaluate_deck_card_retention(c, deck=deck, character=character, is_transform=False, arch=deck_arch) <= -500
         for c in deck
     )
     basic_strikes = [

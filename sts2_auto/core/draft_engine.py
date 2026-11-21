@@ -479,7 +479,7 @@ def analyze_deck_archetype(deck, character=""):
     return analysis
 
 
-def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_penalty=True, player=None):
+def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_penalty=True, player=None, arch=None):
     cid = c.get("id", "").upper().replace("CARD.", "").strip()
     cname = c.get("name", "")
     cname_key = cname.upper().replace(" ", "_").strip()
@@ -500,7 +500,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         else:
             relics = run_history.get("tracked_relics", [])
     char_low = (character or "").lower()
-    arch = analyze_deck_archetype(deck, character) if deck else {"total_cards": 10, "attacks": 4, "blocks": 4, "powers": 0, "draw_energy": 0, "synergies": set(), "card_counts": {}}
+    if arch is None:
+        arch = analyze_deck_archetype(deck, character) if deck else {"total_cards": 10, "attacks": 4, "blocks": 4, "powers": 0, "draw_energy": 0, "synergies": set(), "card_counts": {}}
     synergies = arch["synergies"]
     desc = (c.get("description") or "").lower()
 
@@ -1549,7 +1550,7 @@ def evaluate_potion_quality(pot, character=""):
         return 42
     return 55
 
-def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False):
+def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False, arch=None):
     """
     Scores how valuable a card currently in the deck is to KEEP when removing or transforming.
     Lower score = higher priority to remove or transform!
@@ -1590,11 +1591,12 @@ def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False)
             return 10000
         return -900 if any(w in cid for w in ["REGRET", "BAD_LUCK", "NORMALITY", "DECAY", "DOUBT", "SHAME", "ENTHRALLED"]) else -800
 
-    if deck is None:
-        deck = get_current_deck()
-    if not character:
-        character = run_history.get("character", "")
-    arch = analyze_deck_archetype(deck or [], character)
+    if arch is None:
+        if deck is None:
+            deck = get_current_deck()
+        if not character:
+            character = run_history.get("character", "")
+        arch = analyze_deck_archetype(deck or [], character)
     cur_floor = run_history.get("floor", 1)
     is_upg = bool(c.get("is_upgraded") or cname.endswith("+"))
 
@@ -1619,7 +1621,7 @@ def evaluate_deck_card_retention(c, deck=None, character="", is_transform=False)
 
     # 7. All other cards: evaluate efficiency + synergy with the rest of the deck (excluding duplicate penalty)
     other_cards = [x for x in (deck or []) if x is not c]
-    raw_score = evaluate_card(c, deck=other_cards, character=character, include_duplicate_penalty=False)
+    raw_score = evaluate_card(c, deck=other_cards, character=character, include_duplicate_penalty=False, arch=arch)
     if raw_score < 0:
         return -50
     return raw_score + (12 if is_upg else 0)

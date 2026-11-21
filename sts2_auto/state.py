@@ -276,6 +276,7 @@ def reset_run_history(preserve_config: bool = False):
     saved_target_asc = run_history.get("target_ascension", None)
 
     run_history.clear()
+    WIKI_CARD_CACHE.clear()
 
     run_history.update({
         "start_time": "",

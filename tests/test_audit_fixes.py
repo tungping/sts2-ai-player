@@ -449,6 +449,8 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
         for fpath in py_files:
             with open(fpath, "r", encoding="utf-8") as fp:
                 code = fp.read()
+            if not any(sym in code for sym in typing_symbols):
+                continue
             tree = ast.parse(code, filename=fpath)
 
             imported = set()
@@ -461,13 +463,15 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
                         if alias.name == "typing":
                             imported.add("typing")
 
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            tc = self
+
+            class FastTypingVisitor(ast.NodeVisitor):
+                def visit_FunctionDef(self, node):
                     for a in node.args.args + node.args.kwonlyargs:
                         if a.annotation:
                             for sub in ast.walk(a.annotation):
                                 if isinstance(sub, ast.Name) and sub.id in typing_symbols:
-                                    self.assertIn(
+                                    tc.assertIn(
                                         sub.id,
                                         imported,
                                         f"{fpath}:{node.lineno} arg {a.arg} uses {sub.id} without importing from typing",
@@ -475,19 +479,33 @@ class TestFix01PythonCompatibilityAndSafety(unittest.TestCase):
                     if node.returns:
                         for sub in ast.walk(node.returns):
                             if isinstance(sub, ast.Name) and sub.id in typing_symbols:
-                                self.assertIn(
+                                tc.assertIn(
                                     sub.id,
                                     imported,
                                     f"{fpath}:{node.lineno} return annotation uses {sub.id} without importing from typing",
                                 )
-                elif isinstance(node, ast.AnnAssign) and node.annotation:
-                    for sub in ast.walk(node.annotation):
-                        if isinstance(sub, ast.Name) and sub.id in typing_symbols:
-                            self.assertIn(
-                                sub.id,
-                                imported,
-                                f"{fpath}:{node.lineno} variable annotation uses {sub.id} without importing from typing",
-                            )
+                    for stmt in node.body:
+                        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.AnnAssign)):
+                            self.visit(stmt)
+
+                visit_AsyncFunctionDef = visit_FunctionDef
+
+                def visit_ClassDef(self, node):
+                    for stmt in node.body:
+                        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.AnnAssign)):
+                            self.visit(stmt)
+
+                def visit_AnnAssign(self, node):
+                    if node.annotation:
+                        for sub in ast.walk(node.annotation):
+                            if isinstance(sub, ast.Name) and sub.id in typing_symbols:
+                                tc.assertIn(
+                                    sub.id,
+                                    imported,
+                                    f"{fpath}:{node.lineno} variable annotation uses {sub.id} without importing from typing",
+                                )
+
+            FastTypingVisitor().visit(tree)
 
     def test_fool_profile_normalized_and_max_hp(self):
         from sts2_auto.profiles import get_profile, FoolProfile

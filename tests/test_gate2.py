@@ -34,7 +34,7 @@ from sts2_auto.navigation import (
     handle_shop,
 )
 from sts2_auto.combat import beam_search_best_turn_action
-from sts2_auto.state import run_history
+from sts2_auto.state import run_history, reset_run_history
 
 
 class TestGate2(unittest.TestCase):
@@ -42,7 +42,7 @@ class TestGate2(unittest.TestCase):
     def setUp(self):
         self.sleep_patcher = patch("time.sleep", return_value=None)
         self.sleep_patcher.start()
-        run_history.clear()
+        reset_run_history()
         run_history["events"] = []
         run_history["picked_cards"] = []
         run_history["tracked_deck"] = []

@@ -413,6 +413,10 @@ def get_macro_param(key, default=None, character=None):
             character = None
     ck = normalize_char_key(character)
     if ck != "DEFAULT":
+        if ck in _CACHED_CHAR_PARAMS:
+            macro = _CACHED_CHAR_PARAMS[ck].get("macro_params", {})
+            if key in macro:
+                return macro[key]
         char_data = load_char_params(ck)
         macro = char_data.get("macro_params", {})
         if key in macro:
@@ -420,6 +424,10 @@ def get_macro_param(key, default=None, character=None):
         prof = get_profile(ck)
         if key in prof.default_macro_params:
             return prof.default_macro_params[key]
+    if _CACHED_PARAMS is not None:
+        macro = _CACHED_PARAMS.get("macro_params", {})
+        if key in macro:
+            return macro[key]
     params = load_strategy_params()
     macro = params.get("macro_params", {})
     if key in macro:
@@ -1000,17 +1008,18 @@ def evolve_macro_strategy_on_batch_complete(batch_num, recap_filepath=None):
     return params, "; ".join(action_notes) if action_notes else "no_macro_change"
 
 
-def bootstrap_from_existing_recaps():
+def bootstrap_from_existing_recaps(recap_dir=None):
     """
     Bootstraps strategy_params.json from all existing STS2 Recap/recap_batch_*.md files
     so the AI starts with calibrated weights from the 34+ runs already played.
     """
     params = load_strategy_params(force_reload=True)
-    if not os.path.exists(RECAP_DIR):
+    target_dir = recap_dir or RECAP_DIR
+    if not os.path.exists(target_dir):
         return params
 
     recap_files = sorted(
-        [f for f in os.listdir(RECAP_DIR) if f.startswith("recap_batch_") and f.endswith(".md")],
+        [f for f in os.listdir(target_dir) if f.startswith("recap_batch_") and f.endswith(".md")],
         key=lambda name: int(name.replace("recap_batch_", "").replace(".md", ""))
         if name.replace("recap_batch_", "").replace(".md", "").isdigit()
         else 999,
@@ -1018,7 +1027,7 @@ def bootstrap_from_existing_recaps():
     for fname in recap_files:
         b_str = fname.replace("recap_batch_", "").replace(".md", "")
         b_num = int(b_str) if b_str.isdigit() else 1
-        fpath = os.path.join(RECAP_DIR, fname)
+        fpath = os.path.join(target_dir, fname)
         runs = parse_recap_markdown_runs(fpath)
         for r in runs:
             update_from_run_telemetry(

@@ -16,14 +16,14 @@ from sts2_auto.events import (
     handle_card_select,
 )
 from sts2_auto.adaptive import normalize_char_key
-from sts2_auto.state import run_history
+from sts2_auto.state import run_history, reset_run_history
 
 
 class TestAuditStep4(unittest.TestCase):
     def setUp(self):
         self.sleep_patcher = mock.patch("time.sleep", return_value=None)
         self.sleep_patcher.start()
-        run_history.clear()
+        reset_run_history()
         run_history["character"] = "Ironclad"
         run_history["picked_cards"] = []
         run_history["tracked_deck"] = []

@@ -212,7 +212,7 @@ class SessionCache:
             }
             tmp_path = f"{self.cache_path}.tmp.{os.getpid()}"
             with open(tmp_path, "w", encoding="utf-8") as fp:
-                json.dump(payload, fp, indent=2, ensure_ascii=False)
+                json.dump(payload, fp, separators=(",", ":"), ensure_ascii=False)
             os.replace(tmp_path, self.cache_path)
         except Exception:
             pass
@@ -238,7 +238,10 @@ class SessionCache:
 
     def save_run_state(self, snapshot: Dict[str, Any]) -> None:
         """Persists lightweight cross-process run_history snapshot bound to run_seed."""
-        self.run_state = dict(snapshot or {})
+        snap_dict = dict(snapshot or {})
+        if self.run_state == snap_dict:
+            return
+        self.run_state = snap_dict
         self._save()
 
     def load_run_state(self) -> Dict[str, Any]:
@@ -247,6 +250,8 @@ class SessionCache:
 
     def clear_run_state(self, clear_seed: bool = False) -> None:
         """Clears persisted run_state snapshot and transient decisions on game over / new run."""
+        if not self.run_state and not self.transient_combat_decisions and self.last_yield is None and (not clear_seed or not self.run_seed):
+            return
         self.run_state.clear()
         self.transient_combat_decisions.clear()
         self.last_yield = None
@@ -256,6 +261,8 @@ class SessionCache:
 
     def set_last_yield(self, yield_payload: Optional[Dict[str, Any]]) -> None:
         """Persists the most recent YIELD_FOR_AGENT metadata for CLI inject resolution."""
+        if self.last_yield == yield_payload:
+            return
         self.last_yield = yield_payload
         self._save()
 
@@ -341,7 +348,10 @@ class SessionCache:
         """Stores a transient in-combat yield decision (potion hold/use or popup pick)."""
         dtype = str(decision_type or "").strip().lower()
         dkey = str(key or "default").strip()
-        self.transient_combat_decisions[f"{dtype}::{dkey}"] = value
+        full_k = f"{dtype}::{dkey}"
+        if self.transient_combat_decisions.get(full_k) == value:
+            return
+        self.transient_combat_decisions[full_k] = value
         self._save()
 
     def get_combat_decision(self, decision_type: str, key: str) -> Optional[Any]:
@@ -407,26 +417,32 @@ class SessionCache:
 
         static_key = f"{cid}::{thash}"
         if not context_sensitive:
-            to_remove = [k for k in self.context_scalars if k.startswith(f"{static_key}::")]
-            for k in to_remove:
-                self.context_scalars.pop(k, None)
-            self.static_scalars[static_key] = {
+            entry = {
                 "card_id": cid,
                 "text_hash": thash,
                 "scalars": scalar_val,
                 "context_sensitive": False,
             }
+            if self.static_scalars.get(static_key) == entry:
+                return
+            to_remove = [k for k in self.context_scalars if k.startswith(f"{static_key}::")]
+            for k in to_remove:
+                self.context_scalars.pop(k, None)
+            self.static_scalars[static_key] = entry
         else:
             self.static_scalars.pop(static_key, None)
             b_key = str(state_bucket or "DEFAULT")
             ctx_key = f"{cid}::{thash}::{b_key}"
-            self.context_scalars[ctx_key] = {
+            entry = {
                 "card_id": cid,
                 "text_hash": thash,
                 "state_bucket": b_key,
                 "scalars": scalar_val,
                 "context_sensitive": True,
             }
+            if self.context_scalars.get(ctx_key) == entry:
+                return
+            self.context_scalars[ctx_key] = entry
         self._save()
 
     def compute_combat_state_bucket(
