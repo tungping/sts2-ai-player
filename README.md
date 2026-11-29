@@ -153,3 +153,11 @@ python3 -m unittest discover -s tests
 ```
 
 全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时 `< 1s` 且不污染工作区文件。
+
+---
+
+## 5. 开源协议与致谢（License & Acknowledgements）
+
+- **本项目协议**：本仓库原创代码（`autoplay.py`、`sts2_auto/`、`scripts/`、`tests/` 及相关文档）采用 [MIT License](./LICENSE) 开源。
+- **第三方致谢**：[`mod/STS2_MCP/`](./mod/STS2_MCP/) 目录下的游戏模组基于 **Yikun Ji (Kunologist / kunology)** 开源的 [STS2MCP](https://github.com/Gennadiyev/STS2MCP) 二次修改与适配（包含商店/状态接口加固、macOS 路径支持等），保留并沿用其原始 [MIT License](./mod/STS2_MCP/LICENSE)（`Copyright 2026 Yikun Ji (Kunologist)`）。
+- **免责声明**：本项目为社区爱好者与 AI 研究辅助工具，与《杀戮尖塔 2》（Slay the Spire 2）开发商 Mega Crit 无官方关联。
