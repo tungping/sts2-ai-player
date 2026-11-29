@@ -133,7 +133,7 @@ python3 -u autoplay.py 10
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
 │   ├── test_m1_sieve_and_macro.py ~ test_m10_ooc_only_and_setup.py     # 里程碑 M1~M10 回归套件
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
-├── handover.md                              # 现场定位、Bug 交接闭环与审查记录（纳入版本跟踪）
+├── handover.md                              # 本地现场定位与 Bug 交接记录（.gitignore 忽略）
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
 ├── .session_cache.json                      # 运行时断点缓存（.gitignore 忽略）
 ├── logs/                                    # 运行日志目录（.gitignore 忽略）

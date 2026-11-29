@@ -16,6 +16,7 @@ env/
 logs/
 STS2 Recap/
 STS2 Losses Recap/
+handover.md
 
 # Online learned/adaptive strategy parameters
 strategy_params.json
