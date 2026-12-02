@@ -73,7 +73,7 @@ python3 autoplay.py inject --payload '{"decision": "quit"}'
 - `.session_cache.json` 自动同步绑定 `run_seed` 的持久化结构（顶层键：`static_scalars`、`context_scalars`、`transient_combat_decisions`、`last_yield`、`run_state`）：
   - `static_scalars` / `context_scalars`：静态与上下文敏感的战斗残余牌/敌方状态标量；
   - `transient_combat_decisions` / `last_yield`：瞬时战斗弹窗与药水决议、最近一次挂起上下文；
-  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`start_time`、`seed`、`act`、`floor`、`picked_cards`、`tracked_deck`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`act_bosses`、`route_context`、`next_node_is_boss`、`next_node_forced_elite`、`skipped_card_on_floor`、`skipped_card_rewards_floor`、`skipped_card_rewards_count`、`entered_card_reward_screen`、`last_claimed_card_items_count`、`current_pack_rerolled`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`skipped_potion_on_floor`、`skipped_special_card_floor`、`shop_cards_bought_on_floor`、`pending_enchant_type`、`pending_combat_free_select`、`harvest_stall_turns`、`last_enemy`、`death_cause`、`decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act`、`loss_recap_pending`、`last_alive_hp`、`model_version`、`game_version`、`ascension`、`autonomy_mode`、`combat_mode`、`game_mode`、`setup_confirmed`、`target_ascension`、`target_game_mode`、`target_character`、`seen_architect`，以及内部光标/轮次防抖键（`_journal_digest_cursor`、`_pending_map_transition`、`_last_seen_map_act`、`_turn_plan_acted_round`、`_harvest_*`、`_potion_held_rounds`、`_fruit_juice_failed_floor`、`_frond_ooc_failed_floor`）。
+  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`start_time`、`seed`、`act`、`floor`、`picked_cards`、`tracked_deck`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`act_bosses`、`act_encounter_model`、`upcoming_pool_profile`、`route_context`、`next_node_is_boss`、`next_node_forced_elite`、`skipped_card_on_floor`、`skipped_card_rewards_floor`、`skipped_card_rewards_count`、`entered_card_reward_screen`、`last_claimed_card_items_count`、`current_pack_rerolled`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`skipped_potion_on_floor`、`skipped_special_card_floor`、`shop_cards_bought_on_floor`、`pending_enchant_type`、`pending_combat_free_select`、`harvest_stall_turns`、`last_enemy`、`death_cause`、`decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act`、`loss_recap_pending`、`last_alive_hp`、`model_version`、`game_version`、`ascension`、`autonomy_mode`、`combat_mode`、`game_mode`、`setup_confirmed`、`target_ascension`、`target_game_mode`、`target_character`、`seen_architect`，以及内部光标/轮次防抖键（`_journal_digest_cursor`、`_pending_map_transition`、`_last_seen_map_act`、`_turn_plan_acted_round`、`_harvest_*`、`_potion_held_rounds`、`_fruit_juice_failed_floor`、`_frond_ooc_failed_floor`）。
   - `run_state` 同步持久化 `combat_mode`（`heuristic` / `smart` / `full_ai`），跨冷进程调用不带 `--combat-mode` 的 `inject` 时自动沿用。
 - 每次新 `seed` 或 `GAME_OVER` 时自动清空旧局残留，Agent 无需跨 CLI 调用手动重传卡组或跳牌计数。
 
@@ -92,13 +92,14 @@ python3 autoplay.py inject --payload '{"decision": "quit"}'
     1. `state_type in ("elite", "boss")`；
     2. 普通战预计掉血 `est_unblocked > acceptable_chip` 或玩家血量危急 `hp / max_hp <= 0.40`；
     3. 可打出（`can_play == true`）手牌含非纯原子残余牌（`not is_pure_atomic`）或含 `Exhaust` 战术技能牌；
-    4. 存活敌人携带反制机制（`Thorns`/`Spikes`、`Slumber`/`Sleep`、分裂/共生体如 `DECIMILLIPEDE`/`REATTACH`/`LIFE_LINK` 或未知敌方状态）。
+    4. 存活敌人携带反制机制（`Thorns`/`Spikes`、`Slumber`/`Sleep`、分裂/共生体如 `DECIMILLIPEDE`/`REATTACH`/`LIFE_LINK` 或未知敌方状态）；
+    5. 敌人 `next_turn_forecast` 预测下回合最大爆发 $\ge$ 当前 HP 且血量 $\le 65\%$（`next_turn_lethal_threat`，且本回合尚无确定必斩）。
   - `full_ai`：所有战斗的每个可行动阶段均挂起 `COMBAT_TURN_PLAN`。
   - `heuristic`：全战斗由本地算牌器无挂起极速推进（局外构筑节点仍按 `--mode` 挂起）。
 - **`state_context` 核心字段**：
   - `round`、`combat_mode`、`trigger_reasons`、`interrupt_reason`（若有）、`guardrail_warning`（若有）
   - `player`（含 `hp`, `max_hp`, `block`, `effective_block`, `energy`, `stars`, `orbs`, `osty`, `statuses`, `relics`, `potions`）
-  - `enemies`（存活敌人 `id`, `entity_id`, `name`, `hp`, `max_hp`, `block`, `intents`, `statuses`, `thorns`）
+  - `enemies`（存活敌人 `id`, `entity_id`, `name`, `hp`, `max_hp`, `block`, `intents`, `statuses`, `thorns`, 可选只读零透视 `next_turn_forecast` 含 `expected_damage` / `max_damage` / `attack_prob` / `moves` / `conditional_alternatives`）
   - `hand`（实时手牌：`index`, `card_id`, `name`, `type`, `cost`, `star_cost`, `can_play`, `upgraded`, `enchantment`, `target_type`, `description`）
   - `pile_summary`（`draw_pile` / `discard_pile` / `exhaust_pile` 摘要与计数）
   - **`combat_advisor`**：含 `has_guaranteed_lethal`、`lethal_sequence`、`recommended_sequence`、`est_unblocked`、`acceptable_chip`、`incoming_damage`、`effective_block`、`warnings`（Thorns 反伤、手牌回合末伤害、Slumber 沉睡、分裂/共生、收割锁提示）。
@@ -212,12 +213,12 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 
 | `screen_type` | `state_context` 核心字段 | 合法 `inject` 载荷格式 |
 | :--- | :--- | :--- |
-| `card_reward` | `cards`, `can_skip`, `can_reroll`, `can_sacrifice`, `deck_profile`, `actuarial_advisory` | `{"decision": "pick", "index": 0}` / `{"decision": "skip"}` / `{"decision": "reroll"}` / `{"decision": "sacrifice"}` |
-| `shop` | `shop_manifest`（金库、全商品与价格、前方路线与精算提示） | `{"shop_plan": [{"action": "use_potion", "slot": 0}, {"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "buy_potion", "index": 5, "replace_slot": 0}, {"action": "leave_shop"}]}` |
+| `card_reward` | `cards`, `can_skip`, `can_reroll`, `can_sacrifice`, `deck_profile`, `route_context`（含 `upcoming_pool_profile`）, `actuarial_advisory` | `{"decision": "pick", "index": 0}` / `{"decision": "skip"}` / `{"decision": "reroll"}` / `{"decision": "sacrifice"}` |
+| `shop` | `shop_manifest`（金库、全商品与价格、前方路线/`upcoming_pool_profile` 与精算提示） | `{"shop_plan": [{"action": "use_potion", "slot": 0}, {"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "buy_potion", "index": 5, "replace_slot": 0}, {"action": "leave_shop"}]}` |
 | `fake_merchant` | 特供商品列表与价格 | `{"index": 0}` / `{"action": "use_potion", "slot": 0}` / `{"decision": "leave_shop"}` |
-| `rest_site` | 营火选项、`upgrade_candidates`、`deck_profile`、`actuarial_advisory` | `{"decision": "rest"}` / `{"decision": "smith", "target_card_id": "CARD_ID"}` / `{"decision": "cook", "target_card_ids": ["CARD_A", "CARD_B"]}` / `{"decision": "dig\|lift\|kindle\|clone\|hatch\|evolve\|restore\|proceed"}` / `{"option_index": 0}` |
-| `map` | `boss`, `route_outlook`（各分支 `elites_min`/`shops`/`rest_sites` 与飞靴消耗） | `{"node_index": 0}` |
-| `event` | `event_id`, `title`, `description`, `options`, `deck_profile`, `actuarial_advisory` | `{"option_index": 0, "target_card_ids": ["<可选后续多选卡牌 ID>"]}` |
+| `rest_site` | 营火选项、`upgrade_candidates`、`deck_profile`、`route_context`（含 `upcoming_pool_profile`）, `actuarial_advisory` | `{"decision": "rest"}` / `{"decision": "smith", "target_card_id": "CARD_ID"}` / `{"decision": "cook", "target_card_ids": ["CARD_A", "CARD_B"]}` / `{"decision": "dig\|lift\|kindle\|clone\|hatch\|evolve\|restore\|proceed"}` / `{"option_index": 0}` |
+| `map` | `boss`, `upcoming_pool_profile`（本幕弱/强池阶段与剩余精英条件概率）, `route_outlook`（各分支 `elites_min`/`shops`/`rest_sites` 与飞靴消耗） | `{"node_index": 0}` |
+| `event` | `event_id`, `title`, `description`, `options`, `deck_profile`, `route_context`（含 `upcoming_pool_profile`）, `actuarial_advisory` | `{"option_index": 0, "target_card_ids": ["<可选后续多选卡牌 ID>"]}` |
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |
 | `card_select` | `prompt`, `screen_mode`, `target_count`, `is_up_to`, 候选牌池 | `{"target_card_ids": ["CARD_ID"]}` / `{"indices": [0]}` / `{"indices": []}`（早停跳过）/ `{"decision": "confirm"}` |
 | `hand_select` | `prompt`, `min_select`, `max_select`, 候选手牌池 | `{"indices": [0]}` / `{"indices": []}` / `{"decision": "confirm"}` |
@@ -307,6 +308,10 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
    - 敌人格挡在回合初不衰减，但**击破其全部格挡（含伤害恰好将格挡归零）立即触发眩晕**并取消本回合攻击；高伤回合优先寻找破盾眩晕线路，而非盲目全防吃伤。
 11. **`Delicate Frond` 药水槽管理与 `Fruit Juice` 饮用规则**：
    - 持有 `Delicate Frond` 时，优先保留高价值保命或大额减伤药水（如 `Fairy in a Bottle`、`Ambergris`、`Ghost in a Jar`），勿为腾空药水槽而随意饮用或丢弃；`Fruit Juice` 在二代仍占据药水槽，拾取后应在局外安全时段第一时间饮用以永久增加最大生命值并释放药水槽。
+12. **原生遭遇池抽袋（GrabBag）与下回合意图分布模型**：
+   - **分幕弱怪场次与无放回抽袋**：`Overgrowth` / `Underdocks` 前 `3` 场普通战为弱怪池，`Hive` / `Glory` 前 `2` 场为弱怪池，`Blitz` 模式固定为 `1` 场；弱怪、强怪与每幕 `3` 名精英均采用无放回抽袋 + `EncounterTag` 相邻避重（因此打过 `2` 名不同精英后，第 `3` 名精英可 `100%` 确定，直到抽空重洗）。
+   - **`next_turn_forecast` 条件分支**：含 `conditional_alternatives` 的敌人代表其下回合招式依赖血量阶段、苏醒或队友存活变化，需结合本回合出牌后果一并评估。
+   - **版本更新对策**：若 `upcoming_pool_profile.model_warnings` 提示 `build_id` 漂移或存在未建档新遭遇，应先核查 `sts2.dll` 与 `/api/v1/wiki` 再调整构筑优先级。
 
 ---
 

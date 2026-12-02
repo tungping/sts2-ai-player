@@ -3670,6 +3670,7 @@ def _init_turn_action_state(
                     en_skill_enrage += es_clean["per_skill_enrage_dmg"]
                     en_unblk_hit_pen += es_clean["per_unblocked_hit_penalty"]
                     en_avoid_kill_pen = max(en_avoid_kill_pen, es_clean["avoid_kill_until_clear"])
+        forecast = monster_engine.summarize_enemy_next_turn_forecast(e)
         init_enemies.append({
             "id": eid,
             "name": e.get("name", "Enemy"),
@@ -3692,6 +3693,9 @@ def _init_turn_action_state(
             "extra_threat": 0.0,
             "hits": hits,
             "base_hit": base_hit_dmg,
+            "next_exp_dmg": float(forecast["expected_damage"]) if forecast else 0.0,
+            "next_max_dmg": int(forecast["max_damage"]) if forecast else 0,
+            "next_atk_prob": float(forecast["attack_prob"]) if forecast else -1.0,
             "prio": init_en_prio,
             "is_minion": bool(is_minion_fn(e)),
             "is_eye": ("eye_with_teeth" in str(eid or "").lower()) and has_fogmog_alive,
@@ -3876,7 +3880,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             else:
                 kills_pre += 1
                 non_minion_kills_count += 1
-                _ksc = 175.0 + max(0.0, en["prio"]) * 0.65
+                _next_kill_bonus = min(24.0, float(en.get("next_exp_dmg") or 0.0) * 0.8)
+                _ksc = 175.0 + max(0.0, en["prio"]) * 0.65 + _next_kill_bonus
                 dmg_score += _ksc
                 non_minion_kill_score += _ksc
         else:
@@ -3886,7 +3891,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 if not en["is_minion"]:
                     kills_post_doom += 1
                     non_minion_kills_count += 1
-                    _ksc_d = 115.0 + max(0.0, en["prio"]) * 0.45
+                    _next_kill_bonus_d = min(18.0, float(en.get("next_exp_dmg") or 0.0) * 0.6)
+                    _ksc_d = 115.0 + max(0.0, en["prio"]) * 0.45 + _next_kill_bonus_d
                     dmg_score += _ksc_d
                     non_minion_kill_score += _ksc_d
             elif en.get("is_dying"):
@@ -4073,6 +4079,27 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             preservation_bonus += float(sim["bounce_returned"]) * 3.5
         if track_arrows_bs and sim.get("arrows") is not None and sim["arrows"] > 0:
             preservation_bonus += float(sim["arrows"]) * 3.0
+
+        # Next-turn intent forecast preservation adjustments
+        surviving_fc = [
+            en for en in sim["enemies"]
+            if not en.get("is_dying")
+            and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+            and not is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim)
+        ]
+        if surviving_fc and any(en.get("next_atk_prob", -1.0) >= 0.0 for en in surviving_fc):
+            surviving_next_exp = sum(float(en.get("next_exp_dmg") or 0.0) for en in surviving_fc)
+            if surviving_next_exp >= 14.0:
+                has_frost_or_osty = (sim.get("osty_alive") and sim.get("osty_hp", 0) > 0) or any(
+                    _orb_kind(_o) == "frost" for _o in sim.get("orbs", ())
+                )
+                if has_frost_or_osty:
+                    preservation_bonus += min(12.0, surviving_next_exp * 0.25)
+                for _se in surviving_fc:
+                    if int(_se.get("weak") or 0) >= 2 and float(_se.get("next_exp_dmg") or 0.0) > 0:
+                        preservation_bonus += min(10.0, float(_se["next_exp_dmg"]) * 0.25)
+            elif all(en.get("next_atk_prob", -1.0) == 0.0 for en in surviving_fc):
+                preservation_bonus += 4.0
     # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
     danger_mult = 26.0 if (hp - unblk <= 18 or hp_pct <= 0.38) else (18.0 if hp_pct <= 0.60 else 13.5)
     eot_loss_pen = eot_hp_loss * danger_mult

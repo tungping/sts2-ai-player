@@ -9,6 +9,8 @@ import re
 
 
 _RE_NORM_SEP = re.compile(r"[\s\-]+")
+_RE_CAMEL = re.compile(r"([a-z0-9])([A-Z])")
+_RE_MULTI_US = re.compile(r"_+")
 
 
 def _norm(s: Any) -> str:
@@ -16,10 +18,11 @@ def _norm(s: Any) -> str:
         raw = s.get("entity_id") or s.get("id") or s.get("name") or ""
     else:
         raw = str(s or "")
+    raw = _RE_CAMEL.sub(r"\1_\2", str(raw or "").strip())
     raw = raw.upper().replace("MONSTER.", "").replace("ENCOUNTER.", "").strip()
-    if " " not in raw and "-" not in raw:
-        return raw
-    return _RE_NORM_SEP.sub("_", raw)
+    if " " in raw or "-" in raw:
+        raw = _RE_NORM_SEP.sub("_", raw)
+    return _RE_MULTI_US.sub("_", raw).strip("_")
 
 
 def get_enemy_status_amount(enemy: Dict[str, Any], status_name: str) -> int:
@@ -869,3 +872,533 @@ def find_unknown_enemy_statuses(alive_enemies: List[Dict[str, Any]]) -> List[Dic
                 }
             )
     return unknowns
+
+
+# === 6. ACT ENCOUNTER DISTRIBUTION MODEL & NEXT-TURN INTENT FORECAST ===
+VERIFIED_MODEL_BUILD_ID = "v0.113.1"
+
+ELITE_ENCOUNTER_PROFILES: Dict[str, Dict[str, Any]] = {
+    "BYGONE_EFFIGY_ELITE": {
+        "id": "BYGONE_EFFIGY_ELITE",
+        "act": 1,
+        "biome": "Overgrowth",
+        "needs": ("burst", "heavy_block", "weak_str_down", "power_setup"),
+        "summary": "BygoneEffigy(127-132HP): 开局Sleep可安全开能力与攒爆发；苏醒后Slow+力量成长+单段重击，需高防/虚弱与速杀",
+    },
+    "BYRDONIS_ELITE": {
+        "id": "BYRDONIS_ELITE",
+        "act": 1,
+        "biome": "Overgrowth",
+        "needs": ("burst", "weak_str_down", "heavy_block"),
+        "summary": "Byrdonis(81-90HP): Territorial叠力+Peck多段/Swoop重击；需高DPS竞速与虚弱/减力",
+    },
+    "PHROG_PARASITE_ELITE": {
+        "id": "PHROG_PARASITE_ELITE",
+        "act": 1,
+        "biome": "Overgrowth",
+        "needs": ("aoe", "burst", "status_resilience", "weak_str_down"),
+        "summary": "PhrogParasite(61-68HP)+Wrigglers(17-22HP): Infested塞状态牌+多怪协同攻击；需AOE清场与爆发",
+    },
+    "PHANTASMAL_GARDENERS_ELITE": {
+        "id": "PHANTASMAL_GARDENERS_ELITE",
+        "act": 1,
+        "biome": "Underdocks",
+        "needs": ("aoe", "burst", "weak_str_down"),
+        "summary": "PhantasmalGardeners(4x26-32HP): Skittish受击叠甲+群体叠力多段；需强AOE或高单段速清减员",
+    },
+    "SKULKING_COLONY_ELITE": {
+        "id": "SKULKING_COLONY_ELITE",
+        "act": 1,
+        "biome": "Underdocks",
+        "needs": ("multi_hit", "heavy_block", "weak_str_down", "poison_or_doom"),
+        "summary": "SkulkingColony(75-80HP): HardenedShell限伤+叠力多段穿刺；需多段/Dot剥壳与高防/减力",
+    },
+    "TERROR_EEL_ELITE": {
+        "id": "TERROR_EEL_ELITE",
+        "act": 1,
+        "biome": "Underdocks",
+        "needs": ("heavy_block", "weak_str_down", "burst"),
+        "summary": "TerrorEel(140-150HP): Shriek易伤+Vigor蓄力+Thrash多段重击；需大额单卡防与虚弱/减力",
+    },
+    "DECIMILLIPEDE_ELITE": {
+        "id": "DECIMILLIPEDE_ELITE",
+        "act": 2,
+        "biome": "Hive",
+        "needs": ("aoe", "sustained_block", "scaling"),
+        "summary": "Decimillipede(三段Reattach): 单段击杀会复活，需AOE压血同步收割+持久格挡",
+    },
+    "ENTOMANCER_ELITE": {
+        "id": "ENTOMANCER_ELITE",
+        "act": 2,
+        "biome": "Hive",
+        "needs": ("heavy_block", "weak_str_down", "burst"),
+        "summary": "Entomancer(145-165HP): PersonalHive攻击塞Dazed+Bees多段+Spear重击；忌无效高频刮痧，需高单发与厚防",
+    },
+    "INFESTED_PRISMS_ELITE": {
+        "id": "INFESTED_PRISMS_ELITE",
+        "act": 2,
+        "biome": "Hive",
+        "needs": ("heavy_block", "weak_str_down", "burst", "scaling"),
+        "summary": "InfestedPrism(161-171HP): VitalSpark+Vulnerable+Whirlwind多段爆发；需高防/虚弱与中速击杀",
+    },
+    "KNIGHTS_ELITE": {
+        "id": "KNIGHTS_ELITE",
+        "act": 3,
+        "biome": "Glory",
+        "needs": ("aoe", "sustained_block", "weak_str_down", "burst"),
+        "summary": "Knights(Flail+Spectral+Magi三骑士): Hex/Dampen干扰+叠甲+合力多段输出；需AOE/速点SpectralKnight与持续格挡",
+    },
+    "MECHA_KNIGHT_ELITE": {
+        "id": "MECHA_KNIGHT_ELITE",
+        "act": 3,
+        "biome": "Glory",
+        "needs": ("heavy_block", "status_resilience", "artifact_strip", "weak_str_down", "scaling"),
+        "summary": "MechaKnight(300-320HP): Artifact+力量成长+Flamethrower塞状态+高伤重斩；需厚防、剥Artifact后上弱与稳健成长",
+    },
+    "SOUL_NEXUS_ELITE": {
+        "id": "SOUL_NEXUS_ELITE",
+        "act": 3,
+        "biome": "Glory",
+        "needs": ("sustained_block", "weak_str_down", "scaling", "burst"),
+        "summary": "SoulNexus(234-254HP): Vulnerable/Weak双重减益+Maelstrom多段+DrainLife；需高防/减力与足额输出",
+    },
+}
+
+
+def get_elite_encounter_profile(enc_id: str) -> Optional[Dict[str, Any]]:
+    """Resolves a normalized STS2 Elite encounter profile from encounter ID."""
+    eid = _norm(enc_id)
+    if not eid:
+        return None
+    if eid in ELITE_ENCOUNTER_PROFILES:
+        return ELITE_ENCOUNTER_PROFILES[eid]
+    if f"{eid}_ELITE" in ELITE_ENCOUNTER_PROFILES:
+        return ELITE_ENCOUNTER_PROFILES[f"{eid}_ELITE"]
+    for key, prof in ELITE_ENCOUNTER_PROFILES.items():
+        stem = key[:-6] if key.endswith("_ELITE") else key
+        if stem in eid:
+            return prof
+    return None
+
+
+def _normalize_pool_entries(raw_entries: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for item in (raw_entries or []):
+        if isinstance(item, str):
+            eid = _norm(item)
+            tags: List[str] = []
+            monsters: List[str] = []
+        elif isinstance(item, dict):
+            eid = _norm(item.get("id") or item.get("encounter_id"))
+            tags = [str(t).strip() for t in (item.get("tags") or []) if str(t).strip()]
+            monsters = [_norm(m) for m in (item.get("monsters") or []) if _norm(m)]
+        else:
+            continue
+        if not eid or eid in seen:
+            continue
+        seen.add(eid)
+        out.append({"id": eid, "tags": tags, "monsters": monsters})
+    return out
+
+
+def _simulate_grabbag_posterior(
+    pool_entries: List[Dict[str, Any]],
+    history_ids: List[str],
+    last_encounter_id: Optional[str] = None,
+    last_encounter_tags: Optional[set] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Models STS2's ActModel.GenerateRooms GrabBag-without-replacement +
+    AddWithoutRepeatingTags rule to compute exact posterior probabilities
+    for the next encounter drawn from `pool_entries`.
+    """
+    if not pool_entries:
+        return []
+
+    all_ids = [e["id"] for e in pool_entries]
+    entry_by_id = {e["id"]: e for e in pool_entries}
+    bag = list(all_ids)
+
+    for raw_hid in (history_ids or []):
+        hid = _norm(raw_hid)
+        if not hid:
+            continue
+        if not bag:
+            bag = list(all_ids)
+        if hid in bag:
+            bag.remove(hid)
+        if not bag:
+            bag = list(all_ids)
+
+    if not bag:
+        bag = list(all_ids)
+
+    last_id = _norm(last_encounter_id) if last_encounter_id else ""
+    last_tags = set(last_encounter_tags or ())
+
+    filtered = []
+    for cand_id in bag:
+        entry = entry_by_id[cand_id]
+        cand_tags = set(entry.get("tags") or ())
+        if last_id and cand_id == last_id:
+            continue
+        if last_tags and not cand_tags.isdisjoint(last_tags):
+            continue
+        filtered.append(cand_id)
+
+    active = filtered if filtered else bag
+    prob = 1.0 / len(active)
+    results: List[Dict[str, Any]] = []
+    for cand_id in active:
+        entry = entry_by_id[cand_id]
+        results.append(
+            {
+                "id": cand_id,
+                "prob": round(prob, 4),
+                "tags": list(entry.get("tags") or []),
+                "monsters": list(entry.get("monsters") or []),
+            }
+        )
+    results.sort(key=lambda x: (-x["prob"], x["id"]))
+    return results
+
+
+def compute_act_encounter_distribution(
+    act_model: Optional[Dict[str, Any]],
+    build_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Computes exact conditional encounter distributions (normal weak/regular + elite)
+    from `run.act_encounter_model` and checks build_id / unknown-encounter drift.
+    """
+    if not isinstance(act_model, dict) or not act_model:
+        return None
+
+    act_id = _norm(act_model.get("act_id") or act_model.get("id"))
+    pools = act_model.get("pools") or {}
+    weak_pool = _normalize_pool_entries(pools.get("weak"))
+    regular_pool = _normalize_pool_entries(pools.get("regular"))
+    elite_pool = _normalize_pool_entries(pools.get("elite"))
+    boss_pool = _normalize_pool_entries(pools.get("boss"))
+    if not (weak_pool or regular_pool or elite_pool):
+        return None
+
+    history = act_model.get("history") or {}
+    normal_hist = [_norm(x) for x in (history.get("normal_encounters") or []) if _norm(x)]
+    elite_hist = [_norm(x) for x in (history.get("elite_encounters") or []) if _norm(x)]
+
+    weak_count = int(act_model.get("number_of_weak_encounters") or (2 if act_id in ("HIVE", "GLORY") else 3))
+    weak_count = max(0, weak_count)
+
+    all_norm_by_id = {e["id"]: e for e in (weak_pool + regular_pool)}
+    last_norm_id = normal_hist[-1] if normal_hist else None
+    last_norm_tags = set(all_norm_by_id.get(last_norm_id or "", {}).get("tags") or ())
+
+    if len(normal_hist) < weak_count and weak_pool:
+        normal_phase = "weak"
+        weak_remaining = weak_count - len(normal_hist)
+        next_normal = _simulate_grabbag_posterior(
+            weak_pool,
+            normal_hist,
+            last_encounter_id=last_norm_id,
+            last_encounter_tags=last_norm_tags,
+        )
+    else:
+        normal_phase = "regular"
+        weak_remaining = 0
+        reg_hist = normal_hist[weak_count:]
+        next_normal = _simulate_grabbag_posterior(
+            regular_pool or weak_pool,
+            reg_hist,
+            last_encounter_id=last_norm_id,
+            last_encounter_tags=last_norm_tags,
+        )
+
+    elite_by_id = {e["id"]: e for e in elite_pool}
+    last_elite_id = elite_hist[-1] if elite_hist else None
+    last_elite_tags = set(elite_by_id.get(last_elite_id or "", {}).get("tags") or ())
+    raw_elites = _simulate_grabbag_posterior(
+        elite_pool,
+        elite_hist,
+        last_encounter_id=last_elite_id,
+        last_encounter_tags=last_elite_tags,
+    )
+
+    next_elites: List[Dict[str, Any]] = []
+    need_weights: Dict[str, float] = {}
+    for item in raw_elites:
+        prof = get_elite_encounter_profile(item["id"])
+        needs = list(prof.get("needs") or ()) if prof else []
+        summary = str(prof.get("summary") or "") if prof else ""
+        for tag in needs:
+            need_weights[tag] = round(need_weights.get(tag, 0.0) + float(item["prob"]), 4)
+        next_elites.append(
+            {
+                "id": item["id"],
+                "prob": item["prob"],
+                "tags": item["tags"],
+                "monsters": item["monsters"],
+                "needs": needs,
+                "summary": summary,
+            }
+        )
+
+    sorted_needs = dict(sorted(need_weights.items(), key=lambda kv: (-kv[1], kv[0])))
+
+    warnings: List[str] = []
+    cur_build = str(build_id or "").strip()
+    if cur_build and VERIFIED_MODEL_BUILD_ID and cur_build != VERIFIED_MODEL_BUILD_ID:
+        warnings.append(
+            f"build_id mismatch ({cur_build} != verified {VERIFIED_MODEL_BUILD_ID}); encounter/monster priors may need re-verification"
+        )
+    for ep in elite_pool:
+        if get_elite_encounter_profile(ep["id"]) is None:
+            warnings.append(f"uncalibrated_elite_encounter:{ep['id']}")
+    for bp in boss_pool:
+        if get_boss_prep_profile(bp["id"]) is None:
+            warnings.append(f"uncalibrated_boss_encounter:{bp['id']}")
+
+    return {
+        "act_id": act_id,
+        "act_title": str(act_model.get("act_title") or act_id),
+        "number_of_weak_encounters": weak_count,
+        "normal_fought": len(normal_hist),
+        "elites_fought": len(elite_hist),
+        "normal_phase": normal_phase,
+        "weak_remaining": weak_remaining,
+        "next_normal_candidates": next_normal,
+        "next_elite_candidates": next_elites,
+        "dominant_elite_needs": sorted_needs,
+        "model_warnings": warnings,
+    }
+
+
+def compile_upcoming_pool_profile(
+    act_model: Optional[Dict[str, Any]],
+    build_id: str = "",
+    elites_ahead: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Compiles a low-token conditional distribution summary of upcoming Act encounters
+    for route_context, card drafting, shop decisions, and Agent yields.
+    """
+    dist = compute_act_encounter_distribution(act_model, build_id=build_id)
+    if not dist:
+        return None
+
+    tag_weights: Dict[str, float] = {}
+    for nc in dist.get("next_normal_candidates") or []:
+        p = float(nc.get("prob") or 0.0)
+        for t in (nc.get("tags") or []):
+            tag_weights[t] = round(tag_weights.get(t, 0.0) + p, 3)
+    top_tags = [
+        {"tag": k, "prob": v}
+        for k, v in sorted(tag_weights.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+    ]
+
+    profile: Dict[str, Any] = {
+        "act_id": dist["act_id"],
+        "normal_phase": dist["normal_phase"],
+        "weak_remaining": dist["weak_remaining"],
+        "normal_fought": dist["normal_fought"],
+        "elites_fought": dist["elites_fought"],
+        "next_normal_sample_count": len(dist.get("next_normal_candidates") or []),
+        "next_normal_top_tags": top_tags,
+        "next_elite_candidates": [
+            {
+                "id": ec["id"],
+                "prob": ec["prob"],
+                "needs": ec["needs"],
+                "summary": ec["summary"],
+            }
+            for ec in (dist.get("next_elite_candidates") or [])
+        ],
+        "dominant_elite_needs": dist.get("dominant_elite_needs") or {},
+    }
+    if elites_ahead is not None:
+        profile["elites_ahead"] = max(0, int(elites_ahead))
+    if dist.get("model_warnings"):
+        profile["model_warnings"] = list(dist["model_warnings"])
+    return profile
+
+
+def summarize_enemy_next_turn_forecast(enemy: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Normalizes `enemy['next_turn_forecast']` exposed by STS2_MCP."""
+    if not isinstance(enemy, dict):
+        return None
+    raw = enemy.get("next_turn_forecast")
+    if not isinstance(raw, dict):
+        return None
+
+    def _clean_moves(items: Any, limit: int) -> List[Dict[str, Any]]:
+        cleaned: List[Dict[str, Any]] = []
+        for mv in (items or [])[:limit]:
+            if not isinstance(mv, dict):
+                continue
+            entry: Dict[str, Any] = {
+                "move_id": str(mv.get("move_id") or ""),
+                "prob": round(float(mv.get("prob") or 0.0), 4),
+                "total_damage": max(0, int(mv.get("total_damage") or 0)),
+                "repeats": max(0, int(mv.get("repeats") or 0)),
+                "intent_types": [str(t) for t in (mv.get("intent_types") or []) if t],
+            }
+            if mv.get("conditional"):
+                entry["conditional"] = True
+            slim_intents = []
+            for it in (mv.get("intents") or []):
+                if not isinstance(it, dict):
+                    continue
+                si: Dict[str, Any] = {"type": str(it.get("type") or "")}
+                if it.get("label"):
+                    si["label"] = str(it["label"])
+                if it.get("single_damage") is not None:
+                    si["single_damage"] = int(it["single_damage"])
+                if it.get("repeats") is not None:
+                    si["repeats"] = int(it["repeats"])
+                if it.get("card_count") is not None:
+                    si["card_count"] = int(it["card_count"])
+                slim_intents.append(si)
+            if slim_intents:
+                entry["intents"] = slim_intents
+            cleaned.append(entry)
+        return cleaned
+
+    moves = _clean_moves(raw.get("moves"), 6)
+    cond_alts = _clean_moves(raw.get("conditional_alternatives"), 4)
+    if not moves and not cond_alts:
+        return None
+
+    out: Dict[str, Any] = {
+        "current_move_id": str(raw.get("current_move_id") or ""),
+        "expected_damage": round(float(raw.get("expected_damage") or 0.0), 1),
+        "max_damage": max(0, int(raw.get("max_damage") or 0)),
+        "min_damage": max(0, int(raw.get("min_damage") or 0)),
+        "attack_prob": round(max(0.0, min(1.0, float(raw.get("attack_prob") or 0.0))), 3),
+        "has_conditional_branch": bool(raw.get("has_conditional_branch", False)),
+        "moves": moves,
+    }
+    if raw.get("move_history"):
+        out["move_history"] = [str(m) for m in (raw.get("move_history") or [])[-8:]]
+    if cond_alts:
+        out["conditional_alternatives"] = cond_alts
+    return out
+
+
+def get_upcoming_pool_draft_bonus(
+    card: Dict[str, Any],
+    pool_profile: Optional[Dict[str, Any]],
+    cur_floor: int = 1,
+    elites_ahead: int = 1,
+) -> float:
+    """
+    Lightweight draft bonus (capped at <= 8.0) reflecting conditional upcoming
+    Elite mechanics and weak->regular pool transition urgency.
+    """
+    if not isinstance(pool_profile, dict) or not isinstance(card, dict):
+        return 0.0
+
+    desc = str(card.get("description") or "").lower()
+    cname = str(card.get("name") or "").lower()
+    ctype = str(card.get("type") or "").title()
+    raw_cost = str(card.get("cost", "1")).strip().upper()
+    cost_val = 2 if raw_cost == "X" else (int(raw_cost) if raw_cost.isdigit() else 1)
+
+    blk_match = re.search(r"gain\s+(\d+)\s+block", desc)
+    block_val = int(blk_match.group(1)) if blk_match else 0
+    dmg_match = re.search(r"deal\s+(\d+)\s+damage", desc)
+    dmg_val = int(dmg_match.group(1)) if dmg_match else 0
+    has_weak_or_str_down = any(w in desc for w in ["weak", "lose strength", "strength down"])
+    has_multi_hit = bool(re.search(r"(?:\d+\s+times|twice|two times|three times)", desc))
+    has_aoe = ("all enemies" in desc) or (str(card.get("target_type") or "") == "AllEnemies")
+    has_cleanse = any(w in desc or w in cname for w in ["discard", "exhaust", "purity", "cleanse"])
+
+    bonus = 0.0
+    needs = pool_profile.get("dominant_elite_needs") or {}
+    if elites_ahead > 0 and isinstance(needs, dict):
+        if has_aoe and needs.get("aoe", 0.0) > 0:
+            bonus += 7.5 * float(needs["aoe"])
+        if has_weak_or_str_down and needs.get("weak_str_down", 0.0) > 0:
+            bonus += 5.5 * float(needs["weak_str_down"])
+        if (block_val >= 11 or ("block" in desc and ctype == "Power")) and (
+            needs.get("heavy_block", 0.0) > 0 or needs.get("sustained_block", 0.0) > 0
+        ):
+            w_blk = max(float(needs.get("heavy_block", 0.0)), float(needs.get("sustained_block", 0.0)))
+            bonus += 5.5 * w_blk
+        if (has_multi_hit or "poison" in desc or "doom" in desc) and needs.get("multi_hit", 0.0) > 0:
+            bonus += 6.0 * float(needs["multi_hit"])
+        if (dmg_val >= 12 and cost_val <= 2 or "vulnerable" in desc) and needs.get("burst", 0.0) > 0:
+            bonus += 4.5 * float(needs["burst"])
+        if has_cleanse and needs.get("status_resilience", 0.0) > 0:
+            bonus += 4.0 * float(needs["status_resilience"])
+
+    if pool_profile.get("normal_phase") == "weak" and int(pool_profile.get("weak_remaining") or 0) <= 1:
+        if ctype == "Attack" and dmg_val >= 10 and cost_val <= 2:
+            bonus += 2.5
+
+    if cur_floor <= 1:
+        bonus *= 0.65
+    return round(min(8.0, bonus), 2)
+
+
+def get_upcoming_pool_potion_bonus(
+    potion: Dict[str, Any],
+    pool_profile: Optional[Dict[str, Any]],
+    elites_ahead: int = 1,
+) -> float:
+    """
+    Lightweight shop potion bonus (capped at <= 8.0) aligned with remaining
+    Act Elite conditional needs.
+    """
+    if elites_ahead <= 0 or not isinstance(pool_profile, dict) or not isinstance(potion, dict):
+        return 0.0
+    needs = pool_profile.get("dominant_elite_needs") or {}
+    if not isinstance(needs, dict) or not needs:
+        return 0.0
+
+    pdesc = str(potion.get("potion_description") or potion.get("description") or "").lower()
+    pname = str(potion.get("potion_name") or potion.get("name") or potion.get("id") or "").lower()
+    text = f"{pname} {pdesc}"
+
+    bonus = 0.0
+    if "all enemies" in text and needs.get("aoe", 0.0) > 0:
+        bonus += 7.0 * float(needs["aoe"])
+    if ("block" in text or "armor" in text or "dexterity" in text) and (
+        needs.get("heavy_block", 0.0) > 0 or needs.get("sustained_block", 0.0) > 0
+    ):
+        w_blk = max(float(needs.get("heavy_block", 0.0)), float(needs.get("sustained_block", 0.0)))
+        bonus += 6.0 * w_blk
+    if "weak" in text and needs.get("weak_str_down", 0.0) > 0:
+        bonus += 6.0 * float(needs["weak_str_down"])
+    if ("strength" in text or "vulnerable" in text) and needs.get("burst", 0.0) > 0:
+        bonus += 5.0 * float(needs["burst"])
+    if "poison" in text and needs.get("poison_or_doom", 0.0) > 0:
+        bonus += 5.5 * float(needs["poison_or_doom"])
+    return round(min(8.0, bonus), 2)
+
+
+def resolve_upcoming_pool_profile(
+    state: Optional[Dict[str, Any]] = None,
+    run_hist: Optional[Dict[str, Any]] = None,
+    elites_ahead: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Resolves `upcoming_pool_profile` from live `state.run.act_encounter_model` or
+    cached `run_hist`, compiling it on demand without duplicating fallback logic.
+    """
+    state = state if isinstance(state, dict) else {}
+    run_hist = run_hist if isinstance(run_hist, dict) else {}
+    run_data = state.get("run") or {}
+    act_model = run_data.get("act_encounter_model") or run_hist.get("act_encounter_model")
+    build_id = str(run_data.get("build_id") or run_hist.get("game_version") or "")
+    if isinstance(act_model, dict):
+        compiled = compile_upcoming_pool_profile(act_model, build_id=build_id, elites_ahead=elites_ahead)
+        if compiled is not None:
+            return compiled
+    cached = run_hist.get("upcoming_pool_profile")
+    if isinstance(cached, dict):
+        return dict(cached)
+    rc = state.get("route_context") or run_hist.get("route_context") or {}
+    if isinstance(rc, dict) and isinstance(rc.get("upcoming_pool_profile"), dict):
+        return dict(rc["upcoming_pool_profile"])
+    return None

@@ -11,7 +11,7 @@
 - **确保当前版本机制与词条完整覆盖（Full Coverage of Current Game Version）**：
   AI 必须确保项目脚本与策略模型完整覆盖电脑上当前安装运行的《杀戮尖塔 2》版本中的所有卡牌、遗物、药水、敌人意图、事件分支与原生机制词条，杜绝遗漏二代当前版本已存在的核心机制，并保持与游戏最新版本的持续对齐。
 - **游戏版本（`build_id`）变更自动警报与 Wiki 核查**：
-  开局或读取游戏状态时，若检测到运行数据中的 `build_id` 与上次已验证基线版本不一致，必须第一时间告知用户游戏已更新，并优先通过 `http://127.0.0.1:15526/api/v1/wiki` 核查本局涉及的新增或改动词条后，再推进高风险决策或参数调整。
+  开局或读取游戏状态时，若检测到运行数据中的 `build_id` 与上次已验证基线版本不一致（`sts2_auto/core/monster_engine.py` 维护 `VERIFIED_MODEL_BUILD_ID` 并在 `upcoming_pool_profile.model_warnings` 中自动输出版本漂移或未建档精英/Boss 告警），必须第一时间告知用户游戏已更新，并优先通过 `http://127.0.0.1:15526/api/v1/wiki` 与 `sts2.dll` 核查本局涉及的新增或改动词条、遭遇与怪物机制后，再推进高风险决策或参数调整。
 
 ---
 
@@ -39,6 +39,16 @@
 - **`STS2_MCP` C# 模组改动后的构建-部署-重启告知闭环**：
   1. 凡修改 `mod/STS2_MCP/` 下的 C# 源码或清单，必须执行 `./scripts/deploy_mod.sh` 完成编译与部署；
   2. 部署完成后必须**明确提醒用户重启《杀戮尖塔 2》客户端**（游戏运行期间不会热加载新 DLL）；在确认游戏已重启生效前，**禁止继续实机跑局或将旧接口报错误判为修复失败**。
+- **怪物意图与遭遇分布建模的只读零透视原则（Read-Only Anti-Cheat Boundary）**：
+  1. `STS2_MCP`（`mod/STS2_MCP/McpMod.MonsterModel.cs`）仅允许暴露当前幕的公开遭遇池定义（`AllWeakEncounters` / `AllRegularEncounters` / `AllEliteEncounters` / `AllBossEncounters`）、`MapPointHistory` 中已访问房间的历史遭遇，以及敌方当前的 `MoveStateMachine` / `StateLog` 只读状态机拓扑；
+  2. **严禁**读取 `ActModel._rooms` 中预先生成但尚未到达的房间队列，或调用 `Rng` 偷看未揭晓的随机结果。
+- **功能改动完成后同步更新所有相关文档门禁（Mandatory Post-Change Documentation Sync）**：
+  1. 每次完成功能改动、接口/Schema 变更、协议调整或流程规范更新后，交付或提交前**必须主动检查并同步更新所有受影响的文档**，包括但不限于：
+     - 项目规则：`.agents/AGENTS.md`
+     - Agent 技能规范：`.agents/skills/*/SKILL.md`
+     - 仓库说明与架构文档：`README.md`（及其他相关设计文档）
+     - 本地交接文档：`handover.md`（如适用；保持 `.gitignore` 忽略且不纳入 Git 提交）
+  2. 文档更新完成后，必须重跑 `python3 tests/sts1_compliance.py` 与 `python3 -m unittest discover -s tests`，确保词条 100% 合规且全量测试通过。
 - **回归单测与提交卫生门禁**：
   1. 凡修复实机 Bug 或修改 `sts2_auto/` / `autoplay.py` 核心逻辑，必须新增对应回归单测并跑通全量测试 `python3 -m unittest discover -s tests`；
   2. 单元测试必须严格隔离，严禁向真实 `logs/`、`STS2 Recap/` 或 `.session_cache.json` 写入测试数据；

@@ -994,11 +994,17 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         if play_cap_boss and cur_floor >= 5 and c_cost >= 2 and (cand_dmg >= 14 or cand_blk >= 12):
             score += 5.0
 
-    # === ACT BOSS TARGETED DRAFTING ===
+    # === ACT BOSS & UPCOMING POOL TARGETED DRAFTING ===
     if boss_ids:
         score += max(monster_engine.get_boss_draft_bonus(c, b_id, cur_floor) for b_id in boss_ids)
     else:
         score += monster_engine.get_boss_draft_bonus(c, "", cur_floor)
+    pool_profile = monster_engine.resolve_upcoming_pool_profile(run_hist=run_history)
+    if pool_profile is not None:
+        elites_ahead = 0 if run_history.get("next_node_is_boss") else 1
+        score += monster_engine.get_upcoming_pool_draft_bonus(
+            c, pool_profile, cur_floor=cur_floor, elites_ahead=elites_ahead
+        )
     # === STRICT DUPLICATE PENALTY (Scaled by macro duplicate_penalty_scale) ===
     if include_duplicate_penalty:
         dup_scale = float(get_macro_param("duplicate_penalty_scale", 1.0))

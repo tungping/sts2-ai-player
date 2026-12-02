@@ -490,6 +490,9 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
                 "act_boss": str(run_history.get("act_boss") or "").upper(),
                 "boss_prep": monster_engine.get_boss_prep_profile(run_history.get("act_boss") or ""),
             }
+        ev_pool_prof = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+        if ev_pool_prof is not None and "upcoming_pool_profile" not in rc:
+            rc["upcoming_pool_profile"] = ev_pool_prof
         return {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
@@ -1043,7 +1046,15 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 for o in unlocked_options
             ],
             "deck_profile": compile_deck_profile(deck_for_ev, relics=player.get("relics"), character=character),
-            "route_context": state.get("route_context") or run_history.get("route_context") or {},
+            "route_context": {
+                **dict(state.get("route_context") or run_history.get("route_context") or {}),
+                **(
+                    {"upcoming_pool_profile": ev_pool_p}
+                    if (ev_pool_p := monster_engine.resolve_upcoming_pool_profile(state, run_history)) is not None
+                    and "upcoming_pool_profile" not in (state.get("route_context") or run_history.get("route_context") or {})
+                    else {}
+                ),
+            },
             "actuarial_advisory": safe_advisory(state),
         }
         if "DROWNING_BEACON" in event_id:

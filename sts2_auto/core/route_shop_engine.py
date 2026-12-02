@@ -63,6 +63,8 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     if cur_act != last_act:
         run_history["act_boss"] = ""
         run_history["act_bosses"] = []
+        run_history["act_encounter_model"] = None
+        run_history["upcoming_pool_profile"] = None
     run_history["_last_seen_map_act"] = cur_act
     if boss_id:
         run_history["act_boss"] = boss_id
@@ -81,6 +83,18 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         if boss_prof
         else None
     )
+    run_data = state.get("run") or {}
+    act_model = run_data.get("act_encounter_model") or run_history.get("act_encounter_model")
+    if isinstance(run_data.get("act_encounter_model"), dict):
+        run_history["act_encounter_model"] = run_data["act_encounter_model"]
+    build_id_str = str(run_data.get("build_id") or run_history.get("game_version") or "")
+    pool_profile = (
+        monster_engine.compile_upcoming_pool_profile(act_model, build_id=build_id_str)
+        if isinstance(act_model, dict)
+        else run_history.get("upcoming_pool_profile")
+    )
+    if pool_profile is not None:
+        run_history["upcoming_pool_profile"] = pool_profile
     next_options = map_data.get("next_options", [])
     if not next_options:
         log("No next options on map!")
@@ -126,8 +140,18 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     shop_hungry_gold = int(get_macro_param("shop_hungry_gold_threshold", 115))
 
     ready_for_elite = (hp_pct >= elite_min_hp_pct and (deck_power >= elite_min_deck_power or good_potions >= 1))
+    map_act_id = str(map_data.get("act_id") or run_data.get("act_id") or (pool_profile or {}).get("act_id") or "").upper()
     is_underdocks = False
-    if cur_act == 1:
+    if "UNDERDOCKS" in map_act_id:
+        is_underdocks = True
+        act_biome = "UNDERDOCKS"
+    elif "OVERGROWTH" in map_act_id:
+        act_biome = "OVERGROWTH"
+    elif "HIVE" in map_act_id:
+        act_biome = "HIVE"
+    elif "GLORY" in map_act_id:
+        act_biome = "GLORY"
+    elif cur_act == 1:
         is_underdocks = any(k in boss_id for k in ["WATERFALL", "FYSH", "LAGAVULIN_MATRIARCH"])
         act_biome = "UNDERDOCKS" if is_underdocks else "OVERGROWTH"
     elif cur_act == 2:
@@ -194,6 +218,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "act_boss": eff_boss_id,
             "act_bosses": list(run_history.get("act_bosses") or ([eff_boss_id] if eff_boss_id else [])),
             "boss_prep": boss_prep_brief,
+            **({"upcoming_pool_profile": pool_profile} if pool_profile is not None else {}),
         }
     inj_map = consume_ooc_decision(
         state, session_cache, ("map", "out_of_combat_map", "out_of_combat"), ("map_decision",)
@@ -278,6 +303,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "boss": eff_boss_id,
             "bosses": list(run_history.get("act_bosses") or ([eff_boss_id] if eff_boss_id else [])),
             "boss_prep": boss_prep_brief,
+            **({"upcoming_pool_profile": pool_profile} if pool_profile is not None else {}),
             "route_outlook": outlook,
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "player": {
@@ -467,6 +493,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         "act_boss": eff_boss_id,
         "act_bosses": list(run_history.get("act_bosses") or ([eff_boss_id] if eff_boss_id else [])),
         "boss_prep": boss_prep_brief,
+        **({"upcoming_pool_profile": pool_profile} if pool_profile is not None else {}),
     }
     opts_str = ", ".join([f"{o.get('type')}({o.get('col')},{o.get('row')}): {score_node(o)}" for o in next_options])
     log(f"Map decision [{act_biome}->{boss_id or 'BOSS'}]: picked {best_opt.get('type')} at ({best_opt.get('col')},{best_opt.get('row')}) [Score {score_node(best_opt)}, MinElites={min_elites_to_boss(best_opt.get('col',0), best_opt.get('row',0))}]. Available: [{opts_str}], HP: {hp}/{max_hp}, Gold: {gold}")
@@ -831,6 +858,18 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             rest_relic_notes.append(
                 f"STONE_CRACKER: upgrades 2 random Draw Pile cards at combat start ({upgradable_non_innate_cnt} upgradable non-Innate card(s) left; Smith redundant if <=2)"
             )
+        rest_rc = dict(
+            state.get("route_context")
+            or run_history.get("route_context")
+            or (
+                {"act_boss": run_history.get("act_boss", ""), "boss_prep": monster_engine.get_boss_prep_profile(run_history.get("act_boss", ""))}
+                if run_history.get("act_boss")
+                else {}
+            )
+        )
+        rest_pool_prof = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+        if rest_pool_prof is not None and "upcoming_pool_profile" not in rest_rc:
+            rest_rc["upcoming_pool_profile"] = rest_pool_prof
         return {
             "status": "YIELD_FOR_AGENT",
             "yield_type": "OUT_OF_COMBAT_DECISION",
@@ -854,15 +893,7 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
             "upgrade_candidates": compile_upgrade_candidates(deck),
             "deck_profile": compile_deck_profile(deck, relics=player.get("relics"), character=character),
             "player": {"hp": hp, "max_hp": max_hp, "gold": player.get("gold", 0)},
-            "route_context": dict(
-                state.get("route_context")
-                or run_history.get("route_context")
-                or (
-                    {"act_boss": run_history.get("act_boss", ""), "boss_prep": monster_engine.get_boss_prep_profile(run_history.get("act_boss", ""))}
-                    if run_history.get("act_boss")
-                    else {}
-                )
-            ),
+            "route_context": rest_rc,
             "actuarial_advisory": safe_advisory(state),
         }
 
@@ -1468,13 +1499,18 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     if act_boss_shop and act_boss_shop not in shop_boss_list:
         shop_boss_list.append(act_boss_shop)
     shop_floor = int(run_history.get("floor", 1) or 1)
+    shop_pool_profile = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+    shop_elites_ahead = 0 if run_history.get("next_node_is_boss") else 1
     for it in items:
         if (it.get("category") == "potion" or it.get("type") == "potion") and it.get("is_stocked", True) and it.get("can_afford", False):
             boss_pot_bonus = max(
                 (monster_engine.get_boss_potion_bonus(it, b_id, cur_floor=shop_floor) for b_id in shop_boss_list),
                 default=0.0,
             )
-            pq = evaluate_potion_quality(it, character) + boss_pot_bonus
+            pool_pot_bonus = monster_engine.get_upcoming_pool_potion_bonus(
+                it, shop_pool_profile, elites_ahead=shop_elites_ahead
+            )
+            pq = evaluate_potion_quality(it, character) + boss_pot_bonus + pool_pot_bonus
             scored_potions.append((pq, it))
     scored_potions.sort(key=lambda x: x[0], reverse=True)
     best_card_score = scored_cards[0][0] if scored_cards else -1

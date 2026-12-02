@@ -212,6 +212,15 @@ def should_trigger_smart_turn_plan(
     if has_counter:
         reasons.append("enemy_counter_mechanic")
 
+    if not advisor.get("has_guaranteed_lethal") and (hp / max_hp) <= 0.65 and alive_enemies:
+        next_max_sum = 0
+        for e in alive_enemies:
+            fc = monster_engine.summarize_enemy_next_turn_forecast(e)
+            if fc:
+                next_max_sum += int(fc.get("max_damage") or 0)
+        if next_max_sum >= hp and next_max_sum > 0:
+            reasons.append("next_turn_lethal_threat")
+
     return (bool(reasons), reasons)
 
 
@@ -334,6 +343,7 @@ def build_combat_turn_plan_yield(
                 "intents": _slim_intent_list(e.get("intents")),
                 "statuses": _slim_status_list(e.get("status") or e.get("statuses") or e.get("powers")),
                 "thorns": get_enemy_thorns(e),
+                **({"next_turn_forecast": fc} if (fc := monster_engine.summarize_enemy_next_turn_forecast(e)) is not None else {}),
             }
             for e in alive_enemies
         ],

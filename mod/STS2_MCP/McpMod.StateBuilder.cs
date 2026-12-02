@@ -610,15 +610,20 @@ public static partial class McpMod
         }
 
         // Common run info
-        result["run"] = new Dictionary<string, object?>
+        var runInfo = new Dictionary<string, object?>
         {
             ["act"] = runState.CurrentActIndex + 1,
+            ["act_id"] = runState.Act?.Id?.Entry,
             ["floor"] = runState.TotalFloor,
             ["game_mode"] = runState.IsCustomGame ? "custom" : runState.GameMode.ToString().ToLowerInvariant(),
             ["ascension"] = runState.AscensionLevel,
             ["seed"] = runState.Rng?.StringSeed ?? runState.Rng?.Seed.ToString(),
             ["build_id"] = GetGameBuildId()
         };
+        var actEncounterModel = BuildActEncounterModel(runState);
+        if (actEncounterModel != null)
+            runInfo["act_encounter_model"] = actEncounterModel;
+        result["run"] = runInfo;
 
         // Always include full player data (relics, potions, deck, etc.) on every screen
         var _player = LocalContext.GetMe(runState);
@@ -1343,6 +1348,8 @@ public static partial class McpMod
         battle["round"] = combatState.RoundNumber;
         battle["turn"] = combatState.CurrentSide.ToString().ToLower();
         battle["is_play_phase"] = IsPlayPhase(combatState);
+        if (combatRoom.Encounter?.Id?.Entry is string encId && !string.IsNullOrEmpty(encId))
+            battle["encounter_id"] = encId;
         var uiHand = NCombatRoom.Instance?.Ui?.Hand;
         bool inCardPlay = (uiHand != null && uiHand.InCardPlay)
                           || (RunManager.Instance?.ActionExecutor?.IsRunning == true);
@@ -1731,6 +1738,10 @@ public static partial class McpMod
         {
             state["is_dying"] = true;
         }
+
+        var nextTurnForecast = BuildEnemyNextTurnForecast(creature);
+        if (nextTurnForecast != null)
+            state["next_turn_forecast"] = nextTurnForecast;
 
         return state;
     }
@@ -2244,6 +2255,7 @@ public static partial class McpMod
         }
 
         state["nodes"] = nodes;
+        state["act_id"] = runState.Act?.Id?.Entry;
         var primaryBoss = BuildBossInfo(map.BossMapPoint, primaryBossId, primaryBossName);
         state["boss"] = primaryBoss;
         state["bosses"] = secondBoss != null

@@ -14,6 +14,7 @@ from ..state import get_current_deck, get_wiki_card, run_history
 from ..adaptive import get_actuarial_advisory
 from .semantic_sieve import sieve_card_text, diff_card_upgrade
 from .draft_engine import get_card_energy_cost, get_card_star_cost, is_block_card, is_card_upgradable, is_infinite_upgrade_card
+from . import monster_engine
 
 
 def _norm_id(raw_id: Any) -> str:
@@ -574,7 +575,10 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
 
     map_data = state.get("map")
     route_outlook = compile_route_outlook(map_data) if isinstance(map_data, dict) else []
-    route_context = state.get("route_context") or run_history.get("route_context") or {}
+    route_context = dict(state.get("route_context") or run_history.get("route_context") or {})
+    pool_prof = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+    if pool_prof is not None and "upcoming_pool_profile" not in route_context:
+        route_context["upcoming_pool_profile"] = pool_prof
 
     foul_potions = [
         {

@@ -34,6 +34,7 @@ from sts2_auto.combat import (
     handle_combat,
     build_combat_advisor,
 )
+from sts2_auto.core import monster_engine
 from sts2_auto.core.turn_planner import (
     should_trigger_smart_turn_plan,
     build_combat_turn_plan_yield,
@@ -92,6 +93,8 @@ PERSISTENT_RUN_STATE_KEYS = (
     "ancient_choice",
     "act_boss",
     "act_bosses",
+    "act_encounter_model",
+    "upcoming_pool_profile",
     "_last_seen_map_act",
     "entered_card_reward_screen",
     "route_context",
@@ -574,8 +577,22 @@ def sync_run_history_from_state(
         if prev_act_rh is not None and run_data.get("act") is not None and int(new_act_rh) != int(prev_act_rh):
             run_history["act_boss"] = ""
             run_history["act_bosses"] = []
+            run_history["act_encounter_model"] = None
+            run_history["upcoming_pool_profile"] = None
         run_history["act"] = new_act_rh
         run_history["floor"] = run_data.get("floor", run_history.get("floor", 0))
+        if isinstance(run_data.get("act_encounter_model"), dict):
+            run_history["act_encounter_model"] = run_data["act_encounter_model"]
+            _bid_str = str(run_data.get("build_id") or run_history.get("game_version") or "")
+            _compiled_pool = monster_engine.compile_upcoming_pool_profile(
+                run_data["act_encounter_model"],
+                build_id=_bid_str,
+            )
+            if _compiled_pool is not None:
+                run_history["upcoming_pool_profile"] = _compiled_pool
+                _rc = run_history.get("route_context")
+                if isinstance(_rc, dict):
+                    _rc["upcoming_pool_profile"] = _compiled_pool
         if run_data.get("ascension") is not None:
             try:
                 run_history["ascension"] = int(run_data["ascension"])

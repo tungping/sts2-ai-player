@@ -2,7 +2,7 @@
 
 《杀戮尖塔 2》（Slay the Spire 2）“底层快速计算 + 外部 Agent 高阶决策”混合驱动自动化爬塔系统，支持 **进阶（Ascension）动态调节** 与全 6 角色（`IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER`、`FOOL`，按当前存档实时解锁状态过滤）。
 
-- **本地执行引擎**：毫秒级原子词条剥离、实时抽/弃牌堆超几何过牌期望、能量/星能双约束束搜索（Beam Search）与背包斩杀求解、DAG 寻路、局外情报汇总与多步弹窗执行器。
+- **本地执行引擎**：毫秒级原子词条剥离、实时抽/弃牌堆超几何过牌期望、能量/星能双约束束搜索（Beam Search）与背包斩杀求解、DAG 寻路、局外情报汇总与多步弹窗执行器；并内置零 RNG 透视的 STS2 原生怪物下回合意图分布（`next_turn_forecast`）与无放回抽袋分幕遭遇分布模型（`upcoming_pool_profile`）。
 - **断点协程 CLI（Autopilot & Yield）**：确定性战斗与单行道本地极速推演，高维构筑/残余机制自动以纯 JSON 报文挂起，供外部 AI Agent 按 `.agents/skills/sts2-climb/SKILL.md` 注入标量与战略指令后无缝续跑。
 - **零外部 LLM API 调用**：`sts2_auto` 与 `autoplay.py` 本体不发起任何外部大模型网络请求，仅在本地无第三方依赖运行。
 
@@ -77,7 +77,7 @@ python3 autoplay.py watch-ooc --model "<your-model-version>"
 - **玩法模式（`--game-mode`）**：支持 `standard`、`daily`、`custom`、`blitz`、`dread`，但启动提示仅列出当前游戏存档（`/api/v1/profile` / 菜单状态）**已解锁**的模式；未解锁模式与未全部解锁角色时的 `RANDOM_CHARACTER` 均不会出现在提示选项中。
 - **AI 战斗接管模式（`--combat-mode`，持久化于 `.session_cache.json`）**：
 
-- `smart`（默认）：普通无损原子小怪回合本地算牌器极速快进；面对 `Elite/Boss`、预计掉血超标、残血 `<= 40%`、残余/消耗技能牌或 `Thorns`/`Slumber`/分裂怪时，自动携 `combat_advisor` 挂起 `COMBAT_TURN_PLAN`。
+- `smart`（默认）：普通无损原子小怪回合本地算牌器极速快进；面对 `Elite/Boss`、预计掉血超标、残血 `<= 40%`、残余/消耗技能牌、`Thorns`/`Slumber`/分裂怪，或 `next_turn_forecast` 预测下回合致死爆发（`next_turn_lethal_threat`）时，自动携 `combat_advisor` 挂起 `COMBAT_TURN_PLAN`。
 - `full_ai`：所有战斗的每个可行动阶段一律挂起 `COMBAT_TURN_PLAN`。
 - `heuristic`：战斗全程由本地算牌器自动推进（零战斗挂起）。
 
@@ -106,7 +106,7 @@ python3 -u autoplay.py 10
 │   ├── AGENTS.md                            # 严格二代机制范围、实机异常与 Bug 交接闭环规范
 │   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
 ├── mod/
-│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建与动作执行）
+│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建、只读怪物意图/遭遇池暴露与动作执行；含 McpMod.MonsterModel.cs）
 ├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0, 对齐游戏 v0.113.1)
 │   ├── __init__.py
 │   ├── config.py                            # 全局路径配置与 STS2 基础常量
@@ -124,14 +124,15 @@ python3 -u autoplay.py 10
 │       ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
 │       ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
 │       ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
-│       └── monster_engine.py                # 怪物机制与威胁辅助建模
+│       └── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 ├── scripts/
 │   └── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
-├── tests/                                   # 离线全链路回归测试套件（280+ 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（320 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
 │   ├── test_m1_sieve_and_macro.py ~ test_m10_ooc_only_and_setup.py     # 里程碑 M1~M10 回归套件
+│   ├── test_monster_intent_and_pool_model.py # 怪物意图状态机与分幕遭遇抽袋后验分布回归套件
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
 ├── handover.md                              # 本地现场定位与 Bug 交接记录（.gitignore 忽略）
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
@@ -146,9 +147,11 @@ python3 -u autoplay.py 10
 
 - **原子词条消去 + JIT 残余定量**：`semantic_sieve` 精确剥离原子伤害/格挡/多图标能量与星能/`Channel N`/`X times`/`Replay K` 并保留残余子句；未知残余效果按需挂起交由 Agent 按 `SKILL.md` 标量锚点定量后写入 `SessionCache`。
 - **完整二代原生战斗与构筑支持**：区分 `Poison`（敌回合初）与 `Doom`（敌回合末与阈值处决），支持 Regent `Stars` 跨回合蓄力、Necrobinder `Osty` 护盾承伤与资产保留、`Sly` 弃牌免费触发、`Glass`/`Dark` 充能球、多包卡选、`Driftwood` 重随、`Pael's Wing` 献祭、`Tinker Time` 自定义 `Mad Science` 及各类附魔交互。
-- **离线单元测试运行**：
+- **只读零透视怪物意图与遭遇分布建模**：`McpMod.MonsterModel.cs` 基于 `MoveStateMachine`、`StateLog`、各幕公开遭遇池与 `MapPointHistory` 已访问历史暴露下回合招式概率分布与剩余遭遇先验，严禁偷看未揭晓房间队列；Python 侧据此提供战中跨回合击杀/防守修正与道中弱/强池及剩余精英后验画像，并在 `build_id` 变更时自动告警。
+- **离线单元测试与合规门禁运行**：
 
 ```bash
+python3 tests/sts1_compliance.py
 python3 -m unittest discover -s tests
 ```
 
