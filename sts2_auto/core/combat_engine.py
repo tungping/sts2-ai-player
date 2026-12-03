@@ -1068,7 +1068,7 @@ def compute_sim_eot_auto_block(sim, player):
                     ev_val = max(0, int(orb.get("evoke_val") or 0) + f_delta)
                 auto_blk += ev_val
 
-    auto_blk += get_player_status_amount(player, "PLATING")
+    auto_blk += get_player_status_amount(player, "PLATING") + int(sim.get("plating_delta", 0))
     if player_has_relic(player, "CLOAK_CLASP"):
         rem_cnt = len(sim.get("remaining", ())) + int(sim.get("unplayable_all_cnt", 0))
         auto_blk += rem_cnt
@@ -1877,21 +1877,7 @@ def solve_lethal_knapsack(
             return 1 * replay_m
         return 0
     def _card_star_gain_now(c):
-        cid = c.get("id", "").upper()
-        desc_l = (c.get("description") or "").lower()
-        if "next turn" in desc_l:
-            return 0
-        replay_m = 1 + get_card_replay_count(c)
-        m_sg = re.search(r"\bgain\s+(\d+)(?:\s+star|\s*\[[^\]]*star)", desc_l)
-        if m_sg and "if " not in desc_l:
-            return int(m_sg.group(1)) * replay_m
-        if cid == "ROYAL_GAMBLE":
-            return 9 * replay_m
-        if cid in ["VENERATE", "SHINING_STRIKE"]:
-            return 2 * replay_m
-        if cid in ["GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "BIG_BANG", "HIDDEN_CACHE"]:
-            return 1 * replay_m
-        return 0
+        return _estimate_card_instant_star_gain(c)
 
     candidates = []
     has_channel_in_hand = any("channel" in (card.get("description") or "").lower() for card in hand)
@@ -2624,9 +2610,43 @@ _ARROW_SHOT_CARD_IDS = {
 }
 
 
+def _estimate_card_instant_star_gain(card: Dict[str, Any]) -> int:
+    """Estimates immediate Star gain from playing `card` this turn (excluding next-turn Star effects)."""
+    if not isinstance(card, dict):
+        return 0
+    cid = str(card.get("id") or "").upper()
+    norm_cid = _norm_card_id(cid)
+    desc_l = str(card.get("description") or "").lower()
+    pre_next = desc_l.split("next turn", 1)[0]
+    replay_m = 1 + get_card_replay_count(card)
+    if "if " not in pre_next:
+        m_sg = re.search(r"\bgain\s+(\d+)(?:\s+star|\s*\[[^\]]*star)", pre_next)
+        if m_sg:
+            return int(m_sg.group(1)) * replay_m
+        m_icons = re.search(r"\bgain\s+((?:\[[^\]]*star[^\]]*\]\s*)+)", pre_next)
+        if m_icons:
+            cnt = len(re.findall(r"\[[^\]]*star[^\]]*\]", m_icons.group(1)))
+            if cnt > 0:
+                return cnt * replay_m
+    is_upg = bool(card.get("is_upgraded", False))
+    if norm_cid == "ROYAL_GAMBLE":
+        return 9 * replay_m
+    if norm_cid == "VENERATE":
+        return (3 if is_upg else 2) * replay_m
+    if norm_cid == "SHINING_STRIKE":
+        return 2 * replay_m
+    if norm_cid == "GLOW":
+        return (2 if is_upg else 1) * replay_m
+    if norm_cid in ("SOLAR_STRIKE", "GATHER_LIGHT", "BIG_BANG", "HIDDEN_CACHE"):
+        return 1 * replay_m
+    return 0
+
+
 def _is_bound_card(card: Dict[str, Any]) -> bool:
     if not isinstance(card, dict):
         return False
+    if card.get("bound") is True:
+        return True
     aff = str(card.get("affliction") or "").upper().replace("AFFLICTION.", "").strip()
     if aff == "BOUND":
         return True
@@ -2808,6 +2828,33 @@ def _get_vambrace_active(player: Optional[Dict[str, Any]]) -> bool:
     if "active" in r:
         return bool(r["active"])
     return False
+
+
+def _estimate_hand_playable_block_cap(
+    cards: List[Dict[str, Any]],
+    energy: int,
+    player: Optional[Dict[str, Any]] = None,
+    alive_enemies: Optional[List[Dict[str, Any]]] = None,
+) -> int:
+    """Sums playable Block across `cards`, halving secondary baked-in Vambrace descriptions."""
+    blk_vals: List[int] = []
+    for c in (cards or []):
+        if not isinstance(c, dict) or not is_block_card(c):
+            continue
+        if get_card_energy_cost(c, energy) > energy:
+            continue
+        if "can_play" in c and not c.get("can_play"):
+            continue
+        v = max(0, int(estimate_card_block(c, current_energy=energy, player=player, alive_enemies=alive_enemies) or 0))
+        if v > 0:
+            blk_vals.append(v)
+    if not blk_vals:
+        return 0
+    if _get_vambrace_active(player) and len(blk_vals) > 1:
+        top = max(blk_vals)
+        top_idx = blk_vals.index(top)
+        return top + sum(v // 2 for idx, v in enumerate(blk_vals) if idx != top_idx)
+    return sum(blk_vals)
 
 
 def _estimate_stretch_gain(card: Dict[str, Any], dmg_dealt: Optional[int] = None) -> int:
@@ -3734,11 +3781,7 @@ def _init_turn_action_state(
             "init_is_back": init_is_back,
         })
 
-    playable_blk_cap = sum(
-        estimate_card_block(c, current_energy=energy, player=player, alive_enemies=alive_enemies)
-        for c in playable_cards
-        if is_block_card(c) and get_card_energy_cost(c, energy) <= energy
-    )
+    playable_blk_cap = _estimate_hand_playable_block_cap(playable_cards, energy, player=player, alive_enemies=alive_enemies)
     _init_hand_blk_eot, _ = _compute_hand_and_player_eot_damage(hand, player, alive_enemies=alive_enemies)
     init_raw_threat_sum = sum(en["threat"] for en in init_enemies) + max(int(hand_status_dmg or 0), _init_hand_blk_eot)
     can_zero_dmg_stall = (effective_block + playable_blk_cap >= init_raw_threat_sum)
@@ -4657,6 +4700,7 @@ def _expand_sim_beam_candidates(
     init_accuracy = ctx.get("init_accuracy", 0)
     nunchaku_init = ctx.get("nunchaku_init", 0)
     pen_nib_baked_in = ctx.get("pen_nib_baked_in", False)
+    has_bound_in_hand = ctx.get("has_bound_in_hand", False)
     violent_chord_amt_bs = ctx.get("violent_chord_amt_bs", 0)
 
     _apply_sim_damage_to_enemy = helpers["_apply_sim_damage_to_enemy"]
@@ -4704,6 +4748,7 @@ def _expand_sim_beam_candidates(
                 c_replay,
                 c_cost_turn,
                 c_kw,
+                bool(_is_bound_card(card)),
                 desc,
             )
             if c_sig in seen_sigs_in_node:
@@ -5106,19 +5151,10 @@ def _expand_sim_beam_candidates(
             if cid == "TURBO" or ("void" in desc_low and "discard pile" in desc_low):
                 util -= 2.5 * replay_mult
             new_stars_gained = sim["stars_gained_this_turn"]
-            m_sgen = _RE_GAIN_STAR.search(desc_low) if ("gain" in desc_low and "star" in desc_low) else None
-            if m_sgen and "next turn" not in desc_low and "if " not in desc_low:
-                new_stars_gained += int(m_sgen.group(1)) * replay_mult
-                rem_s += int(m_sgen.group(1)) * replay_mult
-            elif cid == "ROYAL_GAMBLE":
-                new_stars_gained += 9 * replay_mult
-                rem_s += 9 * replay_mult
-            elif cid in ["VENERATE", "SHINING_STRIKE"]:
-                new_stars_gained += 2 * replay_mult
-                rem_s += 2 * replay_mult
-            elif cid in ["GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "BIG_BANG", "HIDDEN_CACHE"]:
-                new_stars_gained += 1 * replay_mult
-                rem_s += 1 * replay_mult
+            card_stars_gained = _estimate_card_instant_star_gain(card)
+            if card_stars_gained > 0:
+                new_stars_gained += card_stars_gained
+                rem_s += card_stars_gained
 
             jit_e_delta = int(round(float(jit.get("energy_delta", 0.0)))) * replay_mult
             if jit_e_delta != 0:
@@ -5129,10 +5165,30 @@ def _expand_sim_beam_candidates(
                 if jit_s_delta > 0:
                     new_stars_gained += jit_s_delta
 
+            new_plating_delta = int(sim.get("plating_delta", 0))
+            new_black_hole = int(sim.get("black_hole_amt", 0))
+            new_child_of_stars = int(sim.get("child_of_stars_amt", 0))
+            total_card_stars_gained = new_stars_gained - sim["stars_gained_this_turn"]
+            if s_cost > 0:
+                if new_child_of_stars > 0:
+                    new_blk += new_child_of_stars * s_cost
+                    new_orichalcum = False
+                if new_black_hole > 0:
+                    for hen in new_enemies:
+                        if hen.get("hp", 0) > 0:
+                            _apply_sim_damage_to_enemy(hen, new_black_hole, hits=1, blockable=True)
+                    _resolve_enemy_deaths_post_dmg()
+            if total_card_stars_gained > 0 and new_black_hole > 0:
+                for _ in range(replay_mult):
+                    for hen in new_enemies:
+                        if hen.get("hp", 0) > 0:
+                            _apply_sim_damage_to_enemy(hen, new_black_hole, hits=1, blockable=True)
+                    _resolve_enemy_deaths_post_dmg()
+
             new_attacks_played = sim["attacks_played_this_turn"]
             new_exhausted = sim["exhausted_this_turn"]
 
-            # Player scaling buffs (Strength / Dexterity / Focus / Rage)
+            # Player scaling buffs (Strength / Dexterity / Focus / Rage / Plating / Regent Powers)
             m_str = _RE_GAIN_STR.search(desc_low) if ("gain" in desc_low and "strength" in desc_low) else None
             if m_str and ("lose" not in desc_low or "end of your turn" in desc_low or cid == "FLEX"):
                 new_str += int(m_str.group(1)) * replay_mult
@@ -5149,6 +5205,24 @@ def _expand_sim_beam_candidates(
                 util += int(m_foc.group(1)) * 10.0 * replay_mult
             if cid == "RAGE":
                 new_rage += (5 if card.get("is_upgraded") else 3) * replay_mult
+            m_plat = re.search(r"(?<!enemies\s)\bgain\s+(\d+)\s+plating\b", desc_low) if ("plating" in desc_low and "gain" in desc_low) else None
+            plat_gain = 0
+            if m_plat and "next turn" not in desc_low:
+                plat_gain = int(m_plat.group(1)) * replay_mult
+            elif norm_cid == "ETERNAL_ARMOR":
+                plat_gain = (12 if is_upg else 9) * replay_mult
+            if plat_gain > 0:
+                new_plating_delta += plat_gain
+                new_orichalcum = False
+                util += plat_gain * 2.5
+            if norm_cid == "BLACK_HOLE" or (ctype == "Power" and "whenever you spend or gain" in desc_low and "star" in desc_low and "deal" in desc_low):
+                m_bh = re.search(r"deal\s+(\d+)\s+damage", desc_low)
+                bh_val = int(m_bh.group(1)) if m_bh else (4 if is_upg else 3)
+                new_black_hole += bh_val * replay_mult
+            if norm_cid == "CHILD_OF_THE_STARS" or (ctype == "Power" and "whenever you spend" in desc_low and "star" in desc_low and "block" in desc_low):
+                m_cs = re.search(r"gain\s+(\d+)\s+block", desc_low)
+                cs_val = int(m_cs.group(1)) if m_cs else (3 if is_upg else 2)
+                new_child_of_stars += cs_val * replay_mult
 
             # Defect Orb queue progression
             new_orbs = sim["orbs"]
@@ -5201,22 +5275,68 @@ def _expand_sim_beam_candidates(
                         # Fisticuffs grants Block AFTER attack hits and Thorns triggers.
                         deferred_post_dmg_blk = blk_gain
                     else:
+                        vambrace_baked_in = bool(init_vambrace)
+                        was_vambrace_active = bool(new_vambrace_active)
                         if norm_cid not in ("ENTRENCH", "MIRAGE"):
                             frail_mult = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
-                            blk_gain = max(0, blk_gain + int((new_stretch - init_stretch) * frail_mult) * blk_apps_bs * replay_mult)
-                            if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
-                                new_stretch = 0
-                        if new_dex > 0:
-                            dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
-                            blk_gain += dex_blk_add * blk_apps_bs * replay_mult
-                        if new_unmovable:
-                            blk_single = blk_gain // replay_mult
-                            blk_gain += blk_single
-                            new_unmovable = False
-                        if new_vambrace_active:
-                            blk_single = blk_gain // replay_mult
-                            blk_gain += blk_single
-                            new_vambrace_active = False
+                            stretch_delta = new_stretch - init_stretch
+                            if vambrace_baked_in:
+                                if was_vambrace_active:
+                                    if replay_mult > 1:
+                                        blk_single = blk_gain // replay_mult
+                                        blk_gain = blk_single + (replay_mult - 1) * (blk_single // 2)
+                                    if stretch_delta != 0:
+                                        blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * (replay_mult + 1))
+                                    if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
+                                        new_stretch = 0
+                                    if new_dex > 0:
+                                        dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                        blk_gain += dex_blk_add * blk_apps_bs * (replay_mult + 1)
+                                    if new_unmovable:
+                                        blk_single = blk_gain // replay_mult
+                                        blk_gain += blk_single
+                                        new_unmovable = False
+                                    new_vambrace_active = False
+                                else:
+                                    blk_gain = blk_gain // 2
+                                    if stretch_delta != 0:
+                                        blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * replay_mult)
+                                    if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
+                                        new_stretch = 0
+                                    if new_dex > 0:
+                                        dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                        blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                                    if new_unmovable:
+                                        blk_single = blk_gain // replay_mult
+                                        blk_gain += blk_single
+                                        new_unmovable = False
+                            else:
+                                blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * replay_mult)
+                                if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
+                                    new_stretch = 0
+                                if new_dex > 0:
+                                    dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                    blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                                if new_unmovable:
+                                    blk_single = blk_gain // replay_mult
+                                    blk_gain += blk_single
+                                    new_unmovable = False
+                                if new_vambrace_active:
+                                    blk_single = blk_gain // replay_mult
+                                    blk_gain += blk_single
+                                    new_vambrace_active = False
+                        else:
+                            if new_dex > 0:
+                                dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                            if new_unmovable:
+                                blk_single = blk_gain // replay_mult
+                                blk_gain += blk_single
+                                new_unmovable = False
+                            if new_vambrace_active:
+                                blk_single = blk_gain // replay_mult
+                                blk_gain += blk_single
+                                new_vambrace_active = False
                         new_orichalcum = False
                         new_blk += blk_gain
             stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
@@ -6014,6 +6134,18 @@ def _expand_sim_beam_candidates(
                         new_harvest_kills += 1
 
             action_label = f"{card.get('name', cid)}" + (f"->{t_en['name']}" if is_targeted else "")
+            plan_step_entry = {
+                "action": "play_card",
+                "card_id": norm_cid,
+                "name": card.get("name", cid),
+                "upgraded": bool(is_upg),
+                "enchantment": _extract_card_enchantment(card) or None,
+                "current_cost": int(c_cost),
+                "target_id": t_en["id"] if is_targeted else None,
+                "label": action_label,
+            }
+            if has_bound_in_hand:
+                plan_step_entry["bound"] = bool(_is_bound_card(card))
             child_sim = {
                 "energy": rem_e,
                 "stars": rem_s,
@@ -6025,6 +6157,9 @@ def _expand_sim_beam_candidates(
                 "dex": new_dex,
                 "focus": new_focus,
                 "rage": new_rage,
+                "plating_delta": new_plating_delta,
+                "black_hole_amt": new_black_hole,
+                "child_of_stars_amt": new_child_of_stars,
                 "vigor_used": new_vigor_used,
                 "osty_bonus": new_osty,
                 "sic_em": new_sic,
@@ -6040,18 +6175,7 @@ def _expand_sim_beam_candidates(
                 "first_card": sim["first_card"] or card,
                 "first_target": sim["first_target"] if sim["first_card"] else (t_en["id"] if is_targeted else target_en["id"]),
                 "trace": sim["trace"] + [action_label],
-                "plan_steps": sim.get("plan_steps", []) + [
-                    {
-                        "action": "play_card",
-                        "card_id": norm_cid,
-                        "name": card.get("name", cid),
-                        "upgraded": bool(is_upg),
-                        "enchantment": _extract_card_enchantment(card) or None,
-                        "current_cost": int(c_cost),
-                        "target_id": t_en["id"] if is_targeted else None,
-                        "label": action_label,
-                    }
-                ],
+                "plan_steps": sim.get("plan_steps", []) + [plan_step_entry],
                 "played_goopy": bool(sim.get("played_goopy", False)) or _card_has_goopy_enchant(card),
                 "utility_bonus": util,
                 "is_turn_ended": is_turn_ended,
@@ -6400,10 +6524,13 @@ def beam_search_best_turn_action(
             sim["orichalcum_active"],
             sim["unmovable_ready"],
             sim["colossus"],
-            sim["str"],
-            sim["dex"],
+            sim.get("str", 0),
+            sim.get("dex", 0),
             sim.get("focus", 0),
-            sim["rage"],
+            sim.get("rage", 0),
+            int(sim.get("plating_delta", 0)),
+            int(sim.get("black_hole_amt", 0)),
+            int(sim.get("child_of_stars_amt", 0)),
             sim["osty_bonus"],
             int(sim.get("osty_hp", 0)),
             sim.get("is_turn_ended", False),
@@ -6480,6 +6607,9 @@ def beam_search_best_turn_action(
         "dex": 0,
         "focus": 0,
         "rage": get_player_status_amount(player, "RAGE"),
+        "plating_delta": 0,
+        "black_hole_amt": get_player_status_amount(player, "BLACK_HOLE"),
+        "child_of_stars_amt": get_player_status_amount(player, "CHILD_OF_THE_STARS"),
         "vigor_used": False,
         "osty_bonus": 0,
         "sic_em": False,
@@ -6606,6 +6736,7 @@ def beam_search_best_turn_action(
         "init_accuracy": init_accuracy,
         "nunchaku_init": nunchaku_init,
         "pen_nib_baked_in": pen_nib_baked_in,
+        "has_bound_in_hand": any(_is_bound_card(c) for c in hand),
         "violent_chord_amt_bs": violent_chord_amt_bs,
         "begone_skip": begone_skip,
         "init_unblk": init_unblk,
@@ -6641,6 +6772,7 @@ def beam_search_best_turn_action(
             c_replay,
             c_cost_turn,
             c_kw,
+            bool(_is_bound_card(c)),
             c_desc,
         )
         card_fast_meta.append({
@@ -7816,11 +7948,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     # PRIMARY LETHAL LOCK PREEMPTION (主目标已达斩杀线时置顶执行，严禁被 Stage 1 过牌/能力牌抢费或分流给爪牙)
     # =========================================================================
     _harvest_guard = _check_harvest_lock_context(hand, player, alive_enemies, is_minion_fn=is_minion_enemy)
-    _playable_blk_cap = sum(
-        estimate_card_block(c, current_energy=energy, player=player, alive_enemies=alive_enemies)
-        for c in hand
-        if c.get("can_play") and is_block_card(c) and get_card_energy_cost(c, energy) <= energy
-    )
+    _playable_blk_cap = _estimate_hand_playable_block_cap(hand, energy, player=player, alive_enemies=alive_enemies)
     _can_stall_zero = (effective_block + _playable_blk_cap) >= (sum(enemy_threats.values()) + hand_status_dmg)
     _skip_non_harvest_preempt = bool(
         _harvest_guard.get("active")

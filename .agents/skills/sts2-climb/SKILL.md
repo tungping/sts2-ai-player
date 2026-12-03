@@ -303,7 +303,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
    - **`Arrow`（箭矢）与 `Aim`（瞄准）**：箭矢牌消耗可用的 `arrows` 弹药（`Quiver` / `Nock` / `Lullaby` 等补充弹药）；`Aim` 层数会强化下一张打出的箭矢牌伤害；
    - **`Impaled`（穿刺）**：敌人身上的 `Impaled` 在受到来自 `Shot` / `Arrow` 的命中时触发增伤或翻倍联动，且受到敌人被命中 3 次后脱落（`Dislodged`）；
    - **`Melody`（旋律：`Wah` / `Cho` / `Ki`）**：通过 `Wah`、`Cho`、`Ki` 牌激活与切换音律状态，触发对应音律共鸣（如 `Harmonic Shield`、`Melodic Shot`、`Steady Cadence`、`Wah Cho` / `Cho Ki` 等）；
-   - **`Bound` 约束与战中抽牌堆选卡**：携带 `Bound` 关键词的牌存在同回合出牌顺序/条件约束；`Ki Chant` 等检视抽牌堆顶选卡效果会触发战斗内 `card_select` 子交互重挂起。
+   - **`Bound` 约束与战中抽牌堆选卡**：携带 `Bound` 关键词的牌存在同回合出牌顺序/条件约束；同名牌同时存在时 `play_card` 默认优先未带 `Bound` 的副本，并支持通过 `"bound"` / `"hand_index"` 精确指定目标手牌；`Ki Chant` 等检视抽牌堆顶选卡效果会触发战斗内 `card_select` 子交互重挂起。
 10. **`BURROWED`（掘地潜行，如 Act 2 `Tunneler`）**：
    - 敌人格挡在回合初不衰减，但**击破其全部格挡（含伤害恰好将格挡归零）立即触发眩晕**并取消本回合攻击；高伤回合优先寻找破盾眩晕线路，而非盲目全防吃伤。
 11. **`Delicate Frond` 药水槽管理与 `Fruit Juice` 饮用规则**：

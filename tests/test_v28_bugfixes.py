@@ -191,7 +191,9 @@ class TestV28Bugfixes(unittest.TestCase):
         self.assertTrue(sieve_ck_in["atomic"]["retain_stretch"])
         self.assertFalse(sieve_card_text(cho_ki, in_combat=False)["is_pure_atomic"])
 
-        # Bounce -> Defend with active Vambrace: (5 + 10) * 2 = 30 Block vs 28 incoming -> 0 unblocked
+        # Bounce -> Defend with active Vambrace: client description already shows Defend doubled (10);
+        # Bounce adds 10 Stretch (doubled to 20 by Vambrace) -> (10 + 20) = 30 Block vs 28 incoming -> 0 unblocked
+        defend_vamb_on = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 10 Block.", idx=1, target_type="Self")
         defend = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self")
         enemy_28 = _make_enemy("E28", "Brute", hp=80, max_hp=80, dmg=28)
         adv_vamb_on = build_combat_advisor({
@@ -200,7 +202,7 @@ class TestV28Bugfixes(unittest.TestCase):
             "player": {
                 "character": "The Fool", "hp": 60, "max_hp": 80, "block": 0, "energy": 2,
                 "relics": [{"id": "VAMBRACE", "name": "Vambrace", "active": True}],
-                "hand": [bounce, defend],
+                "hand": [bounce, defend_vamb_on],
             },
         })
         seq_vamb_on = [s["card_id"] for s in adv_vamb_on["recommended_sequence"] if s["action"] == "play_card"]

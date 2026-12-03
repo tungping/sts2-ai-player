@@ -789,7 +789,7 @@ class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
 
         deck = [
             {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack"},
-            {"id": "POMMEL_STRIKE", "name": "Pommel Strike", "type": "Attack"},
+            {"id": "POMMEL_STRIKE", "name": "Pommel Strike", "type": "Attack", "description": "Deal 9 damage. Draw 1 card."},
         ]
         options = [
             {

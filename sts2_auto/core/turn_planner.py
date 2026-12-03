@@ -27,6 +27,7 @@ from .combat_engine import (
     _card_shoots_arrow,
     _check_harvest_lock_context,
     _extract_card_enchantment,
+    _is_bound_card,
     _is_finisher_card,
     _norm_card_id,
     build_combat_advisor,
@@ -783,6 +784,23 @@ class CombatSequenceExecutor:
                 player_has_relic(player, "RAZOR_TOOTH") or bool((snap or {}).get("upgraded_all_hand"))
             ):
                 matches = pre_upg_matches
+
+            req_idx = step.get("hand_index")
+            if req_idx is None:
+                req_idx = step.get("card_index")
+            if req_idx is None:
+                req_idx = step.get("index")
+            if req_idx is not None:
+                try:
+                    req_idx_int = int(req_idx)
+                    matches = [c for c in matches if c.get("index") is not None and int(c.get("index")) == req_idx_int]
+                except (TypeError, ValueError):
+                    matches = []
+
+            if "bound" in step and step["bound"] is not None:
+                req_bound = bool(step["bound"])
+                matches = [c for c in matches if _is_bound_card(c) == req_bound]
+
             if not matches:
                 return self._clear_and_yield(
                     state,
@@ -818,9 +836,9 @@ class CombatSequenceExecutor:
             if cost_matching_cards:
                 matches = cost_matching_cards
 
-            def _rank_match(c: Dict[str, Any]) -> Tuple[int, int]:
+            def _rank_match(c: Dict[str, Any]) -> Tuple[int, int, int]:
                 c_e = get_card_energy_cost(c, energy)
-                return (c_e, int(c.get("index") or 0))
+                return (c_e, 1 if _is_bound_card(c) else 0, int(c.get("index") or 0))
 
             matches.sort(key=_rank_match)
             resolved_card = matches[0]
