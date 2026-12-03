@@ -998,7 +998,11 @@ def compute_escalation_hint(
     }
 
 
-def build_required_response_schema(yield_type: str, screen_type: Optional[str] = None) -> Dict[str, Any]:
+def build_required_response_schema(
+    yield_type: str,
+    screen_type: Optional[str] = None,
+    raw_yield: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Describes the structured JSON payload expected via `autoplay.py inject --payload`."""
     yt = str(yield_type or "")
     st = str(screen_type or "")
@@ -1135,6 +1139,19 @@ def build_required_response_schema(yield_type: str, screen_type: Optional[str] =
             {"decision": "no"},
         ],
     }
+    if st == "map" and isinstance(raw_yield, dict) and isinstance(raw_yield.get("route_outlook"), list):
+        map_opts = [
+            {"node_index": int(o["option_idx"])}
+            for o in raw_yield["route_outlook"]
+            if isinstance(o, dict) and o.get("option_idx") is not None
+        ]
+        if map_opts:
+            return {
+                "type": "OUT_OF_COMBAT_DECISION",
+                "screen_type": st,
+                "options": map_opts,
+            }
+
     return {
         "type": "OUT_OF_COMBAT_DECISION",
         "screen_type": st,
@@ -1361,7 +1378,7 @@ def build_yield_envelope(
         "screen_type": screen_type,
         "escalation_hint": compute_escalation_hint(raw_yield, state, autonomy_mode=mode),
         "state_context": state_context,
-        "required_response_schema": build_required_response_schema(yield_type, screen_type),
+        "required_response_schema": build_required_response_schema(yield_type, screen_type, raw_yield=raw_yield),
         "steps_executed": steps_executed,
     }
 

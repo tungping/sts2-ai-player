@@ -875,7 +875,7 @@ def find_unknown_enemy_statuses(alive_enemies: List[Dict[str, Any]]) -> List[Dic
 
 
 # === 6. ACT ENCOUNTER DISTRIBUTION MODEL & NEXT-TURN INTENT FORECAST ===
-VERIFIED_MODEL_BUILD_ID = "v0.113.1"
+VERIFIED_MODEL_BUILD_ID = "v0.114.0"
 
 ELITE_ENCOUNTER_PROFILES: Dict[str, Dict[str, Any]] = {
     "BYGONE_EFFIGY_ELITE": {

@@ -2619,7 +2619,7 @@ def _extract_card_enchantment(card: Dict[str, Any]) -> str:
 
 _ARROW_SHOT_CARD_IDS = {
     "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT",
-    "RAIN_SHOT", "RAPID_SHOT", "SKY_SHOT", "TRICK_SHOT",
+    "RAIN_SHOT", "RAPID_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT",
     "MELODIC_SHOT", "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
 }
 
@@ -4370,12 +4370,52 @@ def _decide_combat_potions(
                                 time.sleep(0.5)
                             return True
 
+        def _max_playable_hand_block(cards, avail_energy, avail_stars):
+            e_cap = max(0, int(avail_energy or 0))
+            s_cap = max(0, int(avail_stars or 0))
+            free_blk = 0
+            items = []
+            for c in (cards or []):
+                if not isinstance(c, dict) or not c.get("can_play") or not is_block_card(c):
+                    continue
+                c_e = max(0, int(get_card_energy_cost(c, e_cap)))
+                c_s = max(0, int(get_card_star_cost(c)))
+                if c_e > e_cap or c_s > s_cap:
+                    continue
+                blk = max(0, int(estimate_card_block(c, current_energy=e_cap, player=player) or 0))
+                if blk <= 0:
+                    continue
+                if c_e == 0 and c_s == 0:
+                    free_blk += blk
+                else:
+                    items.append((c_e, c_s, blk))
+            if not items:
+                return free_blk
+            if e_cap <= 20 and s_cap <= 10:
+                dp = [[0] * (s_cap + 1) for _ in range(e_cap + 1)]
+                for c_e, c_s, blk in items:
+                    for e in range(e_cap, c_e - 1, -1):
+                        row_e = dp[e]
+                        prev_e = dp[e - c_e]
+                        for s in range(s_cap, c_s - 1, -1):
+                            cand = prev_e[s - c_s] + blk
+                            if cand > row_e[s]:
+                                row_e[s] = cand
+                return free_blk + dp[e_cap][s_cap]
+            rem_e, rem_s, greedy_blk = e_cap, s_cap, free_blk
+            for c_e, c_s, blk in sorted(items, key=lambda x: x[2] / max(1, x[0] + x[1]), reverse=True):
+                if c_e <= rem_e and c_s <= rem_s:
+                    rem_e -= c_e
+                    rem_s -= c_s
+                    greedy_blk += blk
+            return greedy_blk
+
         total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
-        is_emergency = unblocked >= (hp - 4) or (hp_pct <= 0.45 and unblocked >= 8)
         is_elite_boss_opener = stype in ["elite", "boss"] and round_num <= 2
         has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
-        playable_hand_block = sum(estimate_card_block(c, current_energy=energy, player=player) for c in hand if c.get("can_play") and is_block_card(c) and get_card_energy_cost(c, energy) <= energy)
+        playable_hand_block = _max_playable_hand_block(hand, energy, stars)
         effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
+        is_emergency = effective_unblocked_after_hand >= (hp - 4) or (hp_pct <= 0.45 and effective_unblocked_after_hand >= 8)
         playable_attacks = [c for c in hand if c.get("can_play") and c.get("type") == "Attack" and get_card_energy_cost(c, energy) <= energy]
         playable_attack_count = len(playable_attacks)
         discard_count = len(player.get("discard_pile", [])) or player.get("discard_pile_count", 0)
@@ -4864,7 +4904,8 @@ def _expand_sim_beam_candidates(
             # Tactic 1: Information-First RNG card generation priority
             is_rng_gen = bool(sieve_info.get("creates_random_card"))
             if is_rng_gen and (
-                norm_cid == "ARROW_STAB" or ("from your discard" in desc_low and "shoot" in desc_low)
+                ("from your discard" in desc_low and "shoot" in desc_low)
+                or (norm_cid == "ARROW_STAB" and (not desc_low or "discard" in desc_low))
             ) and sim.get("arrows") is not None and int(sim.get("arrows") or 0) <= 0:
                 is_rng_gen = False
             if is_rng_gen:
@@ -5613,10 +5654,16 @@ def _expand_sim_beam_candidates(
                 if not exact_melodies_bs and init_melody_count_bs > 0:
                     new_uncertain_mel_bs = True
             _resolve_enemy_deaths_post_dmg()
+            _returns_to_hand_bs = (
+                ("return this card to your hand" in desc_low and "next turn" not in desc_low)
+                or (norm_cid == "TRICK_SHOT" and (not desc_low or "return" in desc_low))
+            ) and norm_cid != "BOUNCE"
             new_shoot_played_to_discard = bool(sim.get("shoot_played_to_discard", False)) or (
-                _card_shoots_arrow(card) and norm_cid != "TRICK_SHOT" and "exhaust" not in desc_low
+                _card_shoots_arrow(card) and (not _returns_to_hand_bs) and "exhaust" not in desc_low
             )
-            if norm_cid == "ARROW_STAB" or ("from your discard" in desc_low and "shoot" in desc_low):
+            if ("from your discard" in desc_low and "shoot" in desc_low) or (
+                norm_cid == "ARROW_STAB" and (not desc_low or "discard" in desc_low)
+            ):
                 disc_cards_bs = list(player.get("discard_pile") or [])
                 has_shoot_in_discard_bs = (
                     any(_card_shoots_arrow(dc) for dc in disc_cards_bs)
@@ -6193,8 +6240,6 @@ def beam_search_best_turn_action(
                 rem_h = eff - per_h * h_cnt
                 eff = slip * 1 + per_h * (h_cnt - slip) + rem_h
                 hen["slippery"] = 0
-        if htk_cap > 0:
-            eff = min(eff, htk_cap * max(1, int(hits)))
         if blockable:
             orig_b = int(hen.get("block") or 0)
             if orig_b > 0 and eff >= orig_b and hen.get("burrowed"):
@@ -6210,6 +6255,8 @@ def beam_search_best_turn_action(
             hen["block"] = 0
         else:
             hp_loss = eff
+        if htk_cap > 0:
+            hp_loss = min(hp_loss, htk_cap * max(1, int(hits)))
         if hen.get("has_hardened_shell"):
             allowed = max(0, int(hen.get("hardened_shell_rem") or 0))
             hp_loss = min(hp_loss, allowed)
@@ -6260,9 +6307,9 @@ def beam_search_best_turn_action(
         else:
             eot_d = int(en.get("eot_dmg", 0))
         htk_cap = int(en.get("hard_to_kill_cap") or 0)
-        if htk_cap > 0 and eot_d > 0:
-            eot_d = min(eot_d, htk_cap)
         unblk_eot = max(0, eot_d - en["block"])
+        if htk_cap > 0 and unblk_eot > 0:
+            unblk_eot = min(unblk_eot, htk_cap)
         p_dmg = compute_poison_turn_damage(en["poison"], cur_accel)
         if htk_cap > 0 and p_dmg > 0:
             ticks = 1 + max(0, int(cur_accel))

@@ -982,7 +982,7 @@ class CombatSequenceExecutor:
             ):
                 draws_cards = False
             returns_self_to_hand = (
-                norm_cid == "TRICK_SHOT"
+                (norm_cid == "TRICK_SHOT" and (not desc_low or "return" in desc_low))
                 or ("return this card to your hand" in desc_low and "next turn" not in desc_low)
             ) and norm_cid != "BOUNCE"
             if norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low:
@@ -1019,7 +1019,9 @@ class CombatSequenceExecutor:
                         "from your exhaust pile",
                     )
                 )
-                if norm_cid == "ARROW_STAB" or ("from your discard" in desc_low and "shoot" in desc_low):
+                if ("from your discard" in desc_low and "shoot" in desc_low) or (
+                    norm_cid == "ARROW_STAB" and (not desc_low or "discard" in desc_low)
+                ):
                     if len(hand) >= 11:
                         fetches_or_creates_random = False
                     else:

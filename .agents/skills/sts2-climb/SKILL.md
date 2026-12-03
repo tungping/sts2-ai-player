@@ -217,7 +217,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `shop` | `shop_manifest`（金库、全商品与价格、前方路线/`upcoming_pool_profile` 与精算提示） | `{"shop_plan": [{"action": "use_potion", "slot": 0}, {"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "buy_potion", "index": 5, "replace_slot": 0}, {"action": "leave_shop"}]}` |
 | `fake_merchant` | 特供商品列表与价格 | `{"index": 0}` / `{"action": "use_potion", "slot": 0}` / `{"decision": "leave_shop"}` |
 | `rest_site` | 营火选项、`upgrade_candidates`、`deck_profile`、`route_context`（含 `upcoming_pool_profile`）, `actuarial_advisory` | `{"decision": "rest"}` / `{"decision": "smith", "target_card_id": "CARD_ID"}` / `{"decision": "cook", "target_card_ids": ["CARD_A", "CARD_B"]}` / `{"decision": "dig\|lift\|kindle\|clone\|hatch\|evolve\|restore\|proceed"}` / `{"option_index": 0}` |
-| `map` | `boss`, `upcoming_pool_profile`（本幕弱/强池阶段与剩余精英条件概率）, `route_outlook`（各分支 `elites_min`/`shops`/`rest_sites` 与飞靴消耗） | `{"node_index": 0}` |
+| `map` | `boss`, `upcoming_pool_profile`（本幕弱/强池阶段与剩余精英条件概率）, `route_outlook`（各分支 `option_idx`、`elites_min`/`shops`/`rest_sites` 与飞靴消耗） | `{"node_index": 0}`（对应 `route_outlook[*].option_idx`，`required_response_schema.options` 会列出所有可选 `node_index`） |
 | `event` | `event_id`, `title`, `description`, `options`, `deck_profile`, `route_context`（含 `upcoming_pool_profile`）, `actuarial_advisory` | `{"option_index": 0, "target_card_ids": ["<可选后续多选卡牌 ID>"]}` |
 | `bundle_select` | 卡包选项列表、`deck_profile` | `{"bundle_index": 0}` |
 | `card_select` | `prompt`, `screen_mode`, `target_count`, `is_up_to`, 候选牌池 | `{"target_card_ids": ["CARD_ID"]}` / `{"indices": [0]}` / `{"indices": []}`（早停跳过）/ `{"decision": "confirm"}` |

@@ -12,7 +12,7 @@
 
 1. **Python 环境**：Python 3.9+（仅使用标准库，零第三方依赖）。
 2. **游戏与模组**：
-   - 启动《杀戮尖塔 2》（macOS Steam 版，当前支持基线 `v0.113.1`），并加载 **STS2 MCP Mod**（`STS2_MCP.dll`）。
+   - 启动《杀戮尖塔 2》（macOS Steam 版，当前支持基线 `v0.114.0`），并加载 **STS2 MCP Mod**（`STS2_MCP.dll`）。
    - 游戏启动后会在本地监听单人模式、档案与百科 REST API：
      - 状态与指令接口：`http://127.0.0.1:15526/api/v1/singleplayer`
      - 存档与解锁档案接口：`http://127.0.0.1:15526/api/v1/profile`
@@ -107,7 +107,7 @@ python3 -u autoplay.py 10
 │   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
 ├── mod/
 │   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建、只读怪物意图/遭遇池暴露与动作执行；含 McpMod.MonsterModel.cs）
-├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0, 对齐游戏 v0.113.1)
+├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0, 对齐游戏 v0.114.0)
 │   ├── __init__.py
 │   ├── config.py                            # 全局路径配置与 STS2 基础常量
 │   ├── state.py                             # API/Wiki 通信、run_history 状态追踪、日志与战报输出
