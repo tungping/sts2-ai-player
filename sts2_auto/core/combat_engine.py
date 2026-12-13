@@ -1804,6 +1804,9 @@ def solve_lethal_knapsack(
     eot_passive_dmg = compute_passive_eot_damage(enemy, player, orbs=orbs, alive_enemies=alive, round_num=round_num)
     base_poison = get_enemy_status_amount(enemy, "POISON")
     base_accel = get_player_status_amount(player, "ACCELERANT")
+    tender_amt_knap = get_player_status_amount(player, "TENDER") if player else 0
+    cruelty_pct_knap = float(get_player_status_amount(player, "CRUELTY") or 0) if player else 0.0
+    player_weak_knap = (get_player_status_amount(player, "WEAK") > 0) if player else False
     base_doom = get_enemy_status_amount(enemy, "DOOM")
     demise_hp_loss = get_enemy_status_amount(enemy, "DEMISE")
     oblivion_per_card = get_enemy_status_amount(enemy, "OBLIVION")
@@ -1979,7 +1982,7 @@ def solve_lethal_knapsack(
     kusa_r_knap = get_player_relic(player, "KUSARIGAMA")
     kusa_init_knap = int(kusa_r_knap.get("counter", 0)) if (kusa_r_knap and alive_enemy_count == 1) else -1
 
-    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0, cur_arrows=None, cur_flutter=0):
+    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0, cur_arrows=None, cur_flutter=0, str_delta=0):
         dmg = estimate_card_damage(
             c, current_energy=rem_e, enemy=enemy, force_vulnerable=cur_vuln,
             orbs=cur_orbs if cur_orbs is not None else orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player,
@@ -1993,6 +1996,7 @@ def solve_lethal_knapsack(
         c_replay = 1 + get_card_replay_count(c)
         next_pen = cur_pen_nib
         next_pen_cons = pen_nib_consumed
+        pen_nib_active_knap = (c.get("type") == "Attack" and cur_pen_nib == 9)
         if c.get("type") == "Attack":
             if pen_nib_baked_knap and pen_nib_consumed and cur_pen_nib != 9:
                 dmg = dmg // 2
@@ -2003,6 +2007,16 @@ def solve_lethal_knapsack(
                 next_pen_cons = True
             elif cur_pen_nib >= 0:
                 next_pen += 1
+            if dmg > 0 and str_delta != 0:
+                v_mult_k = (1.5 + (cruelty_pct_knap / 100.0)) if cur_vuln else 1.0
+                w_mult_k = 0.75 if player_weak_knap else 1.0
+                if str_delta > 0:
+                    str_add_k = int(str_delta * c_hits * w_mult_k * v_mult_k) * c_replay
+                else:
+                    str_add_k = math.floor(str_delta * w_mult_k * v_mult_k) * c_hits * c_replay
+                if pen_nib_active_knap:
+                    str_add_k *= 2
+                dmg = max(0, dmg + str_add_k)
         if hard_to_kill_cap > 0 and dmg > 0:
             dmg = min(dmg, hard_to_kill_cap * c_hits * c_replay)
         if enemy_is_intangible and dmg > 0:
@@ -2165,6 +2179,8 @@ def solve_lethal_knapsack(
             return 0.5
         if cid in ["SIC_EM", "HIGH_FIVE"] or ("summon " in desc_l and "next turn" not in desc_l):
             return 0
+        if tender_amt_knap > 0 and c.get("type") != "Attack" and not applies_vulnerable(c):
+            return 3.5
         if c_cost_init >= 2 and not (applies_vulnerable(c) or cid == "ACCELERANT"):
             return 3
         if c_cost_init == 1 and energy <= 1 and cid != "BORROWED_TIME" and _card_energy_gain_now(c, energy) == 0 and _card_star_gain_now(c) == 0:
@@ -2174,7 +2190,7 @@ def solve_lethal_knapsack(
     candidates.sort(
         key=lambda c: (
             osty_rank(c),
-            not (applies_vulnerable(c) or c.get("id", "").upper() == "ACCELERANT" or _card_star_gain_now(c) > 0),
+            not (applies_vulnerable(c) or (tender_amt_knap == 0 and c.get("id", "").upper() == "ACCELERANT") or _card_star_gain_now(c) > 0),
             not (get_card_energy_cost(c, energy) == 0 and c.get("type") == "Attack"),
             "retain" in (c.get("description") or "").lower(),
             -get_card_replay_count(c),
@@ -2200,7 +2216,7 @@ def solve_lethal_knapsack(
         rem_plays_cap=None, melodies_set=frozenset(), new_melodies_cnt=0,
         curl_up_rem=curl_up_blk, extra_blk=0, cur_flutter=init_flutter,
         vc_ready=init_vc_ready_knap, crab_rage_rem=target_has_crab_rage, ally_aoe_dmg=0,
-        cur_artifact=0,
+        cur_artifact=0, str_delta=0,
     ):
         nonlocal best_dmg, best_first, best_tuple, best_spent_e, best_atk_hits
         if first_card is not None:
@@ -2263,6 +2279,7 @@ def solve_lethal_knapsack(
                 aim_consumed=aim_used, aim_bonus=aim_bonus, cur_impaled=cur_impaled,
                 cur_pen_nib=cur_pen_nib, pen_nib_consumed=pen_nib_consumed, cur_kusa=cur_kusa,
                 bonus_melodies=new_melodies_cnt, cur_arrows=arrows_rem, cur_flutter=cur_flutter,
+                str_delta=str_delta,
             )
             vc_aoe_k = violent_chord_amt_knap if (vc_ready and "WAH" in _card_melodies(c)) else 0
             if vc_aoe_k > 0:
@@ -2420,6 +2437,7 @@ def solve_lethal_knapsack(
                     next_extra_blk += curl_up_rem
                     next_curl_up_rem = 0
             next_idx = n if cid == "FIEND_FIRE" else (idx + 1)
+            next_str_delta = str_delta - (tender_amt_knap * c_replay_knap if tender_amt_knap > 0 else 0)
             dfs(
                 next_idx, next_e, next_s, next_vuln, next_atk_played, next_sic, next_bonus,
                 acc_blk_dmg + b_dmg, acc_hp_loss + d_hp, n_pois, n_acc, n_doom, imm_d,
@@ -2430,7 +2448,7 @@ def solve_lethal_knapsack(
                 next_plays_cap, next_melodies_set, next_new_melodies_cnt,
                 next_curl_up_rem, next_extra_blk, next_flutter,
                 next_vc_ready, next_crab_rage_rem, next_ally_aoe_dmg,
-                next_artifact,
+                next_artifact, next_str_delta,
             )
 
         dfs(
@@ -2443,10 +2461,10 @@ def solve_lethal_knapsack(
             rem_plays_cap, melodies_set, new_melodies_cnt,
             curl_up_rem, extra_blk, cur_flutter,
             vc_ready, crab_rage_rem, ally_aoe_dmg,
-            cur_artifact,
+            cur_artifact, str_delta,
         )
 
-    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0, init_artifact_knap)
+    dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0, init_artifact_knap, 0)
     return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
 def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
@@ -3531,6 +3549,7 @@ def should_trigger_potion_stop_loss(
                 ethreat >= 12
                 or room_type in ("elite", "boss")
                 or monster_engine.does_enemy_split_on_death(e)
+                or monster_engine.does_enemy_respawn_on_death(e)
                 or monster_engine.is_thieving_hopper(e)
             )
             gap = ehp - int(best_attack_dmg)
@@ -4562,6 +4581,14 @@ def _decide_combat_potions(
             if is_card_gen_potion and not is_emergency:
                 if unblocked == 0 and energy <= 1 and not potions_full and not frond_expendable:
                     continue
+                if (
+                    stype not in ("elite", "boss")
+                    and not potions_full
+                    and not frond_expendable
+                    and not (is_dps_race and effective_unblocked_after_hand >= 8)
+                    and effective_unblocked_after_hand < 12
+                ):
+                    continue
 
             is_glowwater = (
                 "GLOWWATER" in str(pot.get("id") or "").upper()
@@ -4702,6 +4729,7 @@ def _expand_sim_beam_candidates(
     pen_nib_baked_in = ctx.get("pen_nib_baked_in", False)
     has_bound_in_hand = ctx.get("has_bound_in_hand", False)
     violent_chord_amt_bs = ctx.get("violent_chord_amt_bs", 0)
+    tender_amt_bs = get_player_status_amount(player, "TENDER") if player else 0
 
     _apply_sim_damage_to_enemy = helpers["_apply_sim_damage_to_enemy"]
     _evaluate_tutor_candidates = helpers["_evaluate_tutor_candidates"]
@@ -5289,9 +5317,9 @@ def _expand_sim_beam_candidates(
                                         blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * (replay_mult + 1))
                                     if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
                                         new_stretch = 0
-                                    if new_dex > 0:
-                                        dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
-                                        blk_gain += dex_blk_add * blk_apps_bs * (replay_mult + 1)
+                                    if new_dex != 0:
+                                        dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                        blk_gain = max(0, blk_gain + dex_blk_add * blk_apps_bs * (replay_mult + 1))
                                     if new_unmovable:
                                         blk_single = blk_gain // replay_mult
                                         blk_gain += blk_single
@@ -5303,9 +5331,9 @@ def _expand_sim_beam_candidates(
                                         blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * replay_mult)
                                     if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
                                         new_stretch = 0
-                                    if new_dex > 0:
-                                        dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
-                                        blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                                    if new_dex != 0:
+                                        dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                        blk_gain = max(0, blk_gain + dex_blk_add * blk_apps_bs * replay_mult)
                                     if new_unmovable:
                                         blk_single = blk_gain // replay_mult
                                         blk_gain += blk_single
@@ -5314,9 +5342,9 @@ def _expand_sim_beam_candidates(
                                 blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * replay_mult)
                                 if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
                                     new_stretch = 0
-                                if new_dex > 0:
-                                    dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
-                                    blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                                if new_dex != 0:
+                                    dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                    blk_gain = max(0, blk_gain + dex_blk_add * blk_apps_bs * replay_mult)
                                 if new_unmovable:
                                     blk_single = blk_gain // replay_mult
                                     blk_gain += blk_single
@@ -5326,9 +5354,9 @@ def _expand_sim_beam_candidates(
                                     blk_gain += blk_single
                                     new_vambrace_active = False
                         else:
-                            if new_dex > 0:
-                                dex_blk_add = int(new_dex * 0.75) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
-                                blk_gain += dex_blk_add * blk_apps_bs * replay_mult
+                            if new_dex != 0:
+                                dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
+                                blk_gain = max(0, blk_gain + dex_blk_add * blk_apps_bs * replay_mult)
                             if new_unmovable:
                                 blk_single = blk_gain // replay_mult
                                 blk_gain += blk_single
@@ -5442,13 +5470,16 @@ def _expand_sim_beam_candidates(
                     if new_rage > 0:
                         new_blk += new_rage
                         new_orichalcum = False
-                    if new_str > 0:
+                    if new_str != 0:
                         v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                         w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
-                        str_add = int(new_str * card_hits * w_mult * v_mult) * replay_mult
+                        if new_str > 0:
+                            str_add = int(new_str * card_hits * w_mult * v_mult) * replay_mult
+                        else:
+                            str_add = math.floor(new_str * w_mult * v_mult) * card_hits * replay_mult
                         if pen_nib_active_on_this_card:
                             str_add *= 2
-                        dmg_dealt += str_add
+                        dmg_dealt = max(0, dmg_dealt + str_add)
 
                 # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
                 for _ in range(replay_mult):
@@ -5533,13 +5564,16 @@ def _expand_sim_beam_candidates(
                                 eff_d = eff_d // 2
                             if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                                 eff_d *= 2
-                        if new_str > 0 and ctype == "Attack":
+                        if new_str != 0 and ctype == "Attack":
                             hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
                             hen_w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
-                            hen_str_add = int(new_str * card_hits * hen_w_mult * hen_v_mult) * replay_mult
+                            if new_str > 0:
+                                hen_str_add = int(new_str * card_hits * hen_w_mult * hen_v_mult) * replay_mult
+                            else:
+                                hen_str_add = math.floor(new_str * hen_w_mult * hen_v_mult) * card_hits * replay_mult
                             if pen_nib_active_on_this_card:
                                 hen_str_add *= 2
-                            eff_d += hen_str_add
+                            eff_d = max(0, eff_d + hen_str_add)
                         if jit_dmg_delta != 0:
                             eff_d = max(0, eff_d + jit_dmg_delta)
                     total_hits_atk = max(1, card_hits * replay_mult)
@@ -6052,10 +6086,10 @@ def _expand_sim_beam_candidates(
                     m_hit = re.search(r"deal\s+(\d+)\s+damage", desc_low)
                     vigor_bonus = (get_player_status_amount(player, "VIGOR") if (player and not new_vigor_used) else 0)
                     if m_hit:
-                        base_hit = int(m_hit.group(1)) + new_str
+                        base_hit = max(0, int(m_hit.group(1)) + new_str)
                     else:
                         init_str = get_player_status_amount(player, "STRENGTH") if player else 0
-                        base_hit = (10 if is_upg else 7) + init_str + new_str + vigor_bonus
+                        base_hit = max(0, (10 if is_upg else 7) + init_str + new_str + vigor_bonus)
                     new_vigor_used = True
                     ff_vuln_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                     ff_weak_mult = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
@@ -6132,6 +6166,10 @@ def _expand_sim_beam_candidates(
                 for hen in hit_targets:
                     if hen["id"] in pre_card_alive_non_minions and hen["hp"] <= 0:
                         new_harvest_kills += 1
+
+            if tender_amt_bs > 0:
+                new_str -= tender_amt_bs * replay_mult
+                new_dex -= tender_amt_bs * replay_mult
 
             action_label = f"{card.get('name', cid)}" + (f"->{t_en['name']}" if is_targeted else "")
             plan_step_entry = {
@@ -8449,9 +8487,14 @@ def build_combat_advisor(
         if monster_engine.does_enemy_split_on_death(e):
             warnings.append(f"Split on death: {ename} splits at 0 HP; reserve follow-up AOE/energy")
         stock_amt = monster_engine.get_enemy_stock_amount(e)
+        infested_amt = get_enemy_status_amount(e, "INFESTED")
         if stock_amt > 0:
             warnings.append(
                 f"Respawn on death: {ename} has Stock={stock_amt} (summons replacement on kill); combat will not end"
+            )
+        elif infested_amt > 0:
+            warnings.append(
+                f"Infested on death: killing {ename} summons {infested_amt} enemies (Infested={infested_amt}); combat will not end"
             )
         elif "DECIMILLIPEDE" in eid_u or "DECIMILLIPEDE" in ename_u or enemy_has_status(e, "REATTACH") or enemy_has_status(e, "LIFE_LINK"):
             warnings.append(f"Multi-segment/Symbiote: {ename} reattaches/links segments; coordinate kills")
@@ -8468,6 +8511,12 @@ def build_combat_advisor(
             warnings.append(
                 "Knowledge Demon cycle: Curse of Knowledge (3x) -> Slap (17/18) -> 8x3(9x3) -> Ponder (11/13 + Heal 30 + Str +2/+3); prioritize Weak/Str-down and burst before Ponder heals"
             )
+
+    tender_warn_amt = get_player_status_amount(player, "TENDER")
+    if tender_warn_amt > 0:
+        warnings.append(
+            f"Tender: playing any card reduces Strength & Dexterity by {tender_warn_amt} this turn; play Attacks/Block before Poison/Skills"
+        )
 
     hazard_cards = []
     for c in hand:

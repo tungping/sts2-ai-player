@@ -131,12 +131,17 @@ def get_enemy_stock_amount(enemy: Dict[str, Any]) -> int:
 
 def does_enemy_respawn_on_death(enemy: Dict[str, Any]) -> bool:
     """
-    Enemies with STOCK_POWER, ADAPTABLE (Test Subject), REATTACH, LIFE_LINK, STEAM_ERUPTION, etc.
+    Enemies with STOCK_POWER, INFESTED_POWER (summons Wrigglers on death),
+    ILLUSION_POWER, ADAPTABLE (Test Subject), REATTACH, LIFE_LINK, STEAM_ERUPTION, etc.
     revive, summon, or transition phases upon reaching 0 HP, so killing them does NOT end combat.
     """
     if not isinstance(enemy, dict):
         return False
     if get_enemy_stock_amount(enemy) > 0:
+        return True
+    if get_enemy_status_amount(enemy, "INFESTED") > 0:
+        return True
+    if get_enemy_status_amount(enemy, "ILLUSION") > 0:
         return True
     if get_enemy_status_amount(enemy, "ADAPTABLE") > 0:
         return True

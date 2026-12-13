@@ -12,7 +12,10 @@ from sts2_auto.core.combat_engine import (
     _decide_combat_potions,
     build_combat_advisor,
     handle_combat,
+    solve_lethal_knapsack,
 )
+from sts2_auto.core.draft_engine import evaluate_card
+from sts2_auto.core.event_engine import handle_hand_select
 from sts2_auto.core.session_cache import SessionCache
 from sts2_auto.core.turn_planner import execute_turn_plan_step
 from sts2_auto.state import get_game_version, reset_run_history, set_log_options
@@ -364,6 +367,338 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         }
         adv_htk = build_combat_advisor(htk_state)
         self.assertTrue(adv_htk["has_guaranteed_lethal"])
+
+    def test_6_colorless_potion_not_consumed_on_low_chip_hallway_fight(self):
+        """
+        Regression for Act 1 F4 Fuzzy Wurm Crawler:
+        At 43/70 HP against 6 incoming damage (DPS Race: False) in a normal hallway fight
+        with belt not full, Colorless Potion must NOT be proactively consumed.
+        """
+        colorless_pot = {
+            "slot": 0,
+            "id": "COLORLESS_POTION",
+            "name": "Colorless Potion",
+            "description": "Choose 1 of 3 random Colorless cards to add into your Hand.",
+            "can_use_in_combat": True,
+            "target_type": "Self",
+        }
+        enemy = _make_enemy("FUZZY_WURM_CRAWLER_0", "Fuzzy Wurm Crawler", hp=48, max_hp=48, dmg=6)
+        hand = [
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0),
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+        ]
+        state = {
+            "state_type": "monster",
+            "act": 1,
+            "floor": 4,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy]},
+            "player": {
+                "character": "The Silent",
+                "hp": 43,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 3,
+                "stars": 0,
+                "max_potions": 3,
+                "hand": hand,
+                "potions": [colorless_pot],
+            },
+        }
+        posted = []
+        res = _decide_combat_potions(
+            state=state,
+            player=state["player"],
+            alive_enemies=[enemy],
+            attack_target=enemy,
+            target_id="FUZZY_WURM_CRAWLER_0",
+            hand=hand,
+            energy=3,
+            stars=0,
+            unblocked=6,
+            effective_block=0,
+            hand_status_dmg=0,
+            round_num=1,
+            is_dps_race=False,
+            has_enrage_enemy=False,
+            has_fogmog_alive=False,
+            can_attack=True,
+            is_lethal_primary=False,
+            yield_for_agent=False,
+            allow_proactive_potions=True,
+            session_cache=None,
+            api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            enemy_priority_fn=lambda _e: 10,
+            is_minion_fn=lambda _e: False,
+            enemy_threats={"FUZZY_WURM_CRAWLER_0": 6},
+            enemy_will_die_before_attack_fn=lambda _e: False,
+        )
+        self.assertIsNone(res)
+        self.assertEqual(posted, [])
+
+        # Elite opener still uses Colorless Potion proactively
+        elite_state = dict(state, state_type="elite")
+        posted_elite = []
+        res_elite = _decide_combat_potions(
+            state=elite_state,
+            player=elite_state["player"],
+            alive_enemies=[enemy],
+            attack_target=enemy,
+            target_id="FUZZY_WURM_CRAWLER_0",
+            hand=hand,
+            energy=3,
+            stars=0,
+            unblocked=6,
+            effective_block=0,
+            hand_status_dmg=0,
+            round_num=1,
+            is_dps_race=False,
+            has_enrage_enemy=False,
+            has_fogmog_alive=False,
+            can_attack=True,
+            is_lethal_primary=False,
+            yield_for_agent=False,
+            allow_proactive_potions=True,
+            session_cache=None,
+            api_post_fn=lambda p: (posted_elite.append(p), {"status": "ok"})[1],
+            enemy_priority_fn=lambda _e: 10,
+            is_minion_fn=lambda _e: False,
+            enemy_threats={"FUZZY_WURM_CRAWLER_0": 6},
+            enemy_will_die_before_attack_fn=lambda _e: False,
+        )
+        self.assertTrue(res_elite)
+        self.assertEqual(posted_elite[0]["action"], "use_potion")
+
+    def test_7_infested_power_prevents_false_guaranteed_lethal(self):
+        """
+        Regression for INFESTED_POWER (summons Wrigglers on death):
+        Killing an enemy with INFESTED_POWER does not end combat, so both active
+        and passive guaranteed lethal must be False and an advisory warning emitted.
+        """
+        infested_enemy = _make_enemy(
+            "PHROG_0",
+            "Infested Host",
+            hp=6,
+            max_hp=60,
+            dmg=0,
+            statuses=[
+                {"id": "INFESTED_POWER", "name": "Infested", "amount": 4},
+                {"id": "POISON_POWER", "name": "Poison", "amount": 8},
+            ],
+        )
+        self.assertTrue(monster_engine.does_enemy_respawn_on_death(infested_enemy))
+        state = {
+            "state_type": "elite",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [infested_enemy]},
+            "player": {
+                "character": "The Silent",
+                "hp": 45,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 3,
+                "hand": [_make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+            },
+        }
+        adv = build_combat_advisor(state)
+        self.assertFalse(adv["has_guaranteed_lethal"])
+        self.assertTrue(any("Infested" in w for w in adv.get("warnings") or []))
+
+    def test_8_guardrail_allows_end_turn_when_lethal_sequence_is_end_turn(self):
+        """
+        Regression for Act 1 F13 Bygone Effigy passive Poison lethal:
+        When lethal_sequence consists solely of End Turn, submitting end_turn(force=False)
+        must execute cleanly instead of triggering MISSED_GUARANTEED_LETHAL_INTERCEPTED.
+        """
+        poisoned_enemy = _make_enemy(
+            "BYGONE_EFFIGY_0",
+            "Bygone Effigy",
+            hp=6,
+            max_hp=127,
+            dmg=0,
+            statuses=[{"id": "POISON_POWER", "name": "Poison", "amount": 8}],
+        )
+        state = {
+            "state_type": "event",
+            "battle": {"round": 7, "is_play_phase": True, "enemies": [poisoned_enemy]},
+            "player": {
+                "character": "The Silent",
+                "hp": 40,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 3,
+                "hand": [_make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+            },
+        }
+        adv = build_combat_advisor(state)
+        self.assertTrue(adv["has_guaranteed_lethal"])
+        self.assertEqual([s["action"] for s in adv["lethal_sequence"]], ["end_turn"])
+
+        cache = SessionCache(self.cache_path)
+        cache.set_combat_decision(
+            "combat_turn_plan",
+            "active",
+            {
+                "source": "agent",
+                "round": 7,
+                "steps": [{"action": "end_turn", "force": False}],
+            },
+        )
+        posted = []
+        res = execute_turn_plan_step(
+            state,
+            api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            session_cache=cache,
+        )
+        self.assertEqual(res, {"kind": "STEP"})
+        self.assertEqual(posted, [{"action": "end_turn"}])
+
+    def test_9_tender_power_orders_attacks_before_poison_skills_and_bounds_lethal(self):
+        """
+        Regression for Act 2 F25 Hunter Killer TENDER_POWER (-1 Str & -1 Dex per card played):
+        - Against 28 HP with Tender(1), Strike(6) -> Memento Mori(14->13) -> Deadly Poison(5P) -> Accelerant
+          deals 6 + 13 + (5 + 4) = 28 exact lethal, whereas Poison/Accelerant first loses 5 damage (23 < 28).
+        - Against 29 HP with Tender(1), even optimal order only deals 28 < 29, so both beam search
+          and solve_lethal_knapsack must report NOT lethal.
+        """
+        deadly_poison = _make_card(
+            "DEADLY_POISON",
+            "Deadly Poison",
+            ctype="Skill",
+            cost=1,
+            desc="Apply 5 Poison.",
+            idx=0,
+            target_type="AnyEnemy",
+        )
+        accelerant = _make_card(
+            "ACCELERANT",
+            "Accelerant",
+            ctype="Power",
+            cost=1,
+            desc="Poison is triggered 1 additional time.",
+            idx=1,
+            target_type="Self",
+        )
+        strike = _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2)
+        memento = _make_card(
+            "MEMENTO_MORI",
+            "Memento Mori",
+            ctype="Attack",
+            cost=1,
+            desc="Deal 14 damage.",
+            idx=3,
+        )
+        hand = [deadly_poison, accelerant, strike, memento]
+        tender_status = [{"id": "TENDER_POWER", "name": "Tender", "amount": 1}]
+
+        enemy_28 = _make_enemy("HUNTER_KILLER_0", "Hunter Killer", hp=28, max_hp=120, dmg=0)
+        state_28 = {
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [enemy_28]},
+            "player": {
+                "character": "The Silent",
+                "hp": 45,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 4,
+                "statuses": tender_status,
+                "hand": hand,
+            },
+        }
+        adv_28 = build_combat_advisor(state_28)
+        self.assertTrue(adv_28["has_guaranteed_lethal"])
+        play_ids = [s["card_id"] for s in adv_28["lethal_sequence"] if s["action"] == "play_card"]
+        self.assertEqual(set(play_ids), {"STRIKE_SILENT", "MEMENTO_MORI", "DEADLY_POISON", "ACCELERANT"})
+        self.assertLess(max(play_ids.index("STRIKE_SILENT"), play_ids.index("MEMENTO_MORI")), min(play_ids.index("DEADLY_POISON"), play_ids.index("ACCELERANT")))
+        self.assertTrue(any("Tender" in w for w in adv_28.get("warnings") or []))
+
+        # 29 HP is NOT lethal under Tender(1) because the 2nd Attack loses 1 Strength (6 + 13 + 9 = 28 < 29)
+        enemy_29 = _make_enemy("HUNTER_KILLER_0", "Hunter Killer", hp=29, max_hp=120, dmg=0)
+        state_29 = dict(state_28, battle={"round": 2, "is_play_phase": True, "enemies": [enemy_29]})
+        adv_29 = build_combat_advisor(state_29)
+        self.assertFalse(adv_29["has_guaranteed_lethal"])
+        knap_lethal, _, _, _, _ = solve_lethal_knapsack(
+            hand=hand,
+            energy=4,
+            stars=0,
+            enemy=enemy_29,
+            alive_enemies=[enemy_29],
+            player=state_29["player"],
+            round_num=2,
+        )
+        self.assertFalse(knap_lethal)
+
+        # Also verify Tender(1) reduces Block from a 2nd Defend (5 + 4 = 9 Block vs 10 dmg -> 1 unblocked)
+        defend_a = _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self")
+        defend_b = _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self")
+        atk_enemy = _make_enemy("HUNTER_KILLER_0", "Hunter Killer", hp=100, max_hp=120, dmg=10)
+        dex_state = {
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [atk_enemy]},
+            "player": {
+                "character": "The Silent",
+                "hp": 45,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 2,
+                "statuses": tender_status,
+                "hand": [defend_a, defend_b],
+            },
+        }
+        adv_dex = build_combat_advisor(dex_state)
+        self.assertEqual(adv_dex["est_unblocked"], 1)
+
+    def test_10_hyperbeam_not_penalized_or_discarded_on_silent(self):
+        """
+        Regression for Act 2 F27/F30 hand_select discarding Hyperbeam on Silent:
+        'Lose 3 Focus this turn' is a drawback, not an Orb payoff, so evaluate_card
+        must not return -500.0 and hand_select must discard Strike over Hyperbeam.
+        """
+        hyperbeam = _make_card(
+            "HYPERBEAM",
+            "Hyperbeam",
+            ctype="Attack",
+            cost=2,
+            desc="Deal 24 damage to ALL enemies. Lose 3 Focus this turn.",
+            idx=0,
+            target_type="AllEnemies",
+        )
+        hyperbeam["rarity"] = "Rare"
+        defragment = _make_card(
+            "DEFRAGMENT",
+            "Defragment",
+            ctype="Power",
+            cost=1,
+            desc="Gain 1 Focus.",
+            idx=2,
+            target_type="Self",
+        )
+        strike = _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1)
+        defend = _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self")
+
+        hb_score = evaluate_card(hyperbeam, deck=[strike, defend], character="The Silent", include_duplicate_penalty=False)
+        self.assertGreater(hb_score, 60.0)
+        def_score = evaluate_card(defragment, deck=[strike, defend], character="The Silent", include_duplicate_penalty=False)
+        self.assertEqual(def_score, -500.0)
+
+        hs_state = {
+            "state_type": "hand_select",
+            "player": {"character": "The Silent", "hp": 50, "max_hp": 70, "energy": 3, "deck": [hyperbeam, strike, defend]},
+            "battle": {"enemies": [_make_enemy("E1", "Ovicopter", hp=20, max_hp=90, dmg=0)]},
+            "hand_select": {
+                "mode": "discard",
+                "prompt": "Choose a card to discard.",
+                "min_select": 1,
+                "max_select": 1,
+                "can_confirm": False,
+                "selected_cards": [],
+                "cards": [hyperbeam, strike, defend],
+            },
+        }
+        posted = []
+        handle_hand_select(hs_state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1])
+        select_actions = [p for p in posted if p.get("action") in ("combat_select_card", "select_card")]
+        self.assertTrue(select_actions, f"Expected a combat_select_card call, got: {posted}")
+        self.assertEqual(select_actions[0].get("card_index", select_actions[0].get("index")), 1)
 
 
 if __name__ == "__main__":

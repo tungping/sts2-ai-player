@@ -1187,19 +1187,25 @@ class CombatSequenceExecutor:
             if source != "advisor" and not bool(step.get("force", False)):
                 fresh_adv = build_combat_advisor(state, session_cache=session_cache)
                 if fresh_adv.get("has_guaranteed_lethal"):
-                    session_cache.consume_combat_decision("combat_turn_plan", "active")
-                    seq_str = " -> ".join(
-                        str(s.get("label") or s.get("card_id") or s.get("action") or "")
-                        for s in (fresh_adv.get("lethal_sequence") or [])
+                    lethal_seq = list(fresh_adv.get("lethal_sequence") or [])
+                    has_non_end_turn_lethal = any(
+                        isinstance(s, dict) and str(s.get("action") or "").strip().lower() != "end_turn"
+                        for s in lethal_seq
                     )
-                    warn = f"MISSED_GUARANTEED_LETHAL_INTERCEPTED: guaranteed lethal exists ({seq_str})"
-                    return build_combat_turn_plan_yield(
-                        state,
-                        fresh_adv,
-                        combat_mode=combat_mode,
-                        trigger_reasons=["GUARDRAIL_INTERCEPT"],
-                        guardrail_warning=warn,
-                    )
+                    if has_non_end_turn_lethal:
+                        session_cache.consume_combat_decision("combat_turn_plan", "active")
+                        seq_str = " -> ".join(
+                            str(s.get("label") or s.get("card_id") or s.get("action") or "")
+                            for s in lethal_seq
+                        )
+                        warn = f"MISSED_GUARANTEED_LETHAL_INTERCEPTED: guaranteed lethal exists ({seq_str})"
+                        return build_combat_turn_plan_yield(
+                            state,
+                            fresh_adv,
+                            combat_mode=combat_mode,
+                            trigger_reasons=["GUARDRAIL_INTERCEPT"],
+                            guardrail_warning=warn,
+                        )
 
             res = api_post({"action": "end_turn"})
             if isinstance(res, dict) and "status" in res and res.get("status") != "ok":

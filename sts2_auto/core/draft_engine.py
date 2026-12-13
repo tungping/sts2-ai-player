@@ -548,6 +548,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 return -500.0
 
         if char_norm != "DEFECT" and "DEFECT_ORBS" not in synergies:
+            desc_no_lose_focus = re.sub(r"\blose\s+\d+\s+focus\b", "", desc)
             if (
                 (not is_reworked and cid in {
                     "DUALCAST", "MULTI_CAST", "QUADCAST", "BARRAGE", "SYNCHRONIZE",
@@ -555,8 +556,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                     "LOOP", "COMPILE_DRIVER", "BIASED_COGNITION", "VOLTAIC"
                 })
                 or ("evoke" in desc and "channel" not in desc)
-                or ("gain " in desc and "focus" in desc)
-                or ("focus" in desc and "channel" not in desc)
+                or ("gain " in desc and "focus" in desc_no_lose_focus)
+                or ("focus" in desc_no_lose_focus and "channel" not in desc)
             ):
                 return -500.0
 
@@ -612,13 +613,14 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             return -500
 
     if "defect" not in char_low and "DEFECT_ORBS" not in synergies:
+        desc_no_lose_focus = re.sub(r"\blose\s+\d+\s+focus\b", "", desc)
         if (
             (not is_reworked and cid in [
                 "DEFRAGMENT", "CAPACITOR", "BIASED_COGNITION", "LOOP", "SIGNAL_BOOST",
                 "SYNCHRONIZE", "DUALCAST", "TESLA_COIL", "SHATTER", "COMPILE_DRIVER",
                 "VOLTAIC", "THUNDER", "HAILSTORM", "BULK_UP"
             ])
-            or ("focus" in desc and "channel" not in desc)
+            or ("focus" in desc_no_lose_focus and "channel" not in desc)
             or ("evoke" in desc and "channel" not in desc)
         ):
             return -500
