@@ -96,14 +96,12 @@ PERSISTENT_RUN_STATE_KEYS = (
     "act_encounter_model",
     "upcoming_pool_profile",
     "_last_seen_map_act",
-    "entered_card_reward_screen",
     "route_context",
     "next_node_is_boss",
     "next_node_forced_elite",
     "skipped_card_on_floor",
     "skipped_card_rewards_floor",
     "skipped_card_rewards_count",
-    "last_claimed_card_items_count",
     "current_pack_rerolled",
     "rerolled_pack_sigs",
     "sacrificed_pack_sigs",
@@ -536,11 +534,22 @@ def save_run_history_to_cache(session_cache: Optional[SessionCache], save: bool 
     session_cache.save_run_state(snap, save=save)
 
 
+def _clear_transient_checkpoint_ui_flags() -> None:
+    """Clears per-floor UI popup/skip state when reloading a run checkpoint via Continue."""
+    run_history["entered_card_reward_screen"] = False
+    run_history["last_claimed_card_items_count"] = None
+    run_history["skipped_card_rewards_count"] = 0
+    run_history["skipped_card_rewards_floor"] = -1
+    run_history["skipped_card_on_floor"] = -1
+    run_history["skipped_potion_on_floor"] = -1
+    run_history["skipped_special_card_floor"] = -1
+    run_history["current_pack_rerolled"] = False
+
+
 def _restore_if_cold_process(session_cache: Optional[SessionCache]) -> None:
     is_cold = (
         not run_history.get("character")
         and not run_history.get("tracked_deck")
-        and run_history.get("last_claimed_card_items_count") is None
         and not run_history.get("events")
     )
     if is_cold:
@@ -1433,6 +1442,7 @@ def start_new_run(
     preserved_char_target = str(character or run_history.get("target_character") or "RANDOM_CHARACTER")
 
     if "continue" in options and str(game_mode or "").strip().lower() == "continue":
+        _clear_transient_checkpoint_ui_flags()
         if preserved_model:
             run_history["model_version"] = preserved_model
         if preserved_combat_mode:
@@ -1679,6 +1689,7 @@ def dispatch_state(
                     inj_gm = game_mode
                     inj_asc = ascension
                 if dec in ("continue", "resume"):
+                    _clear_transient_checkpoint_ui_flags()
                     if inj_model:
                         _set_run_model_version(inj_model, session_cache=session_cache)
                     res = api_post({"action": "menu_select", "option": "continue"})
@@ -1747,6 +1758,7 @@ def dispatch_state(
             or (bool(eff_gm) and eff_gm != "continue")
         )
         if "continue" in options and not has_new_run_intent:
+            _clear_transient_checkpoint_ui_flags()
             res = api_post({"action": "menu_select", "option": "continue"})
             log(f"Resuming saved run from menu (continue): {res.get('status')}")
             if _should_sleep:

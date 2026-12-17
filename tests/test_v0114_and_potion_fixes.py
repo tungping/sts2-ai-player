@@ -15,10 +15,10 @@ from sts2_auto.core.combat_engine import (
     solve_lethal_knapsack,
 )
 from sts2_auto.core.draft_engine import evaluate_card
-from sts2_auto.core.event_engine import handle_hand_select
+from sts2_auto.core.event_engine import handle_card_reward, handle_hand_select, handle_rewards
 from sts2_auto.core.session_cache import SessionCache
 from sts2_auto.core.turn_planner import execute_turn_plan_step
-from sts2_auto.state import get_game_version, reset_run_history, set_log_options
+from sts2_auto.state import get_game_version, reset_run_history, run_history, set_log_options
 
 
 def _make_card(
@@ -699,6 +699,105 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         select_actions = [p for p in posted if p.get("action") in ("combat_select_card", "select_card")]
         self.assertTrue(select_actions, f"Expected a combat_select_card call, got: {posted}")
         self.assertEqual(select_actions[0].get("card_index", select_actions[0].get("index")), 1)
+
+    def test_11_continue_and_cold_cache_do_not_skip_card_reward(self):
+        """
+        Regression for F12 saved-run reload skipping card reward:
+        1) When a prior process entered card_reward on floor 12 and exited before resolving it,
+           restoring cache into a fresh process starting at rewards must NOT increment
+           skipped_card_rewards_count or proceed without claiming the card reward.
+        2) Clicking Continue on menu must clear per-floor skip flags, while an explicit
+           injected skip on pack 1 of 2 must still advance cleanly to pack 2.
+        """
+        cache = SessionCache(self.cache_path)
+        cache.sync_seed("QK5KDFJD2L75")
+        run_history["seed"] = "QK5KDFJD2L75"
+        run_history["character"] = "The Silent"
+        run_history["floor"] = 12
+        run_history["skipped_card_rewards_floor"] = 12
+        run_history["skipped_card_rewards_count"] = 0
+        run_history["last_claimed_card_items_count"] = 1
+        run_history["entered_card_reward_screen"] = True
+        autoplay.save_run_history_to_cache(cache, save=True)
+
+        # Simulate cold CLI startup after save reload directly onto floor 12 rewards
+        reset_run_history()
+        autoplay.restore_run_history_from_cache(cache)
+        self.assertIsNone(run_history.get("last_claimed_card_items_count"))
+        self.assertFalse(bool(run_history.get("entered_card_reward_screen")))
+
+        rewards_state = {
+            "state_type": "rewards",
+            "floor": 12,
+            "player": {"character": "The Silent", "hp": 36, "max_hp": 70, "potions": [], "relics": []},
+            "rewards": {
+                "can_proceed": True,
+                "items": [{"type": "card", "index": 0, "name": "Card Reward"}],
+            },
+        }
+        posted = []
+        handle_rewards(rewards_state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1])
+        self.assertEqual(posted, [{"action": "claim_reward", "index": 0}])
+
+        # Genuine injected skip on pack 1 of 2 increments skipped_card_rewards_count without double counting
+        run_history["skipped_card_rewards_count"] = 0
+        run_history["skipped_card_rewards_floor"] = 12
+        card_state = {
+            "state_type": "card_reward",
+            "floor": 12,
+            "player": {"character": "The Silent", "hp": 36, "max_hp": 70, "relics": []},
+            "card_reward": {
+                "can_skip": True,
+                "cards": [_make_card("POISONED_STAB", "Poisoned Stab", idx=0, desc="Deal 6 damage. Apply 3 Poison.")],
+            },
+        }
+        cache.set_combat_decision("card_reward", "active", {"decision": "skip"})
+        posted_skip = []
+        handle_card_reward(card_state, api_post_fn=lambda p: (posted_skip.append(p), {"status": "ok"})[1], yield_for_agent=True, session_cache=cache)
+        self.assertEqual(posted_skip[0]["action"], "skip_card_reward")
+        self.assertEqual(run_history["skipped_card_rewards_count"], 1)
+        self.assertIsNone(run_history.get("last_claimed_card_items_count"))
+
+        # Next rewards poll with 2 packs claims pack 2 (index 1), not pack 1 and not proceed
+        two_pack_rewards = {
+            "state_type": "rewards",
+            "floor": 12,
+            "player": {"character": "The Silent", "hp": 36, "max_hp": 70, "potions": [], "relics": []},
+            "rewards": {
+                "can_proceed": True,
+                "items": [
+                    {"type": "card", "index": 0, "name": "Card Reward 1"},
+                    {"type": "card", "index": 1, "name": "Card Reward 2"},
+                ],
+            },
+        }
+        posted_two = []
+        handle_rewards(two_pack_rewards, api_post_fn=lambda p: (posted_two.append(p), {"status": "ok"})[1])
+        self.assertEqual(posted_two, [{"action": "claim_reward", "index": 1}])
+
+        # Menu Continue clears prior floor skip counter so reloading a skipped pack re-prompts cleanly
+        menu_state = {
+            "state_type": "menu",
+            "menu_screen": "main",
+            "options": ["continue", "quit"],
+            "seed": "QK5KDFJD2L75",
+            "act": 1,
+            "floor": 12,
+        }
+        cache.set_combat_decision("menu", "active", {"decision": "continue", "model": "Gemini 4"})
+        posted_menu = []
+        autoplay.dispatch_state(
+            menu_state,
+            api_post_fn=lambda p: (posted_menu.append(p), {"status": "ok"})[1],
+            session_cache=cache,
+            yield_for_agent=True,
+            autonomy_mode="full_auto",
+            combat_mode="smart",
+            api_get_fn=lambda _p="": menu_state,
+        )
+        self.assertEqual(posted_menu, [{"action": "menu_select", "option": "continue"}])
+        self.assertEqual(run_history.get("skipped_card_rewards_count"), 0)
+        self.assertEqual(run_history.get("skipped_card_rewards_floor"), -1)
 
 
 if __name__ == "__main__":

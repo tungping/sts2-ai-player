@@ -364,11 +364,12 @@ def _resolve_card_index_in_pool(pool, raw_idx):
 def _record_skipped_card_reward():
     cur_floor = run_history.get("floor", 0)
     run_history["skipped_card_on_floor"] = cur_floor
-    if run_history.get("last_claimed_card_items_count") is None:
-        if run_history.get("skipped_card_rewards_floor", -1) != cur_floor:
-            run_history["skipped_card_rewards_floor"] = cur_floor
-            run_history["skipped_card_rewards_count"] = 0
-        run_history["skipped_card_rewards_count"] = int(run_history.get("skipped_card_rewards_count", 0) or 0) + 1
+    if run_history.get("skipped_card_rewards_floor", -1) != cur_floor:
+        run_history["skipped_card_rewards_floor"] = cur_floor
+        run_history["skipped_card_rewards_count"] = 0
+    run_history["skipped_card_rewards_count"] = int(run_history.get("skipped_card_rewards_count", 0) or 0) + 1
+    run_history["last_claimed_card_items_count"] = None
+    run_history["entered_card_reward_screen"] = False
 
 
 def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
@@ -424,6 +425,8 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             return
         if _act in ("sacrifice", "sacrifice_card_reward", "paels_wing"):
             run_history["current_pack_rerolled"] = False
+            run_history["last_claimed_card_items_count"] = None
+            run_history["entered_card_reward_screen"] = False
             if pack_sig and pack_sig not in sacrificed_sigs:
                 sacrificed_sigs.append(pack_sig)
             if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
@@ -443,6 +446,8 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         _chosen = _resolve_card_index_in_pool(cards, _raw_idx)
         if _chosen is not None:
             run_history["current_pack_rerolled"] = False
+            run_history["last_claimed_card_items_count"] = None
+            run_history["entered_card_reward_screen"] = False
             api_post({"action": "select_card_reward", "card_index": _chosen, "index": _chosen})
             if not in_combat_reward:
                 chosen_card = next((c for c in cards if c.get("index") == _chosen), None)
@@ -600,6 +605,8 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
 
     if best_card and best_score >= effective_min_score:
         run_history["current_pack_rerolled"] = False
+        run_history["last_claimed_card_items_count"] = None
+        run_history["entered_card_reward_screen"] = False
         res = api_post({"action": "select_card_reward", "card_index": best_card["index"]})
         log(f"Selected card reward: {best_card['name']} (score {best_score}, thresh {effective_min_score}) -> {res.get('status')}")
         if not in_combat_reward:
@@ -607,6 +614,8 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             run_history["tracked_deck"].append(best_card)
     elif can_sacrifice and pack_sig not in sacrificed_sigs:
         run_history["current_pack_rerolled"] = False
+        run_history["last_claimed_card_items_count"] = None
+        run_history["entered_card_reward_screen"] = False
         sacrificed_sigs.append(pack_sig)
         res = _trigger_card_reward_alternative(card_reward, "SACRIFICE", api_post_fn=api_post)
         log(
