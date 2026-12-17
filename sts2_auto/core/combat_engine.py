@@ -4241,9 +4241,10 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     else:
         excess = combat_unblk - acceptable_chip
         hp_penalty = acceptable_chip * 3.2 + excess * danger_mult + sim["self_hp_loss"] * (14.0 if hp_pct <= 0.45 else 6.5) + eot_loss_pen
+    effective_minion_kills = 0 if all_enemies_dead else minion_kills
     total_score = (
         dmg_score
-        + minion_kills * 65.0
+        + effective_minion_kills * 65.0
         + vuln_setup_bonus
         + harvest_adj
         + preservation_bonus
@@ -4819,7 +4820,7 @@ def _simulate_shiv_generation_in_beam(
                         break
                 if sh_t is None:
                     for cand in enemies:
-                        if cand.get("hp", 0) > 0 and not cand.get("is_eye"):
+                        if cand.get("hp", 0) > 0 and not cand.get("is_eye") and not is_enemy_dead_pre_attack(cand, cur_accel, sim_node=sim_node):
                             sh_t = cand
                             break
                 if sh_t is None:
@@ -5101,6 +5102,7 @@ def _expand_sim_beam_candidates(
         is_targeted = card.get("target_type") == "AnyEnemy"
         shiv_spec_pre = _get_shiv_generator_spec(card, desc_low=desc_low)
         is_shiv_targeted = bool(shiv_spec_pre is not None and not (sim.get("fan_of_knives", False) or shiv_spec_pre[2]))
+        has_eot_hazard_bs = bool(sim.get("bad_statuses"))
         if is_targeted or is_shiv_targeted:
             cur_accel_pre = accel_amt + sim["bonus_accel"]
             t_indices = [
@@ -5112,7 +5114,7 @@ def _expand_sim_beam_candidates(
                     i for i, en in enumerate(sim["enemies"])
                     if not en["is_eye"] and not is_enemy_dead_pre_attack(en, cur_accel_pre, sim_node=sim)
                 ]
-            if not t_indices:
+            if not t_indices and (has_eot_hazard_bs or (is_shiv_targeted and is_block_card(card))):
                 t_indices = [0]
         else:
             cur_accel_pre = accel_amt + sim["bonus_accel"]
@@ -5126,8 +5128,17 @@ def _expand_sim_beam_candidates(
                     if en.get("hp", 0) > 0 and not is_enemy_dead_pre_attack(en, cur_accel_pre, sim_node=sim)
                 ]
             if not alive_cand:
-                alive_cand = [0]
-            t_indices = [alive_cand[0]]
+                if (
+                    not has_split_or_respawn
+                    and not has_eot_hazard_bs
+                    and (ctype == "Attack" or (shiv_spec_pre is not None and not is_block_card(card)))
+                ):
+                    t_indices = []
+                else:
+                    alive_cand = [0]
+                    t_indices = [alive_cand[0]]
+            else:
+                t_indices = [alive_cand[0]]
 
         for t_idx in t_indices:
             target_en = sim["enemies"][t_idx]
@@ -7129,6 +7140,24 @@ def beam_search_best_turn_action(
     best_lethal_node = init_sim if _is_guaranteed_lethal_sim(init_sim, init_unblk) else None
     best_lethal_score = init_score if best_lethal_node is not None else -1e18
 
+    has_meta_heal_in_hand = (hp < max_hp) and any(
+        ("heal " in (c.get("description") or "").lower() and "hp" in (c.get("description") or "").lower())
+        for c in playable_cards
+    )
+    if best_lethal_node is init_sim and not has_meta_heal_in_hand:
+        if isinstance(_out_details, dict):
+            _out_details.clear()
+            _out_details.update({
+                "best_plan_steps": [],
+                "best_score": round(init_score, 1),
+                "best_unblocked": 0,
+                "init_unblk": int(init_unblk),
+                "has_guaranteed_lethal": True,
+                "lethal_plan_steps": [],
+                "harvest_ctx": dict(harvest_ctx),
+            })
+        return None, None, round(init_score, 1), [], 0
+
     sim_helpers = {
         "_apply_sim_damage_to_enemy": _apply_sim_damage_to_enemy,
         "_evaluate_tutor_candidates": _evaluate_tutor_candidates,
@@ -7363,6 +7392,7 @@ def _handle_combat_stage1_accelerators(
     api_post_fn: Any,
     log_fn: Any,
     should_sleep: bool = True,
+    enemy_will_die_before_attack_fn: Any = None,
 ) -> bool:
 
     # 1A-4. Mandatory Play-First Curse (Enthralled: "must be played before other cards")
@@ -7444,6 +7474,8 @@ def _handle_combat_stage1_accelerators(
                 or any(w in cid for w in ["HOTFIX", "REFINE_BLADE", "ADRENALINE", "CONVERGENCE", "ZAP", "TURBO", "OVERCLOCK", "SCRAWL", "MASTER_OF_STRATEGY"])
             ):
                 if card.get("type") == "Attack":
+                    if enemy_will_die_before_attack_fn is not None and enemy_will_die_before_attack_fn(attack_target):
+                        continue
                     if target_thorns > 0 and (player.get("block", 0) < target_thorns and hp <= target_thorns):
                         continue
                     if ((monster_engine.is_slumbering_beetle(attack_target) and monster_engine.get_beetle_slumber(attack_target) > 0) or is_enemy_asleep(attack_target)) and has_awake_enemy:
@@ -7563,6 +7595,7 @@ def _handle_combat_stage3_fallback(
     harvest_guard: Dict[str, Any],
     can_stall_zero: bool,
     orbs: List[Dict[str, Any]],
+    enemy_will_die_before_attack_fn: Any = None,
 ) -> bool:
 
     attacking_enemies = [e for e in alive_enemies if enemy_is_attacking(e)]
@@ -7637,7 +7670,7 @@ def _handle_combat_stage3_fallback(
 
 
     # Blade Dance / 造牌溢出保护：手牌 >= 8 且持有造牌技能时，必须先打掉已有 0 费攻击牌腾出手牌空间，再开造牌，避免手牌满 10 张溢出！
-    if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
+    if len(hand) >= 8 and not (enemy_will_die_before_attack_fn is not None and enemy_will_die_before_attack_fn(attack_target)) and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
         for card in hand:
             if not card.get("can_play"):
                 continue
@@ -8093,9 +8126,11 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         f"Energy: {energy}, Stars: {stars}, Incoming Dmg: {incoming_damage} (Unblocked: {unblocked}, DPS Race: {is_dps_race})"
     )
 
-    # If all alive enemies are already guaranteed to die BEFORE attacking (via EOT Orbs/Powers or Start-of-Turn Poison) and hand_status_dmg is blocked, end turn!
+    # If all non-minion targets (or all alive enemies) are already guaranteed to die BEFORE attacking (via EOT Orbs/Powers or Start-of-Turn Poison) and unblocked == 0, end turn!
+    _hc_non_minions = [e for e in alive_enemies if not _is_minion_enemy_default(e)]
+    _hc_passive_group = _hc_non_minions if _hc_non_minions else alive_enemies
     if (
-        all(enemy_will_die_before_attack(e) for e in alive_enemies)
+        all(enemy_will_die_before_attack(e) for e in _hc_passive_group)
         and unblocked == 0
         and not any(
             monster_engine.does_enemy_split_on_death(e) or monster_engine.does_enemy_respawn_on_death(e)
@@ -8418,6 +8453,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         api_post_fn=api_post,
         log_fn=log,
         should_sleep=_should_sleep,
+        enemy_will_die_before_attack_fn=enemy_will_die_before_attack,
     ):
         return
     _s2_taken, _s2_h_supp, is_lethal_primary, lethal_card_primary, lethal_dmg_primary = _handle_combat_stage2_knapsack(
@@ -8462,7 +8498,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     if get_player_status_amount(player, "GAMBIT") > 0:
         acceptable_chip = 0
 
-    if len(hand) >= 8 and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
+    if len(hand) >= 8 and not enemy_will_die_before_attack(attack_target) and any(c.get("can_play") and c.get("id", "").upper() in ["BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "WHITE_NOISE", "INFERNAL_BLADE"] for c in hand):
         for card in hand:
             if not card.get("can_play"):
                 continue
@@ -8556,6 +8592,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         harvest_guard=_harvest_guard,
         can_stall_zero=_can_stall_zero,
         orbs=orbs,
+        enemy_will_die_before_attack_fn=enemy_will_die_before_attack,
     ):
         return
     _handle_combat_stage4_fallback(
@@ -8779,7 +8816,9 @@ def build_combat_advisor(
     state_bucket = compute_combat_state_bucket(player, alive_enemies)
     bs_details: Dict[str, Any] = {}
 
-    passive_all_dead = bool(alive_enemies) and all(_dies_before_atk(e) for e in alive_enemies) and unblocked == 0
+    _adv_non_minions = [e for e in alive_enemies if not _advisor_is_minion(e)]
+    _adv_passive_group = _adv_non_minions if _adv_non_minions else alive_enemies
+    passive_all_dead = bool(_adv_passive_group) and all(_dies_before_atk(e) for e in _adv_passive_group) and unblocked == 0
     has_split_enemy = any(
         monster_engine.does_enemy_split_on_death(e)
         or monster_engine.does_enemy_respawn_on_death(e)

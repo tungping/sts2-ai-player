@@ -1040,6 +1040,122 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertIsNone(res)
         self.assertEqual(posted, [])
 
+    def test_17_poison_lethal_skips_overkill_attacks(self):
+        """
+        Regression for overkill attacks when enemy Poison already guarantees pre-attack lethal:
+        1) With leader Poison >= HP (even with Shuriken or MINION_POWER ally alive), advisor and
+           beam search return [End Turn] without playing Blade Dance+ / Strike / Shivs;
+        2) handle_combat ends turn directly even on an 8-card hand with free 0-cost Attacks;
+        3) In a 2-enemy fight, extra Shivs from Blade Dance+ do not spill onto a Poison-doomed ally.
+        """
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action
+
+        # Case 1: Leader dying to Poison + MINION_POWER Hatchling + Shuriken(counter=2) + Blade Dance+ / Strike
+        leader_poisoned = _make_enemy(
+            "OVICOPTER_0",
+            "Ovicopter",
+            hp=6,
+            max_hp=132,
+            dmg=12,
+            statuses=[{"id": "POISON_POWER", "name": "Poison", "amount": 8}],
+        )
+        minion = _make_enemy(
+            "TOUGH_EGG_0",
+            "Hatchling",
+            hp=20,
+            max_hp=20,
+            dmg=5,
+            statuses=[{"id": "MINION_POWER", "name": "Minion", "amount": 1}],
+        )
+        bd_plus = _make_card(
+            "BLADE_DANCE",
+            "Blade Dance+",
+            ctype="Skill",
+            cost=1,
+            desc="Add 4 Shivs into your Hand. Exhaust.",
+            idx=0,
+            target_type="Self",
+            is_upgraded=True,
+        )
+        strike = _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 7 damage.", idx=1)
+        slice_c = _make_card("SLICE", "Slice", ctype="Attack", cost=0, desc="Deal 7 damage.", idx=2)
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [leader_poisoned, minion]},
+            "player": {
+                "character": "The Silent",
+                "hp": 40,
+                "max_hp": 70,
+                "block": 5,
+                "energy": 3,
+                "relics": [{"id": "SHURIKEN", "name": "Shuriken", "counter": 2}],
+                "hand": [bd_plus, strike, slice_c],
+            },
+        })
+        self.assertTrue(adv["has_guaranteed_lethal"])
+        self.assertEqual([s["action"] for s in adv["recommended_sequence"]], ["end_turn"])
+        self.assertEqual([s["action"] for s in adv["lethal_sequence"]], ["end_turn"])
+
+        # Direct beam search must also hold (0 card plays) rather than farming Shuriken/minion kills
+        bs_card, _, _, bs_trace, _ = beam_search_best_turn_action(
+            hand=[bd_plus, strike, slice_c],
+            energy=3,
+            stars=0,
+            player={
+                "character": "The Silent",
+                "hp": 40,
+                "max_hp": 70,
+                "block": 5,
+                "relics": [{"id": "SHURIKEN", "name": "Shuriken", "counter": 2}],
+            },
+            alive_enemies=[leader_poisoned, minion],
+            enemy_threats={"OVICOPTER_0": 0, "TOUGH_EGG_0": 5},
+            enemy_priority_fn=lambda e: 100 if e.get("entity_id") == "OVICOPTER_0" else 10,
+            is_minion_fn=lambda e: e.get("entity_id") == "TOUGH_EGG_0",
+            effective_block=5,
+            hand_status_dmg=0,
+        )
+        self.assertIsNone(bs_card)
+        self.assertEqual(bs_trace, [])
+
+        # Case 2: handle_combat with 8-card hand (including Blade Dance+ & Shiv) must still end_turn immediately
+        hand8 = [bd_plus, _make_card("SHIV", "Shiv", ctype="Attack", cost=0, desc="Deal 4 damage. Exhaust.", idx=1)] + [
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 7 damage.", idx=2 + i)
+            for i in range(6)
+        ]
+        posted_hc = []
+        handle_combat(
+            {
+                "state_type": "monster",
+                "battle": {"round": 3, "is_play_phase": True, "enemies": [leader_poisoned]},
+                "player": {"character": "The Silent", "hp": 50, "max_hp": 70, "block": 0, "energy": 3, "hand": hand8},
+            },
+            api_post_fn=lambda p: (posted_hc.append(p), {"status": "ok"})[1],
+            yield_for_agent=False,
+        )
+        self.assertEqual(posted_hc, [{"action": "end_turn"}])
+
+        # Case 3: 2-enemy fight where Enemy A (hp=8) dies in 2 Shivs and Enemy B (hp=5, poison=8) is Poison-doomed:
+        # Blade Dance+ must stop emitting Shivs after Enemy A dies rather than spilling onto Enemy B.
+        enemy_a = _make_enemy("EXOSKELETON_0", "Exoskeleton", hp=8, max_hp=24, dmg=6)
+        enemy_b = _make_enemy(
+            "EXOSKELETON_1",
+            "Exoskeleton",
+            hp=5,
+            max_hp=24,
+            dmg=6,
+            statuses=[{"id": "POISON_POWER", "name": "Poison", "amount": 8}],
+        )
+        adv2 = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [enemy_a, enemy_b]},
+            "player": {"character": "The Silent", "hp": 50, "max_hp": 70, "block": 0, "energy": 1, "hand": [bd_plus]},
+        })
+        self.assertTrue(adv2["has_guaranteed_lethal"])
+        shiv_targets = [s.get("target_id") for s in adv2["lethal_sequence"] if s.get("card_id") == "SHIV"]
+        self.assertEqual(len(shiv_targets), 2)
+        self.assertTrue(all(tid == "EXOSKELETON_0" for tid in shiv_targets))
+
 
 if __name__ == "__main__":
     unittest.main()
