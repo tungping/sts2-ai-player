@@ -1436,10 +1436,12 @@ public static partial class McpMod
             try
             {
                 var melodiesPlayed = new List<string>();
-                if (MelodyCmd.PlayedWahThisTurn(player)) melodiesPlayed.Add("WAH");
-                if (MelodyCmd.PlayedChoThisTurn(player)) melodiesPlayed.Add("CHO");
-                if (MelodyCmd.PlayedKiThisTurn(player)) melodiesPlayed.Add("KI");
-                int melodiesThisTurn = MelodyCmd.MelodiesThisTurn(player);
+                // The game replaced Played*ThisTurn/MelodiesThisTurn with Has*Melody/MelodyCount
+                // (melodies currently held). Keep the legacy JSON field names.
+                if (MelodyCmd.HasWahMelody(player)) melodiesPlayed.Add("WAH");
+                if (MelodyCmd.HasChoMelody(player)) melodiesPlayed.Add("CHO");
+                if (MelodyCmd.HasKiMelody(player)) melodiesPlayed.Add("KI");
+                int melodiesThisTurn = MelodyCmd.MelodyCount(player);
                 if (melodiesThisTurn > 0 || melodiesPlayed.Count > 0 || isFool)
                 {
                     state["melodies_this_turn"] = melodiesThisTurn;

@@ -237,6 +237,49 @@ public static partial class McpMod
         return false;
     }
 
+    // The game moved per-character win/loss stats into per-mode CharacterModeStats.
+    // Keep the legacy flat JSON fields by reading the singleplayer standard-mode stats.
+    private static Dictionary<string, object?> BuildCharacterStatsEntry(ModelId id, CharacterStats stats)
+    {
+        var mode = stats.StandardStats;
+        return new Dictionary<string, object?>
+        {
+            ["id"] = id.Entry,
+            ["max_ascension"] = stats.MaxAscension,
+            ["preferred_ascension"] = stats.PreferredAscension,
+            ["total_wins"] = mode?.TotalWins ?? 0,
+            ["total_losses"] = mode?.TotalLosses ?? 0,
+            ["fastest_win_time"] = mode?.FastestWinTime ?? 0L,
+            ["best_win_streak"] = mode?.BestWinStreak ?? 0L,
+            ["current_win_streak"] = mode?.CurrentWinStreak ?? 0L,
+            ["playtime"] = stats.Playtime
+        };
+    }
+
+    // ProgressState no longer exposes Wins/Losses/FastestVictory/BestWinStreak/NumberOfRuns directly.
+    private static Dictionary<string, object?> BuildGlobalRunTotals(ProgressState progress)
+    {
+        long fastest = 0;
+        long bestStreak = 0;
+        foreach (var kv in progress.CharacterStats)
+        {
+            var mode = kv.Value.StandardStats;
+            if (mode == null) continue;
+            if (mode.FastestWinTime > 0 && (fastest == 0 || mode.FastestWinTime < fastest))
+                fastest = mode.FastestWinTime;
+            if (mode.BestWinStreak > bestStreak)
+                bestStreak = mode.BestWinStreak;
+        }
+        return new Dictionary<string, object?>
+        {
+            ["total_wins"] = progress.GetTotalNumberOfWins(),
+            ["total_losses"] = progress.GetTotalNumberOfLosses(),
+            ["fastest_victory"] = fastest,
+            ["best_win_streak"] = bestStreak,
+            ["number_of_runs"] = progress.GetTotalNumberOfRuns()
+        };
+    }
+
     internal static object BuildProfile()
     {
         var progress = SaveManager.Instance?.Progress;
@@ -248,19 +291,7 @@ public static partial class McpMod
         var characters = new List<Dictionary<string, object?>>();
         foreach (var kv in progress.CharacterStats)
         {
-            var stats = kv.Value;
-            characters.Add(new Dictionary<string, object?>
-            {
-                ["id"] = kv.Key.Entry,
-                ["max_ascension"] = stats.MaxAscension,
-                ["preferred_ascension"] = stats.PreferredAscension,
-                ["total_wins"] = stats.TotalWins,
-                ["total_losses"] = stats.TotalLosses,
-                ["fastest_win_time"] = stats.FastestWinTime,
-                ["best_win_streak"] = stats.BestWinStreak,
-                ["current_win_streak"] = stats.CurrentWinStreak,
-                ["playtime"] = stats.Playtime
-            });
+            characters.Add(BuildCharacterStatsEntry(kv.Key, kv.Value));
         }
         result["characters"] = characters;
 
@@ -384,11 +415,8 @@ public static partial class McpMod
         result["current_score"] = progress.CurrentScore;
         result["floors_climbed"] = progress.FloorsClimbed;
         result["architect_damage"] = progress.ArchitectDamage;
-        result["total_wins"] = progress.Wins;
-        result["total_losses"] = progress.Losses;
-        result["fastest_victory"] = progress.FastestVictory;
-        result["best_win_streak"] = progress.BestWinStreak;
-        result["number_of_runs"] = progress.NumberOfRuns;
+        foreach (var total in BuildGlobalRunTotals(progress))
+            result[total.Key] = total.Value;
 
         var saveMgr = SaveManager.Instance;
         result["has_run_save"] = saveMgr?.HasRunSave ?? false;
