@@ -119,7 +119,7 @@ python3 autoplay.py inject --payload '{"decision": "quit"}'
   ```
 - **安全步进执行器（`CombatSequenceExecutor`）四大约束**：
   1. **动态重解析**：出牌严禁依赖静态 `card_index`，按 `card_id` + `upgraded` + `enchantment` + 实时费用动态匹配实时 `can_play` 手牌并取最新 `index`；单目标 `AnyEnemy` 自动校验 `target_id` 存活。
-  2. **新信息/弹窗/突变即时中断重挂起**：遇到抽牌（`draw_pile` 变动或手牌出现预期外新卡，确定性 `Cloak and Dagger` / `Blade Dance` 衍生 `SHIV` 除外）、随机造牌、子交互弹窗（`hand_select` / `card_select` / 战斗内 `card_reward`）、敌人分裂/召唤或目标提前死亡时，立即清空剩余队列并重挂起 `COMBAT_TURN_PLAN`。
+  2. **新信息/弹窗/突变即时中断重挂起**：遇到抽牌（`draw_pile` 变动或手牌出现预期外新卡，确定性 `Cloak and Dagger` / `Blade Dance` / `Hidden Daggers` / `Fan of Knives` 衍生 `SHIV` 除外）、随机造牌、子交互弹窗（`hand_select` / `card_select` / 战斗内 `card_reward`）、敌人分裂/召唤或目标提前死亡时，立即清空剩余队列并重挂起 `COMBAT_TURN_PLAN`（`combat_advisor` 会自动补齐未溢出 10 张手牌上限的衍生 `SHIV` 步骤，并内置 `VITAL_SPARK` 技能 `Tainted` 增伤、`SANDPIT=1` 必打 `Frantic Escape` 及 `MINION_POWER` 本体清场斩杀判断）。
   3. **硬护栏防呆**：即将打出致死自损/致死 `Thorns` 牌前前置硬拦截；`end_turn`（`force: false`）若存在 100% 确定无自残全场必斩则拦截一次告警（加 `"force": true` 放行）。
   4. **合法停手直放行**：无必斩时即便仍有剩余能量或 0 费牌（如面对 `Spiny Toad` 荆棘留 `Backstab`/`Shiv` 或控 `Slumber`），`{"action": "end_turn"}` 直接放行。
 

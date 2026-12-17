@@ -799,6 +799,247 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertEqual(run_history.get("skipped_card_rewards_count"), 0)
         self.assertEqual(run_history.get("skipped_card_rewards_floor"), -1)
 
+    def test_12_shiv_generators_emit_shiv_steps_and_respect_hand_cap(self):
+        """
+        Regression for combat_advisor Shiv generation omission & 10-card hand cap:
+        1) Blade Dance+ on a 9-card hand must free space first, then emit SHIV play_card steps;
+        2) Fan of Knives emits AoE SHIV play_card steps with target_id=None and counts damage.
+        """
+        enemy = _make_enemy("SPINY_TOAD_0", "Spiny Toad", hp=40, max_hp=80, dmg=0)
+        blade_dance = _make_card(
+            "BLADE_DANCE",
+            "Blade Dance+",
+            ctype="Skill",
+            cost=1,
+            desc="Add 4 Shivs into your Hand. Exhaust.",
+            idx=0,
+            target_type="Self",
+            is_upgraded=True,
+        )
+        slice_card = _make_card("SLICE", "Slice", ctype="Attack", cost=0, desc="Deal 6 damage.", idx=1)
+        neut = _make_card("NEUTRALIZE", "Neutralize", ctype="Attack", cost=0, desc="Deal 4 damage. Apply 1 Weak.", idx=2)
+        defends = [
+            _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=3 + i, target_type="Self")
+            for i in range(6)
+        ]
+        hand9 = [blade_dance, slice_card, neut] + defends
+        state9 = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy]},
+            "player": {"character": "The Silent", "hp": 60, "max_hp": 70, "block": 0, "energy": 1, "hand": hand9},
+        }
+        adv9 = build_combat_advisor(state9)
+        card_ids = [s.get("card_id") for s in adv9["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertIn("BLADE_DANCE", card_ids)
+        bd_idx = card_ids.index("BLADE_DANCE")
+        # Both 0-cost cards must be played before Blade Dance+ so all 4 Shivs fit under the 10-card limit (9 -> 7 -> 6 + 4 = 10)
+        self.assertLess(card_ids.index("SLICE"), bd_idx)
+        self.assertLess(card_ids.index("NEUTRALIZE"), bd_idx)
+        shiv_steps = [s for s in adv9["recommended_sequence"] if s.get("card_id") == "SHIV"]
+        self.assertEqual(len(shiv_steps), 4)
+        self.assertTrue(all(s.get("target_id") == "SPINY_TOAD_0" for s in shiv_steps))
+
+        # Fan of Knives grants AoE Shivs and emits 4 untargeted (AllEnemies) SHIV steps
+        boss = _make_enemy("THE_INSATIABLE_0", "The Insatiable", hp=200, max_hp=341, dmg=0)
+        fan = _make_card(
+            "FAN_OF_KNIVES",
+            "Fan of Knives",
+            ctype="Power",
+            cost=0,
+            desc="Shivs now hit ALL enemies. Add 4 Shivs into your Hand.",
+            idx=0,
+            target_type="Self",
+        )
+        state_fan = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {"character": "The Silent", "hp": 49, "max_hp": 70, "block": 0, "energy": 0, "hand": [fan]},
+        }
+        adv_fan = build_combat_advisor(state_fan)
+        fan_steps = [s for s in adv_fan["recommended_sequence"] if s.get("card_id") == "SHIV"]
+        self.assertEqual(len(fan_steps), 4)
+        self.assertTrue(all(s.get("target_id") is None for s in fan_steps))
+
+    def test_13_vital_spark_tainted_models_skill_damage_penalty(self):
+        """
+        Regression for Act 2 F30 Infested Prism (VITAL_SPARK_POWER=3 + WEAK_POWER):
+        Every Skill adds 3 Tainted (+2 dmg per weakened hit -> +6 per Skill on x3 multi-hit!).
+        Double Defend + Blade Dance+ gives est_unblocked=20 (NOT false 2!), avoiding suicidal Skill spam.
+        """
+        prism = _make_enemy(
+            "INFESTED_PRISM_0",
+            "Infested Prism",
+            hp=73,
+            max_hp=171,
+            dmg=4,
+            hits=3,
+            statuses=[
+                {"id": "VITAL_SPARK_POWER", "name": "Vital Spark", "amount": 3},
+                {"id": "WEAK_POWER", "name": "Weak", "amount": 1},
+            ],
+        )
+        hand = [
+            _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block. Gain 3 Tainted.", idx=0, target_type="Self"),
+            _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block. Gain 3 Tainted.", idx=1, target_type="Self"),
+            _make_card("BLADE_DANCE", "Blade Dance+", ctype="Skill", cost=1, desc="Add 4 Shivs into your Hand. Gain 3 Tainted. Exhaust.", idx=2, target_type="Self", is_upgraded=True),
+            _make_card("TRACKING", "Tracking+", ctype="Power", cost=1, desc="Weak enemies take 50% more damage from your Attacks.", idx=3, target_type="Self", is_upgraded=True),
+            _make_card("NOXIOUS_FUMES", "Noxious Fumes", ctype="Power", cost=1, desc="At the start of your turn, apply 2 Poison to ALL enemies.", idx=4, target_type="Self"),
+        ]
+        adv = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [prism]},
+            "player": {"character": "The Silent", "hp": 31, "max_hp": 70, "block": 0, "energy": 3, "hand": hand},
+        })
+        rec_cids = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertLess(rec_cids.count("DEFEND_SILENT"), 2)
+        self.assertGreaterEqual(adv["est_unblocked"], 12)
+        self.assertTrue(any("Vital Spark" in w for w in adv["warnings"]))
+
+    def test_14_insatiable_sandpit_1_forces_frantic_escape(self):
+        """
+        Regression for Act 2 F33 The Insatiable (SANDPIT_POWER=1):
+        If the boss survives the turn with Sandpit=1, ending turn without playing Frantic Escape is fatal,
+        so recommended_sequence must include FRANTIC_ESCAPE and emit a Sandpit=1 CRITICAL warning.
+        """
+        boss = _make_enemy(
+            "THE_INSATIABLE_0",
+            "The Insatiable",
+            hp=79,
+            max_hp=341,
+            dmg=12,
+            hits=2,
+            statuses=[{"id": "SANDPIT_POWER", "name": "Sandpit", "amount": 1}],
+        )
+        hand = [
+            _make_card("DEFEND_SILENT", "Defend+", ctype="Skill", cost=1, desc="Gain 10 Block.", idx=0, target_type="Self", is_upgraded=True),
+            _make_card("FRANTIC_ESCAPE", "Frantic Escape", ctype="Status", cost=1, desc="Get farther away. Increase Sandpit by 1. Increase the cost of this card by 1.", idx=1, target_type="Self"),
+            _make_card("SUCKER_PUNCH", "Sucker Punch+", ctype="Attack", cost=1, desc="Deal 14 damage. Apply 2 Weak.", idx=2, is_upgraded=True),
+            _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 7 Block.", idx=3, target_type="Self"),
+            _make_card("DEFLECT", "Deflect", ctype="Skill", cost=0, desc="Gain 6 Block.", idx=4, target_type="Self"),
+        ]
+        adv = build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 6, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "The Silent",
+                "hp": 16,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 3,
+                "statuses": [{"id": "DEXTERITY_POWER", "name": "Dexterity", "amount": 2}],
+                "hand": hand,
+            },
+        })
+        rec_cids = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertIn("FRANTIC_ESCAPE", rec_cids)
+        self.assertLess(adv["est_unblocked"], 16)
+        self.assertTrue(any("Sandpit=1 CRITICAL" in w for w in adv["warnings"]))
+
+    def test_15_ovicopter_minion_leader_kill_grants_guaranteed_lethal(self):
+        """
+        Regression for Act 2 F29 Ovicopter + Hatchling x3 (MINION_POWER):
+        Killing non-minion leader Ovicopter immediately ends combat before minions act,
+        even with block=0; must report has_guaranteed_lethal=True, est_unblocked=0, and target OVICOPTER_0.
+        """
+        ovi = _make_enemy("OVICOPTER_0", "Ovicopter", hp=48, max_hp=132, dmg=6)
+        eggs = [
+            _make_enemy(
+                f"TOUGH_EGG_{i}",
+                "Hatchling",
+                hp=20,
+                max_hp=20,
+                dmg=5,
+                statuses=[{"id": "MINION_POWER", "name": "Minion", "amount": 1}],
+            )
+            for i in range(3)
+        ]
+        hand = [
+            _make_card("SKEWER", "Skewer+", ctype="Attack", cost="X", desc="Deal 15 damage X times.", idx=0, is_upgraded=True),
+            _make_card("SLICE", "Slice", ctype="Attack", cost=0, desc="Deal 7 damage.", idx=1),
+            _make_card("PREDATOR", "Predator", ctype="Attack", cost=2, desc="Deal 16 damage. Next turn, draw 2 cards.", idx=2),
+        ]
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [ovi] + eggs},
+            "player": {"character": "The Silent", "hp": 59, "max_hp": 70, "block": 0, "energy": 3, "hand": hand},
+        })
+        self.assertTrue(adv["has_guaranteed_lethal"])
+        self.assertEqual(adv["est_unblocked"], 0)
+        targets = [s.get("target_id") for s in adv["lethal_sequence"] if s.get("action") == "play_card"]
+        self.assertTrue(targets and all(t == "OVICOPTER_0" for t in targets))
+
+    def test_16_full_potion_belt_does_not_waste_swift_potion_on_zero_incoming_hallway(self):
+        """
+        Regression for Act 2 F21 Spiny Toad:
+        With potion belt full (2/2), normal hallway combat at 54/70 HP with Incoming=0 and
+        DPS Race=False must NOT consume Swift Potion (q=70).
+        """
+        gamblers = {
+            "slot": 0,
+            "id": "GAMBLERS_BREW",
+            "name": "Gambler's Brew",
+            "description": "Discard any number of cards, then draw that many.",
+            "can_use_in_combat": True,
+            "target_type": "Self",
+        }
+        swift = {
+            "slot": 1,
+            "id": "SWIFT_POTION",
+            "name": "Swift Potion",
+            "description": "Draw 3 cards.",
+            "can_use_in_combat": True,
+            "target_type": "Self",
+        }
+        enemy = _make_enemy("SPINY_TOAD_0", "Spiny Toad", hp=124, max_hp=124, dmg=0)
+        hand = [_make_card("LEG_SWEEP", "Leg Sweep", ctype="Skill", cost=2, desc="Apply 2 Weak. Gain 11 Block.", idx=0)]
+        state = {
+            "state_type": "monster",
+            "act": 2,
+            "floor": 21,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [enemy]},
+            "player": {
+                "character": "The Silent",
+                "hp": 54,
+                "max_hp": 70,
+                "block": 0,
+                "energy": 4,
+                "stars": 0,
+                "max_potions": 2,
+                "hand": hand,
+                "potions": [gamblers, swift],
+            },
+        }
+        posted = []
+        res = _decide_combat_potions(
+            state=state,
+            player=state["player"],
+            alive_enemies=[enemy],
+            attack_target=enemy,
+            target_id="SPINY_TOAD_0",
+            hand=hand,
+            energy=4,
+            stars=0,
+            unblocked=0,
+            effective_block=0,
+            hand_status_dmg=0,
+            round_num=1,
+            is_dps_race=False,
+            has_enrage_enemy=False,
+            has_fogmog_alive=False,
+            can_attack=True,
+            is_lethal_primary=False,
+            yield_for_agent=False,
+            allow_proactive_potions=True,
+            session_cache=None,
+            api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            enemy_priority_fn=lambda _e: 10,
+            is_minion_fn=lambda _e: False,
+            enemy_threats={"SPINY_TOAD_0": 0},
+            enemy_will_die_before_attack_fn=lambda _e: False,
+        )
+        self.assertIsNone(res)
+        self.assertEqual(posted, [])
+
 
 if __name__ == "__main__":
     unittest.main()

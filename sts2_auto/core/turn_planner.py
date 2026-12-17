@@ -1020,8 +1020,10 @@ class CombatSequenceExecutor:
                 allow_shiv_add = (4 if is_upg else 3) * replay_mult
             elif norm_cid == "HIDDEN_DAGGERS":
                 allow_shiv_add = (2 if is_upg else 1) * replay_mult
+            elif norm_cid == "FAN_OF_KNIVES":
+                allow_shiv_add = 4 * replay_mult
 
-            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS"):
+            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES"):
                 fetches_or_creates_random = False
             else:
                 fetches_or_creates_random = bool(sv.get("creates_random_card")) or any(

@@ -494,6 +494,39 @@ def _is_summon_only_card(card: Dict[str, Any]) -> bool:
     return ("summon " in desc_low) or (cid in _SUMMON_ONLY_CARD_IDS)
 
 
+_SHIV_GENERATOR_IDS = frozenset({"BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "FAN_OF_KNIVES"})
+
+
+def _get_shiv_generator_spec(
+    card: Dict[str, Any],
+    desc_low: str = "",
+    replay_mult: int = 1,
+) -> Optional[Tuple[int, bool, bool, int]]:
+    """Returns (spawn_count, shiv_upgraded, activates_fan_of_knives, hand_discard_slots) or None."""
+    if not isinstance(card, dict):
+        return None
+    nid = _norm_card_id(card.get("id"))
+    if nid not in _SHIV_GENERATOR_IDS:
+        return None
+    is_upg = bool(card.get("is_upgraded") or card.get("upgrades", 0) > 0 or "+" in str(card.get("name") or ""))
+    dlow = desc_low or str(card.get("description") or "").lower()
+    m_cnt = re.search(r"(?:add|gain)\s+(\d+)\s+shivs?", dlow)
+    rep = max(1, int(replay_mult or 1))
+    if nid == "BLADE_DANCE":
+        cnt = int(m_cnt.group(1)) if m_cnt else (4 if is_upg else 3)
+        return cnt * rep, False, False, 0
+    if nid == "CLOAK_AND_DAGGER":
+        cnt = int(m_cnt.group(1)) if m_cnt else (2 if is_upg else 1)
+        return cnt * rep, False, False, 0
+    if nid == "HIDDEN_DAGGERS":
+        cnt = int(m_cnt.group(1)) if m_cnt else 2
+        return cnt * rep, is_upg, False, 2
+    if nid == "FAN_OF_KNIVES":
+        cnt = int(m_cnt.group(1)) if m_cnt else 4
+        return cnt * rep, False, True, 0
+    return None
+
+
 def _is_unconditional_instant_energy_card(card: Dict[str, Any], desc_low: str) -> bool:
     if not isinstance(card, dict):
         return False
@@ -1391,7 +1424,7 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
     return 1
 
 
-def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None):
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, force_weak=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
         return 0
@@ -1427,13 +1460,14 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             return 0
     hits = 1
     player_weak_mult = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
+    player_str_val = get_player_status_amount(player, "STRENGTH") if player else 0
     if "BLADE_DANCE" in cid:
         hits = 4 if is_upg else 3
-        hit_dmg = int((4 + acc_val) * player_weak_mult)
+        hit_dmg = int((4 + player_str_val + acc_val) * player_weak_mult)
         base_dmg = hit_dmg * hits
     elif "CLOAK_AND_DAGGER" in cid:
         hits = 2 if is_upg else 1
-        hit_dmg = int((4 + acc_val) * player_weak_mult)
+        hit_dmg = int((4 + player_str_val + acc_val) * player_weak_mult)
         base_dmg = hit_dmg * hits
     elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
         m_calc = re.search(r"\([Dd]eals?\s+(\d+)\s+damage\)", desc)
@@ -1446,6 +1480,8 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             hit_dmg = 6 if is_upg else 4
         if accuracy is not None:
             hit_dmg += accuracy
+        if player and "SHIV" in cid and not m_calc:
+            hit_dmg += player_str_val
         base_dmg = hit_dmg
     elif cid == "RADIATE":
         hits = dyn_hits if dyn_hits is not None else stars_gained_this_turn
@@ -1528,17 +1564,24 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
     if base_dmg > 0 and (card.get("type") == "Attack" or "BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid):
         # Note: McpMod.StateBuilder.cs renders hand cards with PileType.Hand (without target), so Vulnerable is NOT yet multiplied in `desc`!
         is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
+        tracking_pct = get_player_status_amount(player, "TRACKING") if player else 0
+        is_tracked_weak = bool(tracking_pct > 0 and (force_weak or enemy_has_status(enemy, "WEAK")))
+        atk_mult = 1.0
         if is_vuln:
             vuln_mult = 1.5
             cruelty = get_player_status_amount(player, "CRUELTY")
             if cruelty > 0:
                 vuln_mult += cruelty / 100.0
+            atk_mult *= vuln_mult
+        if is_tracked_weak:
+            atk_mult *= (1.0 + tracking_pct / 100.0)
+        if atk_mult != 1.0:
             if hits > 1:
                 per_h = base_dmg // hits
                 rem_h = base_dmg - per_h * hits
-                base_dmg = int(per_h * vuln_mult) * hits + int(rem_h * vuln_mult)
+                base_dmg = int(per_h * atk_mult) * hits + int(rem_h * atk_mult)
             else:
-                base_dmg = int(base_dmg * vuln_mult)
+                base_dmg = int(base_dmg * atk_mult)
         eff_flutter = (
             max(0, int(flutter_override))
             if flutter_override is not None
@@ -2936,17 +2979,21 @@ def _compute_sim_enemy_threat(
     )
     str_up = int(en.get("str_up", 0))
     str_down = int(sim.get("str_down", {}).get(en.get("id"), 0))
-    newly_weak = bool(en.get("weak", 0) > 0 and get_enemy_status_amount(en.get("raw_ref") or {}, "WEAK") == 0)
+    tainted_delta = int(sim.get("tainted_delta", 0))
+    init_weak = bool(en.get("init_weak", 0) > 0)
+    newly_weak = bool(en.get("weak", 0) > 0 and not init_weak)
     if (
         cur_is_back == init_is_back
         and str_up == 0
         and str_down == 0
+        and tainted_delta == 0
         and not newly_weak
     ):
         per_hit = raw_per_hit
     else:
         base_per_hit = ((raw_per_hit * 2 + 1) // 3) if init_is_back else raw_per_hit
-        per_hit = max(0, base_per_hit + str_up - str_down)
+        eff_tainted_add = int(tainted_delta * weak_mult) if (init_weak and tainted_delta > 0) else tainted_delta
+        per_hit = max(0, base_per_hit + str_up - str_down + eff_tainted_add)
         if newly_weak:
             per_hit = int(per_hit * weak_mult)
         if cur_is_back:
@@ -3748,6 +3795,7 @@ def _init_turn_action_state(
             "eot_dmg": eot_dmg,
             "vuln": get_enemy_status_amount(e, "VULNERABLE"),
             "weak": get_enemy_status_amount(e, "WEAK"),
+            "init_weak": get_enemy_status_amount(e, "WEAK"),
             "artifact": get_enemy_status_amount(e, "ARTIFACT"),
             "poison": get_enemy_status_amount(e, "POISON"),
             "doom": get_enemy_status_amount(e, "DOOM"),
@@ -3755,6 +3803,8 @@ def _init_turn_action_state(
             "thorns": get_enemy_thorns(e),
             "curl_up": get_enemy_status_amount(e, "CURL_UP") + get_enemy_status_amount(e, "SKITTISH"),
             "personal_hive": get_enemy_status_amount(e, "PERSONAL_HIVE"),
+            "vital_spark": get_enemy_status_amount(e, "VITAL_SPARK"),
+            "sandpit": get_enemy_status_amount(e, "SANDPIT"),
             "threat": raw_threat,
             "extra_threat": 0.0,
             "hits": hits,
@@ -3875,6 +3925,12 @@ def _init_turn_action_state(
             or monster_engine.does_enemy_respawn_on_death(en.get("raw_ref") or {})
             for en in init_enemies
         ),
+        "has_vital_spark_or_tainted": (
+            any(en.get("vital_spark", 0) > 0 for en in init_enemies)
+            or get_player_status_amount(player, "TAINTED") > 0
+        ),
+        "has_sandpit_enemy": any(en.get("sandpit", 0) > 0 for en in init_enemies),
+        "has_shiv_gen_in_hand": any(_get_shiv_generator_spec(c) is not None for c in hand),
     }
 
 
@@ -3972,14 +4028,19 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     minion_dmg_w = 0.25 if (avoid_pen > 0 and other_non_minion_alive) else 0.9
                     dmg_score += eff_hp_lost * minion_dmg_w
     # End-of-turn status cards damage / HP loss
-    combat_killed_by_player_now = (not has_split_or_respawn) and all(
+    non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
+    target_group = non_minions if non_minions else [en for en in sim["enemies"] if not en["is_eye"]]
+    combat_killed_by_player_now = (not has_split_or_respawn) and bool(target_group) and all(
         en["hp"] <= 0
-        for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
+        for en in target_group
     )
+    if combat_killed_by_player_now:
+        # When all non-minion leaders die during the player's turn, MINION_POWER allies abandon combat before acting.
+        total_inc = 0
 
-    all_enemies_dead = (not has_split_or_respawn) and all(
+    all_enemies_dead = (not has_split_or_respawn) and bool(target_group) and all(
         is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim) or (is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim) and total_inc <= (sim["block"] + compute_sim_eot_auto_block(sim, player)))
-        for en in sim["enemies"] if not en["is_minion"] or not en["is_eye"]
+        for en in target_group
     )
 
     # Split timing adjustment (Gremlin Merc)
@@ -4074,7 +4135,17 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     if has_gambit and combat_unblk > 0:
         return -100000.0 - combat_unblk * 500.0, unblk
 
-    # Hard anti-suicide guard
+    # Hard anti-suicide guard (HP lethal or Sandpit=1 instant-eat death)
+    sandpit_fatal = any(
+        en.get("sandpit", 0) > 0
+        and (en["sandpit"] + int(sim.get("sandpit_delta", 0))) <= 1
+        and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+        for en in sim["enemies"]
+    )
+    if sandpit_fatal:
+        struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
+        return -150000.0 - max(unblk, hp) * 200.0 + struggle_tiebreak, max(unblk, hp)
+
     if unblk >= hp:
         # If immediate self HP loss / unblocked self damage caused an otherwise survivable turn to become fatal, penalize heavily
         immediate_self_loss = sim["self_hp_loss"] + int(sim.get("self_dmg_unblk", 0))
@@ -4622,11 +4693,27 @@ def _decide_combat_potions(
                     and (stype in ("elite", "boss") or potions_full or effective_unblocked_after_hand >= 4)
                 )
             )
+            if ("draw " in pdesc or "draw cards" in pdesc) and get_player_status_amount(player, "NO_DRAW") > 0:
+                continue
             # Mid-tier potions (q <= 74): use when taking >= 9 unblocked damage or against multi-enemy waves
-            # 高价值持续药水 (q >= 70, 如 Strength/Dexterity)：不要在单怪/低威胁普通战第一回合随意交掉！
+            # 高价值持续药水 (q >= 65, 如 Swift Potion / Strength / Dexterity)：不要在无压力 (Incoming=0) 的普通战因满药水栏白白浪费！
             proactive_mid_tier = (
                 (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
-                or (pot_q <= 74 and (potions_full or stype in ["elite", "boss"] or effective_unblocked_after_hand >= 14))
+                or (
+                    pot_q <= 74
+                    and (
+                        stype in ["elite", "boss"]
+                        or effective_unblocked_after_hand >= 14
+                        or (
+                            potions_full
+                            and (
+                                (pot_q <= 64 and effective_unblocked_after_hand >= 4)
+                                or effective_unblocked_after_hand >= 8
+                                or (is_dps_race and total_enemy_hp >= 52 and round_num <= 2)
+                            )
+                        )
+                    )
+                )
             )
             # Delicate Frond expendable tier (non-protected potions): consume proactively for real HP/tempo gain so empty slot refills next fight!
             proactive_frond_expendable = frond_expendable and not is_final_boss_combat and (
@@ -4674,6 +4761,160 @@ def _decide_combat_potions(
 _decide_proactive_potions = _decide_combat_potions
 decide_proactive_potions = _decide_combat_potions
 decide_combat_potions = _decide_combat_potions
+
+def _simulate_shiv_generation_in_beam(
+    shiv_spec: Tuple[int, bool, bool, int],
+    new_fan_of_knives: bool,
+    post_play_hand_count: int,
+    next_plays_cap: Optional[int],
+    st: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], int, int, bool]:
+    """
+    Simulates spawned Shivs inside beam search: enforces 10-card hand cap,
+    re-targets or halts on death, ticks relics/powers, and emits SHIV play_card steps.
+    Returns (generated_steps, actual_shivs_added, shivs_played, pruned_by_thorns).
+    """
+    spawn_count, shiv_upg, _, disc_space = shiv_spec
+    space_hand = max(0, post_play_hand_count - min(post_play_hand_count, disc_space))
+    actual_shivs_added = min(spawn_count, max(0, 10 - space_hand))
+    overflow_cnt = max(0, spawn_count - actual_shivs_added)
+    if overflow_cnt > 0:
+        st["util"] -= overflow_cnt * 18.0
+    shivs_to_play = actual_shivs_added if next_plays_cap is None else min(actual_shivs_added, max(0, next_plays_cap))
+
+    player = st["player"]
+    enemies = st["enemies"]
+    cand_target_indices = st["cand_target_indices"]
+    is_enemy_dead_pre_attack = st["is_enemy_dead_pre_attack"]
+    cur_accel = st["cur_accel"]
+    sim_node = st["sim"]
+    has_split_or_respawn = st["has_split_or_respawn"]
+    init_str = get_player_status_amount(player, "STRENGTH") if player else 0
+    p_weak_m = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
+    track_pct = get_player_status_amount(player, "TRACKING") if player else 0
+    cruelty_pct = st["cruelty_pct"]
+    init_acc = st["init_accuracy"]
+    base_shiv_card_dmg = 6 if shiv_upg else 4
+    generated_steps: List[Dict[str, Any]] = []
+    shivs_played = 0
+
+    for _ in range(shivs_to_play):
+        cur_t = st["t_en"]
+        if new_fan_of_knives:
+            hit_list = [hen for hen in enemies if hen.get("hp", 0) > 0]
+            if not hit_list:
+                break
+            sh_t = None
+        else:
+            if cur_t is not None and cur_t.get("hp", 0) > 0:
+                sh_t = cur_t
+            elif has_split_or_respawn:
+                break
+            else:
+                sh_t = None
+                for ci in cand_target_indices:
+                    cand = enemies[ci]
+                    if cand.get("hp", 0) > 0 and not cand.get("is_eye") and not is_enemy_dead_pre_attack(cand, cur_accel, sim_node=sim_node):
+                        sh_t = cand
+                        break
+                if sh_t is None:
+                    for cand in enemies:
+                        if cand.get("hp", 0) > 0 and not cand.get("is_eye"):
+                            sh_t = cand
+                            break
+                if sh_t is None:
+                    break
+                st["t_en"] = sh_t
+            hit_list = [sh_t]
+
+        vigor_bonus = get_player_status_amount(player, "VIGOR") if (player and not st["vigor_used"]) else 0
+        st["vigor_used"] = True
+        pen_double = (st["pen_nib"] == 9)
+        if st["pen_nib"] == 9:
+            st["pen_nib"] = 0
+            st["pen_nib_consumed"] = True
+        elif st["pen_nib"] >= 0:
+            st["pen_nib"] += 1
+        if st["rage"] > 0:
+            st["blk"] += st["rage"]
+            st["orichalcum"] = False
+
+        base_hit = max(0, base_shiv_card_dmg + init_str + st["str"] + init_acc + st["accuracy_delta"] + vigor_bonus)
+        for hen in hit_list:
+            vuln_m = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+            track_m = (1.0 + track_pct / 100.0) if (track_pct > 0 and hen["weak"] > 0) else 1.0
+            d_shiv = int(base_hit * p_weak_m * vuln_m * track_m)
+            if pen_double:
+                d_shiv *= 2
+            st["_apply_sim_damage_to_enemy"](hen, d_shiv, hits=1, blockable=True, is_powered_attack=True)
+            if hen.get("thorns", 0) > 0:
+                th_dmg = int(hen["thorns"])
+                st["thorns"] += th_dmg
+                blk_abs = min(st["blk"], th_dmg)
+                st["blk"] -= blk_abs
+                unblk_th = th_dmg - blk_abs
+                if unblk_th > 0:
+                    if st["hp"] - (st["self_hp"] + st["self_dmg_unblk"] + unblk_th) <= 0:
+                        return generated_steps, actual_shivs_added, shivs_played, True
+                    st["self_dmg_unblk"] += unblk_th
+            if hen.get("personal_hive", 0) > 0:
+                st["dazed_added"] += int(hen["personal_hive"])
+            h_pre_imp = hen.get("impaled", 0)
+            if h_pre_imp > 0:
+                h_new_imp = max(0, h_pre_imp - 1)
+                h_disl = ((h_pre_imp + 2) // 3) - ((h_new_imp + 2) // 3)
+                hen["impaled"] = h_new_imp
+                if h_disl > 0:
+                    if st["arrows"] is not None:
+                        st["arrows"] += h_disl
+                    if st["yah_pending"] > 0:
+                        st["rem_e"] += st["yah_pending"]
+                        st["yah_pending"] = 0
+
+        st["attacks_played"] += 1
+        if st["attacks_played"] % 3 == 0:
+            if player_has_relic(player, "SHURIKEN"):
+                st["str"] += 1
+                st["util"] += 9.0
+            if player_has_relic(player, "KUNAI"):
+                st["dex"] += 1
+                st["util"] += 9.0
+            if player_has_relic(player, "ORNAMENTAL_FAN"):
+                st["blk"] += 4
+                st["orichalcum"] = False
+        if st["kusa_cnt"] >= 0:
+            if st["kusa_cnt"] == 2:
+                tgt_kusa = sh_t or hit_list[0]
+                st["_apply_sim_damage_to_enemy"](tgt_kusa, 6, hits=1, blockable=True)
+                st["kusa_cnt"] = 0
+            else:
+                st["kusa_cnt"] += 1
+        if st["nunchaku_init"] >= 0 and (st["nunchaku_init"] + st["attacks_played"]) % 10 == 0:
+            st["rem_e"] += 1
+
+        st["resolve_deaths_fn"]()
+        for hen in enemies:
+            if hen and hen.get("hp", 0) <= 0 and hen.get("impaled", 0) > 0:
+                rem_arr = (hen["impaled"] + 2) // 3
+                hen["impaled"] = 0
+                if st["arrows"] is not None:
+                    st["arrows"] += rem_arr
+
+        sh_name = "Shiv+" if shiv_upg else "Shiv"
+        generated_steps.append({
+            "action": "play_card",
+            "card_id": "SHIV",
+            "name": sh_name,
+            "upgraded": bool(shiv_upg),
+            "enchantment": None,
+            "current_cost": 0,
+            "target_id": None if new_fan_of_knives else sh_t["id"],
+            "label": sh_name if new_fan_of_knives else f"{sh_name}->{sh_t['name']}",
+        })
+        shivs_played += 1
+
+    return generated_steps, actual_shivs_added, shivs_played, False
+
 
 def _expand_sim_beam_candidates(
     sim: Dict[str, Any],
@@ -4730,6 +4971,7 @@ def _expand_sim_beam_candidates(
     has_bound_in_hand = ctx.get("has_bound_in_hand", False)
     violent_chord_amt_bs = ctx.get("violent_chord_amt_bs", 0)
     tender_amt_bs = get_player_status_amount(player, "TENDER") if player else 0
+    has_split_or_respawn = ctx.get("has_split_or_respawn", False)
 
     _apply_sim_damage_to_enemy = helpers["_apply_sim_damage_to_enemy"]
     _evaluate_tutor_candidates = helpers["_evaluate_tutor_candidates"]
@@ -4855,9 +5097,11 @@ def _expand_sim_beam_candidates(
             if "take " in desc_low or "lose " in desc_low:
                 continue
 
-        # Determine target indices to branch on
+        # Determine target indices to branch on (Self non-AoE Shiv generators also branch over attack targets!)
         is_targeted = card.get("target_type") == "AnyEnemy"
-        if is_targeted:
+        shiv_spec_pre = _get_shiv_generator_spec(card, desc_low=desc_low)
+        is_shiv_targeted = bool(shiv_spec_pre is not None and not (sim.get("fan_of_knives", False) or shiv_spec_pre[2]))
+        if is_targeted or is_shiv_targeted:
             cur_accel_pre = accel_amt + sim["bonus_accel"]
             t_indices = [
                 i for i in cand_target_indices
@@ -4868,6 +5112,8 @@ def _expand_sim_beam_candidates(
                     i for i, en in enumerate(sim["enemies"])
                     if not en["is_eye"] and not is_enemy_dead_pre_attack(en, cur_accel_pre, sim_node=sim)
                 ]
+            if not t_indices:
+                t_indices = [0]
         else:
             cur_accel_pre = accel_amt + sim["bonus_accel"]
             alive_cand = [
@@ -5003,13 +5249,35 @@ def _expand_sim_beam_candidates(
             if harvest_ctx.get("active") and _card_has_goopy_enchant(card):
                 util += 25.0
 
-            # Unknown enemy Skill enrage status scalar & native ENRAGE
+            # Unknown enemy Skill enrage status scalar, native ENRAGE, and VITAL_SPARK (Tainted)
+            new_tainted_delta = int(sim.get("tainted_delta", 0))
             if ctype == "Skill":
+                vital_amt_bs = 0
                 for hen in new_enemies:
-                    if hen.get("hp", 0) > 0 and hen.get("enrage", 0) > 0:
-                        hen["str_up"] = int(hen.get("str_up", 0)) + int(hen["enrage"]) * replay_mult
-                    if hen.get("skill_enrage_dmg", 0.0) > 0:
-                        hen["extra_threat"] = hen.get("extra_threat", 0.0) + hen["skill_enrage_dmg"] * replay_mult
+                    if hen.get("hp", 0) > 0:
+                        if hen.get("enrage", 0) > 0:
+                            hen["str_up"] = int(hen.get("str_up", 0)) + int(hen["enrage"]) * replay_mult
+                        if hen.get("skill_enrage_dmg", 0.0) > 0:
+                            hen["extra_threat"] = hen.get("extra_threat", 0.0) + hen["skill_enrage_dmg"] * replay_mult
+                        vital_amt_bs += int(hen.get("vital_spark", 0) or 0)
+                if vital_amt_bs > 0:
+                    new_tainted_delta += vital_amt_bs * replay_mult
+                elif "tainted" in desc_low:
+                    m_tnt = re.search(r"gain\s+(\d+)\s+tainted", desc_low)
+                    if m_tnt:
+                        new_tainted_delta += int(m_tnt.group(1)) * replay_mult
+
+            new_sandpit_delta = int(sim.get("sandpit_delta", 0))
+            if norm_cid == "FRANTIC_ESCAPE" or "increase sandpit by" in desc_low:
+                m_sp = re.search(r"increase\s+sandpit\s+by\s+(\d+)", desc_low)
+                sp_gain = (int(m_sp.group(1)) if m_sp else 1) * replay_mult
+                new_sandpit_delta += sp_gain
+                min_sp_rem = min(
+                    (en["sandpit"] + int(sim.get("sandpit_delta", 0)) for en in new_enemies if en.get("sandpit", 0) > 0 and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)),
+                    default=0,
+                )
+                if min_sp_rem == 2:
+                    util += 4.0 * sp_gain
 
             if cid == "UNMOVABLE":
                 new_unmovable = True
@@ -5416,11 +5684,14 @@ def _expand_sim_beam_candidates(
 
             # Attack & Skill Damage (includes dynamic Strength, Vulnerable, Osty bonus, and Rage block!)
             pre_vigor_used = bool(new_vigor_used)
-            dmg_dealt = estimate_card_damage(
+            shiv_spec = _get_shiv_generator_spec(card, desc_low=desc_low, replay_mult=replay_mult)
+            new_fan_of_knives = bool(sim.get("fan_of_knives", False)) or bool(shiv_spec and shiv_spec[2])
+            dmg_dealt = 0 if shiv_spec is not None else estimate_card_damage(
                 card,
                 current_energy=sim["energy"],
                 enemy=t_en["raw_ref"],
                 force_vulnerable=(t_en["vuln"] > 0),
+                force_weak=(t_en["weak"] > 0),
                 orbs=sim["orbs"],
                 orb_empty_slots=max(0, sim["orb_slots"] - len(sim["orbs"])),
                 alive_enemies=alive_enemies,
@@ -5535,6 +5806,7 @@ def _expand_sim_beam_candidates(
                             current_energy=sim["energy"],
                             enemy=hen["raw_ref"],
                             force_vulnerable=(hen["vuln"] > 0),
+                            force_weak=(hen["weak"] > 0),
                             orbs=sim["orbs"],
                             orb_empty_slots=max(0, sim["orb_slots"] - len(sim["orbs"])),
                             alive_enemies=alive_enemies,
@@ -6140,15 +6412,99 @@ def _expand_sim_beam_candidates(
                             new_dazed_added += int(t_en["personal_hive"]) * total_ff_hits
                     _resolve_enemy_deaths_post_dmg()
 
-            if (
+            batch_hand_reset = (
                 "discard your hand" in desc_low
                 or "shuffle all" in desc_low
                 or norm_cid in ("CALCULATED_GAMBLE", "REBOOT")
-            ):
+            )
+            if batch_hand_reset:
                 new_rem = ()
                 new_unplayable_all = 0
                 new_unplayable_non_atk = 0
                 new_bad_statuses_tuple = ()
+
+            if tender_amt_bs > 0:
+                new_str -= tender_amt_bs * replay_mult
+                new_dex -= tender_amt_bs * replay_mult
+
+            generated_shiv_steps: List[Dict[str, Any]] = []
+            post_play_hand_bs = max(0, int(sim.get("hand_count", len(hand))) - 1)
+            if batch_hand_reset or norm_cid == "FIEND_FIRE":
+                post_play_hand_bs = 0
+            elif norm_cid == "SECOND_WIND" or (jit_handled_rem and cons_mode):
+                post_play_hand_bs = len(new_rem) + new_unplayable_all
+            new_hand_count = post_play_hand_bs
+
+            if shiv_spec is not None and not is_turn_ended:
+                shiv_sim_st = {
+                    "player": player,
+                    "enemies": new_enemies,
+                    "t_en": t_en,
+                    "cand_target_indices": cand_target_indices,
+                    "is_enemy_dead_pre_attack": is_enemy_dead_pre_attack,
+                    "cur_accel": cur_accel,
+                    "sim": sim,
+                    "has_split_or_respawn": has_split_or_respawn,
+                    "cruelty_pct": cruelty_pct,
+                    "init_accuracy": init_accuracy,
+                    "accuracy_delta": new_accuracy_delta,
+                    "str": new_str,
+                    "dex": new_dex,
+                    "blk": new_blk,
+                    "orichalcum": new_orichalcum,
+                    "rage": new_rage,
+                    "vigor_used": new_vigor_used,
+                    "pen_nib": new_pen_nib,
+                    "pen_nib_consumed": new_pen_nib_consumed,
+                    "kusa_cnt": new_kusa_cnt,
+                    "attacks_played": new_attacks_played,
+                    "nunchaku_init": nunchaku_init,
+                    "rem_e": rem_e,
+                    "thorns": new_thorns,
+                    "self_hp": new_self_hp,
+                    "self_dmg_unblk": new_self_dmg_unblk,
+                    "hp": hp,
+                    "dazed_added": new_dazed_added,
+                    "arrows": new_arrows_bs,
+                    "aim_used": new_aim_used_bs,
+                    "aim_bonus": new_aim_bonus_bs,
+                    "yah_pending": new_yah_pending,
+                    "util": util,
+                    "resolve_deaths_fn": _resolve_enemy_deaths_post_dmg,
+                    "_apply_sim_damage_to_enemy": _apply_sim_damage_to_enemy,
+                }
+                generated_shiv_steps, act_shiv_add, act_shiv_play, shiv_th_pruned = _simulate_shiv_generation_in_beam(
+                    shiv_spec=shiv_spec,
+                    new_fan_of_knives=new_fan_of_knives,
+                    post_play_hand_count=post_play_hand_bs,
+                    next_plays_cap=next_plays_cap_bs,
+                    st=shiv_sim_st,
+                )
+                if shiv_th_pruned:
+                    continue
+                new_str = shiv_sim_st["str"]
+                new_dex = shiv_sim_st["dex"]
+                new_blk = shiv_sim_st["blk"]
+                new_orichalcum = shiv_sim_st["orichalcum"]
+                new_vigor_used = shiv_sim_st["vigor_used"]
+                new_pen_nib = shiv_sim_st["pen_nib"]
+                new_pen_nib_consumed = shiv_sim_st["pen_nib_consumed"]
+                new_kusa_cnt = shiv_sim_st["kusa_cnt"]
+                new_attacks_played = shiv_sim_st["attacks_played"]
+                rem_e = shiv_sim_st["rem_e"]
+                new_thorns = shiv_sim_st["thorns"]
+                new_self_dmg_unblk = shiv_sim_st["self_dmg_unblk"]
+                new_dazed_added = shiv_sim_st["dazed_added"]
+                new_arrows_bs = shiv_sim_st["arrows"]
+                new_yah_pending = shiv_sim_st["yah_pending"]
+                util = shiv_sim_st["util"]
+                if tender_amt_bs > 0 and act_shiv_play > 0:
+                    new_str -= tender_amt_bs * act_shiv_play
+                    new_dex -= tender_amt_bs * act_shiv_play
+                if next_plays_cap_bs is not None:
+                    next_plays_cap_bs = max(0, next_plays_cap_bs - act_shiv_play)
+                space_after_disc = max(0, post_play_hand_bs - min(post_play_hand_bs, shiv_spec[3]))
+                new_hand_count = max(0, space_after_disc + act_shiv_add - act_shiv_play)
 
             _pre_cur_accel = accel_amt + sim["bonus_accel"]
             _pre_non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
@@ -6166,10 +6522,6 @@ def _expand_sim_beam_candidates(
                 for hen in hit_targets:
                     if hen["id"] in pre_card_alive_non_minions and hen["hp"] <= 0:
                         new_harvest_kills += 1
-
-            if tender_amt_bs > 0:
-                new_str -= tender_amt_bs * replay_mult
-                new_dex -= tender_amt_bs * replay_mult
 
             action_label = f"{card.get('name', cid)}" + (f"->{t_en['name']}" if is_targeted else "")
             plan_step_entry = {
@@ -6207,13 +6559,17 @@ def _expand_sim_beam_candidates(
                 "self_dmg_unblk": new_self_dmg_unblk,
                 "thorns_taken": new_thorns,
                 "str_down": new_str_down,
+                "tainted_delta": new_tainted_delta,
+                "sandpit_delta": new_sandpit_delta,
+                "fan_of_knives": new_fan_of_knives,
+                "hand_count": new_hand_count,
                 "remaining": new_rem,
-                "played_ids_tuple": tuple(sorted(sim["played_ids_tuple"] + ((cid, bool(is_upg), _extract_card_enchantment(card) or "", t_en["id"] if is_targeted else ""),))),
+                "played_ids_tuple": tuple(sorted(sim["played_ids_tuple"] + ((cid, bool(is_upg), _extract_card_enchantment(card) or "", t_en["id"] if (is_targeted or is_shiv_targeted) else ""),))),
                 "enemies": new_enemies,
                 "first_card": sim["first_card"] or card,
                 "first_target": sim["first_target"] if sim["first_card"] else (t_en["id"] if is_targeted else target_en["id"]),
-                "trace": sim["trace"] + [action_label],
-                "plan_steps": sim.get("plan_steps", []) + [plan_step_entry],
+                "trace": sim["trace"] + [action_label] + [gs["label"] for gs in generated_shiv_steps],
+                "plan_steps": sim.get("plan_steps", []) + [plan_step_entry] + generated_shiv_steps,
                 "played_goopy": bool(sim.get("played_goopy", False)) or _card_has_goopy_enchant(card),
                 "utility_bonus": util,
                 "is_turn_ended": is_turn_ended,
@@ -6375,6 +6731,9 @@ def beam_search_best_turn_action(
     init_vambrace = ctx["init_vambrace"]
     init_orichalcum_active = ctx["init_orichalcum_active"]
     init_raw_threat_sum = ctx["init_raw_threat_sum"]
+    has_vital_spark_or_tainted = ctx.get("has_vital_spark_or_tainted", False)
+    has_sandpit_enemy = ctx.get("has_sandpit_enemy", False)
+    has_shiv_gen_in_hand = ctx.get("has_shiv_gen_in_hand", False)
     cruelty_pct = ctx["cruelty_pct"]
     has_debuff_in_deck = ctx["has_debuff_in_deck"]
     resolved_bucket = ctx["resolved_bucket"]
@@ -6605,6 +6964,10 @@ def beam_search_best_turn_action(
             bool(sim.get("shoot_played_to_discard", False)),
             int(sim.get("bounce_returned", 0)),
             int(sim.get("self_dmg_unblk", 0)),
+            int(sim.get("tainted_delta", 0)) if has_vital_spark_or_tainted else 0,
+            int(sim.get("sandpit_delta", 0)) if has_sandpit_enemy else 0,
+            bool(sim.get("fan_of_knives", False)),
+            int(sim.get("hand_count", 0)) if has_shiv_gen_in_hand else 0,
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -6656,6 +7019,10 @@ def beam_search_best_turn_action(
         "self_dmg_unblk": 0,
         "thorns_taken": 0,
         "str_down": {},
+        "tainted_delta": 0,
+        "sandpit_delta": 0,
+        "fan_of_knives": get_player_status_amount(player, "FAN_OF_KNIVES") > 0,
+        "hand_count": len(hand),
         "remaining": tuple(range(len(playable_cards))),
         "played_ids_tuple": (),
         "enemies": init_enemies,
@@ -6729,6 +7096,13 @@ def beam_search_best_turn_action(
         if sim_node.get("used_uncertain_melody_bonus"):
             return False
         cur_accel = accel_amt + int(sim_node.get("bonus_accel", 0))
+        if any(
+            en.get("sandpit", 0) > 0
+            and (en["sandpit"] + int(sim_node.get("sandpit_delta", 0))) <= 1
+            and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim_node)
+            for en in sim_node["enemies"]
+        ):
+            return False
         if any(
             monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {})
             or monster_engine.does_enemy_respawn_on_death(en.get("raw_ref") or {})
@@ -8506,6 +8880,16 @@ def build_combat_advisor(
         if hive_amt > 0:
             warnings.append(
                 f"Personal Hive: attacks hitting {ename} add {hive_amt} Dazed into Draw Pile"
+            )
+        vital_warn = get_enemy_status_amount(e, "VITAL_SPARK")
+        if vital_warn > 0:
+            warnings.append(
+                f"Vital Spark: {ename} makes all Skills apply {vital_warn} Tainted (+{vital_warn} dmg per incoming Attack hit this turn)"
+            )
+        sandpit_warn = get_enemy_status_amount(e, "SANDPIT")
+        if sandpit_warn == 1:
+            warnings.append(
+                f"Sandpit=1 CRITICAL: {ename} will eat & kill you this turn unless killed before acting or extended via Frantic Escape"
             )
         if "KNOWLEDGE" in eid_u or "KNOWLEDGE" in ename_u:
             warnings.append(
