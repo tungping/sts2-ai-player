@@ -1244,6 +1244,8 @@ def estimate_card_poison(card, enemy=None, player=None, alive_enemy_count=1):
     if cid == "ACCELERANT":
         m_acc = re.search(r"(\d+)\s+additional", desc_low)
         return 0, (int(m_acc.group(1)) if m_acc else (2 if is_upg else 1)) * replay_mult, False
+    if card.get("type") == "Power" or "start of your turn" in desc_low or "whenever" in desc_low:
+        return 0, 0, False
     if cid == "BUBBLE_BUBBLE":
         if not enemy_has_status(enemy, "POISON"):
             return 0, 0, False
@@ -5031,6 +5033,8 @@ def _expand_sim_beam_candidates(
             c_cost = max(0, c_cost - 2 * int(sim.get("new_melodies_cnt") or 0))
         elif (norm_cid_pre == "CHO_LIMBS" or "if you have a wah or ki" in desc_low) and (sim.get("melodies", frozenset()) & {"WAH", "KI"}) and not (init_melodies_bs & {"WAH", "KI"}):
             c_cost = max(0, c_cost - 2)
+        elif norm_cid_pre == "PINPOINT" or ("costs 1 less" in desc_low and "for each skill played this turn" in desc_low):
+            c_cost = max(0, c_cost - int(sim.get("skills_played_this_turn") or 0))
         if str(card.get("cost", "")).upper() != "X":
             c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"])
         s_cost = get_card_star_cost(card)
@@ -5143,7 +5147,7 @@ def _expand_sim_beam_candidates(
         for t_idx in t_indices:
             target_en = sim["enemies"][t_idx]
             cur_accel = accel_amt + sim["bonus_accel"]
-            if is_targeted and is_enemy_dead_pre_attack(target_en, cur_accel, sim_node=sim):
+            if is_targeted and is_enemy_dead_pre_attack(target_en, cur_accel, sim_node=sim) and not (has_eot_hazard_bs and is_block_card(card)):
                 continue
             if is_targeted and target_en["is_eye"] and (c_cost > 0 or s_cost > 0):
                 continue
@@ -5493,6 +5497,7 @@ def _expand_sim_beam_candidates(
                     _resolve_enemy_deaths_post_dmg()
 
             new_attacks_played = sim["attacks_played_this_turn"]
+            new_skills_played = int(sim.get("skills_played_this_turn", 0)) + (1 if ctype == "Skill" else 0)
             new_exhausted = sim["exhausted_this_turn"]
 
             # Player scaling buffs (Strength / Dexterity / Focus / Rage / Plating / Regent Powers)
@@ -6597,6 +6602,7 @@ def _expand_sim_beam_candidates(
                 "stars_gained_this_turn": new_stars_gained,
                 "exhausted_this_turn": new_exhausted,
                 "attacks_played_this_turn": new_attacks_played,
+                "skills_played_this_turn": new_skills_played,
                 "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]) + (new_self_dmg_unblk - int(sim.get("self_dmg_unblk", 0))),
                 "gambit_played": new_gambit_played,
                 "accuracy_delta": new_accuracy_delta,
@@ -6949,6 +6955,11 @@ def beam_search_best_turn_action(
             bool(sim.get("pen_nib_consumed", False)),
             sim.get("kusa_cnt", -1),
             sim.get("attacks_played_this_turn", 0) if _has_finisher else (sim.get("attacks_played_this_turn", 0) % 3),
+            int(sim.get("skills_played_this_turn", 0)) if any(
+                _norm_card_id(playable_cards[i].get("id")) == "PINPOINT"
+                or "for each skill played this turn" in (playable_cards[i].get("description") or "").lower()
+                for i in sim.get("remaining", ())
+            ) else 0,
             ((sim.get("nunchaku_init", -1) + sim.get("attacks_played_this_turn", 0)) % 10) if sim.get("nunchaku_init", -1) >= 0 else -1,
             sim.get("maul_bonus", 0),
             round(sim.get("post_card_dmg_proc", 0.0), 2),
@@ -7056,6 +7067,7 @@ def beam_search_best_turn_action(
         "stars_gained_this_turn": 0,
         "exhausted_this_turn": 0,
         "attacks_played_this_turn": 0,
+        "skills_played_this_turn": 0,
         "hp_lost_this_turn": 0,
         "accuracy_delta": 0,
         "danse_macabre": get_player_status_amount(player, "DANSE_MACABRE"),

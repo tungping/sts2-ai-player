@@ -232,11 +232,11 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertEqual(schema_fallback["options"], [{"node_index": 0}])
 
     def test_4_v0114_baseline_and_reworked_mechanics(self):
-        self.assertEqual(monster_engine.VERIFIED_MODEL_BUILD_ID, "v0.114.0")
-        self.assertEqual(sts2_auto.GAME_VERSION, "v0.114.0")
-        self.assertEqual(sts2_auto.DEFAULT_GAME_VERSION, "v0.114.0")
+        self.assertEqual(monster_engine.VERIFIED_MODEL_BUILD_ID, "v0.115.0")
+        self.assertEqual(sts2_auto.GAME_VERSION, "v0.115.0")
+        self.assertEqual(sts2_auto.DEFAULT_GAME_VERSION, "v0.115.0")
         with mock.patch("sts2_auto.state.get_latest_run_data", return_value=None):
-            self.assertEqual(get_game_version({}), "v0.114.0")
+            self.assertEqual(get_game_version({}), "v0.115.0")
 
         twin_shot = _make_card(
             "TWIN_SHOT",
@@ -1155,6 +1155,119 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         shiv_targets = [s.get("target_id") for s in adv2["lethal_sequence"] if s.get("card_id") == "SHIV"]
         self.assertEqual(len(shiv_targets), 2)
         self.assertTrue(all(tid == "EXOSKELETON_0" for tid in shiv_targets))
+
+    def test_18_touch_of_insanity_make_free_yield_and_heuristic_cost_priority(self):
+        """
+        Regression for Act 2 F24 Touch of Insanity ('choose a card to make free.'):
+        1) yield_for_agent=True must yield COMBAT_HAND_SELECT_DECISION when >=2 non-starter functional cards exist.
+        2) yield_for_agent=False heuristic fallback must prioritize high-cost Pinpoint (3E) over 1E Noxious Fumes+.
+        """
+        from sts2_auto.core.event_engine import handle_hand_select
+
+        cards = [
+            _make_card("PINPOINT", "Pinpoint", ctype="Attack", cost=3, desc="Deal 15 damage. Costs 1 less for each Skill played this turn.", idx=0),
+            _make_card("NOXIOUS_FUMES", "Noxious Fumes+", ctype="Power", cost=1, desc="At the start of your turn, apply 3 Poison to ALL enemies.", idx=1, is_upgraded=True),
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+        ]
+        state = {
+            "state_type": "hand_select",
+            "player": {"character": "The Silent", "hp": 40, "max_hp": 70, "energy": 3, "deck": cards},
+            "hand_select": {
+                "prompt": "Choose a card to make free.",
+                "mode": "select",
+                "min_select": 1,
+                "max_select": 1,
+                "cards": cards,
+                "selected_cards": [],
+            },
+        }
+        yielded = handle_hand_select(state, api_post_fn=lambda p: {"status": "ok"}, yield_for_agent=True)
+        self.assertIsInstance(yielded, dict)
+        self.assertEqual(yielded.get("status"), "YIELD_FOR_AGENT")
+        self.assertEqual(yielded.get("yield_type"), "COMBAT_HAND_SELECT_DECISION")
+
+        posted = []
+        handle_hand_select(state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1], yield_for_agent=False)
+        select_calls = [p for p in posted if p.get("action") == "combat_select_card"]
+        self.assertEqual(len(select_calls), 1)
+        self.assertEqual(select_calls[0].get("card_index"), 0)
+
+    def test_19_pinpoint_dynamic_cost_reduction_in_advisor_and_executor(self):
+        """
+        Regression for Act 1 F14 & Act 2 F19 Pinpoint:
+        1) Beam Search models Skill-based dynamic cost reduction for Pinpoint (Bubble Bubble + Pinpoint double kill).
+        2) CombatSequenceExecutor accepts dynamically reduced cost (2 <= 3) without ACTION_OR_RESOURCE_MISMATCH.
+        """
+        from sts2_auto.core.session_cache import SessionCache
+        from sts2_auto.core.turn_planner import execute_turn_plan_step
+        import tempfile
+
+        enemies = [
+            _make_enemy("INKLET_0", "Inklet", hp=17, max_hp=18, dmg=9),
+            _make_enemy("INKLET_1", "Inklet", hp=8, max_hp=14, dmg=4, statuses=[{"id": "POISON_POWER", "name": "Poison", "amount": 4}]),
+            _make_enemy("INKLET_2", "Inklet", hp=14, max_hp=15, dmg=9),
+        ]
+        hand = [
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0),
+            _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+            _make_card("BUBBLE_BUBBLE", "Bubble Bubble", ctype="Skill", cost=1, desc="If the enemy has Poison, apply 9 Poison.", idx=2),
+            _make_card("PINPOINT", "Pinpoint", ctype="Attack", cost=3, desc="Deal 15 damage. Costs 1 less [silent_energy_icon.png] for each Skill played this turn.", idx=3),
+            _make_card("NOXIOUS_FUMES", "Noxious Fumes", ctype="Power", cost=1, desc="At the start of your turn, apply 2 Poison to ALL enemies.", idx=4),
+        ]
+        adv = build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": enemies},
+            "player": {"character": "The Silent", "hp": 65, "max_hp": 70, "block": 0, "energy": 3, "hand": hand},
+        })
+        rec_cids = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(rec_cids, ["BUBBLE_BUBBLE", "PINPOINT"])
+        self.assertEqual(adv["est_unblocked"], 9)
+
+        with tempfile.TemporaryDirectory() as td:
+            sc = SessionCache(cache_path=os.path.join(td, "cache.json"))
+            sc.set_combat_decision("combat_turn_plan", "active", {
+                "steps": [{"action": "play_card", "card_id": "PINPOINT", "current_cost": 3, "target_id": "INKLET_2"}],
+                "source": "advisor",
+                "round": 2,
+            })
+            live_pinpoint = _make_card("PINPOINT", "Pinpoint", ctype="Attack", cost=2, desc="Deal 15 damage. Costs 1 less for each Skill played this turn.", idx=0)
+            state_live = {
+                "battle": {"is_play_phase": True, "in_card_play": False, "round": 2, "enemies": [enemies[2]]},
+                "player": {"hp": 65, "max_hp": 70, "block": 0, "energy": 2, "stars": 0, "hand": [live_pinpoint]},
+            }
+            calls = []
+            res = execute_turn_plan_step(state_live, api_post_fn=lambda p: (calls.append(p), {"status": "ok"})[1], session_cache=sc)
+            self.assertEqual(res, {"kind": "STEP"})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].get("action"), "play_card")
+
+    def test_20_noxious_fumes_no_immediate_poison_and_targeted_block_vs_eot_hazards(self):
+        """
+        Regression for Act 2 F24 Noxious Fumes+ immediate-poison miscalculation & Act 1 F8 R10 Leg Sweep vs Infections:
+        1) Noxious Fumes+ must return (0, 0, False) from estimate_card_poison.
+        2) When all enemies are Poison-doomed but hand holds end-of-turn Infections, targeted Block (Leg Sweep) must still play.
+        """
+        from sts2_auto.core.combat_engine import estimate_card_poison
+
+        nf_plus = _make_card("NOXIOUS_FUMES", "Noxious Fumes+", ctype="Power", cost=0, desc="At the start of your turn, apply 3 Poison to ALL enemies.", idx=0, is_upgraded=True)
+        self.assertEqual(estimate_card_poison(nf_plus), (0, 0, False))
+
+        doomed_wriggler = _make_enemy("WRIGGLER_0", "Wriggler", hp=1, max_hp=22, dmg=11, statuses=[{"id": "POISON_POWER", "name": "Poison", "amount": 9}])
+        hand_inf = [
+            _make_card("INFECTION", "Infection", ctype="Status", cost=0, desc="Unplayable. At the end of your turn, if this is in your Hand, take 3 damage.", idx=0, can_play=False),
+            _make_card("INFECTION", "Infection", ctype="Status", cost=0, desc="Unplayable. At the end of your turn, if this is in your Hand, take 3 damage.", idx=1, can_play=False),
+            _make_card("INFECTION", "Infection", ctype="Status", cost=0, desc="Unplayable. At the end of your turn, if this is in your Hand, take 3 damage.", idx=2, can_play=False),
+            _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 7 Block.", idx=3),
+            _make_card("LEG_SWEEP", "Leg Sweep", ctype="Skill", cost=2, desc="Apply 2 Weak. Gain 13 Block.", idx=4),
+        ]
+        adv = build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 10, "is_play_phase": True, "enemies": [doomed_wriggler]},
+            "player": {"character": "The Silent", "hp": 34, "max_hp": 70, "block": 0, "energy": 3, "statuses": [{"id": "DEXTERITY_POWER", "name": "Dexterity", "amount": 2}], "hand": hand_inf},
+        })
+        rec_cids = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertIn("LEG_SWEEP", rec_cids)
+        self.assertEqual(adv["est_unblocked"], 0)
 
 
 if __name__ == "__main__":

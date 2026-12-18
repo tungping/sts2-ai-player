@@ -813,6 +813,13 @@ class CombatSequenceExecutor:
             stars = int(player.get("stars") or 0)
             req_cost = step.get("current_cost")
 
+            def _is_dynamic_cost_reduction_card(c: Dict[str, Any]) -> bool:
+                cid_u = _norm_card_id(c.get("id"))
+                if cid_u in ("PINPOINT", "CODA", "CHO_LIMBS", "EVISCERATE", "MASTERFUL_STAB"):
+                    return True
+                dl = str(c.get("description") or "").lower()
+                return ("costs " in dl and "less" in dl)
+
             def _matches_expected_cost(c: Dict[str, Any]) -> bool:
                 if req_cost is None:
                     return True
@@ -822,6 +829,8 @@ class CombatSequenceExecutor:
                     return c_raw == "X"
                 if req_cost_str.isdigit():
                     c_e = get_card_energy_cost(c, energy)
+                    if _is_dynamic_cost_reduction_card(c):
+                        return c_e <= int(req_cost_str)
                     return c_e == int(req_cost_str)
                 return True
 

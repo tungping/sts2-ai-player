@@ -2428,10 +2428,26 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             or mode == "upgrade_select"
             or "upgrade" in prompt
         )
-        _is_hold_or_top = (not _is_simple_purge) and (
-            "retain" in prompt or "put" in prompt or "top" in prompt or "draw pile" in prompt
+        _is_high_value_choice = (not _is_simple_purge) and (
+            any(
+                kw in prompt
+                for kw in (
+                    "retain",
+                    "put",
+                    "top",
+                    "draw pile",
+                    "make free",
+                    "free",
+                    "cost 0",
+                    "0 cost",
+                    "copy",
+                    "duplicate",
+                    "replay",
+                    "play",
+                )
+            )
         )
-        if _is_hold_or_top:
+        if _is_high_value_choice:
             _func_cands = [
                 c for c in cards
                 if not is_status_or_curse_id(c)
@@ -2614,6 +2630,29 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     target = None
                 else:
                     target = best_c
+        elif any(w in prompt for w in ("make free", "free", "cost 0", "0 cost")):
+            def _make_free_score(c):
+                if is_status_or_curse_id(c):
+                    return -5000.0
+                raw_cost = str(c.get("cost", "1")).strip().upper()
+                try:
+                    c_cost = int(raw_cost)
+                except ValueError:
+                    c_cost = 0
+                if c_cost <= 0:
+                    return -500.0 + evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) * 0.1
+                cid = str(c.get("id", "")).upper()
+                cname = str(c.get("name", "")).replace("+", "").strip()
+                starter_pen = -30.0 if (cid.startswith(("STRIKE_", "DEFEND_")) or cname in ("Strike", "Defend")) else 0.0
+                return c_cost * 45.0 + evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + starter_pen
+
+            if is_multi_select:
+                ranked = sorted(cards, key=_make_free_score, reverse=True)
+                allowed_count = max(0, max_select - len(selected_cards))
+                selected_targets = ranked[:allowed_count]
+                target = None
+            else:
+                target = max(cards, key=_make_free_score)
         else:
             if is_multi_select:
                 ranked = sorted(cards, key=lambda c: evaluate_card(c, deck=deck, character=character), reverse=True)

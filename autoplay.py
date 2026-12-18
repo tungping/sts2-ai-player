@@ -609,6 +609,8 @@ def sync_run_history_from_state(
                 pass
         if run_data.get("game_mode"):
             run_history["game_mode"] = str(run_data["game_mode"]).strip().lower()
+        if run_data.get("build_id"):
+            run_history["game_version"] = str(run_data["build_id"]).strip()
 
     if str(state.get("state_type") or "").lower() == "event":
         ev_obj = state.get("event") if isinstance(state.get("event"), dict) else {}

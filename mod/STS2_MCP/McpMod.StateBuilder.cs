@@ -1782,8 +1782,28 @@ public static partial class McpMod
         }
         state["in_dialogue"] = inDialogue;
 
-        // Event body text
-        state["body"] = SafeGetText(() => eventModel.Description);
+        // Event body text (AncientEventModel has dialogue instead of an INITIAL.description entry,
+        // so LocString may return the raw key "ancients.<ID>.pages.INITIAL.description")
+        string bodyText = SafeGetText(() => eventModel.Description) ?? "";
+        if (isAncient && (string.IsNullOrWhiteSpace(bodyText) || bodyText.StartsWith("ancients.", StringComparison.OrdinalIgnoreCase)))
+        {
+            var ancient = (AncientEventModel)eventModel;
+            string? title = SafeGetText(() => ancient.Title);
+            string? epithet = SafeGetText(() => ancient.Epithet);
+            if (!string.IsNullOrWhiteSpace(epithet) && !epithet.StartsWith("ancients.", StringComparison.OrdinalIgnoreCase))
+            {
+                bodyText = !string.IsNullOrWhiteSpace(title) ? $"{title} — {epithet}" : epithet;
+            }
+            else if (!string.IsNullOrWhiteSpace(title) && !title.StartsWith("ancients.", StringComparison.OrdinalIgnoreCase))
+            {
+                bodyText = title;
+            }
+            else
+            {
+                bodyText = "";
+            }
+        }
+        state["body"] = bodyText;
 
         // Options from UI
         var options = new List<Dictionary<string, object?>>();
