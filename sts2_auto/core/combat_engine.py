@@ -1031,12 +1031,13 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
     return tuple(cur_orbs), target_dmg, aoe_dmg, evoke_blk, evoke_e
 
 
-def compute_eot_auto_block(player, orbs=None, hand=None, current_block=None):
+def compute_eot_auto_block(player, orbs=None, hand=None, current_block=None, attacks_played=None):
     """
     Computes guaranteed automatic Block gained at the end of the player's turn:
     - Frost Orbs passive (`passive_val`, twice on `orbs[0]` with `GOLD_PLATED_CABLES`, plus `CONSUMING_SHADOW` Frost evoke).
     - Plating Power (`amount`).
     - Cloak Clasp relic (`1` per card in hand).
+    - Ripple Basin relic (`4` if no Attacks were played this turn).
     - Orichalcum / Fake Orichalcum relic (`6` / `3` if player currently has 0 Block and no other EOT block).
     """
     if not player:
@@ -1057,6 +1058,14 @@ def compute_eot_auto_block(player, orbs=None, hand=None, current_block=None):
     auto_blk += get_player_status_amount(player, "PLATING")
     if player_has_relic(player, "CLOAK_CLASP") and hand is not None:
         auto_blk += len(hand)
+    eff_attacks_played = attacks_played
+    if eff_attacks_played is None and player.get("attacks_played_this_turn") is not None:
+        try:
+            eff_attacks_played = int(player.get("attacks_played_this_turn"))
+        except (TypeError, ValueError):
+            eff_attacks_played = None
+    if player_has_relic(player, "RIPPLE_BASIN") and eff_attacks_played == 0:
+        auto_blk += 4
 
     cur_blk = current_block if current_block is not None else int(player.get("block") or 0)
     if cur_blk == 0 and auto_blk == 0:
@@ -1073,6 +1082,7 @@ def compute_sim_eot_auto_block(sim, player):
     - Frost Orbs passive (using dynamic sim["orbs"] and sim["focus"])
     - Plating Power
     - Cloak Clasp relic (dynamic count of remaining hand cards in sim)
+    - Ripple Basin relic (`4` if no Attacks played this turn)
     - Orichalcum / Fake Orichalcum (only if live block is 0 and no other EOT auto block and orichalcum_active is True)
     """
     if not player or not sim:
@@ -1105,6 +1115,8 @@ def compute_sim_eot_auto_block(sim, player):
     if player_has_relic(player, "CLOAK_CLASP"):
         rem_cnt = len(sim.get("remaining", ())) + int(sim.get("unplayable_all_cnt", 0))
         auto_blk += rem_cnt
+    if player_has_relic(player, "RIPPLE_BASIN") and int(sim.get("attacks_played_this_turn") or 0) == 0:
+        auto_blk += 4
 
     live_blk = int(sim.get("block", 0))
     if live_blk == 0 and auto_blk == 0:
@@ -1498,14 +1510,16 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             return 0
     hits = 1
     player_weak_mult = 0.75 if (player and get_player_status_amount(player, "WEAK") > 0) else 1.0
+    player_shrink_mult = 0.7 if (player and get_player_status_amount(player, "SHRINK") > 0) else 1.0
+    player_atk_debuff_mult = player_weak_mult * player_shrink_mult
     player_str_val = get_player_status_amount(player, "STRENGTH") if player else 0
     if "BLADE_DANCE" in cid:
         hits = 4 if is_upg else 3
-        hit_dmg = int((4 + player_str_val + acc_val) * player_weak_mult)
+        hit_dmg = int((4 + player_str_val + acc_val) * player_atk_debuff_mult)
         base_dmg = hit_dmg * hits
     elif "CLOAK_AND_DAGGER" in cid:
         hits = 2 if is_upg else 1
-        hit_dmg = int((4 + player_str_val + acc_val) * player_weak_mult)
+        hit_dmg = int((4 + player_str_val + acc_val) * player_atk_debuff_mult)
         base_dmg = hit_dmg * hits
     elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
         m_calc = re.search(r"\([Dd]eals?\s+(\d+)\s+damage\)", desc)
@@ -2644,9 +2658,170 @@ _HARVEST_CARD_IDS = frozenset({"FEED", "HAND_OF_GREED"})
 _MALIGNANT_STATUS_IDS = frozenset(
     {
         "BECKON", "TOXIC", "BURN", "DECAY", "INFECTION", "WITHER", "REGRET",
-        "DEBT", "POOR_SLEEP", "DISINTEGRATION", "SOOT", "GUILTY", "MIND_ROT",
+        "DEBT", "POOR_SLEEP", "DISINTEGRATION", "GUILTY", "MIND_ROT", "BAD_LUCK",
     }
 )
+_EOT_HAZARD_EXACT_IDS = frozenset(
+    {"BURN", "DECAY", "INFECTION", "WITHER", "TOXIC", "BECKON", "REGRET", "DISINTEGRATION", "BAD_LUCK", "DEBT", "POOR_SLEEP", "GUILTY", "MIND_ROT"}
+)
+
+
+def _is_bygone_effigy(enemy: Dict[str, Any]) -> bool:
+    if not isinstance(enemy, dict):
+        return False
+    eid_l = str(enemy.get("entity_id") or enemy.get("id") or "").lower()
+    ename_l = str(enemy.get("name") or "").lower()
+    return ("bygone_effigy" in eid_l) or ("bygone effigy" in ename_l)
+
+
+def _is_armaments_upgrade_all(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    cid = _norm_card_id(card.get("id"))
+    desc_low = str(card.get("description") or "").lower()
+    if cid == "ARMAMENTS" and (bool(card.get("is_upgraded")) or str(card.get("name") or "").endswith("+") or "upgrade all" in desc_low):
+        return True
+    return "upgrade all cards in your hand" in desc_low
+
+
+def _armaments_upgrade_preview(card: Dict[str, Any]) -> Tuple[int, int, bool, int]:
+    """Returns approximate (block_bonus, dmg_bonus_per_hit, removes_random_exhaust, extra_draw) when upgraded by Armaments+."""
+    if not isinstance(card, dict) or bool(card.get("is_upgraded")) or str(card.get("name") or "").endswith("+"):
+        return (0, 0, False, 0)
+    cid = _norm_card_id(card.get("id"))
+    if cid.startswith("DEFEND_") or cid == "DEFEND":
+        return (3, 0, False, 0)
+    if cid == "SHRUG_IT_OFF":
+        return (3, 0, False, 0)
+    if cid == "TRUE_GRIT":
+        return (3, 0, True, 0)
+    if cid == "TAUNT":
+        return (1, 0, False, 0)
+    if cid == "BLOOD_WALL":
+        return (5, 0, False, 0)
+    if cid.startswith("STRIKE_") or cid == "STRIKE":
+        return (0, 3, False, 0)
+    if cid == "POMMEL_STRIKE":
+        return (0, 1, False, 1)
+    if cid == "THUNDERCLAP":
+        return (0, 3, False, 0)
+    if cid == "BASH":
+        return (0, 2, False, 0)
+    if cid == "FIGHT_ME":
+        return (0, 1, False, 0)
+    return (0, 0, False, 0)
+
+
+def _check_random_multihit_guaranteed_lethal(
+    hand: List[Dict[str, Any]],
+    energy: int,
+    stars: int,
+    alive_enemies: List[Dict[str, Any]],
+    player: Optional[Dict[str, Any]],
+    orbs=None,
+    round_num: int = 1,
+    max_cards_to_play: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Exact Pigeonhole-Principle lethal check for a single playable RandomEnemy multi-hit Attack
+    (e.g. Sword Boomerang+ with 4 hits vs 1 HP + 6 HP enemies -> guaranteed 100% lethal).
+    """
+    if not alive_enemies or (max_cards_to_play is not None and max_cards_to_play <= 0):
+        return None
+    if any(
+        monster_engine.does_enemy_split_on_death(e)
+        or monster_engine.does_enemy_respawn_on_death(e)
+        or get_enemy_status_amount(e, "SANDPIT") == 1
+        for e in alive_enemies
+    ):
+        return None
+    for c in hand:
+        if not c.get("can_play"):
+            continue
+        desc_low = str(c.get("description") or "").lower()
+        if c.get("target_type") != "RandomEnemy" and "random enemy" not in desc_low:
+            continue
+        if str(c.get("type") or "") != "Attack":
+            continue
+        c_cost = get_card_energy_cost(c, energy)
+        s_cost = get_card_star_cost(c)
+        if c_cost > energy or s_cost > stars:
+            continue
+        if "exhaust" in desc_low and "random" in desc_low:
+            continue
+        m_times = _RE_TIMES.search(desc_low) if "times" in desc_low else None
+        if not m_times:
+            continue
+        hits = int(m_times.group(1))
+        if hits < len(alive_enemies):
+            continue
+        total_req_hits = 0
+        possible = True
+        for e in alive_enemies:
+            ehp = int(e.get("hp") or 0)
+            eblk = int(e.get("block") or 0)
+            if ehp <= 0 or is_enemy_dying_or_untargetable(e):
+                continue
+            tot_dmg_e = estimate_card_damage(
+                c,
+                current_energy=energy,
+                enemy=e,
+                orbs=orbs,
+                alive_enemies=alive_enemies,
+                player=player,
+                include_orb_damage=False,
+                apply_enemy_caps=False,
+            )
+            per_hit_raw = max(0, tot_dmg_e // max(1, hits))
+            if per_hit_raw <= 0:
+                possible = False
+                break
+            curl_blk = get_enemy_status_amount(e, "CURL_UP") + get_enemy_status_amount(e, "SKITTISH")
+            htk_cap = get_enemy_status_amount(e, "HARD_TO_KILL")
+            has_hs = enemy_has_status(e, "HARDENED_SHELL")
+            hs_rem = get_enemy_status_amount(e, "HARDENED_SHELL") if has_hs else 0
+            if has_hs and ehp > hs_rem:
+                possible = False
+                break
+            is_intan = enemy_has_status(e, "INTANGIBLE")
+            slip_rem = get_enemy_status_amount(e, "SLIPPERY") if enemy_has_status(e, "SLIPPERY") else 0
+            rem_hp, rem_blk, rem_curl = ehp, eblk, curl_blk
+            k_needed = 0
+            while rem_hp > 0 and k_needed <= hits:
+                k_needed += 1
+                hd = 1 if is_intan else (1 if slip_rem > 0 else per_hit_raw)
+                if slip_rem > 0:
+                    slip_rem -= 1
+                if hd <= rem_blk:
+                    rem_blk -= hd
+                    continue
+                hp_loss = hd - rem_blk
+                rem_blk = 0
+                if htk_cap > 0:
+                    hp_loss = min(hp_loss, htk_cap)
+                if has_hs:
+                    hp_loss = min(hp_loss, hs_rem)
+                    hs_rem -= hp_loss
+                rem_hp -= hp_loss
+                if rem_hp > 0 and rem_curl > 0:
+                    rem_blk += rem_curl
+                    rem_curl = 0
+            if rem_hp > 0:
+                possible = False
+                break
+            total_req_hits += k_needed
+        if possible and total_req_hits <= hits:
+            return {
+                "action": "play_card",
+                "card_id": c.get("id"),
+                "name": c.get("name"),
+                "upgraded": bool(c.get("is_upgraded") or str(c.get("name") or "").endswith("+")),
+                "enchantment": _extract_card_enchantment(c) or None,
+                "current_cost": c_cost,
+                "target_id": None,
+                "label": str(c.get("name") or c.get("id") or "Card"),
+            }
+    return None
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float = 0.0) -> float:
@@ -2675,11 +2850,11 @@ def _is_malignant_status_or_curse(card: Dict[str, Any]) -> bool:
     ctype = str(card.get("type") or "").strip().lower()
     cid = _norm_card_id(card.get("id"))
     desc = str(card.get("description") or "").lower()
-    if ctype == "curse":
+    if cid in _MALIGNANT_STATUS_IDS:
         return True
-    if cid in _MALIGNANT_STATUS_IDS or any(tok in cid for tok in _MALIGNANT_STATUS_IDS):
-        return True
-    return ctype == "status" and any(w in desc for w in ("take ", "lose ", "damage", "exhaust", "cannot play"))
+    if ctype in ("status", "curse"):
+        return any(w in desc for w in ("take ", "lose ", "damage at the end of your turn", "end of your turn"))
+    return False
 
 
 def _card_has_goopy_enchant(card: Dict[str, Any]) -> bool:
@@ -3696,6 +3871,31 @@ def _init_turn_action_state(
     if max_cards_to_play is None:
         max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand)
     playable_cards = [c for c in hand if c.get("can_play")]
+    # Also include cards marked unplayable purely due to current energy/star deficit when hand contains an instant energy/star/free-hand generator
+    has_instant_resource_gen = any(
+        _is_unconditional_instant_energy_card(c, str(c.get("description") or "").lower())
+        or _estimate_card_instant_star_gain(c) > 0
+        or "all cards in your hand are free to play this turn" in str(c.get("description") or "").lower()
+        or _norm_card_id(c.get("id")) == "BULLET_TIME"
+        for c in playable_cards
+    )
+    if has_instant_resource_gen:
+        playable_ids = {id(c) for c in playable_cards}
+        for c in hand:
+            if id(c) in playable_ids or c.get("can_play"):
+                continue
+            ctype_c = str(c.get("type") or "").strip().lower()
+            desc_c = str(c.get("description") or "").lower()
+            raw_cost_c = str(c.get("cost", "1")).strip().upper()
+            if ctype_c in ("status", "curse") or "unplayable" in desc_c or raw_cost_c in ("-1", "-2"):
+                continue
+            c_cost_c = get_card_energy_cost(c, energy)
+            s_cost_c = get_card_star_cost(c)
+            if (raw_cost_c != "X" and c_cost_c > energy) or s_cost_c > stars:
+                playable_cards.append(c)
+                playable_ids.add(id(c))
+    else:
+        playable_ids = {id(c) for c in playable_cards}
     free_chain_cnt = sum(
         1 for c in playable_cards
         if get_card_energy_cost(c, energy) == 0
@@ -3746,7 +3946,7 @@ def _init_turn_action_state(
         get_card_star_cost(dc) >= 2 or "BIG_BANG" in _norm_card_id(dc.get("id"))
         for dc in draw_pile_cards
     )
-    unplayable_hand = [c for c in hand if not c.get("can_play")]
+    unplayable_hand = [c for c in hand if id(c) not in playable_ids]
     init_unplayable_all = len(unplayable_hand)
     init_unplayable_non_atk = sum(1 for c in unplayable_hand if c.get("type") != "Attack")
     draw_pile_def_density = (
@@ -3869,7 +4069,7 @@ def _init_turn_action_state(
             "slumber": get_enemy_status_amount(e, "SLUMBER"),
             "asleep": (
                 0
-                if monster_engine.is_slumbering_beetle(e)
+                if (monster_engine.is_slumbering_beetle(e) or _is_bygone_effigy(e))
                 else (
                     monster_engine.get_enemy_asleep_amount(e)
                     or (
@@ -5193,6 +5393,9 @@ def _expand_sim_beam_candidates(
                 continue
         if "HAVOC" in cid and c_cost > 0:
             continue
+        if norm_cid_pre == "HAVOC" and c_cost == 0:
+            if "draw_pile" in player and not player.get("draw_pile") and not player.get("discard_pile"):
+                continue
         tutor_mode_bs = _detect_draw_pile_tutor_mode(card)
         if tutor_mode_bs is not None and "draw_pile" in player:
             if len(sim["remaining"]) + init_unplayable_all >= 10:
@@ -5666,6 +5869,42 @@ def _expand_sim_beam_candidates(
                 new_str += int(m_str.group(1)) * replay_mult
                 is_temp_s = ("end of your turn" in desc_low or cid == "FLEX")
                 util += int(m_str.group(1)) * (2.0 if is_temp_s else 9.0) * replay_mult
+            # Enemy Strength grants (e.g. Fight Me!: "The enemy gains 1 Strength.")
+            if "strength" in desc_low and ("enemy gains" in desc_low or "enemies gain" in desc_low):
+                m_en_str = re.search(r"\b(?:the\s+)?enemy\s+gains?\s+(\d+)\s+strength\b", desc_low)
+                if m_en_str and t_en and t_en.get("hp", 0) > 0:
+                    t_en["str_up"] = int(t_en.get("str_up", 0)) + int(m_en_str.group(1)) * replay_mult
+                m_all_en_str = re.search(r"\b(?:all\s+)?enemies\s+gain\s+(\d+)\s+strength\b", desc_low)
+                if m_all_en_str:
+                    _a_str = int(m_all_en_str.group(1)) * replay_mult
+                    for hen in new_enemies:
+                        if hen.get("hp", 0) > 0:
+                            hen["str_up"] = int(hen.get("str_up", 0)) + _a_str
+            # 0E Havoc+ EV bonus (plays top of draw pile and exhausts it; stronger with Dark Embrace)
+            if norm_cid == "HAVOC" and c_cost == 0:
+                if hp > 6:
+                    _havoc_ev = 4.5 + (5.0 if get_player_status_amount(player, "DARK_EMBRACE") > 0 else 0.0)
+                    _dp_h = list(player.get("draw_pile") or [])
+                    if _dp_h:
+                        _haz_cnt_h = sum(1 for dc in _dp_h if _is_malignant_status_or_curse(dc))
+                        _havoc_ev += max(-2.0, 2.5 * (1.0 - _haz_cnt_h / len(_dp_h)))
+                    util += _havoc_ev * replay_mult
+            # Armaments+ hand-upgrade preview & ordering priority
+            new_armaments_upg = bool(sim.get("armaments_upg", False))
+            _arm_blk_bonus, _arm_dmg_bonus, _arm_rm_rand_exh, _arm_extra_draw = (0, 0, False, 0)
+            if new_armaments_upg:
+                _arm_blk_bonus, _arm_dmg_bonus, _arm_rm_rand_exh, _arm_extra_draw = _armaments_upgrade_preview(card)
+            if _is_armaments_upgrade_all(card) and not new_armaments_upg:
+                _unupg_rem = sum(
+                    1 for idx2 in sim["remaining"]
+                    if idx2 != c_idx
+                    and not bool(playable_cards[idx2].get("is_upgraded"))
+                    and not str(playable_cards[idx2].get("name") or "").endswith("+")
+                    and str(playable_cards[idx2].get("type") or "").strip().lower() not in ("status", "curse")
+                )
+                if _unupg_rem > 0:
+                    util += 6.0 * _unupg_rem
+                    new_armaments_upg = True
             m_dex = _RE_GAIN_DEX.search(desc_low) if ("gain" in desc_low and "dexterity" in desc_low) else None
             if m_dex and ("lose" not in desc_low or "end of your turn" in desc_low or cid == "SPEED_POTION"):
                 new_dex += int(m_dex.group(1)) * replay_mult
@@ -5751,6 +5990,8 @@ def _expand_sim_beam_candidates(
                         was_vambrace_active = bool(new_vambrace_active)
                         if norm_cid not in ("ENTRENCH", "MIRAGE"):
                             frail_mult = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
+                            if _arm_blk_bonus > 0:
+                                blk_gain += int(_arm_blk_bonus * frail_mult) * replay_mult
                             stretch_delta = new_stretch - init_stretch
                             if vambrace_baked_in:
                                 if was_vambrace_active:
@@ -5893,7 +6134,12 @@ def _expand_sim_beam_candidates(
             elif cid == "MAUL":
                 v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                 w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
-                dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * w_mult * v_mult)
+                s_mult = 0.7 if get_player_status_amount(player, "SHRINK") > 0 else 1.0
+                dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * w_mult * s_mult * v_mult)
+            if _arm_dmg_bonus > 0 and dmg_dealt > 0:
+                _av_m = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                _aw_m = (0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0) * (0.7 if get_player_status_amount(player, "SHRINK") > 0 else 1.0)
+                dmg_dealt += int(_arm_dmg_bonus * card_hits * _aw_m * _av_m) * replay_mult
 
             new_pen_nib = sim.get("pen_nib_cnt", -1)
             new_pen_nib_consumed = bool(sim.get("pen_nib_consumed", False))
@@ -5919,7 +6165,7 @@ def _expand_sim_beam_candidates(
                         new_orichalcum = False
                     if new_str != 0:
                         v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
-                        w_mult = 0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0
+                        w_mult = (0.75 if get_player_status_amount(player, "WEAK") > 0 else 1.0) * (0.7 if get_player_status_amount(player, "SHRINK") > 0 else 1.0)
                         if new_str > 0:
                             str_add = int(new_str * card_hits * w_mult * v_mult) * replay_mult
                         else:
@@ -5956,6 +6202,26 @@ def _expand_sim_beam_candidates(
                 dmg_dealt = max(0, dmg_dealt + jit_dmg_delta)
 
             is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
+            is_random_multi_bs = (
+                (card.get("target_type") == "RandomEnemy" or "random enemy" in desc_low)
+                and card_hits >= 2
+                and sum(1 for oe in new_enemies if oe.get("hp", 0) > 0 and not oe.get("is_dying")) > 1
+            )
+            if is_random_multi_bs:
+                _alive_rm = [oe for oe in new_enemies if oe.get("hp", 0) > 0 and not oe.get("is_dying")]
+                _per_h_rm = max(0, dmg_dealt // max(1, card_hits))
+                _rm_guaranteed_kill = False
+                if _per_h_rm > 0 and len(_alive_rm) <= card_hits:
+                    _req_rm = 0
+                    for _oe in _alive_rm:
+                        _cap_rm = int(_oe.get("hard_to_kill_cap") or 0)
+                        _eff_h_rm = min(_per_h_rm, _cap_rm) if _cap_rm > 0 else _per_h_rm
+                        _req_rm += (int(_oe["hp"]) + int(_oe.get("block", 0)) + _eff_h_rm - 1) // max(1, _eff_h_rm)
+                    _rm_guaranteed_kill = (_req_rm <= card_hits)
+                if not _rm_guaranteed_kill:
+                    # Conservative spread: never let RandomEnemy multi-hit pretend to deterministically kill a single target
+                    _share_hits = max(1, card_hits // max(1, len(_alive_rm)))
+                    dmg_dealt = min(dmg_dealt, _per_h_rm * _share_hits)
             hit_targets = new_enemies if is_aoe else [t_en]
             _pre_t_hp_rain = t_en["hp"] if (norm_cid == "RAIN_SHOT" and t_en) else 0
             _pre_t_hp_fist = t_en["hp"] if (deferred_post_dmg_blk > 0 and t_en) else 0
@@ -6390,6 +6656,18 @@ def _expand_sim_beam_candidates(
             # 2. Play SNAP after other playable cards planned for this turn so Retain goes onto an unplayed card!
             if cid == "SNAP" and rem_e >= 1 and len(sim["remaining"]) > 1:
                 util -= 2.5
+            # 3. Play random-exhaust / random-discard cards (e.g. unupgraded True Grit) strictly AFTER other affordable cards!
+            if (not _arm_rm_rand_exh) and ("random" in desc_low and ("exhaust" in desc_low or "discard" in desc_low)):
+                _rem_safe_playable = sum(
+                    1 for idx2 in sim["remaining"]
+                    if idx2 != c_idx
+                    and get_card_energy_cost(playable_cards[idx2], rem_e) <= rem_e
+                    and get_card_star_cost(playable_cards[idx2]) <= rem_s
+                    and str(playable_cards[idx2].get("type") or "").strip().lower() not in ("status", "curse")
+                    and not ("random" in str(playable_cards[idx2].get("description") or "").lower() and ("exhaust" in str(playable_cards[idx2].get("description") or "").lower() or "discard" in str(playable_cards[idx2].get("description") or "").lower()))
+                )
+                if _rem_safe_playable > 0:
+                    util -= min(12.0, 2.5 * _rem_safe_playable)
 
             # Utility value for Powers, Engine skills, and Draw cards (Rollout-on-Observation)
             is_turn_ended = False
@@ -6423,6 +6701,8 @@ def _expand_sim_beam_candidates(
                 if m_dr:
                     _d_tok = m_dr.group(1)
                     sieve_draw_cnt = 1 if _d_tok in ("a", "an") else int(_d_tok)
+            if _arm_extra_draw > 0:
+                sieve_draw_cnt += _arm_extra_draw
             card_own_draw_cnt = sieve_draw_cnt
             motif_draw_cnt = (
                 len(_gained_mels_bs) * int(sim.get("motif_amt") or 0)
@@ -6911,6 +7191,7 @@ def _expand_sim_beam_candidates(
             )
             _new_used_random_hand_loss = bool(sim.get("used_random_hand_loss", False)) or (
                 bool("random" in desc_low and ("discard" in desc_low or "exhaust" in desc_low))
+                and not _arm_rm_rand_exh
                 and not _pre_all_dead
             )
             new_harvest_kills = sim.get("harvest_kills", 0)
@@ -7018,6 +7299,7 @@ def _expand_sim_beam_candidates(
                 "vambrace_active": new_vambrace_active,
                 "facing": new_facing,
                 "violent_chord_ready": new_violent_chord_ready,
+                "armaments_upg": new_armaments_upg,
                 "shoot_played_to_discard": new_shoot_played_to_discard,
                 "bounce_returned": new_bounce_returned,
             }
@@ -7519,6 +7801,7 @@ def beam_search_best_turn_action(
         "violent_chord_ready": init_violent_chord_ready_bs,
         "shoot_played_to_discard": False,
         "bounce_returned": 0,
+        "armaments_upg": False,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
@@ -7739,9 +8022,24 @@ def beam_search_best_turn_action(
                         best_overall_unblk = unblk_val
                     if _is_guaranteed_lethal_sim(child_sim, unblk_val):
                         child_sim["_is_lethal"] = True
-                        if best_lethal_node is None or sc > best_lethal_score:
+                        if best_lethal_node is None:
                             best_lethal_node = child_sim
                             best_lethal_score = sc
+                        else:
+                            _cur_hk = int(child_sim.get("harvest_kills", 0))
+                            _best_hk = int(best_lethal_node.get("harvest_kills", 0))
+                            if _cur_hk > _best_hk or (
+                                _cur_hk == _best_hk
+                                and (
+                                    len(child_sim["trace"]) < len(best_lethal_node["trace"])
+                                    or (
+                                        len(child_sim["trace"]) == len(best_lethal_node["trace"])
+                                        and sc > best_lethal_score
+                                    )
+                                )
+                            ):
+                                best_lethal_node = child_sim
+                                best_lethal_score = sc
 
         if not next_candidates:
             break
@@ -9297,6 +9595,21 @@ def build_combat_advisor(
             max_cards_to_play=max_cards_to_play,
         )
         has_guaranteed_lethal = bool(bs_details.get("has_guaranteed_lethal", False))
+        if not has_guaranteed_lethal and not (harvest_ctx.get("active") and harvest_ctx.get("has_harvest_card")):
+            _rm_lethal_step = _check_random_multihit_guaranteed_lethal(
+                hand=hand,
+                energy=energy,
+                stars=stars,
+                alive_enemies=alive_enemies,
+                player=player,
+                orbs=orbs,
+                round_num=round_num,
+                max_cards_to_play=max_cards_to_play,
+            )
+            if _rm_lethal_step is not None:
+                has_guaranteed_lethal = True
+                bs_details["has_guaranteed_lethal"] = True
+                bs_details["lethal_plan_steps"] = [_rm_lethal_step]
         if has_guaranteed_lethal:
             lethal_steps = list(bs_details.get("lethal_plan_steps") or [])
             lethal_sequence = lethal_steps + [dict(end_turn_step)]
@@ -9396,7 +9709,8 @@ def build_combat_advisor(
     hazard_cards = []
     for c in hand:
         cid = _norm_card_id(c.get("id"))
-        if cid in {"BURN", "DECAY", "INFECTION", "WITHER", "TOXIC", "BECKON", "REGRET", "DISINTEGRATION", "BAD_LUCK"} or _is_malignant_status_or_curse(c):
+        ctype_w = str(c.get("type") or "").strip().lower()
+        if cid in _EOT_HAZARD_EXACT_IDS or (ctype_w in ("status", "curse") and _is_malignant_status_or_curse(c)):
             hazard_cards.append(str(c.get("name") or cid))
     if hazard_cards:
         warnings.append(f"End-of-turn hand hazards: {', '.join(hazard_cards)}")

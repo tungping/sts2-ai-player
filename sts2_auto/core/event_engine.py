@@ -2419,6 +2419,13 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 time.sleep(0.5)
             return
 
+    def _is_exhaust_pile_replay_card(c):
+        if not isinstance(c, dict):
+            return False
+        cid_e = str(c.get("id") or "").upper()
+        desc_e = str(c.get("description") or "").lower()
+        return ("HOWL_FROM_BEYOND" in cid_e) or ("exhaust pile" in desc_e and "play" in desc_e)
+
     if yield_for_agent and cards:
         if is_multi_select and len(cards) >= 2:
             return {
@@ -2430,6 +2437,24 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 "min_select": min_select,
                 "max_select": max_select,
                 "is_multi_select": True,
+            }
+        _is_exhaust_prompt = (
+            ("exhaust" in prompt)
+            and ("discard" not in prompt)
+            and ("replace" not in prompt)
+            and ("transform" not in prompt)
+            and ("transform" not in mode)
+        )
+        if _is_exhaust_prompt and any(_is_exhaust_pile_replay_card(c) for c in cards):
+            return {
+                "status": "YIELD_FOR_AGENT",
+                "yield_type": "COMBAT_HAND_SELECT_DECISION",
+                "cards": cards,
+                "prompt": hand_select.get("prompt", ""),
+                "mode": hand_select.get("mode", ""),
+                "min_select": min_select,
+                "max_select": max_select,
+                "is_multi_select": is_multi_select,
             }
         _is_simple_purge = (
             any(w in prompt for w in ["discard", "exhaust", "recycle", "transform", "replace"])
@@ -2559,6 +2584,9 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                         return (-240 if facing_damage else -200) + replay_protect
                     return ec
 
+                # 0. Exhaust-pile replay cards (e.g. Howl from Beyond): ALWAYS exhaust first when exhausting!
+                if (not is_discard) and _is_exhaust_pile_replay_card(c):
+                    return -6000
                 # 1. End-of-turn self-harm status cards (BECKON, TOXIC, BURN, DECAY, REGRET):
                 # When hp <= 12, prioritize above Sly (-5000) with -5500; otherwise -4500 (just after Sly)
                 if cid in ["BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"] or (
