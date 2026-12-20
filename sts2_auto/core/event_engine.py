@@ -2668,7 +2668,11 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     if facing_damage:
                         base += 40
                     return base
-                return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
+                ec_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
+                # Keep upgraded Bash+ (3 Vulnerable, 2E) over unupgraded 1-Vulnerable AoE (e.g. Thunderclap) when exhausting
+                if (not is_discard) and cid == "BASH" and is_upg:
+                    ec_val += 12.0
+                return ec_val
 
             if is_multi_select:
                 def _should_multi_discard(c):

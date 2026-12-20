@@ -284,11 +284,12 @@ public static partial class McpMod
         var enemies = new List<Dictionary<string, object?>>();
         var revivingEnemies = new List<Dictionary<string, object?>>();
         var entityCounts = new Dictionary<string, int>();
+        EnsureStableEntityMap(combatState);
         foreach (var creature in combatState.Enemies)
         {
             if (creature.IsAlive)
             {
-                enemies.Add(BuildEnemyState(creature, entityCounts));
+                enemies.Add(BuildEnemyState(creature, entityCounts, combatState));
                 continue;
             }
             bool isReviving = creature.Powers.Any(IsPowerReviving);

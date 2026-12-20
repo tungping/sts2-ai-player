@@ -1371,11 +1371,12 @@ public static partial class McpMod
         var enemies = new List<Dictionary<string, object?>>();
         var revivingEnemies = new List<Dictionary<string, object?>>();
         var entityCounts = new Dictionary<string, int>();
+        EnsureStableEntityMap(combatState);
         foreach (var creature in combatState.Enemies)
         {
             if (creature.IsAlive)
             {
-                enemies.Add(BuildEnemyState(creature, entityCounts));
+                enemies.Add(BuildEnemyState(creature, entityCounts, combatState));
                 continue;
             }
             string deadBaseId = creature.Monster?.Id.Entry ?? "unknown";
@@ -1470,6 +1471,40 @@ public static partial class McpMod
             {
                 state["facing"] = surrounded.Facing.ToString().ToLowerInvariant();
             }
+
+            // Per-turn exact telemetry from CombatHistory (survives mid-turn hand_select/card_select interrupts)
+            try
+            {
+                var combatHistory = CombatManager.Instance.History;
+                var liveCombatState = CombatManager.Instance.DebugOnlyGetState();
+                if (combatHistory != null && liveCombatState != null)
+                {
+                    int attacksPlayedThisTurn = 0;
+                    foreach (var entry in combatHistory.CardPlaysFinished)
+                    {
+                        if (entry.HappenedThisTurn(liveCombatState)
+                            && entry.CardPlay?.Card?.Owner == player
+                            && entry.CardPlay.Card.Type == CardType.Attack)
+                        {
+                            attacksPlayedThisTurn++;
+                        }
+                    }
+                    state["attacks_played_this_turn"] = attacksPlayedThisTurn;
+
+                    int exhaustedThisTurn = 0;
+                    foreach (var entry in combatHistory.Entries)
+                    {
+                        if (entry.HappenedThisTurn(liveCombatState)
+                            && entry is MegaCrit.Sts2.Core.Combat.History.Entries.CardExhaustedEntry exhEntry
+                            && exhEntry.Card?.Owner == player)
+                        {
+                            exhaustedThisTurn++;
+                        }
+                    }
+                    state["exhausted_this_turn"] = exhaustedThisTurn;
+                }
+            }
+            catch { /* non-fatal during state transitions */ }
 
             // Hand
             var hand = new List<Dictionary<string, object?>>();
@@ -1692,16 +1727,63 @@ public static partial class McpMod
         return list;
     }
 
-    private static Dictionary<string, object?> BuildEnemyState(Creature creature, Dictionary<string, int> entityCounts)
+    private static ICombatState? _stableEntityCombatState;
+    private static readonly object _stableEntityLock = new();
+    private static readonly Dictionary<uint, string> _stableEnemyEntityIds = new();
+    private static readonly Dictionary<string, int> _stableEntityBaseCounts = new();
+
+    private static void EnsureStableEntityMap(ICombatState combatState)
+    {
+        lock (_stableEntityLock)
+        {
+            if (!ReferenceEquals(_stableEntityCombatState, combatState))
+            {
+                _stableEntityCombatState = combatState;
+                _stableEnemyEntityIds.Clear();
+                _stableEntityBaseCounts.Clear();
+            }
+        }
+    }
+
+    private static string GetStableEnemyEntityId(ICombatState? combatState, Creature creature, Dictionary<string, int> entityCounts)
+    {
+        string baseId = creature.Monster?.Id.Entry ?? "unknown";
+        if (combatState == null)
+        {
+            if (!entityCounts.TryGetValue(baseId, out int fallbackCnt))
+                fallbackCnt = 0;
+            entityCounts[baseId] = fallbackCnt + 1;
+            return $"{baseId}_{fallbackCnt}";
+        }
+
+        lock (_stableEntityLock)
+        {
+            if (!ReferenceEquals(_stableEntityCombatState, combatState))
+            {
+                _stableEntityCombatState = combatState;
+                _stableEnemyEntityIds.Clear();
+                _stableEntityBaseCounts.Clear();
+            }
+            if (creature.CombatId.HasValue && _stableEnemyEntityIds.TryGetValue(creature.CombatId.Value, out string? existingId))
+            {
+                return existingId;
+            }
+            if (!_stableEntityBaseCounts.TryGetValue(baseId, out int nextIdx))
+                nextIdx = 0;
+            _stableEntityBaseCounts[baseId] = nextIdx + 1;
+            string stableId = $"{baseId}_{nextIdx}";
+            if (creature.CombatId.HasValue)
+            {
+                _stableEnemyEntityIds[creature.CombatId.Value] = stableId;
+            }
+            return stableId;
+        }
+    }
+
+    private static Dictionary<string, object?> BuildEnemyState(Creature creature, Dictionary<string, int> entityCounts, ICombatState? combatState = null)
     {
         var monster = creature.Monster;
-        string baseId = monster?.Id.Entry ?? "unknown";
-
-        // Generate entity_id like "spiny_toad_0"
-        if (!entityCounts.TryGetValue(baseId, out int count))
-            count = 0;
-        entityCounts[baseId] = count + 1;
-        string entityId = $"{baseId}_{count}";
+        string entityId = GetStableEnemyEntityId(combatState, creature, entityCounts);
 
         var state = new Dictionary<string, object?>
         {

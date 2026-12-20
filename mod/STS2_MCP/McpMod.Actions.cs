@@ -1300,17 +1300,13 @@ public static partial class McpMod
             return null;
         }
 
-        // Match by entity_id pattern (e.g., "spiny_toad_0")
-        // We rebuild the entity IDs the same way as BuildEnemyState
+        // Match by entity_id pattern (e.g., "spiny_toad_0") using the same stable per-combat map as BuildEnemyState
+        EnsureStableEntityMap(combatState);
         var entityCounts = new Dictionary<string, int>();
         foreach (var creature in combatState.Enemies)
         {
-            string baseId = creature.Monster?.Id.Entry ?? "unknown";
-            if (!entityCounts.TryGetValue(baseId, out int count))
-                count = 0;
-            entityCounts[baseId] = count + 1;
+            string generatedId = GetStableEnemyEntityId(combatState, creature, entityCounts);
             if (!creature.IsAlive) continue;
-            string generatedId = $"{baseId}_{count}";
 
             if (generatedId == entityId)
                 return creature;
