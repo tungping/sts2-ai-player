@@ -2560,6 +2560,22 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 )
             )
 
+            def _is_ethereal_curse_card(c):
+                if not isinstance(c, dict):
+                    return False
+                ctype_e = str(c.get("type") or "")
+                cid_e = str(c.get("id") or "").upper()
+                cdesc_e = str(c.get("description") or "").lower()
+                kw_e = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
+                return (
+                    (ctype_e == "Curse" or "ASCENDERS_BANE" in cid_e)
+                    and (
+                        "ASCENDERS_BANE" in cid_e
+                        or "ethereal" in cdesc_e
+                        or any("ethereal" in k for k in kw_e)
+                    )
+                )
+
             def discard_priority(c):
                 ctype = c.get("type", "")
                 cid = c.get("id", "").upper()
@@ -2571,8 +2587,16 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 replay_cnt = get_card_replay_count(c)
                 replay_protect = replay_cnt * 150.0 + enc_bonus
 
-                # BEGONE! / transform 保护：优先变形自残/诅咒/状态牌，其次未升级基础 Strike/Defend 和低价值牌，严禁变形高分主力卡或附魔/Replay卡
+                # Ethereal curses (e.g. Ascender's Bane, Clumsy) naturally exhaust at end of turn,
+                # so prioritize them below Status cards, basic Strikes/Defends, and low-value cards
+                # during exhaust, discard, and transform (while still protecting high-value cards).
+                _is_ethereal_curse = _is_ethereal_curse_card(c)
+
+                # BEGONE! / transform 保护：优先变形自残/非虚无诅咒/状态牌，其次未升级基础 Strike/Defend 和低价值牌，
+                # 虚无诅咒（自动虚无消耗）优先级低于状态牌与低收益牌，严禁变形高分主力卡或附魔/Replay卡
                 if "transform" in prompt or "transform" in mode:
+                    if _is_ethereal_curse:
+                        return 55
                     if is_status_or_curse_id(cid, ctype):
                         return -5000
                     ec = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
@@ -2605,9 +2629,14 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 # 2b. Protect Frantic Escape under Sandpit so we don't discard our survival card!
                 if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
                     return 10000 if min_sandpit <= 2 else 300
-                # 3. Never discard Ethereal Curses/Statuses (like Ascender's Bane / Dazed / Clumsy) into the Discard Pile!
-                #    Conversely, when EXHAUSTING (not is_discard), gladly exhaust them first!
-                if "ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"]):
+                # 3. Ethereal Curses (e.g. Ascender's Bane / Clumsy) naturally exhaust at end of turn:
+                #    - Discard: protect at 500 so they aren't cycled back into the Discard Pile.
+                #    - Exhaust: rank at 55 (strictly below Status cards, basic Strikes/Defends, and low-value cards,
+                #      while still preferring to exhaust them over high-value core cards).
+                #    Non-curse Ethereal Statuses (e.g. Dazed): protect from discard, gladly exhaust.
+                if _is_ethereal_curse:
+                    return 500 if is_discard else 55
+                if "ethereal" in cdesc and ctype == "Status":
                     return 500 if is_discard else -1500
                 if is_status_or_curse_id(cid, ctype):
                     return -1000
@@ -2653,6 +2682,8 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     prio = discard_priority(c)
                     if prio < 0:
                         return True
+                    if _is_ethereal_curse_card(c):
+                        return False
                     if _card_shoots_arrow(c) and arrows_avail_int == 0 and not has_arrow_recovery:
                         return True
                     if "unplayable" in cdesc_c or str(c.get("cost", "")) in ("-1", "-2"):

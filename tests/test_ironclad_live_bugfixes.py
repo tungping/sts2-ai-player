@@ -289,6 +289,91 @@ class TestIroncladLiveBugfixes(unittest.TestCase):
             )
             self.assertTrue(any(p.get("action") == "combat_select_card" and p.get("card_index") == 1 for p in posted))
 
+    def test_14_ethereal_curse_deprioritized_below_status_and_low_value_cards(self):
+        from sts2_auto.state import reset_run_history
+        reset_run_history()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = SessionCache(cache_path=f"{tmpdir}/cache.json")
+            # 1. Exhaust: prefers Status (Soot) over Ascender's Bane, and Strike over Clumsy
+            st_exh_status = {
+                "state_type": "hand_select",
+                "battle": {"enemies": [_enemy("EXO_0", "Exoskeleton", 18)]},
+                "player": {"hp": 50, "max_hp": 90, "block": 0, "energy": 1, "character": "IRONCLAD"},
+                "hand_select": {
+                    "prompt": "Choose a card to Exhaust.",
+                    "mode": "simple_select",
+                    "min_select": 1,
+                    "max_select": 1,
+                    "cards": [
+                        _card("ASCENDERS_BANE", "Ascender's Bane", ctype="Curse", cost="0", desc="Unplayable. Ethereal. Eternal.", idx=0, can_play=False),
+                        _card("SOOT", "Soot", ctype="Status", cost="0", desc="Unplayable.", idx=1, can_play=False),
+                    ],
+                },
+            }
+            posted_1 = []
+            event_engine.handle_hand_select(st_exh_status, api_post_fn=lambda p: (posted_1.append(p), {"status": "ok"})[1], yield_for_agent=False, session_cache=cache)
+            self.assertTrue(any(p.get("action") == "combat_select_card" and p.get("card_index") == 1 for p in posted_1))
+
+            st_exh_strike = {
+                "state_type": "hand_select",
+                "battle": {"enemies": [_enemy("EXO_0", "Exoskeleton", 18)]},
+                "player": {"hp": 50, "max_hp": 90, "block": 0, "energy": 1, "character": "IRONCLAD"},
+                "hand_select": {
+                    "prompt": "Choose a card to Exhaust.",
+                    "mode": "simple_select",
+                    "min_select": 1,
+                    "max_select": 1,
+                    "cards": [
+                        _card("CLUMSY", "Clumsy", ctype="Curse", cost="0", desc="Unplayable. Ethereal.", idx=0, can_play=False),
+                        _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost="1", desc="Deal 6 damage.", idx=1, target_type="AnyEnemy"),
+                    ],
+                },
+            }
+            posted_2 = []
+            event_engine.handle_hand_select(st_exh_strike, api_post_fn=lambda p: (posted_2.append(p), {"status": "ok"})[1], yield_for_agent=False, session_cache=cache)
+            self.assertTrue(any(p.get("action") == "combat_select_card" and p.get("card_index") == 1 for p in posted_2))
+
+            # 2. Multi-discard (e.g. Gambler's Brew): does NOT pick Ethereal Curse (Ascender's Bane)
+            st_disc = {
+                "state_type": "hand_select",
+                "battle": {"enemies": [_enemy("EXO_0", "Exoskeleton", 18)]},
+                "player": {"hp": 50, "max_hp": 90, "block": 0, "energy": 1, "character": "IRONCLAD"},
+                "hand_select": {
+                    "prompt": "Discard any number of cards.",
+                    "mode": "simple_select",
+                    "min_select": 0,
+                    "max_select": 2,
+                    "cards": [
+                        _card("ASCENDERS_BANE", "Ascender's Bane", ctype="Curse", cost="0", desc="Unplayable. Ethereal. Eternal.", idx=0, can_play=False),
+                        _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost="1", desc="Deal 6 damage.", idx=1, target_type="AnyEnemy"),
+                    ],
+                },
+            }
+            posted_3 = []
+            event_engine.handle_hand_select(st_disc, api_post_fn=lambda p: (posted_3.append(p), {"status": "ok"})[1], yield_for_agent=False, session_cache=cache)
+            picked_3 = [p.get("card_index") for p in posted_3 if p.get("action") == "combat_select_card"]
+            self.assertEqual(picked_3, [1])
+
+            # 3. Transform: prefers Strike over Ascender's Bane
+            st_tr = {
+                "state_type": "hand_select",
+                "battle": {"enemies": [_enemy("EXO_0", "Exoskeleton", 18)]},
+                "player": {"hp": 50, "max_hp": 90, "block": 0, "energy": 1, "character": "IRONCLAD"},
+                "hand_select": {
+                    "prompt": "Choose a card to Transform.",
+                    "mode": "simple_select",
+                    "min_select": 1,
+                    "max_select": 1,
+                    "cards": [
+                        _card("ASCENDERS_BANE", "Ascender's Bane", ctype="Curse", cost="0", desc="Unplayable. Ethereal. Eternal.", idx=0, can_play=False),
+                        _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost="1", desc="Deal 6 damage.", idx=1, target_type="AnyEnemy"),
+                    ],
+                },
+            }
+            posted_4 = []
+            event_engine.handle_hand_select(st_tr, api_post_fn=lambda p: (posted_4.append(p), {"status": "ok"})[1], yield_for_agent=False, session_cache=cache)
+            self.assertTrue(any(p.get("action") == "combat_select_card" and p.get("card_index") == 1 for p in posted_4))
+
 
 if __name__ == "__main__":
     unittest.main()

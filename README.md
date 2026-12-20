@@ -127,7 +127,7 @@ python3 -u autoplay.py 10
 │       └── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 ├── scripts/
 │   └── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
-├── tests/                                   # 离线全链路回归测试套件（365 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（366 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
