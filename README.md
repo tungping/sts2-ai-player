@@ -106,7 +106,7 @@ python3 -u autoplay.py 10
 │   ├── AGENTS.md                            # 严格二代机制范围、实机异常与 Bug 交接闭环规范
 │   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
 ├── mod/
-│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建、只读怪物意图/遭遇池暴露与动作执行；含 McpMod.MonsterModel.cs）
+│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建含卡牌 pool/is_colorless、只读怪物意图/遭遇池暴露与动作执行；含 McpMod.MonsterModel.cs）
 ├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0, 对齐游戏 v0.115.0)
 │   ├── __init__.py
 │   ├── config.py                            # 全局路径配置与 STS2 基础常量
@@ -127,7 +127,7 @@ python3 -u autoplay.py 10
 │       └── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 ├── scripts/
 │   └── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
-├── tests/                                   # 离线全链路回归测试套件（376 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（383 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
@@ -135,6 +135,7 @@ python3 -u autoplay.py 10
 │   ├── test_monster_intent_and_pool_model.py # 怪物意图状态机与分幕遭遇抽袋后验分布回归套件
 │   ├── test_act2_act3_live_bugfixes.py      # Act 2-3 v0.115.0 实机 10 项 Bug 回归（Intangible/Tainted/Afterimage/Sly/Hex/Sandpit/ID）
 │   ├── test_ironclad_live_bugfixes.py       # Ironclad v0.115.0 实机 Bug 回归（Fight Me!/Evil Eye/Dominate/Tender/Thrash/Expect a Fight+/Bloodletting+/Armaments+/Burning Pact+）
+│   ├── test_handover_regent_fixes.py        # Regent v0.115.0 实机 7 项 Bug 回归（Ravenous/Crash Landing Debris & Forge/Shriek+Kusarigama/The Gambit/Parry+Sovereign Blade/Bombardment & Beat Down & Pyramid/Heirloom Hammer+is_colorless）
 │   ├── test_v0114_and_potion_fixes.py       # v0.114.0/v0.115.0 战斗算牌、毒杀防溢出、遗物/事件与药水门禁回归
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
 ├── handover.md                              # 本地现场定位与 Bug 交接记录（.gitignore 忽略）

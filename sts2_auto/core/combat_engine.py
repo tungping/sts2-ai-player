@@ -1039,6 +1039,44 @@ def _is_exhaust_pile_replay_card_ce(card):
     return ("HOWL_FROM_BEYOND" in cid_e) or ("exhaust pile" in desc_e and "play" in desc_e)
 
 
+_KNOWN_COLORLESS_CARD_IDS = frozenset({
+    "DINGY_DAGGER", "THRUMMING_HATCHET",
+    "FINESSE", "FLASH_OF_STEEL", "MASTER_OF_STRATEGY", "MIND_BLAST",
+    "PROWESS", "PRODUCTION", "PANACHE", "PURITY", "MAYHEM", "ANOINTED",
+    "JACKPOT", "SHOCKWAVE", "CATASTROPHE", "BEAT_DOWN", "ULTIMATE_STRIKE",
+    "ULTIMATE_DEFEND", "PANIC_BUTTON", "DARK_SHACKLES",
+    "SECRET_TECHNIQUE", "SECRET_WEAPON", "DRAMATIC_ENTRANCE", "THINKING_AHEAD",
+    "HAND_OF_GREED", "APOTHEOSIS", "THE_GAMBIT", "ETERNAL_ARMOR", "STRATAGEM",
+})
+
+
+def _is_colorless_card(card):
+    """Returns True if card is a Colorless card (uses STS2_MCP `is_colorless`/`pool` metadata first)."""
+    if not isinstance(card, dict):
+        return False
+    if "is_colorless" in card and card["is_colorless"] is not None:
+        return bool(card["is_colorless"])
+    pool = str(card.get("pool") or "").strip().lower()
+    if pool:
+        return pool == "colorless"
+    return _norm_card_id(card.get("id")) in _KNOWN_COLORLESS_CARD_IDS
+
+
+def _safe_kusarigama_init(player, alive_enemy_count):
+    kusa = get_player_relic(player, "KUSARIGAMA")
+    if not kusa or alive_enemy_count != 1:
+        return -1
+    raw_cnt = kusa.get("counter")
+    if raw_cnt is not None:
+        try:
+            val = int(raw_cnt)
+            if val >= 0:
+                return val % 3
+        except (TypeError, ValueError):
+            pass
+    return int(player.get("attacks_played_this_turn") or 0) % 3
+
+
 def compute_eot_auto_block(player, orbs=None, hand=None, current_block=None, attacks_played=None):
     """
     Computes guaranteed automatic Block gained at the end of the player's turn:
@@ -2086,8 +2124,7 @@ def solve_lethal_knapsack(
     pen_nib_r_knap = get_player_relic(player, "PEN_NIB")
     pen_nib_init_knap = int(pen_nib_r_knap.get("counter", 0)) if pen_nib_r_knap else -1
     pen_nib_baked_knap = (pen_nib_init_knap == 9)
-    kusa_r_knap = get_player_relic(player, "KUSARIGAMA")
-    kusa_init_knap = int(kusa_r_knap.get("counter", 0)) if (kusa_r_knap and alive_enemy_count == 1) else -1
+    kusa_init_knap = _safe_kusarigama_init(player, alive_enemy_count)
 
     def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0, cur_arrows=None, cur_flutter=0, str_delta=0):
         dmg = estimate_card_damage(
@@ -4109,6 +4146,8 @@ def _init_turn_action_state(
             "has_hardened_shell": enemy_has_status(e, "HARDENED_SHELL"),
             "hardened_shell_rem": get_enemy_status_amount(e, "HARDENED_SHELL"),
             "flutter": get_enemy_status_amount(e, "FLUTTER"),
+            "shriek_threshold": get_enemy_status_amount(e, "SHRIEK"),
+            "ravenous": get_enemy_status_amount(e, "RAVENOUS"),
             "intangible": get_enemy_status_amount(e, "INTANGIBLE"),
             "slippery": get_enemy_status_amount(e, "SLIPPERY"),
             "stunned": enemy_has_status(e, "STUN"),
@@ -4248,6 +4287,10 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     non_minion_kills_count = 0
     non_minion_kill_score = 0.0
 
+    any_enemy_killed_this_turn = any(
+        en["hp"] <= 0 and en["init_hp"] > 0
+        for en in sim["enemies"]
+    )
     for en in sim["enemies"]:
         dead_pre = is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
         doomed_post = is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim)
@@ -4275,8 +4318,12 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 dmg_score += _ksc
                 non_minion_kill_score += _ksc
         else:
-            # Enemy survives to attack! Calculate its current attack damage (with Weak / Str-down / Native Enrage / JIT Skill Enrage)
-            en_atk_inc = _compute_sim_enemy_threat(en, sim, player, weak_mult)
+            # Ravenous (Corpse Slug): when another enemy dies during the player's turn, it eats it, becomes Stunned (0 dmg), and gains Strength.
+            ravenous_amt = int(en.get("ravenous") or 0)
+            ravenous_stunned = (any_enemy_killed_this_turn and ravenous_amt > 0)
+            en_atk_inc = 0 if ravenous_stunned else _compute_sim_enemy_threat(en, sim, player, weak_mult)
+            if ravenous_stunned and not doomed_post:
+                dmg_score -= float(ravenous_amt) * 1.5
             total_inc += en_atk_inc
             if en_atk_inc > 0 and en.get("paper_cuts", 0) > 0:
                 paper_cuts_risk += int(en["paper_cuts"])
@@ -5271,6 +5318,7 @@ def _expand_sim_beam_candidates(
     has_bound_in_hand = ctx.get("has_bound_in_hand", False)
     violent_chord_amt_bs = ctx.get("violent_chord_amt_bs", 0)
     tender_amt_bs = get_player_status_amount(player, "TENDER") if player else 0
+    init_parry_amt = get_player_status_amount(player, "PARRY") if player else 0
     has_split_or_respawn = ctx.get("has_split_or_respawn", False)
     atk3_relic_init = int(ctx.get("atk3_relic_init", 0))
     wither_spawn_dmg = int(ctx.get("wither_spawn_dmg", 3))
@@ -5803,9 +5851,15 @@ def _expand_sim_beam_candidates(
                     (c2.get("id") or "").upper() in ["BLUR", "PROLONG", "BARRICADE", "ENTRENCH", "BODY_SLAM"]
                     for c2 in hand
                 )
-                is_dire_emergency = (init_unblk >= 18 or init_unblk >= hp * 0.35 or init_unblk >= hp)
+                has_mayhem_risk = (
+                    get_player_status_amount(player, "MAYHEM") > 0
+                    or any(_norm_card_id(c2.get("id")) == "MAYHEM" for c2 in hand)
+                )
+                is_dire_emergency = (init_unblk >= hp)
                 if not has_active_retention and not has_retention_in_hand and not is_dire_emergency:
-                    util -= 80.0
+                    util -= 900.0
+                elif has_mayhem_risk and not is_dire_emergency:
+                    util -= 400.0
 
             new_accuracy_delta = sim.get("accuracy_delta", 0)
             if cid == "ACCURACY" or norm_cid == "ACCURACY":
@@ -5995,6 +6049,90 @@ def _expand_sim_beam_candidates(
                 m_cs = re.search(r"gain\s+(\d+)\s+block", desc_low)
                 cs_val = int(m_cs.group(1)) if m_cs else (3 if is_upg else 2)
                 new_child_of_stars += cs_val * replay_mult
+            new_parry_amt = int(sim.get("parry_amt", 0))
+            if norm_cid == "PARRY":
+                m_par = re.search(r"\bgains?\s+(\d+)\s+block\b", desc_low)
+                new_parry_amt += (int(m_par.group(1)) if m_par else (14 if is_upg else 10)) * replay_mult
+                if any(
+                    idx2 != c_idx and _norm_card_id(playable_cards[idx2].get("id")) in ("SOVEREIGN_BLADE", "BULWARK")
+                    for idx2 in sim["remaining"]
+                ):
+                    util += 4.0 * replay_mult
+            # Long-fight replay engine: Bombardment auto-plays every turn from Exhaust pile
+            if norm_cid == "BOMBARDMENT":
+                _rem_nm_hp_bm = sum(
+                    max(0, int(hen.get("hp") or 0))
+                    for hen in new_enemies
+                    if not hen.get("is_minion")
+                )
+                if _rem_nm_hp_bm >= 40:
+                    util += min(110.0, _rem_nm_hp_bm * 0.45) * replay_mult
+            # Beat Down: plays up to 3 random Attacks from discard pile
+            if norm_cid == "BEAT_DOWN" or ("play 3 random attacks" in desc_low and "discard pile" in desc_low):
+                _disc_atks = [
+                    dc for dc in (player.get("discard_pile") or [])
+                    if isinstance(dc, dict) and str(dc.get("type") or "") == "Attack"
+                ]
+                if _disc_atks:
+                    _disc_dmgs = [
+                        estimate_card_damage(
+                            dc,
+                            current_energy=sim["energy"],
+                            enemy=t_en["raw_ref"] if t_en else None,
+                            force_vulnerable=(t_en["vuln"] > 0) if t_en else False,
+                            alive_enemies=alive_enemies,
+                            player=player,
+                            include_orb_damage=False,
+                            apply_enemy_caps=False,
+                        )
+                        for dc in _disc_atks
+                    ]
+                    _avg_bd = sum(_disc_dmgs) / len(_disc_dmgs)
+                    _bd_hits = min(3, len(_disc_dmgs))
+                    _bd_conf = 1.0 if len(_disc_dmgs) <= 3 else 0.85
+                    util += min(180.0, _avg_bd * _bd_hits * _bd_conf * 1.9) * replay_mult
+            # Runic Pyramid + Crash Landing: Debris permanently clogs hand unless purgeable or lethal
+            if (norm_cid == "CRASH_LANDING" or "fill your hand with debris" in desc_low) and player_has_relic(player, "RUNIC_PYRAMID"):
+                _debris_add = max(0, 10 - max(0, int(sim.get("hand_count", len(hand))) - 1))
+                _has_purge_rem = any(
+                    idx2 != c_idx and _norm_card_id(playable_cards[idx2].get("id")) in ("PURITY", "SECOND_WIND", "FIEND_FIRE")
+                    for idx2 in sim["remaining"]
+                )
+                if _debris_add > 0 and not _has_purge_rem:
+                    util -= _debris_add * 14.0
+            # Heirloom Hammer: order before high-value Colorless cards in hand and credit copy value
+            if norm_cid == "HEIRLOOM_HAMMER" or ("choose a colorless card in your hand" in desc_low and "copy" in desc_low):
+                _best_copy_val = 0.0
+                for idx2 in sim["remaining"]:
+                    if idx2 == c_idx:
+                        continue
+                    _c2 = playable_cards[idx2]
+                    if not _is_colorless_card(_c2):
+                        continue
+                    _c2_cost = get_card_energy_cost(_c2, rem_e)
+                    _c2_type = str(_c2.get("type") or "")
+                    _affordable_mult = 1.0 if _c2_cost <= rem_e else 0.35
+                    if _c2_type == "Attack":
+                        _c2_dmg = estimate_card_damage(
+                            _c2,
+                            current_energy=rem_e,
+                            enemy=t_en["raw_ref"] if t_en else None,
+                            force_vulnerable=(t_en["vuln"] > 0) if t_en else False,
+                            alive_enemies=alive_enemies,
+                            player=player,
+                            include_orb_damage=False,
+                            apply_enemy_caps=False,
+                        )
+                        _c2_val = min(160.0, _c2_dmg * 2.2) * _affordable_mult
+                    elif _c2_type == "Skill" and is_block_card(_c2):
+                        _c2_blk = estimate_card_block(_c2, current_energy=rem_e, player=player, alive_enemies=alive_enemies)
+                        _c2_val = min(80.0, _c2_blk * 2.5) * _affordable_mult
+                    else:
+                        _c2_val = 12.0 * _affordable_mult
+                    if _c2_val > _best_copy_val:
+                        _best_copy_val = _c2_val
+                if _best_copy_val > 0:
+                    util += _best_copy_val * replay_mult
 
             # Defect Orb queue progression
             new_orbs = sim["orbs"]
@@ -6116,6 +6254,19 @@ def _expand_sim_beam_candidates(
                                 new_vambrace_active = False
                         new_orichalcum = False
                         new_blk += blk_gain
+            if norm_cid == "SOVEREIGN_BLADE" and new_parry_amt > init_parry_amt:
+                _parry_delta = new_parry_amt - init_parry_amt
+                _frail_m_p = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
+                _dex_add_p = (get_player_status_amount(player, "DEXTERITY") + new_dex) if init_parry_amt == 0 else new_dex
+                _parry_blk_p = max(0, int((_parry_delta + _dex_add_p) * _frail_m_p))
+                if new_unmovable:
+                    _parry_blk_p *= 2
+                    new_unmovable = False
+                if new_vambrace_active:
+                    _parry_blk_p *= 2
+                    new_vambrace_active = False
+                new_blk += _parry_blk_p * replay_mult
+                new_orichalcum = False
             stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
             if stretch_gain_bs > 0:
                 new_stretch += stretch_gain_bs
@@ -7350,6 +7501,7 @@ def _expand_sim_beam_candidates(
                 "plating_delta": new_plating_delta,
                 "black_hole_amt": new_black_hole,
                 "child_of_stars_amt": new_child_of_stars,
+                "parry_amt": new_parry_amt,
                 "vigor_used": new_vigor_used,
                 "osty_bonus": new_osty,
                 "sic_em": new_sic,
@@ -7607,6 +7759,13 @@ def beam_search_best_turn_action(
                 hen["extra_threat"] = 0.0
                 hen["hits"] = 1
                 hen["stunned"] = True
+        shriek_thr = int(hen.get("shriek_threshold") or 0)
+        if shriek_thr > 0 and hen["hp"] > 0 and hen["hp"] <= shriek_thr:
+            hen["shriek_threshold"] = 0
+            hen["threat"] = 0
+            hen["extra_threat"] = 0.0
+            hen["hits"] = 1
+            hen["stunned"] = True
 
     has_passive_eot_sources = bool(
         orbs
@@ -7707,6 +7866,7 @@ def beam_search_best_turn_action(
                 en.get("impaled", 0),
                 en.get("hardened_shell_rem", 0) if en.get("has_hardened_shell") else 0,
                 en.get("flutter", 0),
+                en.get("shriek_threshold", 0),
                 bool(en.get("stunned", False)),
                 bool(en.get("burrowed", False)),
                 bool(en.get("crab_rage", False)),
@@ -7738,6 +7898,7 @@ def beam_search_best_turn_action(
             int(sim.get("plating_delta", 0)),
             int(sim.get("black_hole_amt", 0)),
             int(sim.get("child_of_stars_amt", 0)),
+            int(sim.get("parry_amt", 0)),
             sim["osty_bonus"],
             int(sim.get("osty_hp", 0)),
             sim.get("is_turn_ended", False),
@@ -7828,8 +7989,8 @@ def beam_search_best_turn_action(
     pen_nib_baked_in = (pen_nib_init == 9)
     nunchaku_r = get_player_relic(player, "NUNCHAKU")
     nunchaku_init = int(nunchaku_r.get("counter", 0)) if nunchaku_r else -1
-    kusa_r = get_player_relic(player, "KUSARIGAMA")
-    kusa_init = int(kusa_r.get("counter", 0)) if (kusa_r and len(alive_enemies) == 1) else -1
+    kusa_init = _safe_kusarigama_init(player, len(alive_enemies))
+    init_parry_amt = get_player_status_amount(player, "PARRY") if player else 0
     track_arrows_bs, init_arrows_bs = _get_initial_arrow_state(player, hand)
     init_melodies_bs, init_melody_count_bs = _get_initial_melody_state(player, hand)
     exact_melodies_bs = _has_exact_melody_set(player)
@@ -7857,6 +8018,7 @@ def beam_search_best_turn_action(
         "plating_delta": 0,
         "black_hole_amt": get_player_status_amount(player, "BLACK_HOLE"),
         "child_of_stars_amt": get_player_status_amount(player, "CHILD_OF_THE_STARS"),
+        "parry_amt": init_parry_amt,
         "vigor_used": False,
         "osty_bonus": 0,
         "sic_em": False,
@@ -8635,7 +8797,7 @@ def _handle_combat_stage4_fallback(
                     (c2.get("id") or "").upper() in ["BLUR", "PROLONG", "BARRICADE", "ENTRENCH", "BODY_SLAM"]
                     for c2 in hand
                 )
-                if not has_active_ret and not has_ret_hand and (unblocked < 18 and unblocked < hp * 0.35):
+                if not has_active_ret and not has_ret_hand and unblocked < hp:
                     return (False, -2, 0, 0, -100)
             # Play Second Wind LAST among block cards so it doesn't exhaust good block/skill cards still in hand!
             if "SECOND_WIND" in cid:
@@ -8662,7 +8824,7 @@ def _handle_combat_stage4_fallback(
                     (c2.get("id") or "").upper() in ["BLUR", "PROLONG", "BARRICADE", "ENTRENCH", "BODY_SLAM"]
                     for c2 in hand
                 )
-                if not has_active_ret and not has_ret_hand and (unblocked < 18 and unblocked < hp * 0.35):
+                if not has_active_ret and not has_ret_hand and unblocked < hp:
                     continue
             # Never play Second Wind if there are 0 other non-Attack cards in hand (it would grant 0 Block and waste 1 Energy)!
             if "SECOND_WIND" in cid:

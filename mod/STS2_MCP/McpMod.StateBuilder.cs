@@ -1655,6 +1655,8 @@ public static partial class McpMod
             ["star_cost"] = GetStarCostDisplay(card),
             ["description"] = SafeGetCardDescription(card, pile),
             ["rarity"] = card.Rarity.ToString(),
+            ["pool"] = SafeGetText(() => card.Pool?.Id.Entry),
+            ["is_colorless"] = card.Pool?.IsColorless ?? false,
             ["is_upgraded"] = card.IsUpgraded,
             ["is_upgradable"] = card.IsUpgradable,
             ["keywords"] = BuildHoverTips(card.HoverTips)

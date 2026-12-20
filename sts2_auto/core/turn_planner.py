@@ -572,6 +572,8 @@ class CombatSequenceExecutor:
             exp_counts = snap.get("expected_hand_counts") or {}
             allow_shiv = int(snap.get("allow_shiv_add") or 0)
             allow_whistling = int(snap.get("allow_whistling_add") or 0)
+            allow_debris = int(snap.get("allow_debris_add") or 0)
+            allow_forge_sb = int(snap.get("allow_forge_sb_add") or 0)
             unexpected_card = False
             for sig, cnt in cur_counts.items():
                 exp_cnt = int(exp_counts.get(sig, 0))
@@ -582,6 +584,12 @@ class CombatSequenceExecutor:
                         continue
                     if sig.startswith("WHISTLING_ARROWS|") and allow_whistling > 0 and not draw_changed and diff <= allow_whistling:
                         allow_whistling -= diff
+                        continue
+                    if sig.startswith("DEBRIS|") and allow_debris > 0 and not draw_changed and diff <= allow_debris:
+                        allow_debris -= diff
+                        continue
+                    if sig.startswith("SOVEREIGN_BLADE|") and allow_forge_sb > 0 and not draw_changed and diff <= allow_forge_sb:
+                        allow_forge_sb -= diff
                         continue
                     unexpected_card = True
                     break
@@ -1051,8 +1059,20 @@ class CombatSequenceExecutor:
                 allow_shiv_add = (2 if is_upg else 1) * replay_mult
             elif norm_cid == "FAN_OF_KNIVES":
                 allow_shiv_add = 4 * replay_mult
+            allow_debris_add = 0
+            if norm_cid == "CRASH_LANDING" or "fill your hand with debris" in desc_low:
+                allow_debris_add = max(0, 10 - max(0, len(hand) - 1))
+            allow_forge_sb_add = 0
+            has_more_play_steps = any(
+                isinstance(rs, dict) and str(rs.get("action") or "").strip().lower() == "play_card"
+                for rs in remaining_steps
+            )
+            if (norm_cid == "BULWARK" or "forge " in desc_low) and not has_more_play_steps:
+                allow_forge_sb_add = 1
 
-            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES"):
+            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "CRASH_LANDING") or "fill your hand with debris" in desc_low:
+                fetches_or_creates_random = False
+            elif allow_forge_sb_add > 0 and "choose " not in desc_low and "random" not in desc_low:
                 fetches_or_creates_random = False
             else:
                 fetches_or_creates_random = bool(sv.get("creates_random_card")) or any(
@@ -1164,6 +1184,8 @@ class CombatSequenceExecutor:
                 "expected_hand_counts": exp_counts,
                 "allow_shiv_add": allow_shiv_add,
                 "allow_whistling_add": allow_whistling_add,
+                "allow_debris_add": allow_debris_add,
+                "allow_forge_sb_add": allow_forge_sb_add,
                 "step_triggers_new_info": bool(draws_cards or fetches_or_creates_random),
                 "attacks_played_this_turn": prev_atks + (replay_mult if ctype == "Attack" else 0),
                 "upgraded_all_hand": upgraded_all_hand,
