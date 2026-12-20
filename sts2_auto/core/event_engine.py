@@ -11,7 +11,15 @@ def _is_turn_transform_prompt(prompt: str) -> bool:
     p = str(prompt).lower()
     return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b.*\binto\b", p))
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
-from .combat_engine import _card_shoots_arrow, _card_dislodges_arrow, _is_attack_intent, player_has_relic
+from .combat_engine import (
+    _card_shoots_arrow,
+    _card_dislodges_arrow,
+    _is_attack_intent,
+    player_has_relic,
+    get_enemy_status_amount,
+    get_player_status_amount,
+    enemy_has_status,
+)
 from . import monster_engine
 from ..state import log, api_post as _default_api_post, run_history, get_current_deck, append_decision_journal
 from ..cards import (
@@ -2080,7 +2088,9 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         or bool(state.get("combat_state"))
         or bool(battle.get("is_play_phase"))
         or bool(alive_enemies)
-        or (bool(state.get("battle")) and (bool(player.get("hand")) or bool(player.get("draw_pile"))))
+        or bool(player.get("hand"))
+        or bool(player.get("draw_pile"))
+        or bool(player.get("discard_pile"))
     )
     if yield_for_agent and not is_in_combat and unselected:
         yield_payload = {
@@ -2509,6 +2519,21 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                                 else:
                                     incoming_now += 6
             facing_damage = incoming_now > (player_st.get("block", 0) or 0)
+            min_sandpit = min(
+                (
+                    get_enemy_status_amount(e, "SANDPIT")
+                    for e in (battle.get("enemies") or [])
+                    if int(e.get("hp") or 0) > 0 and get_enemy_status_amount(e, "SANDPIT") > 0
+                ),
+                default=0,
+            )
+            has_hex = (
+                get_player_status_amount(player_st, "HEX") > 0
+                or any(
+                    int(e.get("hp") or 0) > 0 and enemy_has_status(e, "HEX")
+                    for e in (battle.get("enemies") or [])
+                )
+            )
 
             def discard_priority(c):
                 ctype = c.get("type", "")
@@ -2549,6 +2574,9 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK"]
                 ):
                     return -5000
+                # 2b. Protect Frantic Escape under Sandpit so we don't discard our survival card!
+                if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
+                    return 10000 if min_sandpit <= 2 else 300
                 # 3. Never discard Ethereal Curses/Statuses (like Ascender's Bane / Dazed / Clumsy) into the Discard Pile!
                 #    Conversely, when EXHAUSTING (not is_discard), gladly exhaust them first!
                 if "ASCENDERS_BANE" in cid or ("ethereal" in cdesc and ctype in ["Status", "Curse"]):
@@ -2557,6 +2585,20 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     return -1000
                 if ctype == "Quest" or "SPOILS_MAP" in cid:
                     return -600
+                # 3b. Under HEX_POWER (all cards Ethereal), discarding an unaffordable high-value non-Exhaust card
+                #     saves it into the discard pile instead of letting it Ethereal-Exhaust at end of turn!
+                if is_discard and has_hex and get_card_energy_cost(c, cur_energy) > cur_energy:
+                    has_self_exhaust = any("exhaust" in k for k in kw_names) or bool(re.search(r"(?:^|[.\n]\s*)exhaust\b", cdesc))
+                    if not has_self_exhaust:
+                        is_basic_fodder = (
+                            (cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike" or cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend")
+                            and replay_cnt == 0
+                            and enc_bonus == 0
+                        )
+                        if is_basic_fodder:
+                            return 300
+                        rescue_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect + (60.0 if ctype == "Power" else 0.0)
+                        return -1500.0 - rescue_val
                 # 4. Protect Replay / Enchanted starter cards so Replay Defend/Strike is NEVER discarded/exhausted as fodder!
                 if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
                     if replay_cnt > 0 or enc_bonus > 0:

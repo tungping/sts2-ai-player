@@ -1305,11 +1305,11 @@ public static partial class McpMod
         var entityCounts = new Dictionary<string, int>();
         foreach (var creature in combatState.Enemies)
         {
-            if (!creature.IsAlive) continue;
             string baseId = creature.Monster?.Id.Entry ?? "unknown";
             if (!entityCounts.TryGetValue(baseId, out int count))
                 count = 0;
             entityCounts[baseId] = count + 1;
+            if (!creature.IsAlive) continue;
             string generatedId = $"{baseId}_{count}";
 
             if (generatedId == entityId)

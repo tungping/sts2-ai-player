@@ -470,12 +470,24 @@ public static partial class McpMod
         if (topOverlay is NCardGridSelectionScreen cardSelectScreen)
         {
             result["state_type"] = "card_select";
-            result["card_select"] = BuildCardSelectState(cardSelectScreen, runState);
+            var csDict = BuildCardSelectState(cardSelectScreen, runState);
+            if (currentRoom is CombatRoom activeCombatRoom && CombatManager.Instance.IsInProgress)
+            {
+                csDict["in_combat"] = true;
+                result["battle"] = BuildBattleState(runState, activeCombatRoom);
+            }
+            result["card_select"] = csDict;
         }
         else if (topOverlay is NChooseACardSelectionScreen chooseCardScreen)
         {
             result["state_type"] = "card_select";
-            result["card_select"] = BuildChooseCardState(chooseCardScreen, runState);
+            var csDict = BuildChooseCardState(chooseCardScreen, runState);
+            if (currentRoom is CombatRoom activeCombatRoom && CombatManager.Instance.IsInProgress)
+            {
+                csDict["in_combat"] = true;
+                result["battle"] = BuildBattleState(runState, activeCombatRoom);
+            }
+            result["card_select"] = csDict;
         }
         else if (topOverlay is NChooseABundleSelectionScreen bundleScreen)
         {
@@ -1366,6 +1378,8 @@ public static partial class McpMod
                 enemies.Add(BuildEnemyState(creature, entityCounts));
                 continue;
             }
+            string deadBaseId = creature.Monster?.Id.Entry ?? "unknown";
+            entityCounts[deadBaseId] = entityCounts.TryGetValue(deadBaseId, out int deadCnt) ? deadCnt + 1 : 1;
             bool isReviving = creature.Powers.Any(IsPowerReviving);
             if (isReviving)
             {

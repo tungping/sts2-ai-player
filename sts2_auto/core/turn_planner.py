@@ -109,6 +109,31 @@ def _extract_target_id(enemy_obj: Any) -> Optional[str]:
     return None
 
 
+def _resolve_alive_enemy_target(
+    req_tid_str: str,
+    alive_enemies: List[Dict[str, Any]],
+    target_alias_map: Optional[Dict[str, str]] = None,
+) -> Optional[Dict[str, Any]]:
+    if target_alias_map and req_tid_str in target_alias_map:
+        mapped_cid = str(target_alias_map[req_tid_str]).strip()
+        return next(
+            (
+                e for e in alive_enemies
+                if e.get("combat_id") is not None and str(e["combat_id"]).strip() == mapped_cid
+            ),
+            None,
+        )
+    return next(
+        (
+            e for e in alive_enemies
+            if (e.get("combat_id") is not None and str(e["combat_id"]).strip() == req_tid_str)
+            or (e.get("entity_id") is not None and str(e["entity_id"]).strip() == req_tid_str)
+            or (e.get("id") is not None and str(e["id"]).strip() == req_tid_str)
+        ),
+        None,
+    )
+
+
 def _card_sig(card: Dict[str, Any]) -> str:
     cid = _norm_card_id(card.get("id"))
     upg = 1 if bool(card.get("is_upgraded", False)) else 0
@@ -593,6 +618,16 @@ class CombatSequenceExecutor:
         act = str(step.get("action") or "").strip().lower()
         prev_atks = int((snap or {}).get("attacks_played_this_turn") or 0)
         source = str(queue_obj.get("source") or "agent")
+        target_alias_map: Dict[str, str] = dict((snap or {}).get("entity_to_combat_id") or {})
+        if snap is None:
+            for e in alive_enemies:
+                if e.get("combat_id") is None:
+                    continue
+                cid_s = str(e["combat_id"]).strip()
+                if e.get("entity_id") is not None:
+                    target_alias_map[str(e["entity_id"]).strip()] = cid_s
+                if e.get("id") is not None:
+                    target_alias_map[str(e["id"]).strip()] = cid_s
 
         # 3A. Potion execution
         if act == "use_potion":
@@ -649,15 +684,7 @@ class CombatSequenceExecutor:
                 bound_tid = None
             elif req_tid is not None:
                 req_tid_str = str(req_tid).strip()
-                t_en = next(
-                    (
-                        e for e in alive_enemies
-                        if (e.get("combat_id") is not None and str(e["combat_id"]).strip() == req_tid_str)
-                        or (e.get("entity_id") is not None and str(e["entity_id"]).strip() == req_tid_str)
-                        or (e.get("id") is not None and str(e["id"]).strip() == req_tid_str)
-                    ),
-                    None,
-                )
+                t_en = _resolve_alive_enemy_target(req_tid_str, alive_enemies, target_alias_map)
                 if t_en is None:
                     return self._clear_and_yield(
                         state,
@@ -690,6 +717,7 @@ class CombatSequenceExecutor:
                 "allow_shiv_add": 0,
                 "step_triggers_new_info": pot_new_info,
                 "attacks_played_this_turn": prev_atks,
+                "entity_to_combat_id": target_alias_map,
             }
 
             post_payload: Dict[str, Any] = {"action": "use_potion", "slot": chosen_pot.get("slot", req_slot)}
@@ -868,15 +896,7 @@ class CombatSequenceExecutor:
                 req_tid = step.get("target_id") if step.get("target_id") is not None else step.get("target")
                 if req_tid is not None:
                     req_tid_str = str(req_tid).strip()
-                    target_enemy_obj = next(
-                        (
-                            e for e in alive_enemies
-                            if (e.get("combat_id") is not None and str(e["combat_id"]).strip() == req_tid_str)
-                            or (e.get("entity_id") is not None and str(e["entity_id"]).strip() == req_tid_str)
-                            or (e.get("id") is not None and str(e["id"]).strip() == req_tid_str)
-                        ),
-                        None,
-                    )
+                    target_enemy_obj = _resolve_alive_enemy_target(req_tid_str, alive_enemies, target_alias_map)
                     if target_enemy_obj is None:
                         return self._clear_and_yield(
                             state,
@@ -1147,6 +1167,7 @@ class CombatSequenceExecutor:
                 "step_triggers_new_info": bool(draws_cards or fetches_or_creates_random),
                 "attacks_played_this_turn": prev_atks + (replay_mult if ctype == "Attack" else 0),
                 "upgraded_all_hand": upgraded_all_hand,
+                "entity_to_combat_id": target_alias_map,
             }
 
             post_payload = {"action": "play_card", "card_index": resolved_card["index"]}
