@@ -598,10 +598,12 @@ class CombatSequenceExecutor:
                 no_playable_left = (
                     int(player.get("energy") or 0) <= 0
                     and not _has_playable_card_in_hand(hand, player)
-                    and bool(steps_peek)
-                    and all(
-                        isinstance(s, dict) and str(s.get("action") or "").strip().lower() == "end_turn"
-                        for s in steps_peek
+                    and (
+                        not steps_peek
+                        or all(
+                            isinstance(s, dict) and str(s.get("action") or "").strip().lower() == "end_turn"
+                            for s in steps_peek
+                        )
                     )
                 )
                 if not no_playable_left:
@@ -1058,7 +1060,7 @@ class CombatSequenceExecutor:
             elif norm_cid == "HIDDEN_DAGGERS":
                 allow_shiv_add = (2 if is_upg else 1) * replay_mult
             elif norm_cid == "FAN_OF_KNIVES":
-                allow_shiv_add = 4 * replay_mult
+                allow_shiv_add = (5 if is_upg else 4) * replay_mult
             allow_debris_add = 0
             if norm_cid == "CRASH_LANDING" or "fill your hand with debris" in desc_low:
                 allow_debris_add = max(0, 10 - max(0, len(hand) - 1))
@@ -1246,7 +1248,13 @@ class CombatSequenceExecutor:
                         isinstance(s, dict) and str(s.get("action") or "").strip().lower() != "end_turn"
                         for s in lethal_seq
                     )
-                    if has_non_end_turn_lethal:
+                    _harvest_active = bool(fresh_adv.get("harvest_lock_active"))
+                    _lethal_has_harvest = any(
+                        isinstance(s, dict)
+                        and str(s.get("card_id") or "").upper().replace("CARD.", "").strip() in ("FEED", "HAND_OF_GREED", "THE_HUNT")
+                        for s in lethal_seq
+                    )
+                    if has_non_end_turn_lethal and not (_harvest_active and not _lethal_has_harvest):
                         session_cache.consume_combat_decision("combat_turn_plan", "active")
                         seq_str = " -> ".join(
                             str(s.get("label") or s.get("card_id") or s.get("action") or "")

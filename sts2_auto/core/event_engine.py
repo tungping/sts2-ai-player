@@ -2284,7 +2284,18 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     else:
         if is_in_combat:
             if yield_for_agent:
-                if screen_type == "choose" or "discover" in prompt or "create" in prompt or ("add " in prompt and "hand" in prompt and not "discard pile" in prompt):
+                is_from_draw_pile = (
+                    ("from your draw pile" in prompt)
+                    or ("draw pile" in prompt and not is_to_draw_pile)
+                    or ("put" in prompt and "hand" in prompt and "discard pile" not in prompt)
+                    or (
+                        prompt.strip(" .!").lower() in ("choose a card", "select a card", "choose 1 card", "select 1 card")
+                        and not is_to_draw_pile
+                        and "discard pile" not in prompt
+                        and "exhaust pile" not in prompt
+                    )
+                )
+                if screen_type == "choose" or is_from_draw_pile or "discover" in prompt or "create" in prompt or ("add " in prompt and "hand" in prompt and not "discard pile" in prompt):
                     battle_ctx = state.get("battle") or (run_history.get("last_combat_state") or {}).get("battle") or {}
                     alive_en_ctx = [e for e in (battle_ctx.get("enemies") or []) if int(e.get("hp") or 0) > 0]
                     kd_adv = monster_engine.evaluate_knowledge_demon_curse_choice(
@@ -2296,6 +2307,8 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                         "cards": unselected,
                         "prompt": card_select.get("prompt", ""),
                     }
+                    if is_from_draw_pile:
+                        payload_choice["is_from_draw_pile"] = True
                     if kd_adv.get("is_curse_of_knowledge"):
                         payload_choice["curse_of_knowledge_advisory"] = kd_adv
                     if run_history.get("act_boss"):
@@ -2463,8 +2476,16 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             or mode == "upgrade_select"
             or "upgrade" in prompt
         )
+        _clean_prompt = prompt.strip(" .!").lower()
+        _is_generic_copy_prompt = _clean_prompt in (
+            "choose a card",
+            "select a card",
+            "choose a card to copy",
+            "select a card to copy",
+        )
         _is_high_value_choice = (not _is_simple_purge) and (
-            any(
+            _is_generic_copy_prompt
+            or any(
                 kw in prompt
                 for kw in (
                     "retain",

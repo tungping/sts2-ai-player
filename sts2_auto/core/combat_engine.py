@@ -448,6 +448,24 @@ def _is_minion_enemy_default(enemy) -> bool:
     return False
 
 
+def _is_reviving_or_fleeing_minion(enemy) -> bool:
+    """True for MINION_POWER (flees on leader death) or ILLUSION_POWER (revives) enemies."""
+    if not isinstance(enemy, dict):
+        return False
+    eid_l = str(enemy.get("entity_id") or enemy.get("id") or "").lower()
+    name_l = str(enemy.get("name") or "").lower()
+    if any(w in eid_l or w in name_l for w in ("illusion", "parafright")):
+        return True
+    for st in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
+        if isinstance(st, dict):
+            sid = str(st.get("id") or st.get("name") or "").upper()
+            if any(w in sid for w in ("MINION_POWER", "ILLUSION_POWER", "ILLUSION")):
+                return True
+            if sid == "MINION":
+                return True
+    return False
+
+
 def _effective_x_value(current_energy: int, player: Optional[Dict[str, Any]] = None) -> int:
     x_val = max(0, int(current_energy or 0))
     if player and player_has_relic(player, "CHEMICAL_X"):
@@ -522,7 +540,7 @@ def _get_shiv_generator_spec(
         cnt = int(m_cnt.group(1)) if m_cnt else 2
         return cnt * rep, is_upg, False, 2
     if nid == "FAN_OF_KNIVES":
-        cnt = int(m_cnt.group(1)) if m_cnt else 4
+        cnt = int(m_cnt.group(1)) if m_cnt else (5 if is_upg else 4)
         return cnt * rep, False, True, 0
     return None
 
@@ -2691,7 +2709,7 @@ def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, e
     if any(w in cid for w in [
         "QUIVER",
         "CATASTROPHE", "TREMBLE",
-        "FORGOTTEN_RITUAL", "RAGE",
+        "FORGOTTEN_RITUAL", "RAGE", "ABUNDANCE", "BURST",
         "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "DEADLY_POISON",
         "BOUNCING_FLASK", "HAZE", "OUTBREAK", "EXPOSE", "MALAISE",
         "ZAP", "GLACIER", "GLASSWORK", "DARKNESS", "WHITE_NOISE", "TEMPEST", "CHILL", "CHAOS",
@@ -2706,12 +2724,12 @@ def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, e
         return True
     if _is_pure_temp_mitigation_exhaust_skill(card, player):
         return False
-    if any(w in desc for w in ["poison", "vulnerable", "weak", "strength", "channel", "evoke", "summon", "shiv", "soul", "doom", "upgrade all"]):
+    if any(w in desc for w in ["poison", "vulnerable", "weak", "strength", "dexterity", "channel", "evoke", "summon", "shiv", "soul", "doom", "upgrade all"]):
         return True
     return False
 
 
-_HARVEST_CARD_IDS = frozenset({"FEED", "HAND_OF_GREED"})
+_HARVEST_CARD_IDS = frozenset({"FEED", "HAND_OF_GREED", "THE_HUNT"})
 _MALIGNANT_STATUS_IDS = frozenset(
     {
         "BECKON", "TOXIC", "BURN", "DECAY", "INFECTION", "WITHER", "REGRET",
@@ -3521,17 +3539,103 @@ def _score_live_pile_card(
     return max(0.5, score) if score > 0 else 0.5
 
 
+def _card_eot_hazard_damage(card: Dict[str, Any], hand_size_after: int = 5) -> Tuple[int, int]:
+    """Returns (blockable_eot_dmg, unblockable_hp_loss) for a single Status/Curse card in hand."""
+    if not isinstance(card, dict):
+        return 0, 0
+    cid = _norm_card_id(card.get("id"))
+    ctype = str(card.get("type") or "").strip().lower()
+    if ctype not in ("status", "curse") and cid not in _EOT_HAZARD_EXACT_IDS:
+        return 0, 0
+    cdesc = str(card.get("description") or "").lower()
+    if cid == "REGRET":
+        m_per = re.search(r"lose\s+(\d+)\s+hp\s+for\s+each\s+card", cdesc)
+        mult = int(m_per.group(1)) if m_per else 1
+        return 0, mult * max(1, hand_size_after)
+    m_take = re.search(r"take\s+(\d+)\s+damage", cdesc)
+    m_lose = re.search(r"lose\s+(\d+)\s+hp", cdesc)
+    if m_take:
+        return int(m_take.group(1)), 0
+    if m_lose:
+        return 0, int(m_lose.group(1))
+    if cid == "BAD_LUCK":
+        return 0, 13
+    if cid == "BECKON":
+        return 0, 6
+    if cid == "TOXIC":
+        return 5, 0
+    if cid in ("BURN", "DECAY"):
+        return 2, 0
+    if cid in ("INFECTION", "WITHER"):
+        return 3, 0
+    if cid == "DISINTEGRATION":
+        return 6, 0
+    return 0, 0
+
+
+def _compute_draw_hazard_risk(
+    draw_count: int,
+    draw_pile: list,
+    discard_pile: list,
+    hand_size_after: int = 5,
+) -> Tuple[float, int, int]:
+    """
+    Returns (expected_total_hazard_dmg, worst_case_blockable_dmg, worst_case_hp_loss)
+    from drawing `draw_count` cards out of `draw_pile` (and `discard_pile` on reshuffle).
+    """
+    n = max(0, int(draw_count or 0))
+    if n == 0 or (not draw_pile and not discard_pile):
+        return 0.0, 0, 0
+
+    def _haz_list(pile):
+        out = []
+        for c in pile:
+            b, h = _card_eot_hazard_damage(c, hand_size_after=hand_size_after)
+            if b > 0 or h > 0:
+                out.append((b, h))
+        return out
+
+    dp_haz = _haz_list(draw_pile)
+    exp_dmg = 0.0
+    worst_blk = 0
+    worst_hp = 0
+    if n <= len(draw_pile):
+        if dp_haz:
+            tot_dp = sum(b + h for b, h in dp_haz)
+            exp_dmg = (tot_dp / len(draw_pile)) * n
+            dp_sorted = sorted(dp_haz, key=lambda x: x[0] + x[1], reverse=True)[:n]
+            worst_blk = sum(b for b, _ in dp_sorted)
+            worst_hp = sum(h for _, h in dp_sorted)
+    else:
+        if dp_haz:
+            exp_dmg += sum(b + h for b, h in dp_haz)
+            worst_blk += sum(b for b, _ in dp_haz)
+            worst_hp += sum(h for _, h in dp_haz)
+        rem = min(n - len(draw_pile), len(discard_pile))
+        if rem > 0 and discard_pile:
+            dc_haz = _haz_list(discard_pile)
+            if dc_haz:
+                tot_dc = sum(b + h for b, h in dc_haz)
+                exp_dmg += (tot_dc / len(discard_pile)) * rem
+                dc_sorted = sorted(dc_haz, key=lambda x: x[0] + x[1], reverse=True)[:rem]
+                worst_blk += sum(b for b, _ in dc_sorted)
+                worst_hp += sum(h for _, h in dc_sorted)
+    return exp_dmg, worst_blk, worst_hp
+
+
 def evaluate_draw_action_expected_value(
     draw_count: int,
     sim: Dict[str, Any],
     player: Dict[str, Any],
     alive_enemies: list,
+    extra_block_from_card: int = 0,
 ) -> float:
     """
     Live Hypergeometric & Reshuffle-Boundary Draw EV:
     - Case A (N <= |draw_pile|): exact hypergeometric mean utility over draw_pile.
     - Case B (N > |draw_pile|, K = |draw_pile|): deterministic top K utility plus
       discard_pile mean for remaining (N - K) minus Status/Curse reshuffle penalty.
+    - Incorporates EOT hand-hazard draw risk (e.g. Wither+2 concentration at low HP).
     """
     n = max(0, int(draw_count or 0))
     if n == 0:
@@ -3561,24 +3665,50 @@ def evaluate_draw_action_expected_value(
 
     if n <= len(draw_pile):
         mean_ev = sum(draw_scores) / len(draw_pile)
-        return round(mean_ev * n, 3)
+        total_ev = mean_ev * n
+    else:
+        # Case B: Draw depletes draw_pile (K cards deterministic) and reshuffles discard_pile
+        det_ev = sum(draw_scores)
+        rem_need = n - len(draw_pile)
+        if not discard_pile or rem_need <= 0:
+            total_ev = det_ev
+        else:
+            drawn_from_reshuffle = min(rem_need, len(discard_pile))
+            discard_scores = [
+                _score_live_pile_card(c, rem_e, rem_s, def_deficit, player, alive_enemies, orbs=orbs)
+                for c in discard_pile
+            ]
+            discard_mean = sum(discard_scores) / len(discard_pile)
+            bad_cnt = sum(1 for c in discard_pile if _is_status_or_curse_card(c))
+            bad_ratio = bad_cnt / len(discard_pile)
+            contam_penalty = drawn_from_reshuffle * bad_ratio * 12.0
+            total_ev = det_ev + drawn_from_reshuffle * discard_mean - contam_penalty
 
-    # Case B: Draw depletes draw_pile (K cards deterministic) and reshuffles discard_pile
-    det_ev = sum(draw_scores)
-    rem_need = n - len(draw_pile)
-    if not discard_pile or rem_need <= 0:
-        return round(det_ev, 3)
+    # EOT hand-hazard risk (Wither / Wither+2, Burn, Decay, Beckon, Bad Luck, etc.)
+    hp = int(player.get("hp") or 50)
+    cur_hand_cnt = int(sim.get("hand_count", len(player.get("hand") or ())))
+    exp_haz, worst_blk_haz, worst_hp_haz = _compute_draw_hazard_risk(
+        n, draw_pile, discard_pile, hand_size_after=cur_hand_cnt + n
+    )
+    if exp_haz > 0:
+        # Check whether player's spare Block buffer absorbs worst-case blockable hazards
+        if "enemies" in sim:
+            spare_blk = max(0, int(sim.get("block", 0)) - sum(
+                _compute_sim_enemy_threat(e, sim, player, 0.75)
+                for e in sim["enemies"]
+                if e.get("hp", 0) > 0
+            ))
+        else:
+            total_t = sum(int(e.get("threat") or 0) for e in (alive_enemies or []))
+            spare_blk = max(0, int(sim.get("block", player.get("block") or 0)) - total_t)
+        unblk_worst_haz = max(0, worst_blk_haz - spare_blk) + worst_hp_haz
+        low_hp_mult = 4.0 if hp <= 15 else (2.2 if hp <= 30 else 1.1)
+        total_ev -= exp_haz * low_hp_mult
+        if def_deficit == 0 and unblk_worst_haz >= hp:
+            total_ev -= 250.0
+        elif def_deficit == 0 and hp <= 18 and unblk_worst_haz >= max(1, hp - 3):
+            total_ev -= 90.0
 
-    drawn_from_reshuffle = min(rem_need, len(discard_pile))
-    discard_scores = [
-        _score_live_pile_card(c, rem_e, rem_s, def_deficit, player, alive_enemies, orbs=orbs)
-        for c in discard_pile
-    ]
-    discard_mean = sum(discard_scores) / len(discard_pile)
-    bad_cnt = sum(1 for c in discard_pile if _is_status_or_curse_card(c))
-    bad_ratio = bad_cnt / len(discard_pile)
-    contam_penalty = drawn_from_reshuffle * bad_ratio * 12.0
-    total_ev = det_ev + drawn_from_reshuffle * discard_mean - contam_penalty
     return round(total_ev, 3)
 
 
@@ -4439,7 +4569,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             player,
             init_enemies=init_enemies,
             sim_enemies=sim["enemies"],
-            is_dead_pre_fn=lambda hen: is_enemy_dead_pre_attack(hen, cur_accel, sim_node=sim),
+            # Player EOT debuffs (Constrict / Magic Bomb) trigger BEFORE enemy Poison ticks!
+            # Only clear them if the source enemy is actually dead during the player's turn.
+            is_dead_pre_fn=lambda hen: int(hen.get("hp") or 0) <= 0,
         )
         eot_status_dmg += debuff_eot_dmg
         eot_hp_loss += debuff_hp_loss
@@ -4527,6 +4659,13 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 preservation_bonus -= combat_unblk * 1.5
         if sim.get("next_turn_energy", 0) > 0:
             preservation_bonus += float(sim["next_turn_energy"]) * 8.5
+        if player_has_relic(player, "ICE_CREAM") and sim["energy"] > 0:
+            _ic_e = int(sim["energy"])
+            preservation_bonus += (
+                min(_ic_e, 4) * 8.5
+                + min(max(0, _ic_e - 4), 2) * 5.5
+                + max(0, _ic_e - 6) * 3.0
+            )
         if sim.get("aim_bonus", 0) > 0 and (
             "fool" in str(player.get("character") or "").lower()
             or any(_card_shoots_arrow(c) for c in hand)
@@ -4564,6 +4703,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     preservation_bonus += min(12.0, float(_se["next_exp_dmg"]) * 0.35)
                 elif _se.get("init_hp", 0) >= 80 or int((_se.get("raw_ref") or {}).get("max_hp") or 0) >= 100:
                     preservation_bonus += 6.0
+        for _se in sim["enemies"]:
+            if int(_se.get("weak") or 0) > int(_se.get("init_weak") or 0) and int(_se.get("threat") or 0) > 0 and not is_enemy_dead_pre_attack(_se, cur_accel, sim_node=sim):
+                preservation_bonus += min(10.0, float(_se["threat"]) * 0.35)
     else:
         surviving_next_exp = 0.0
     # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
@@ -4579,6 +4721,16 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     if not all_enemies_dead and unblk > 0 and surviving_next_exp > 0 and (hp - unblk) <= surviving_next_exp:
         hp_penalty += (min(float(hp), surviving_next_exp + 1.0) - float(hp - unblk)) * 22.0
     effective_minion_kills = 0 if all_enemies_dead else minion_kills
+    if not all_enemies_dead and any(not e["is_minion"] and e["hp"] > 0 for e in sim["enemies"]):
+        # Avoid inflating minion kill rewards when a non-minion leader is still alive and minions flee/revive.
+        effective_minion_kills = sum(
+            1 for en in sim["enemies"]
+            if en["is_minion"]
+            and not en["is_eye"]
+            and en.get("avoid_kill_pen", 0.0) <= 0
+            and is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+            and (int(en.get("threat") or 0) > 0 or not _is_reviving_or_fleeing_minion(en.get("raw_ref") or {}))
+        )
     total_score = (
         dmg_score
         + effective_minion_kills * 65.0
@@ -5496,10 +5648,13 @@ def _expand_sim_beam_candidates(
             for oe in sim["enemies"]
         )
         if is_targeted or is_shiv_targeted:
+            _is_harvest_bs_pre = (norm_cid_pre in _HARVEST_CARD_IDS)
             def _can_target_en_bs(en_obj):
                 if en_obj.get("hp", 0) <= 0:
                     return False
                 if not is_enemy_dead_pre_attack(en_obj, cur_accel_pre, sim_node=sim):
+                    return True
+                if _is_harvest_bs_pre and not en_obj.get("is_minion"):
                     return True
                 return (not en_obj.get("is_minion")) and has_live_minion_threat and ctype == "Attack"
 
@@ -5544,7 +5699,14 @@ def _expand_sim_beam_candidates(
         for t_idx in t_indices:
             target_en = sim["enemies"][t_idx]
             cur_accel = accel_amt + sim["bonus_accel"]
-            allow_leader_direct_kill = (not target_en.get("is_minion")) and target_en.get("hp", 0) > 0 and has_live_minion_threat and ctype == "Attack"
+            allow_leader_direct_kill = (
+                (not target_en.get("is_minion"))
+                and target_en.get("hp", 0) > 0
+                and (
+                    (has_live_minion_threat and ctype == "Attack")
+                    or (norm_cid_pre in _HARVEST_CARD_IDS)
+                )
+            )
             if is_targeted and is_enemy_dead_pre_attack(target_en, cur_accel, sim_node=sim) and not (has_eot_hazard_bs and is_block_card(card)) and not allow_leader_direct_kill:
                 continue
             if is_targeted and target_en["is_eye"] and (c_cost > 0 or s_cost > 0):
@@ -5593,6 +5755,14 @@ def _expand_sim_beam_candidates(
                 if hen.get("strangle", 0) > 0:
                     _apply_sim_damage_to_enemy(hen, hen["strangle"], hits=1, blockable=False)
             replay_mult = 1 + get_card_replay_count(card)
+            new_burst_charges = int(sim.get("burst_charges") or 0)
+            _burst_doubled_card = False
+            if ctype == "Skill" and norm_cid != "BURST" and new_burst_charges > 0:
+                replay_mult *= 2
+                new_burst_charges -= 1
+                _burst_doubled_card = True
+            if norm_cid == "BURST":
+                new_burst_charges += (2 if is_upg else 1) * replay_mult
             rem_e = 0 if str(card.get("cost", "")).upper() == "X" else (sim["energy"] - c_cost)
             rem_s = sim["stars"] - s_cost
             new_blk = sim["block"]
@@ -6020,11 +6190,45 @@ def _expand_sim_beam_candidates(
                 if _unupg_rem > 0:
                     util += 6.0 * _unupg_rem
                     new_armaments_upg = True
+            # Abundance / Abundance+: 0-cost Exhaust generating a free upgraded Power for this turn.
+            if norm_cid == "ABUNDANCE" or ("upgraded power" in desc_low and "this turn" in desc_low and "free" in desc_low):
+                if int(sim.get("hand_count", len(hand))) < 10:
+                    util += 38.0 * replay_mult
+                    if len(sim["trace"]) == 0:
+                        util += 8.0
+            # Burst / Burst+: credit synergy when playable Skills remain in hand (and avoid wasting when none remain).
+            if norm_cid == "BURST":
+                _rem_skills_b = sum(
+                    1 for idx2 in sim["remaining"]
+                    if idx2 != c_idx
+                    and str(playable_cards[idx2].get("type") or "") == "Skill"
+                    and _norm_card_id(playable_cards[idx2].get("id")) != "BURST"
+                )
+                if _rem_skills_b > 0:
+                    util += (10.0 if c_cost == 0 else 4.0) * replay_mult
+                else:
+                    util -= 14.0
             m_dex = _RE_GAIN_DEX.search(desc_low) if ("gain" in desc_low and "dexterity" in desc_low) else None
-            if m_dex and ("lose" not in desc_low or "end of your turn" in desc_low or cid == "SPEED_POTION"):
-                new_dex += int(m_dex.group(1)) * replay_mult
-                is_temp_d = "end of your turn" in desc_low
-                util += int(m_dex.group(1)) * (2.0 if is_temp_d else 9.0) * replay_mult
+            _dex_gain_amt = 0
+            _is_temp_d = ("end of your turn" in desc_low) or ("this turn" in desc_low) or (norm_cid == "ANTICIPATE")
+            if m_dex and ("lose" not in desc_low or "end of your turn" in desc_low or "this turn" in desc_low or cid == "SPEED_POTION"):
+                _dex_gain_amt = int(m_dex.group(1))
+            elif norm_cid == "ANTICIPATE":
+                _dex_gain_amt = 5 if is_upg else 3
+            elif norm_cid == "FOOTWORK":
+                _dex_gain_amt = 3 if is_upg else 2
+            elif norm_cid == "ABRASIVE":
+                _dex_gain_amt = 2 if is_upg else 1
+            if _dex_gain_amt > 0:
+                new_dex += _dex_gain_amt * replay_mult
+                util += _dex_gain_amt * (2.5 if _is_temp_d else 9.0) * replay_mult
+                # Ordering tie-breaker: play Dexterity buffs before remaining Block cards (including Toric Toughness!)
+                _rem_blk_after_dex = sum(
+                    1 for idx2 in sim["remaining"]
+                    if idx2 != c_idx and is_block_card(playable_cards[idx2])
+                )
+                if _rem_blk_after_dex > 0:
+                    util += min(12.0, 2.5 * _rem_blk_after_dex)
             m_foc = _RE_GAIN_FOC.search(desc_low) if ("gain" in desc_low and "focus" in desc_low) else None
             if m_foc:
                 new_focus += int(m_foc.group(1)) * replay_mult
@@ -6179,6 +6383,8 @@ def _expand_sim_beam_candidates(
             is_fisticuffs_blk = (norm_cid == "FISTICUFFS" or "gain block equal to" in desc_low)
             if is_block_card(card) and not _is_summon_only_card(card):
                 blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk, arrows_available=sim.get("arrows"))
+                if _burst_doubled_card and blk_gain > 0:
+                    blk_gain *= 2
                 # Evil Eye(+): double Block if a card was exhausted earlier this turn in sim (avoid double-counting when live telemetry already baked it in)
                 if (norm_cid == "EVIL_EYE" or "if you have exhausted a card this turn" in desc_low) and sim["exhausted_this_turn"] > 0 and int(player.get("exhausted_this_turn") or 0) == 0:
                     blk_gain *= 2
@@ -6254,6 +6460,17 @@ def _expand_sim_beam_candidates(
                                 new_vambrace_active = False
                         new_orichalcum = False
                         new_blk += blk_gain
+            # Toric Toughness(+): temporary Dexterity permanently snapshots into the start-of-turn Block buff for the next 2 turns!
+            if norm_cid == "TORIC_TOUGHNESS" or ("gain" in desc_low and "block" in desc_low and "start of the next" in desc_low and "turn" in desc_low):
+                _m_tt_t = re.search(r"next\s+(\d+)\s+turns?", desc_low)
+                _tt_turns = int(_m_tt_t.group(1)) if _m_tt_t else 2
+                _m_tt_b = re.search(r"gain\s+(\d+)\s+block", desc_low)
+                _tt_base = int(_m_tt_b.group(1)) if _m_tt_b else (7 if is_upg else 5)
+                _tt_tot_dex = get_player_status_amount(player, "DEXTERITY") + new_dex
+                _tt_snap_blk = max(0, _tt_base + _tt_tot_dex)
+                if get_player_status_amount(player, "FRAIL") > 0:
+                    _tt_snap_blk = int(_tt_snap_blk * 0.75)
+                util += _tt_snap_blk * _tt_turns * replay_mult * 2.6
             if norm_cid == "SOVEREIGN_BLADE" and new_parry_amt > init_parry_amt:
                 _parry_delta = new_parry_amt - init_parry_amt
                 _frail_m_p = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
@@ -6704,19 +6921,27 @@ def _expand_sim_beam_candidates(
                         if is_x_cost_debuff and is_apply_x_weak:
                             hen["weak"] += x_debuff_val * replay_mult
                         elif not m_str_loss and not is_lose_x_str:
-                            hen["weak"] += 2 * replay_mult
+                            _m_wk = re.search(r"\bapply\s+(\d+)\s+weak\b", desc_low)
+                            _wk_amt = int(_m_wk.group(1)) if _m_wk else (2 if ("leg_sweep" in norm_cid.lower() or "neutralize" not in norm_cid.lower()) else 1)
+                            hen["weak"] += _wk_amt * replay_mult
 
             p_add, acc_add, p_now = estimate_card_poison(
                 card, enemy=t_en["raw_ref"], player=player, alive_enemy_count=cur_alive_count, enemy_poison_override=t_en["poison"]
             )
             if p_add > 0:
+                _other_leader_alive_p = any(
+                    (not oe.get("is_minion")) and oe.get("hp", 0) > 0
+                    for oe in new_enemies
+                )
                 for hen in hit_targets:
                     if hen.get("artifact", 0) > 0:
                         hen["artifact"] -= 1
                     else:
-                        hen["poison"] += p_add
+                        hen["poison"] += p_add * replay_mult
                         if p_now:
                             _apply_sim_damage_to_enemy(hen, hen["poison"], hits=1, blockable=False, count_hit=False)
+                        if (not is_aoe) and _other_leader_alive_p and _is_reviving_or_fleeing_minion(hen.get("raw_ref") or {}):
+                            util -= 18.0 * replay_mult
             if acc_add > 0:
                 new_accel += acc_add
 
@@ -6921,8 +7146,13 @@ def _expand_sim_beam_candidates(
                 ctype == "Power"
                 or any(p in desc_low for p in ["whenever you draw", "when you draw", "whenever you gain", "at the start of your turn", "at the end of your turn"])
             )
-            if is_passive_draw_bs and "SWIFT" not in _extract_card_enchantment(card):
+            _is_swift_enc = "SWIFT" in _extract_card_enchantment(card)
+            if is_passive_draw_bs and not _is_swift_enc:
                 sieve_draw_cnt = 0
+            if _is_swift_enc:
+                sieve_draw_cnt = max(sieve_draw_cnt, 2)
+                if len(sim["trace"]) == 0:
+                    util += 6.0
             if norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low:
                 sieve_draw_cnt = min(3, init_melody_count_bs + new_melodies_cnt_bs)
             elif (
@@ -6984,6 +7214,13 @@ def _expand_sim_beam_candidates(
                 if not new_has_drawn:
                     if has_pile_telemetry:
                         draw_ev = evaluate_draw_action_expected_value(dr_cnt, sim_for_ev, player, alive_enemies)
+                        # Non-hazard pure block+draw card (e.g. Backflip) at 0 rem_e still cycles the deck safely
+                        if draw_ev < 0 and rem_e == 0 and is_block_card(card) and ("discard" not in desc_low) and not player_has_relic(player, "ICE_CREAM"):
+                            _dp_c = list(player.get("draw_pile") or [])
+                            _dc_c = list(player.get("discard_pile") or [])
+                            _exp_h, _wb_h, _wh_h = _compute_draw_hazard_risk(dr_cnt, _dp_c, _dc_c, hand_size_after=int(sim.get("hand_count", len(hand))) + dr_cnt)
+                            if _exp_h == 0 and not any(_is_status_or_curse_card(c_p) for c_p in _dp_c):
+                                draw_ev = 1.5
                         first_move_bonus = (
                             1.5
                             if (
@@ -7025,7 +7262,10 @@ def _expand_sim_beam_candidates(
                         for k in (card.get("keywords") or [])
                     )
                     _exh_tax = 2.0 if _has_exh_kw else 0.0
-                    util += max(2.0, _tut_best) - _exh_tax
+                    if _tut_best <= 0 and rem_e == 0:
+                        util -= 8.0
+                    else:
+                        util += max(2.0, _tut_best) - _exh_tax
                 else:
                     util += 10.0
             new_rem = sim["remaining"][:r_pos] + sim["remaining"][r_pos + 1 :]
@@ -7176,7 +7416,29 @@ def _expand_sim_beam_candidates(
                     if "discard" in desc_low and can_draw_now_bs and card_own_draw_cnt > 0:
                         util += 4.0  # Refund disc_pen when discarding Sly card for free value
                 if rem_disc_slots > 0 and new_bad_statuses:
-                    _purge_bad_statuses_list(new_bad_statuses, rem_disc_slots)
+                    rem_disc_slots = _purge_bad_statuses_list(new_bad_statuses, rem_disc_slots)
+                # For non-draw discard cards (e.g. Survivor, Concentrate), any remaining discard slots
+                # must come from unplayable fodder or the remaining hand cards (preventing Survivor
+                # from being ordered ahead of Defend/Block cards needed this turn!).
+                _is_batch_disc = (
+                    norm_cid in ("CALCULATED_GAMBLE", "REBOOT")
+                    or "discard your hand" in desc_low
+                    or "shuffle all" in desc_low
+                )
+                if rem_disc_slots > 0 and card_own_draw_cnt == 0 and not _is_batch_disc:
+                    _unpl_fodder = max(0, int(sim.get("unplayable_all_cnt", init_unplayable_all)) - len(new_bad_statuses))
+                    if _unpl_fodder > 0:
+                        rem_disc_slots = max(0, rem_disc_slots - _unpl_fodder)
+                    if rem_disc_slots > 0 and new_rem:
+                        _drop_order = sorted(
+                            range(len(new_rem)),
+                            key=lambda _p: (
+                                0 if _norm_card_id(playable_cards[new_rem[_p]].get("id")).startswith(("STRIKE_", "DEFEND_")) else 1,
+                                evaluate_card(playable_cards[new_rem[_p]]),
+                            ),
+                        )
+                        _drop_pos = set(_drop_order[:rem_disc_slots])
+                        new_rem = tuple(idx2 for _p, idx2 in enumerate(new_rem) if _p not in _drop_pos)
             new_bad_statuses_tuple = tuple(new_bad_statuses)
 
             # JIT Sequence hooks applied for subsequent cards in this turn
@@ -7469,9 +7731,16 @@ def _expand_sim_beam_candidates(
             )
             new_harvest_kills = sim.get("harvest_kills", 0)
             if norm_cid in _HARVEST_CARD_IDS:
+                _card_hk_now = 0
                 for hen in hit_targets:
                     if hen["id"] in pre_card_alive_non_minions and hen["hp"] <= 0:
-                        new_harvest_kills += 1
+                        _card_hk_now += 1
+                new_harvest_kills += _card_hk_now
+                # Penalize wasting Exhaust harvest card (The Hunt) on a non-lethal target so beam search holds it for Fatal.
+                if norm_cid == "THE_HUNT" and _card_hk_now == 0:
+                    util -= 28.0
+                elif _card_hk_now > 0:
+                    util += 40.0 * _card_hk_now
 
             action_label = f"{card.get('name', cid)}" + (f"->{t_en['name']}" if is_targeted else "")
             plan_step_entry = {
@@ -7578,6 +7847,7 @@ def _expand_sim_beam_candidates(
                 "armaments_upg": new_armaments_upg,
                 "shoot_played_to_discard": new_shoot_played_to_discard,
                 "bounce_returned": new_bounce_returned,
+                "burst_charges": new_burst_charges,
             }
             candidates.append(child_sim)
 
@@ -7946,6 +8216,7 @@ def beam_search_best_turn_action(
             int(sim.get("tainted_delta", 0)) if has_vital_spark_or_tainted else 0,
             int(sim.get("sandpit_delta", 0)) if has_sandpit_enemy else 0,
             bool(sim.get("fan_of_knives", False)),
+            int(sim.get("burst_charges", 0)),
             int(sim.get("hand_count", 0)) if has_shiv_gen_in_hand else 0,
             orb_sig,
             sim["played_ids_tuple"],
@@ -8030,6 +8301,7 @@ def beam_search_best_turn_action(
         "tainted_delta": 0,
         "sandpit_delta": 0,
         "fan_of_knives": get_player_status_amount(player, "FAN_OF_KNIVES") > 0,
+        "burst_charges": get_player_status_amount(player, "BURST"),
         "hand_count": len(hand),
         "remaining": tuple(range(len(playable_cards))),
         "played_ids_tuple": (),
@@ -9973,9 +10245,14 @@ def build_combat_advisor(
             )
         sandpit_warn = get_enemy_status_amount(e, "SANDPIT")
         if sandpit_warn == 1:
-            warnings.append(
-                f"Sandpit=1 CRITICAL: {ename} will eat & kill you this turn unless killed before acting or extended via Frantic Escape"
-            )
+            if has_guaranteed_lethal or _dies_before_atk(e):
+                warnings.append(
+                    f"Sandpit=1 (resolved): {ename} dies to Poison/pre-attack damage before eating you"
+                )
+            else:
+                warnings.append(
+                    f"Sandpit=1 CRITICAL: {ename} will eat & kill you this turn unless killed before acting or extended via Frantic Escape"
+                )
         intan_warn = get_enemy_status_amount(e, "INTANGIBLE")
         if intan_warn > 0:
             warnings.append(
@@ -10032,6 +10309,8 @@ def build_combat_advisor(
                 h_sources.append("Feed")
             if any(_norm_card_id(c.get("id")) == "HAND_OF_GREED" for c in all_piles):
                 h_sources.append("Hand of Greed")
+            if any(_norm_card_id(c.get("id")) == "THE_HUNT" for c in all_piles):
+                h_sources.append("The Hunt")
             if not h_sources:
                 h_sources.append("Harvest Card")
         if harvest_ctx.get("goopy_in_hand"):
@@ -10117,5 +10396,6 @@ def build_combat_advisor(
         "incoming_damage": int(incoming_damage),
         "effective_block": int(effective_block),
         "max_cards_playable": max_cards_to_play,
+        "harvest_lock_active": bool(harvest_ctx.get("active")),
         "warnings": warnings,
     }

@@ -1831,11 +1831,20 @@ def dispatch_state(
             session_cache.consume_combat_decision("combat_turn_plan", "active")
             in_combat_card_reward = (stype == "card_reward" and bool((state.get("card_reward") or {}).get("in_combat")))
             if stype in ("hand_select", "card_select") or in_combat_card_reward:
-                session_cache.set_combat_decision(
-                    "combat_turn_plan_meta",
-                    "popup_interrupt",
-                    f"SUB_INTERACTION_POPUP:{stype}",
-                )
+                _p_pop = state.get("player") or {}
+                _b_pop = state.get("battle") or {}
+                _h_pop = list(_p_pop.get("hand") if _p_pop.get("hand") is not None else (_b_pop.get("hand") or []))
+                _e_pop = _p_pop.get("energy")
+                _skip_zero_e_popup = False
+                if _e_pop is not None and int(_e_pop or 0) <= 0 and _h_pop:
+                    if not any(bool(c.get("can_play")) for c in _h_pop if isinstance(c, dict)):
+                        _skip_zero_e_popup = True
+                if not _skip_zero_e_popup:
+                    session_cache.set_combat_decision(
+                        "combat_turn_plan_meta",
+                        "popup_interrupt",
+                        f"SUB_INTERACTION_POPUP:{stype}",
+                    )
     _update_combat_journal_snapshot(state)
     _clear_stale_combat_transients(session_cache, state)
 

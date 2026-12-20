@@ -127,7 +127,7 @@ python3 -u autoplay.py 10
 │       └── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 ├── scripts/
 │   └── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
-├── tests/                                   # 离线全链路回归测试套件（383 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（401 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py # 核心审查回归套件
@@ -136,6 +136,7 @@ python3 -u autoplay.py 10
 │   ├── test_act2_act3_live_bugfixes.py      # Act 2-3 v0.115.0 实机 10 项 Bug 回归（Intangible/Tainted/Afterimage/Sly/Hex/Sandpit/ID）
 │   ├── test_ironclad_live_bugfixes.py       # Ironclad v0.115.0 实机 Bug 回归（Fight Me!/Evil Eye/Dominate/Tender/Thrash/Expect a Fight+/Bloodletting+/Armaments+/Burning Pact+）
 │   ├── test_handover_regent_fixes.py        # Regent v0.115.0 实机 7 项 Bug 回归（Ravenous/Crash Landing Debris & Forge/Shriek+Kusarigama/The Gambit/Parry+Sovereign Blade/Bombardment & Beat Down & Pyramid/Heirloom Hammer+is_colorless）
+│   ├── test_handover_silent_fixes.py        # Silent A10 v0.115.0 实机 17 项 Bug 回归（The Hunt Harvest/Swift Power/Constrict EOT/Abundance+/Dex+Toric Toughness/Minion & Illusion & Weak/Fan of Knives+/0E re-yield/Burst+/Backflip/Sandpit/Wish/Ice Cream/Survivor/Nightmare/Wither draw risk）
 │   ├── test_v0114_and_potion_fixes.py       # v0.114.0/v0.115.0 战斗算牌、毒杀防溢出、遗物/事件与药水门禁回归
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
 ├── handover.md                              # 本地现场定位与 Bug 交接记录（.gitignore 忽略）

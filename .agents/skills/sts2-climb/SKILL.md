@@ -200,9 +200,9 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `yield_type` | 触发场景 | 合法 `inject` 载荷示例 |
 | :--- | :--- | :--- |
 | `POTION_STOP_LOSS` | 精英/Boss 首回合、高未格挡战损、满药水槽掉血或差 $\le 20$ 伤强杀 | `{"decision": "use", "slot": 0, "target": "<optional enemy_id>"}` 或 `{"decision": "hold"}`（`hold` 自动锁定整个当前回合，跨能量消耗不重复打断） |
-| `COMBAT_GENERATED_CARD_CHOICE` | 战斗内印牌/发现三选一（含药水或卡牌生成的 `in_combat` 选择框） | `{"decision": "pick", "index": 0}` 或 `{"decision": "skip"}` |
+| `COMBAT_GENERATED_CARD_CHOICE` | 战斗内印牌/发现三选一及抽牌堆任意检索（如 `Wish` / 药水或卡牌生成的 `in_combat` 选择框） | `{"decision": "pick", "index": 0}` 或 `{"decision": "skip"}` |
 | `COMBAT_CARD_SELECT_DECISION` | 战斗内选牌弹窗（如非平凡弃牌堆捞牌 / 消耗选牌） | `{"indices": [0]}` / `{"target_card_ids": ["CARD_ID"]}` / `{"decision": "confirm"}` |
-| `COMBAT_HAND_SELECT_DECISION` | 战斗内手牌多选竞权（如 $\ge 2$ 张非基础功能牌竞争保留/放牌堆顶） | `{"indices": [0]}` / `{"target_card_ids": ["CARD_ID"]}` / `{"decision": "confirm"}` |
+| `COMBAT_HAND_SELECT_DECISION` | 战斗内手牌多选/高价值单选竞权（如 $\ge 2$ 张非基础功能牌竞争保留/放牌堆顶或 `Nightmare`/`Nightmare+` 复制选牌） | `{"indices": [0]}` / `{"target_card_ids": ["CARD_ID"]}` / `{"decision": "confirm"}` |
 | `ACT_TRANSITION` | 同局跨越幕数进入新幕（`cur_act > last_acknowledged_act`，未加 `--no-act-yield`） | `{"decision": "ack", "act_note": "<可选一句话幕间策略备忘>"}` 或 `{"decision": "continue"}` |
 | `LOSS_RECAP_SUMMARY` | 战败进入 `game_over (hp == 0)` 等待 AI 总结因果复盘（通关局绝不触发） | `{"model": "<实际模型版本>", "reflection": "<不超过 300 字的单行因果结论>"}` 或 `{"decision": "skip", "model": "<实际模型版本>"}` |
 | `USER_OUT_OF_COMBAT` | `--mode combat_only` 下处于局外界面（仅 `rewards` 自动拾金币，不点选牌/proceed/地图/商店/事件/菜单） | 用户直接在游戏客户端完成局外操作后重新运行 `step --mode combat_only`，或注入 `{"decision": "resume"}` |
