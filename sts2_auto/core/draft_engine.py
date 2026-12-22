@@ -1157,8 +1157,11 @@ def evaluate_card_upgrade(c, deck=None, character=""):
                 if cid != "TRUE_GRIT":
                     delta_score += 38.0
             elif "ethereal" in leap_txt:
+                # Removing Ethereal alone (e.g. Echo Form+) is a low-priority upgrade
+                # compared to cost reductions or scaling stats like Focus+/Orb Slots+.
+                # Apparition is handled explicitly above (+55.0).
                 if cid != "APPARITION":
-                    delta_score += 55.0
+                    delta_score += 10.0
             else:
                 delta_score += 25.0
 
@@ -1171,11 +1174,17 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         energy_gen_diff = int(adiffs.get("energy_gain") or 0)
         if energy_gen_diff > 0:
             delta_score += 45 * energy_gen_diff
+        next_turn_energy_diff = int(adiffs.get("next_turn_energy") or 0)
+        if next_turn_energy_diff > 0:
+            delta_score += 32 * next_turn_energy_diff
 
         scaling_keys = ("strength", "dexterity", "focus", "channel_count")
         for sk in scaling_keys:
             if int(adiffs.get(sk) or 0) > 0:
                 delta_score += int(adiffs[sk]) * 35
+        orb_slots_diff = int(adiffs.get("orb_slots") or 0)
+        if orb_slots_diff > 0:
+            delta_score += orb_slots_diff * 30
 
         dmg_diff = int(adiffs.get("damage") or 0)
         if dmg_diff > 0:

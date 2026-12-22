@@ -2584,6 +2584,74 @@ def step_autopilot(
         if hasattr(cache, "consume_combat_decision"):
             cache.consume_combat_decision("shop_degraded", "active")
         stype = state.get("state_type", "unknown")
+        if stype == "menu" and hasattr(cache, "consume_combat_decision"):
+            pending_menu_recap = cache.consume_combat_decision("loss_recap", "active")
+            if pending_menu_recap is not None:
+                is_mock = (api_post_fn is not None or api_get_fn is not None)
+                effective_recap_dir = recap_dir or (_state_mod.RECAP_DIR if _state_mod.RECAP_DIR != _DEFAULT_RECAP_DIR else None)
+                should_write_recap = (not is_mock) or (effective_recap_dir is not None)
+                snap = pending_menu_recap.get("yield_snapshot") if isinstance(pending_menu_recap, dict) else None
+                if isinstance(snap, dict):
+                    for _k in ("act", "floor", "character", "seed", "death_cause", "ancient_choice"):
+                        if snap.get(_k) not in (None, "") and run_history.get(_k) in (None, "", 0):
+                            run_history[_k] = snap[_k]
+                    if snap.get("killer") and (not run_history.get("last_enemy") or run_history.get("last_enemy") == "未知敌人"):
+                        run_history["last_enemy"] = snap["killer"]
+                    if snap.get("picked_cards") and not run_history.get("picked_cards"):
+                        run_history["picked_cards"] = list(snap["picked_cards"])
+                    if snap.get("act_digests") and not run_history.get("act_digests"):
+                        run_history["act_digests"] = list(snap["act_digests"])
+                    if snap.get("decision_journal") and not run_history.get("decision_journal"):
+                        run_history["decision_journal"] = list(snap["decision_journal"])
+                    if snap.get("model_version") and not run_history.get("model_version"):
+                        run_history["model_version"] = snap["model_version"]
+                raw_ref = ""
+                recap_model = _extract_model_from_payload(pending_menu_recap)
+                resolved_model = recap_model or _clean_model_version(run_history.get("model_version")) or cli_or_env_model
+                if resolved_model:
+                    run_history["model_version"] = resolved_model
+                if isinstance(pending_menu_recap, dict) and pending_menu_recap.get("decision") != "skip":
+                    raw_ref = str(pending_menu_recap.get("reflection") or pending_menu_recap.get("ai_reflection") or pending_menu_recap.get("summary") or "")
+                clean_ref = re.sub(r"\s+", " ", raw_ref).strip()[:300]
+                ai_reflection_recorded = bool(clean_ref)
+                run_history["loss_recap_pending"] = False
+                eff_cm = "manual (ooc_only)" if autonomy_mode == "ooc_only" else _resolve_combat_mode(combat_mode, None)
+                if should_write_recap:
+                    write_run_recap(
+                        is_win=False,
+                        ai_reflection=clean_ref or None,
+                        model_version=resolved_model or None,
+                        recap_dir=effective_recap_dir,
+                        sleep_delay=(0.0 if is_mock else None),
+                        autonomy_mode=autonomy_mode,
+                        game_mode=run_history.get("game_mode") or run_history.get("target_game_mode"),
+                        combat_mode=eff_cm,
+                        ascension=run_history.get("ascension"),
+                    )
+                res_summary = {
+                    "status": "RUN_COMPLETE",
+                    "victory": False,
+                    "final_hp": 0,
+                    "act": run_history.get("act", 1),
+                    "floor": run_history.get("floor", 1),
+                    "ascension": run_history.get("ascension"),
+                    "game_mode": run_history.get("game_mode") or run_history.get("target_game_mode") or "standard",
+                    "combat_mode": eff_cm,
+                    "character": run_history.get("character", ""),
+                    "seed": run_history.get("seed", ""),
+                    "model_version": resolved_model or "未注明",
+                    "autonomy_mode": autonomy_mode,
+                    "steps_executed": steps,
+                    "ai_reflection_recorded": ai_reflection_recorded,
+                    "returned_to_menu": True,
+                    "recap_written_from_snapshot": True,
+                }
+                cache.clear_combat_potion_decisions(keep_active=False, clear_all_combat_transient=True, clear_ooc=True)
+                cache.clear_run_state(clear_seed=False)
+                cache.clear_last_yield()
+                _cleanup_act_handoff_file(cache, is_mock=is_mock)
+                reset_run_history(preserve_config=True)
+                return res_summary
         in_cmb = is_in_combat_context(state)
         if in_cmb:
             ly_prev = cache.get_last_yield()
@@ -3083,6 +3151,16 @@ def normalize_and_apply_injection(
         else:
             clean_ref = re.sub(r"\s+", " ", str(data or "")).strip()[:300]
             norm_recap = {"decision": "submit" if clean_ref else "skip", "reflection": clean_ref, "model": inj_model}
+        if ly_type == "LOSS_RECAP_SUMMARY" and isinstance(ly_ctx, dict):
+            norm_recap["yield_snapshot"] = {
+                k: (list(ly_ctx[k]) if isinstance(ly_ctx.get(k), list) else ly_ctx.get(k))
+                for k in (
+                    "act", "floor", "character", "seed", "killer",
+                    "death_cause", "ancient_choice", "picked_cards",
+                    "act_digests", "decision_journal", "model_version",
+                )
+                if ly_ctx.get(k) not in (None, "")
+            }
         run_history["loss_recap_pending"] = False
         save_run_history_to_cache(session_cache)
         session_cache.set_combat_decision("loss_recap", "active", norm_recap)
@@ -4223,7 +4301,10 @@ def main(
                 if not isinstance(parsed_payload, (dict, list)):
                     raise ValueError("Payload must be a JSON object or array")
             except Exception as exc:
-                err_out = {"status": "ERROR", "error": f"Invalid --payload JSON: {exc}"}
+                err_out = {
+                    "status": "ERROR",
+                    "error": f"Invalid --payload JSON: {exc}. Hint: use valid JSON (no \\x27 escapes; e.g. python3 json.dumps). Pending yield state was preserved.",
+                }
                 print(_dump_json(err_out), flush=True)
                 return 1
             res = inject_and_continue(

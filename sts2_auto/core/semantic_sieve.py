@@ -234,6 +234,9 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         "eternal": False,
         "replay": 0,
         "unplayable": False,
+        # Built-in single-turn/next-turn counters
+        "orb_slots": 0,
+        "next_turn_energy": 0,
         # Built-in turn operators (when in_combat=True)
         "turn_cost_delta": 0,
         "no_draw": False,
@@ -274,13 +277,23 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         bracket_hits = int(m_bhits.group(1))
 
     # 2. Extract structured keywords from card["keywords"]
+    # Note: McpMod.Wiki.cs serializes card.HoverTips as keywords. Because Ethereal's hover tip
+    # references Exhaust, cards with Ethereal (e.g. Echo Form) leak "Exhaust" into keywords.
+    # Only trust "exhaust" from keywords alongside "ethereal" when description actually carries
+    # a standalone Exhaust keyword clause.
     kw_list = card.get("keywords") or []
     kw_names = [
         str(k.get("name", "") if isinstance(k, dict) else k).lower() for k in kw_list
     ]
+    has_ethereal_kw = any(re.search(r"\bethereal\b", kw) for kw in kw_names)
+    desc_has_standalone_exhaust = bool(
+        re.search(r"(?:^|[.;\n,])\s*exhaust\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
+    )
     for kw in kw_names:
         for base_kw in CARD_KEYWORDS_SET:
             if re.search(rf"\b{base_kw}\b", kw):
+                if base_kw == "exhaust" and has_ethereal_kw and desc.strip() and not desc_has_standalone_exhaust:
+                    continue
                 atomic[base_kw] = True
     atomic["replay"] = max(atomic["replay"], _extract_replay_from_keywords(kw_list))
 
@@ -359,6 +372,15 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         if matched_rule_out_of_combat:
             residual_clauses.append(clause)
             continue
+
+        # Next-turn energy extraction (before CONDITIONAL_PATTERNS catches "next turn")
+        for m in list(re.finditer(rf"\bnext\s+turn[,\s]+gain\s+(\d+)(?:\s+energy\b|\s*{ENERGY_ICON_RE})", rem, re.I)):
+            atomic["next_turn_energy"] += int(m.group(1))
+            rem = _erase_span(rem, m.start(), m.end())
+
+        for m in list(re.finditer(rf"\bnext\s+turn[,\s]+gain\s+({ENERGY_ICON_RE}(?:\s*(?:(?:,|and)\s*)?{ENERGY_ICON_RE})*)", rem, re.I)):
+            atomic["next_turn_energy"] += len(re.findall(ENERGY_ICON_RE, m.group(1), re.I))
+            rem = _erase_span(rem, m.start(), m.end())
 
         rem_clean_pre = _clean_residual_fragment(rem)
         if not rem_clean_pre:
@@ -556,6 +578,10 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             atomic["focus"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
+        for m in re.finditer(r"\bgain\s+(\d+)\s+orb\s+slots?\b", rem, re.I):
+            atomic["orb_slots"] += int(m.group(1))
+            rem = _erase_span(rem, m.start(), m.end())
+
         # 7. Regent Forge
         for m in re.finditer(r"\bforge\s+(\d+)\b", rem, re.I):
             atomic["forge"] += int(m.group(1))
@@ -673,11 +699,13 @@ def diff_card_upgrade(
         "block",
         "draw",
         "energy_gain",
+        "next_turn_energy",
         "star_gain",
         "summon",
         "osty_damage",
         "doom",
         "focus",
+        "orb_slots",
         "forge",
         "strength",
         "dexterity",
