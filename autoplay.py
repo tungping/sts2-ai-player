@@ -1836,8 +1836,23 @@ def dispatch_state(
                 _h_pop = list(_p_pop.get("hand") if _p_pop.get("hand") is not None else (_b_pop.get("hand") or []))
                 _e_pop = _p_pop.get("energy")
                 _skip_zero_e_popup = False
-                if _e_pop is not None and int(_e_pop or 0) <= 0 and _h_pop:
-                    if not any(bool(c.get("can_play")) for c in _h_pop if isinstance(c, dict)):
+                # Never suppress card_select / in-combat card_reward (e.g. Abundance+, Wish) which can add 0-cost cards;
+                # only suppress hand_select at 0E when no currently playable or Sly/Tactician/Reflex card can generate resources.
+                if stype == "hand_select" and _e_pop is not None and int(_e_pop or 0) <= 0 and _h_pop:
+                    _hs_cards = list((state.get("hand_select") or {}).get("cards") or [])
+                    _has_discard_gen = any(
+                        isinstance(c, dict)
+                        and (
+                            any(k in str(c.get("id") or "").upper() for k in ("TACTICIAN", "REFLEX"))
+                            or "sly" in str(c.get("description") or "").lower()
+                            or any(
+                                "sly" in str(kw.get("name") or kw.get("id") or "" if isinstance(kw, dict) else kw).lower()
+                                for kw in (c.get("keywords") or [])
+                            )
+                        )
+                        for c in (_h_pop + _hs_cards)
+                    )
+                    if not _has_discard_gen and not any(bool(c.get("can_play")) for c in _h_pop if isinstance(c, dict)):
                         _skip_zero_e_popup = True
                 if not _skip_zero_e_popup:
                     session_cache.set_combat_decision(

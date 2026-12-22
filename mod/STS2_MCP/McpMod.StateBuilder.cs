@@ -1379,8 +1379,7 @@ public static partial class McpMod
                 enemies.Add(BuildEnemyState(creature, entityCounts, combatState));
                 continue;
             }
-            string deadBaseId = creature.Monster?.Id.Entry ?? "unknown";
-            entityCounts[deadBaseId] = entityCounts.TryGetValue(deadBaseId, out int deadCnt) ? deadCnt + 1 : 1;
+            GetStableEnemyEntityId(combatState, creature, entityCounts);
             bool isReviving = creature.Powers.Any(IsPowerReviving);
             if (isReviving)
             {
@@ -1480,7 +1479,7 @@ public static partial class McpMod
                 if (combatHistory != null && liveCombatState != null)
                 {
                     int attacksPlayedThisTurn = 0;
-                    foreach (var entry in combatHistory.CardPlaysFinished)
+                    foreach (var entry in combatHistory.CardPlaysStarted)
                     {
                         if (entry.HappenedThisTurn(liveCombatState)
                             && entry.CardPlay?.Card?.Owner == player
@@ -1750,7 +1749,7 @@ public static partial class McpMod
     private static string GetStableEnemyEntityId(ICombatState? combatState, Creature creature, Dictionary<string, int> entityCounts)
     {
         string baseId = creature.Monster?.Id.Entry ?? "unknown";
-        if (combatState == null)
+        if (combatState == null || !creature.CombatId.HasValue)
         {
             if (!entityCounts.TryGetValue(baseId, out int fallbackCnt))
                 fallbackCnt = 0;
@@ -1766,7 +1765,7 @@ public static partial class McpMod
                 _stableEnemyEntityIds.Clear();
                 _stableEntityBaseCounts.Clear();
             }
-            if (creature.CombatId.HasValue && _stableEnemyEntityIds.TryGetValue(creature.CombatId.Value, out string? existingId))
+            if (_stableEnemyEntityIds.TryGetValue(creature.CombatId.Value, out string? existingId))
             {
                 return existingId;
             }
@@ -1774,10 +1773,7 @@ public static partial class McpMod
                 nextIdx = 0;
             _stableEntityBaseCounts[baseId] = nextIdx + 1;
             string stableId = $"{baseId}_{nextIdx}";
-            if (creature.CombatId.HasValue)
-            {
-                _stableEnemyEntityIds[creature.CombatId.Value] = stableId;
-            }
+            _stableEnemyEntityIds[creature.CombatId.Value] = stableId;
             return stableId;
         }
     }

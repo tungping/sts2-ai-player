@@ -292,6 +292,7 @@ public static partial class McpMod
                 enemies.Add(BuildEnemyState(creature, entityCounts, combatState));
                 continue;
             }
+            GetStableEnemyEntityId(combatState, creature, entityCounts);
             bool isReviving = creature.Powers.Any(IsPowerReviving);
             if (isReviving)
             {

@@ -177,7 +177,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
             enchantment={"id": "SWIFT", "name": "Swift"},
         )
         strike = _card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1, target_type="AnyEnemy")
-        enemy = _enemy("GREMLIN_0", "Gremlin", hp=60, max_hp=60, dmg=0)
+        enemy = _enemy("BOWLBUG_0", "Bowlbug", hp=60, max_hp=60, dmg=0)
         dp = [
             _card("BACKFLIP", "Backflip", cost=1, desc="Gain 5 Block. Draw 2 cards.", idx=10),
             _card("DEFLECT", "Deflect+", cost=0, desc="Gain 7 Block.", idx=11, upgraded=True),
@@ -400,8 +400,15 @@ class TestHandoverSilentFixes(unittest.TestCase):
             "player": _player([strike], energy=0, draw_pile=[strike]),
         }
         exec_tp = turn_planner.CombatSequenceExecutor()
-        res = exec_tp.execute_step(state, api_post_fn=lambda p: {"status": "ok"}, session_cache=cache, combat_mode="smart")
-        self.assertEqual(res["interrupt_reason"], "PLAN_COMPLETED_AWAITING_NEXT_ACTION")
+        posted_end = []
+        res = exec_tp.execute_step(
+            state,
+            api_post_fn=lambda p: (posted_end.append(p), {"status": "ok"})[1],
+            session_cache=cache,
+            combat_mode="smart",
+        )
+        self.assertEqual(res, {"kind": "STEP"})
+        self.assertEqual(posted_end, [{"action": "end_turn"}])
 
         # 8B: autoplay does not set popup_interrupt for hand_select when energy == 0 and no playable cards
         cache.set_combat_decision("combat_turn_plan", "active", {"steps": [{"action": "end_turn"}], "source": "agent", "round": 1})

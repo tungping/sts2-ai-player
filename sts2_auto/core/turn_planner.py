@@ -97,6 +97,19 @@ def _card_has_exhaust(card: Dict[str, Any]) -> bool:
     return False
 
 
+def _has_usable_combat_potion(player: Dict[str, Any]) -> bool:
+    for p in (player.get("potions") or []):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or p.get("name") or "").strip().lower()
+        if not pid or pid in ("empty", "none", "potion_slot"):
+            continue
+        if p.get("can_use_in_combat") is False:
+            continue
+        return True
+    return False
+
+
 def _extract_target_id(enemy_obj: Any) -> Optional[str]:
     if not isinstance(enemy_obj, dict):
         return str(enemy_obj) if enemy_obj is not None else None
@@ -506,9 +519,23 @@ class CombatSequenceExecutor:
             return {"kind": "STEP"}
 
         # 1. Popup interrupt check upon returning from hand_select / card_select / in-combat card_reward
+        player = state.get("player") or {}
+        hand = list(player.get("hand") if player.get("hand") is not None else (battle.get("hand") or []))
         if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
             popup_int = session_cache.consume_combat_decision("combat_turn_plan_meta", "popup_interrupt")
             if popup_int:
+                if (
+                    combat_mode != "full_ai"
+                    and int(player.get("energy") or 0) <= 0
+                    and not _has_playable_card_in_hand(hand, player)
+                    and not _has_usable_combat_potion(player)
+                ):
+                    session_cache.consume_combat_decision("combat_turn_plan", "active")
+                    res = api_post({"action": "end_turn"})
+                    log(f"[TurnPlan] Post-popup 0E with no playable cards -> Ending turn -> {res.get('status')}")
+                    if _should_sleep:
+                        time.sleep(0.8)
+                    return {"kind": "STEP"}
                 return self._clear_and_yield(
                     state,
                     session_cache,
@@ -524,8 +551,6 @@ class CombatSequenceExecutor:
         if not isinstance(queue_obj, dict):
             return None
 
-        player = state.get("player") or {}
-        hand = list(player.get("hand") if player.get("hand") is not None else (battle.get("hand") or []))
         round_num = int(battle.get("round") or 1)
         enc_sig = "|".join(
             f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
@@ -616,6 +641,18 @@ class CombatSequenceExecutor:
 
         steps = list(queue_obj.get("steps") or [])
         if not steps:
+            if (
+                combat_mode != "full_ai"
+                and int(player.get("energy") or 0) <= 0
+                and not _has_playable_card_in_hand(hand, player)
+                and not _has_usable_combat_potion(player)
+            ):
+                session_cache.consume_combat_decision("combat_turn_plan", "active")
+                res = api_post({"action": "end_turn"})
+                log(f"[TurnPlan] Plan completed at 0E with no playable cards -> Ending turn -> {res.get('status')}")
+                if _should_sleep:
+                    time.sleep(0.8)
+                return {"kind": "STEP"}
             return self._clear_and_yield(
                 state,
                 session_cache,
@@ -630,6 +667,11 @@ class CombatSequenceExecutor:
         source = str(queue_obj.get("source") or "agent")
         target_alias_map: Dict[str, str] = dict((snap or {}).get("entity_to_combat_id") or {})
         if snap is None:
+            raw_id_counts: Dict[str, int] = {}
+            for e in alive_enemies:
+                if e.get("id") is not None:
+                    rid_s = str(e["id"]).strip()
+                    raw_id_counts[rid_s] = raw_id_counts.get(rid_s, 0) + 1
             for e in alive_enemies:
                 if e.get("combat_id") is None:
                     continue
@@ -637,7 +679,9 @@ class CombatSequenceExecutor:
                 if e.get("entity_id") is not None:
                     target_alias_map[str(e["entity_id"]).strip()] = cid_s
                 if e.get("id") is not None:
-                    target_alias_map[str(e["id"]).strip()] = cid_s
+                    rid_s = str(e["id"]).strip()
+                    if raw_id_counts.get(rid_s, 0) == 1:
+                        target_alias_map[rid_s] = cid_s
 
         # 3A. Potion execution
         if act == "use_potion":
