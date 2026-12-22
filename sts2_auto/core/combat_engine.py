@@ -2713,6 +2713,8 @@ def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, e
         )
         if not has_unupg_other:
             return False
+    if cid == "DREDGE" and player is not None and "discard_pile" in player and not player.get("discard_pile"):
+        return False
     if any(w in cid for w in [
         "QUIVER",
         "CATASTROPHE", "TREMBLE",
@@ -4510,7 +4512,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 kills_pre += 1
                 non_minion_kills_count += 1
                 _next_kill_bonus = min(24.0, float(en.get("next_exp_dmg") or 0.0) * 0.8)
-                _ksc = 175.0 + max(0.0, en["prio"]) * 0.65 + _next_kill_bonus
+                _hp_removed_kill_bonus = min(60.0, max(0.0, float(en.get("init_hp") or 0)) * 1.5)
+                _ksc = 175.0 + max(0.0, en["prio"]) * 0.65 + _next_kill_bonus + _hp_removed_kill_bonus
                 dmg_score += _ksc
                 non_minion_kill_score += _ksc
         else:
@@ -4540,7 +4543,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 eff_hp_lost = max(0, en["init_hp"] - max(0, en["hp"] - pre_loss))
                 blk_broken = max(0, en["init_block"] - en["block"])
                 if not en["is_minion"]:
-                    prio_mult = 1.0 + max(0.0, min(200.0, en["prio"])) / 250.0
+                    next_dmg_bonus = min(24.0, max(0.0, float(en.get("next_exp_dmg") or 0.0)) * 1.5)
+                    prio_mult = 1.0 + max(0.0, min(220.0, en["prio"] + next_dmg_bonus)) / 250.0
                     dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 1.1 * prio_mult
                     if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
                         vuln_setup_bonus += 10.0
@@ -4699,7 +4703,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         if has_high_star_in_draw and sim["stars"] > 0:
             preservation_bonus += sim["stars"] * 10.0
         if sim.get("osty_alive") and sim.get("osty_hp", 0) > 0:
-            preservation_bonus += sim["osty_hp"] * 1.2
+            # Credit Osty HP that actually survives incoming damage so leftover Defends protect Osty (and prefer Defend+ over Defend).
+            post_hit_osty_hp = max(0, int(sim["osty_hp"]) - max(0, total_inc - (sim["block"] + eot_auto_blk)))
+            preservation_bonus += post_hit_osty_hp * 1.2
         if sim.get("osty_sacrificed"):
             osty_lost = max(0, int(osty_hp or 0) - (int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0))
             if osty_lost > 0:
@@ -5884,7 +5890,11 @@ def _expand_sim_beam_candidates(
                 new_orichalcum = False
             new_afterimage = int(sim.get("afterimage", 0))
             if norm_cid == "AFTERIMAGE" or (
-                ctype == "Power" and "whenever you play a card" in desc_low and "block" in desc_low
+                ctype == "Power"
+                and norm_cid != "DANSE_MACABRE"
+                and "whenever you play a card" in desc_low
+                and "that costs" not in desc_low
+                and "block" in desc_low
             ):
                 m_ai = re.search(r"gain\s+(\d+)\s+block", desc_low)
                 ai_val = int(m_ai.group(1)) if m_ai else 1
@@ -6076,7 +6086,21 @@ def _expand_sim_beam_candidates(
             new_danse = cur_danse_amt
             if cid == "DANSE_MACABRE":
                 m_dm = _RE_GAIN_BLOCK.search(desc_low) if ("gain" in desc_low and "block" in desc_low) else None
-                new_danse += (int(m_dm.group(1)) if m_dm else (4 if is_upg else 3)) * replay_mult
+                new_danse += (int(m_dm.group(1)) if m_dm else (6 if is_upg else 4)) * replay_mult
+            # Avoid exhausting Retain Dredge when the discard pile is still empty.
+            if norm_cid == "DREDGE" and "discard_pile" in player and not (player.get("discard_pile") or []):
+                _sim_has_discard_gain = any(
+                    str(playable_cards[i_p].get("type") or "") != "Power"
+                    and not any(
+                        "exhaust" in (str(k.get("name") or k.get("id") or "") if isinstance(k, dict) else str(k)).lower()
+                        for k in (playable_cards[i_p].get("keywords") or [])
+                    )
+                    and not re.search(r"(?:^|[.\n]\s*)exhaust\b", str(playable_cards[i_p].get("description") or "").lower())
+                    for i_p in range(len(playable_cards))
+                    if i_p not in sim["remaining"]
+                )
+                if not _sim_has_discard_gain:
+                    util -= 50.0
 
             new_gambit_played = sim.get("gambit_played", False)
             if cid == "THE_GAMBIT":
@@ -6646,6 +6670,7 @@ def _expand_sim_beam_candidates(
             pre_pen_nib_consumed = new_pen_nib_consumed
             pen_nib_active_on_this_card = (ctype == "Attack" and pre_pen_nib_cnt == 9)
             new_kusa_cnt = sim.get("kusa_cnt", -1)
+            new_lethality_amt = int(sim.get("lethality_amt") or 0)
             if ctype == "Attack":
                 if pen_nib_baked_in and new_pen_nib_consumed and new_pen_nib != 9:
                     dmg_dealt = dmg_dealt // 2
@@ -6672,6 +6697,9 @@ def _expand_sim_beam_candidates(
                         if pen_nib_active_on_this_card:
                             str_add *= 2
                         dmg_dealt = max(0, dmg_dealt + str_add)
+                    if new_lethality_amt > 0:
+                        dmg_dealt = int(dmg_dealt * (1.0 + new_lethality_amt / 100.0))
+                        new_lethality_amt = 0
 
                 # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
                 for _ in range(replay_mult):
@@ -7305,6 +7333,26 @@ def _expand_sim_beam_candidates(
             # 2. Play SNAP after other playable cards planned for this turn so Retain goes onto an unplayed card!
             if cid == "SNAP" and rem_e >= 1 and len(sim["remaining"]) > 1:
                 util -= 2.5
+            # 2b. Avoid forcing Retain onto an unplayable Status/Curse when it is the only remaining card in hand!
+            if norm_cid == "SNAP" and len(sim["remaining"]) <= 1:
+                _has_unplayable_hazard_only = any(
+                    str(c2.get("type") or "").strip().lower() in ("status", "curse")
+                    for c2 in hand
+                )
+                if _has_unplayable_hazard_only:
+                    util -= 60.0
+            # 2c. Avoid burning X-cost (especially Retain) Attacks into Intangible enemies unless lethal!
+            if (
+                ctype == "Attack"
+                and _is_x_cost_card(card)
+                and pre_target_intangible
+                and t_en
+                and t_en.get("hp", 0) > 0
+            ):
+                _x_intan_pen = 35.0 + 10.0 * max(0, int(sim["energy"]))
+                if "retain" in desc_low or "retain" in kw_names_sim:
+                    _x_intan_pen += 20.0
+                util -= _x_intan_pen
             # 3. Play random-exhaust / random-discard cards (e.g. unupgraded True Grit) strictly AFTER other affordable cards!
             if (not _arm_rm_rand_exh) and ("random" in desc_low and ("exhaust" in desc_low or "discard" in desc_low)):
                 _rem_safe_playable = sum(
@@ -8009,6 +8057,7 @@ def _expand_sim_beam_candidates(
                 "gambit_played": new_gambit_played,
                 "accuracy_delta": new_accuracy_delta,
                 "danse_macabre": new_danse,
+                "lethality_amt": new_lethality_amt,
                 "pen_nib_cnt": new_pen_nib,
                 "pen_nib_consumed": new_pen_nib_consumed,
                 "kusa_cnt": new_kusa_cnt,
@@ -8373,6 +8422,8 @@ def beam_search_best_turn_action(
             sim.get("exhausted_this_turn", 0) > 0,
             bool(sim.get("howl_in_exhaust", False)),
             sim.get("bad_statuses", ()),
+            sim.get("danse_macabre", 0) > 0,
+            sim.get("lethality_amt", 0) > 0,
             sim.get("pen_nib_cnt", -1),
             bool(sim.get("pen_nib_consumed", False)),
             sim.get("kusa_cnt", -1),
@@ -8527,6 +8578,11 @@ def beam_search_best_turn_action(
         "hp_lost_this_turn": 0,
         "accuracy_delta": 0,
         "danse_macabre": get_player_status_amount(player, "DANSE_MACABRE"),
+        "lethality_amt": (
+            get_player_status_amount(player, "LETHALITY")
+            if int(player.get("attacks_played_this_turn") or 0) == 0
+            else 0
+        ) if player else 0,
         "pen_nib_cnt": pen_nib_init,
         "pen_nib_consumed": False,
         "kusa_cnt": kusa_init,

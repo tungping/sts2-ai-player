@@ -2284,23 +2284,41 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     else:
         if is_in_combat:
             if yield_for_agent:
+                m_prompt_cnt = re.search(r"\b(?:choose|select)\s+(\d+)\s+cards?\b", prompt)
+                effective_target_count = max(target_count, int(m_prompt_cnt.group(1))) if m_prompt_cnt else target_count
+                if effective_target_count >= 2 or is_to_draw_pile:
+                    return {
+                        "status": "YIELD_FOR_AGENT",
+                        "yield_type": "COMBAT_CARD_SELECT_DECISION",
+                        "cards": unselected,
+                        "target_count": effective_target_count,
+                        "is_to_draw_pile": is_to_draw_pile,
+                        "prompt": card_select.get("prompt", ""),
+                    }
+                battle_ctx = state.get("battle") or (run_history.get("last_combat_state") or {}).get("battle") or {}
+                alive_en_ctx = [e for e in (battle_ctx.get("enemies") or []) if int(e.get("hp") or 0) > 0]
+                kd_adv = monster_engine.evaluate_knowledge_demon_curse_choice(
+                    unselected, player=player, deck=deck, enemies=alive_en_ctx
+                )
+                is_discard_prompt = (
+                    "discard pile" in prompt
+                    or "put back" in prompt
+                )
                 is_from_draw_pile = (
-                    ("from your draw pile" in prompt)
-                    or ("draw pile" in prompt and not is_to_draw_pile)
-                    or ("put" in prompt and "hand" in prompt and "discard pile" not in prompt)
-                    or (
-                        prompt.strip(" .!").lower() in ("choose a card", "select a card", "choose 1 card", "select 1 card")
-                        and not is_to_draw_pile
-                        and "discard pile" not in prompt
-                        and "exhaust pile" not in prompt
+                    not kd_adv.get("is_curse_of_knowledge")
+                    and not is_discard_prompt
+                    and "exhaust pile" not in prompt
+                    and (
+                        ("from your draw pile" in prompt)
+                        or ("draw pile" in prompt and not is_to_draw_pile)
+                        or ("put" in prompt and "hand" in prompt)
+                        or (
+                            prompt.strip(" .!").lower() in ("choose a card", "select a card", "choose 1 card", "select 1 card")
+                            and not is_to_draw_pile
+                        )
                     )
                 )
-                if screen_type == "choose" or is_from_draw_pile or "discover" in prompt or "create" in prompt or ("add " in prompt and "hand" in prompt and not "discard pile" in prompt):
-                    battle_ctx = state.get("battle") or (run_history.get("last_combat_state") or {}).get("battle") or {}
-                    alive_en_ctx = [e for e in (battle_ctx.get("enemies") or []) if int(e.get("hp") or 0) > 0]
-                    kd_adv = monster_engine.evaluate_knowledge_demon_curse_choice(
-                        unselected, player=player, deck=deck, enemies=alive_en_ctx
-                    )
+                if screen_type == "choose" or is_from_draw_pile or kd_adv.get("is_curse_of_knowledge") or "put back" in prompt or "discover" in prompt or "create" in prompt or ("add " in prompt and "hand" in prompt and not "discard pile" in prompt):
                     payload_choice = {
                         "status": "YIELD_FOR_AGENT",
                         "yield_type": "COMBAT_GENERATED_CARD_CHOICE",
@@ -2316,15 +2334,6 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                         if bp:
                             payload_choice["act_boss_prep"] = bp
                     return payload_choice
-                if target_count >= 2 or is_to_draw_pile:
-                    return {
-                        "status": "YIELD_FOR_AGENT",
-                        "yield_type": "COMBAT_CARD_SELECT_DECISION",
-                        "cards": unselected,
-                        "target_count": target_count,
-                        "is_to_draw_pile": is_to_draw_pile,
-                        "prompt": card_select.get("prompt", ""),
-                    }
             best_card = max(
                 unselected,
                 key=lambda c: combat_card_select_score(

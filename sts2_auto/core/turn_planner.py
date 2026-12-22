@@ -1116,7 +1116,7 @@ class CombatSequenceExecutor:
             if (norm_cid == "BULWARK" or "forge " in desc_low) and not has_more_play_steps:
                 allow_forge_sb_add = 1
 
-            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "CRASH_LANDING") or "fill your hand with debris" in desc_low:
+            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "CRASH_LANDING", "MAKE_IT_SO") or "fill your hand with debris" in desc_low:
                 fetches_or_creates_random = False
             elif allow_forge_sb_add > 0 and "choose " not in desc_low and "random" not in desc_low:
                 fetches_or_creates_random = False

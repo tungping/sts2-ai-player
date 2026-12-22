@@ -153,6 +153,9 @@ def does_enemy_respawn_on_death(enemy: Dict[str, Any]) -> bool:
         return True
     eid = _norm(enemy)
     if "TEST_SUBJECT" in eid or "TESTSUBJECT" in eid:
+        # Phase 3 (final phase) carries NEMESIS_POWER and no longer has ADAPTABLE_POWER.
+        if get_enemy_status_amount(enemy, "NEMESIS") > 0 and get_enemy_status_amount(enemy, "ADAPTABLE") <= 0:
+            return False
         return True
     return False
 
