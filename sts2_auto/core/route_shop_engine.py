@@ -315,16 +315,47 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             "actuarial_advisory": safe_advisory(state),
         }
 
+    # Optional Track 2: Quantile Risk Gate map scoring overlay
+    rg_map_risks = None
+    try:
+        from . import risk_gate
+        if risk_gate.is_risk_gate_cruise_enabled() and deck:
+            rg_model = risk_gate.load_risk_gate(character, build_id=build_id_str or "v0.115.0")
+            if rg_model is not None:
+                raw_asc_m = run_data.get("ascension") if run_data.get("ascension") is not None else run_history.get("ascension")
+                rg_map_risks = risk_gate.evaluate_map_room_risks(
+                    rg_model,
+                    deck=deck, relics=player.get("relics"), potions=potions,
+                    hp=hp, max_hp=max_hp, gold=gold, act=cur_act, floor=cur_floor,
+                    ascension=int(raw_asc_m) if raw_asc_m is not None else 10,
+                    upcoming_pool_profile=pool_profile,
+                    safety_floor_hp=risk_gate.get_safety_floor_hp(),
+                    lethal_prob_veto=risk_gate.get_lethal_prob_veto(),
+                )
+    except Exception:
+        rg_map_risks = None
+
     def base_node_score(ntype, row_val, is_lookahead=False):
         if ntype == "Boss":
             return 0 if is_lookahead else 1000
         if ntype == "RestSite":
+            rg_rest_bonus = 0
+            if rg_map_risks is not None:
+                el_let = rg_map_risks["elite"]["lethal_prob"]
+                mo_let = rg_map_risks["monster"]["lethal_prob"]
+                bo_let = rg_map_risks["boss"]["lethal_prob"]
+                if mo_let >= 0.12 or (bo_let >= 0.25 and cur_floor >= 11):
+                    rg_rest_bonus = 75 if not is_lookahead else 35
+                elif el_let >= 0.28 and hp_pct < 0.72:
+                    rg_rest_bonus = 40 if not is_lookahead else 18
             if hp <= 22 or hp_pct <= 0.35:
-                return 260
-            return 140 if hp_pct < rest_hp_thresh else 98
+                return 260 + rg_rest_bonus
+            return (140 if hp_pct < rest_hp_thresh else 98) + rg_rest_bonus
         if ntype == "Shop":
             # Shop is a 0-damage combat-avoidance floor, Curse purge stop, potion stop, and early deck-power spike!
             safety_bonus = 35 if hp_pct < 0.58 else (18 if hp_pct < 0.70 else 0)
+            if rg_map_risks is not None and rg_map_risks["monster"]["lethal_prob"] >= 0.10 and gold >= 50:
+                safety_bonus += 28
             hungry_bonus = 18 if (gold >= shop_hungry_gold and deck_power <= 3 and not is_lookahead) else 0
             curse_purge_bonus = 50 if (has_removable_curse and gold >= 80) else 0
             if gold >= 200:
@@ -339,13 +370,23 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         if ntype == "Treasure":
             return 85
         if ntype == "Elite":
+            if rg_map_risks is not None:
+                el = rg_map_risks["elite"]
+                if el["veto"] or el["lethal_prob"] >= 0.22:
+                    return -110 if is_lookahead else -240
             if is_lookahead:
-                return 35 if ready_for_elite else (-45 if hp_pct >= 0.65 else -95)
+                base_el = 35 if ready_for_elite else (-45 if hp_pct >= 0.65 else -95)
+                if rg_map_risks is not None and ready_for_elite and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
+                    base_el += 15
+                return base_el
             if row_val <= 5 or hp_pct < (elite_min_hp_pct - 0.04) or not ready_for_elite:
                 return -180
             if row_val >= 13 and (hp_pct < 0.82 or deck_power < 5):
                 return -90
-            return 92 if (hp_pct >= 0.80 and good_potions >= 1) else 76
+            base_el = 92 if (hp_pct >= 0.80 and good_potions >= 1) else 76
+            if rg_map_risks is not None and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
+                base_el += 20
+            return base_el
         if ntype == "Unknown":
             if row_val <= 2:
                 return 54
@@ -921,6 +962,53 @@ def handle_rest_site(state, api_post_fn=None, yield_for_agent=False, session_cac
         or (boss_ahead and entry_hp_pct < boss_rest_thresh)
         or (forced_elite_ahead and entry_hp_pct < elite_rest_thresh)
     )
+    # Optional Track 2: Quantile Risk Gate counterfactual Rest vs Smith override
+    if rest_opt and (hp < max_hp - 2):
+        try:
+            from . import risk_gate
+            if risk_gate.is_risk_gate_cruise_enabled():
+                r_char = player.get("character", run_history.get("character", ""))
+                r_bid = str((state.get("run") or {}).get("build_id") or run_history.get("game_version") or "v0.115.0")
+                rg_model = risk_gate.load_risk_gate(r_char, build_id=r_bid)
+                if rg_model is not None:
+                    r_deck = _get_deck()
+                    r_asc = (state.get("run") or {}).get("ascension")
+                    if r_asc is None:
+                        r_asc = run_history.get("ascension")
+                    heal_amt = max(1, int(max_hp * 0.30)) + (15 if relic_flags.get("has_pillow") else 0)
+                    tgt_rt = "boss" if boss_ahead else ("elite" if forced_elite_ahead else "monster")
+                    rvs = risk_gate.evaluate_rest_vs_smith(
+                        rg_model,
+                        deck=r_deck, relics=player.get("relics"), potions=player.get("potions"),
+                        hp=combat_entry_hp, max_hp=max_hp, gold=int(player.get("gold") or 0),
+                        act=act_num, floor=current_floor,
+                        ascension=int(r_asc) if r_asc is not None else 10,
+                        heal_amount=heal_amt,
+                        target_room_type=tgt_rt,
+                        encounter_profile={"encounter_id": act_boss} if (boss_ahead and act_boss) else None,
+                        safety_floor_hp=risk_gate.get_safety_floor_hp(),
+                        lethal_prob_veto=risk_gate.get_lethal_prob_veto(),
+                    )
+                    if rvs["recommend_rest"]:
+                        needs_emergency_heal = True
+                        log(
+                            f"[RiskGate Rest] Vetoed Smith -> Rest "
+                            f"(smith_let={rvs['smith']['lethal_prob']:.2f}, rest_let={rvs['rest']['lethal_prob']:.2f}, "
+                            f"rem90={rvs['smith']['rem_hp_p90']:.1f}->{rvs['rest']['rem_hp_p90']:.1f})"
+                        )
+                    elif (
+                        smith_opt is not None
+                        and combat_entry_hp > critical_floor_hp
+                        and rvs["smith"]["lethal_prob"] <= 0.05
+                        and rvs["smith"]["rem_hp_p90"] >= risk_gate.get_safety_floor_hp() + 12
+                    ):
+                        needs_emergency_heal = False
+                        log(
+                            f"[RiskGate Rest] Safe for Smith "
+                            f"(smith_let={rvs['smith']['lethal_prob']:.2f}, rem90={rvs['smith']['rem_hp_p90']:.1f})"
+                        )
+        except Exception:
+            pass
     skip_redundant_smith = False
     if smith_opt and relic_flags["has_stone_cracker"]:
         upgradable_non_innate_cnt = sum(

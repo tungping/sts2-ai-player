@@ -588,10 +588,41 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             pael_bonus = 5
     effective_min_score = min_score + pael_bonus
 
+    rg_card_adj = {}
+    try:
+        from . import risk_gate
+        if risk_gate.is_risk_gate_cruise_enabled() and deck and cards:
+            cr_run = state.get("run") or {}
+            cr_bid = str(cr_run.get("build_id") or run_history.get("game_version") or "v0.115.0")
+            rg_model = risk_gate.load_risk_gate(character, build_id=cr_bid)
+            if rg_model is not None:
+                cr_asc = cr_run.get("ascension") if cr_run.get("ascension") is not None else run_history.get("ascension")
+                cr_pool = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+                rg_eval = risk_gate.score_card_reward_risk_adjustment(
+                    rg_model,
+                    base_deck=deck,
+                    candidate_cards=cards,
+                    relics=relics,
+                    potions=player.get("potions"),
+                    hp=int(player.get("hp") or 50),
+                    max_hp=max(1, int(player.get("max_hp") or 70)),
+                    gold=int(player.get("gold") or 0),
+                    act=int(cr_run.get("act") or run_history.get("act") or 1),
+                    floor=int(cr_run.get("floor") or run_history.get("floor") or 1),
+                    ascension=int(cr_asc) if cr_asc is not None else 10,
+                    upcoming_pool_profile=cr_pool,
+                )
+                rg_card_adj = rg_eval.get("adjustments") or {}
+    except Exception:
+        rg_card_adj = {}
+
     best_card = None
     best_score = -999
-    for c in cards:
+    for pos_c, c in enumerate(cards):
         score = evaluate_card(c, deck=deck, character=character, player=player)
+        c_adj = rg_card_adj.get(int(c.get("index", pos_c)))
+        if isinstance(c_adj, dict):
+            score += float(c_adj.get("bonus") or 0.0)
         if score > best_score:
             best_score = score
             best_card = c

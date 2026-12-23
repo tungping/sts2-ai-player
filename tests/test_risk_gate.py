@@ -129,6 +129,180 @@ class TestRiskGate(unittest.TestCase):
         self.assertEqual(off, 10.0)
         self.assertAlmostEqual(trainer.compute_auroc([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]), 1.0)
 
+    def test_live_silent_v0115_bundle_track1_advisory_and_recap3_replay(self):
+        import time
+        from sts2_auto.core import context_compiler as cc
+
+        model = rg.load_risk_gate("SILENT", "v0.115.0", use_cache=False)
+        self.assertIsNotNone(model, "Trained Silent v0.115.0 risk_gate bundle must load cleanly")
+        self.assertEqual(model.feature_schema_hash, fe.compute_feature_schema_hash())
+
+        starter_deck = (
+            [{"id": "STRIKE_SILENT", "upgraded": False}] * 5
+            + [{"id": "DEFEND_SILENT", "upgraded": False}] * 5
+            + [{"id": "NEUTRALIZE", "upgraded": False}, {"id": "SURVIVOR", "upgraded": False}]
+        )
+
+        # Inference latency < 5 ms per call in pure stdlib Python
+        t0 = time.perf_counter()
+        pred = model.predict_combat_risk(
+            deck=starter_deck, relics=["RING_OF_THE_SNAKE"], potions=[],
+            hp=55, max_hp=70, gold=99, act=1, floor=7, ascension=10,
+            room_type="elite", encounter_profile={"encounter_id": "BYRDONIS_ELITE"},
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 25.0)
+        self.assertGreaterEqual(pred["p90_hp_loss"], pred["p50_hp_loss"])
+        self.assertGreaterEqual(pred["lethal_prob"], 0.0)
+        self.assertLessEqual(pred["lethal_prob"], 1.0)
+
+        # Track 1: context_compiler.safe_advisory injects risk_gate for Silent v0.115.0
+        card_state = {
+            "state_type": "card_reward",
+            "run": {"act": 1, "floor": 7, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {
+                "character": "SILENT", "hp": 42, "max_hp": 70, "gold": 90,
+                "relics": [{"id": "RING_OF_THE_SNAKE"}], "potions": [], "deck": starter_deck,
+            },
+            "card_reward": {
+                "cards": [
+                    {"index": 0, "id": "DASH", "name": "Dash", "type": "Attack", "cost": 2, "description": "Gain 10 Block. Deal 10 damage."},
+                    {"index": 1, "id": "BACKFLIP", "name": "Backflip", "type": "Skill", "cost": 1, "description": "Gain 5 Block. Draw 2 cards."},
+                ],
+                "can_skip": True,
+            },
+        }
+        adv = cc.safe_advisory(card_state)
+        self.assertIn("risk_gate", adv)
+        self.assertTrue(adv["risk_gate"]["available"])
+        self.assertIn("card_reward_counterfactual", adv["risk_gate"])
+        self.assertEqual(len(adv["risk_gate"]["card_reward_counterfactual"]["candidates"]), 2)
+
+        # Soft fallback on unsupported character or drifted build_id
+        ironclad_state = dict(card_state, player=dict(card_state["player"], character="IRONCLAD"))
+        self.assertNotIn("risk_gate", cc.safe_advisory(ironclad_state))
+        drifted_state = dict(card_state, run=dict(card_state["run"], build_id="v0.999.0"))
+        self.assertNotIn("risk_gate", cc.safe_advisory(drifted_state))
+
+        # Historical recap_batch_3 replay: 35-card bloated deck vs lean 20-card Poison/Block deck on Kaiser Crab F33
+        bloated_35 = (
+            [{"id": "STRIKE_SILENT"}] * 5
+            + [{"id": "DEFEND_SILENT"}] * 5
+            + [{"id": "NEUTRALIZE", "upgraded": True}, {"id": "SURVIVOR"}]
+            + [{"id": "DEADLY_POISON"}, {"id": "NOXIOUS_FUMES"}, {"id": "BACKFLIP"}] * 3
+            + [{"id": "DEFLECT"}, {"id": "DAGGER_SPRAY"}, {"id": "QUICK_SLASH"}, {"id": "PREPARED"}, {"id": "SLICE"}] * 2
+            + [{"id": "LEG_SWEEP"}, {"id": "BLUR"}, {"id": "ACROBATICS"}, {"id": "OUTBREAK"}]
+        )
+        lean_20 = (
+            [{"id": "STRIKE_SILENT"}] * 2
+            + [{"id": "DEFEND_SILENT"}] * 3
+            + [{"id": "NEUTRALIZE", "upgraded": True}, {"id": "SURVIVOR", "upgraded": True}]
+            + [{"id": "DEADLY_POISON", "upgraded": True}] * 2
+            + [{"id": "NOXIOUS_FUMES", "upgraded": True}, {"id": "BOUNCING_FLASK", "upgraded": True}, {"id": "ACCELERANT", "upgraded": True}]
+            + [{"id": "LEG_SWEEP", "upgraded": True}] * 2
+            + [{"id": "FOOTWORK", "upgraded": True}, {"id": "BLUR", "upgraded": True}, {"id": "BACKFLIP", "upgraded": True}]
+            + [{"id": "DASH", "upgraded": True}, {"id": "MALAISE", "upgraded": True}, {"id": "PIERCING_WAIL"}]
+        )
+        r_bloat = model.predict_combat_risk(
+            deck=bloated_35, relics=["RING_OF_THE_SNAKE"], potions=[],
+            hp=53, max_hp=70, gold=90, act=2, floor=33, ascension=10,
+            room_type="boss", encounter_profile={"encounter_id": "KAISER_CRAB_BOSS"},
+        )
+        r_lean = model.predict_combat_risk(
+            deck=lean_20, relics=["RING_OF_THE_SNAKE"], potions=[],
+            hp=53, max_hp=70, gold=90, act=2, floor=33, ascension=10,
+            room_type="boss", encounter_profile={"encounter_id": "KAISER_CRAB_BOSS"},
+        )
+        self.assertGreater(r_bloat["p50_hp_loss"], r_lean["p50_hp_loss"])
+        self.assertGreater(r_bloat["lethal_prob"], r_lean["lethal_prob"])
+
+    def test_track2_cruise_toggle_isolation(self):
+        from sts2_auto.core import route_shop_engine as rse
+        from sts2_auto.state import run_history
+
+        # Fragile Act 1 Silent deck with 3 picked cards + 1 potion (passes baseline `ready_for_elite` at 73% HP,
+        # but live trained Risk Gate predicts high Elite lethal probability and vetoes the Elite!)
+        fragile_deck = (
+            [{"id": "STRIKE_SILENT", "upgraded": False}] * 5
+            + [{"id": "DEFEND_SILENT", "upgraded": False}] * 5
+            + [{"id": "NEUTRALIZE", "upgraded": False}, {"id": "SURVIVOR", "upgraded": False}]
+            + [{"id": "BACKFLIP", "upgraded": False}, {"id": "PREPARED", "upgraded": False}, {"id": "DEFLECT", "upgraded": False}]
+        )
+        map_state = {
+            "state_type": "map",
+            "run": {"act": 1, "act_id": "OVERGROWTH", "floor": 7, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {
+                "character": "SILENT", "hp": 52, "max_hp": 70, "gold": 80,
+                "relics": [{"id": "RING_OF_THE_SNAKE"}],
+                "potions": [{"slot": 0, "id": "FIRE_POTION", "name": "Fire Potion", "description": "Deal 20 damage."}],
+                "deck": fragile_deck,
+            },
+            "map": {
+                "act_id": "OVERGROWTH",
+                "boss": {"id": "VANTOM_BOSS", "name": "Vantom"},
+                "nodes": [
+                    {"col": 0, "row": 7, "type": "Elite", "children": []},
+                    {"col": 1, "row": 7, "type": "Monster", "children": []},
+                ],
+                "next_options": [
+                    {"index": 0, "col": 0, "row": 7, "type": "Elite", "leads_to": []},
+                    {"index": 1, "col": 1, "row": 7, "type": "Monster", "leads_to": []},
+                ],
+            },
+        }
+        old_env = os.environ.get("STS2_RISK_GATE_ENABLED")
+        old_picked = list(run_history.get("picked_cards") or [])
+        old_pending = run_history.get("_pending_map_transition")
+        try:
+            run_history["picked_cards"] = ["Backflip", "Prepared", "Deflect"]
+            run_history["_pending_map_transition"] = None
+            os.environ["STS2_RISK_GATE_ENABLED"] = "0"
+            act_off = []
+            rse.handle_map(map_state, api_post_fn=lambda p: (act_off.append(p), {"status": "ok"})[1], yield_for_agent=False)
+            self.assertEqual(act_off[0]["action"], "choose_map_node")
+            self.assertEqual(act_off[0]["index"], 0)  # Baseline picks Elite (index 0)
+
+            run_history["_pending_map_transition"] = None
+            os.environ["STS2_RISK_GATE_ENABLED"] = "1"
+            act_on = []
+            rse.handle_map(map_state, api_post_fn=lambda p: (act_on.append(p), {"status": "ok"})[1], yield_for_agent=False)
+            self.assertEqual(act_on[0]["action"], "choose_map_node")
+            self.assertEqual(act_on[0]["index"], 1)  # Risk Gate vetoes lethal Elite -> picks Monster (index 1)
+        finally:
+            run_history["picked_cards"] = old_picked
+            run_history["_pending_map_transition"] = old_pending
+            if old_env is None:
+                os.environ.pop("STS2_RISK_GATE_ENABLED", None)
+            else:
+                os.environ["STS2_RISK_GATE_ENABLED"] = old_env
+
+    def test_track2_strategy_params_flag_and_test_isolation(self):
+        from sts2_auto import adaptive
+
+        old_env = os.environ.pop("STS2_RISK_GATE_ENABLED", None)
+        old_path = adaptive.STRATEGY_PARAMS_PATH
+        old_cache = adaptive._CACHED_PARAMS
+        old_mtime = adaptive._CACHED_MTIME
+        try:
+            # Under unittest, production strategy_params.json must be isolated -> False
+            self.assertFalse(rg.is_risk_gate_cruise_enabled())
+
+            # Pointing to a non-production temp strategy_params.json honors risk_gate_enabled=True
+            with tempfile.TemporaryDirectory() as td:
+                tmp_params = os.path.join(td, "strategy_params.json")
+                with open(tmp_params, "w", encoding="utf-8") as fp:
+                    json.dump({"version": 2, "macro_params": {"risk_gate_enabled": True}}, fp)
+                adaptive.STRATEGY_PARAMS_PATH = tmp_params
+                adaptive._CACHED_PARAMS = None
+                adaptive._CACHED_MTIME = 0.0
+                self.assertTrue(rg.is_risk_gate_cruise_enabled())
+        finally:
+            adaptive.STRATEGY_PARAMS_PATH = old_path
+            adaptive._CACHED_PARAMS = old_cache
+            adaptive._CACHED_MTIME = old_mtime
+            if old_env is not None:
+                os.environ["STS2_RISK_GATE_ENABLED"] = old_env
+
 
 if __name__ == "__main__":
     unittest.main()

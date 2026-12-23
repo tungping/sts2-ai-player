@@ -436,3 +436,388 @@ def load_risk_gate(
 
 def clear_risk_gate_cache() -> None:
     _BUNDLE_CACHE.clear()
+
+
+def is_risk_gate_cruise_enabled() -> bool:
+    """
+    Returns True when Track 2 (autonomous local cruise Risk Gate integration) is active.
+    Controlled by `STS2_RISK_GATE_ENABLED=1|0` env var (highest priority, used by
+    paired A/B benchmarks) or `strategy_params.json` macro param `risk_gate_enabled`.
+    """
+    env_v = os.environ.get("STS2_RISK_GATE_ENABLED")
+    if env_v is not None and env_v.strip() != "":
+        return env_v.strip().lower() in ("1", "true", "yes", "on")
+    try:
+        from .. import adaptive
+        if adaptive.is_test_isolation_active(adaptive.STRATEGY_PARAMS_PATH):
+            return False
+        return bool(adaptive.get_macro_param("risk_gate_enabled", False))
+    except Exception:
+        return False
+
+
+def get_safety_floor_hp() -> int:
+    try:
+        from ..adaptive import get_macro_param
+        return max(1, int(get_macro_param("risk_gate_safety_floor_hp", DEFAULT_SAFETY_FLOOR_HP)))
+    except Exception:
+        return DEFAULT_SAFETY_FLOOR_HP
+
+
+def get_lethal_prob_veto() -> float:
+    try:
+        from ..adaptive import get_macro_param
+        return float(get_macro_param("risk_gate_lethal_veto", DEFAULT_LETHAL_PROB_VETO))
+    except Exception:
+        return DEFAULT_LETHAL_PROB_VETO
+
+
+def evaluate_map_room_risks(
+    model: RiskGateModel,
+    *,
+    deck: List[Dict[str, Any]],
+    relics: Optional[List[Any]] = None,
+    potions: Optional[List[Any]] = None,
+    hp: int = 70,
+    max_hp: int = 70,
+    gold: int = 0,
+    act: int = 1,
+    floor: int = 1,
+    ascension: int = 10,
+    upcoming_pool_profile: Optional[Dict[str, Any]] = None,
+    safety_floor_hp: Optional[int] = None,
+    lethal_prob_veto: Optional[float] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Computes current-deck P50/P90/lethal risk across monster, elite, and boss rooms."""
+    sf = DEFAULT_SAFETY_FLOOR_HP if safety_floor_hp is None else int(safety_floor_hp)
+    lv = DEFAULT_LETHAL_PROB_VETO if lethal_prob_veto is None else float(lethal_prob_veto)
+    pool = upcoming_pool_profile or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for rtype, pool_key in (("monster", "normal_pool"), ("elite", "elite_pool"), ("boss", "boss_pool")):
+        entries = pool.get(pool_key) or []
+        if rtype == "boss" and not entries and pool.get("act_boss"):
+            entries = [pool["act_boss"]]
+        if entries:
+            preds = []
+            for it in entries[:3]:
+                ep = it if isinstance(it, dict) else {"encounter_id": str(it), "room_type": rtype}
+                preds.append(model.predict_combat_risk(
+                    deck=deck, relics=relics, potions=potions,
+                    hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
+                    ascension=ascension, room_type=rtype, encounter_profile=ep,
+                ))
+            p50 = sum(p["p50_hp_loss"] for p in preds) / len(preds)
+            p90 = max(p["p90_hp_loss"] for p in preds)
+            rem90 = min(p["rem_hp_p90"] for p in preds)
+            let_p = max(p["lethal_prob"] for p in preds)
+        else:
+            p = model.predict_combat_risk(
+                deck=deck, relics=relics, potions=potions,
+                hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
+                ascension=ascension, room_type=rtype, encounter_profile={"room_type": rtype},
+            )
+            p50, p90, rem90, let_p = p["p50_hp_loss"], p["p90_hp_loss"], p["rem_hp_p90"], p["lethal_prob"]
+        veto = (rem90 < sf) or (let_p >= lv)
+        out[rtype] = {
+            "p50_hp_loss": round(p50, 2),
+            "p90_hp_loss": round(p90, 2),
+            "rem_hp_p90": round(rem90, 2),
+            "lethal_prob": round(let_p, 4),
+            "veto": bool(veto),
+        }
+    return out
+
+
+def evaluate_rest_vs_smith(
+    model: RiskGateModel,
+    *,
+    deck: List[Dict[str, Any]],
+    relics: Optional[List[Any]] = None,
+    potions: Optional[List[Any]] = None,
+    hp: int = 50,
+    max_hp: int = 70,
+    gold: int = 0,
+    act: int = 1,
+    floor: int = 1,
+    ascension: int = 10,
+    heal_amount: Optional[int] = None,
+    upgrade_card_index: Optional[int] = None,
+    target_room_type: str = "elite",
+    encounter_profile: Optional[Dict[str, Any]] = None,
+    safety_floor_hp: Optional[int] = None,
+    lethal_prob_veto: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Counterfactual comparison of REST (+heal HP) vs SMITH (upgrading one card) at a campfire."""
+    sf = DEFAULT_SAFETY_FLOOR_HP if safety_floor_hp is None else int(safety_floor_hp)
+    lv = DEFAULT_LETHAL_PROB_VETO if lethal_prob_veto is None else float(lethal_prob_veto)
+    heal_amt = int(heal_amount) if heal_amount is not None else max(1, int(max_hp * 0.30))
+    hp_rest = min(max(1, int(max_hp)), int(hp) + max(0, heal_amt))
+
+    smith_deck = [copy.deepcopy(c) for c in (deck or [])]
+    upgraded_name = None
+    if upgrade_card_index is not None and 0 <= upgrade_card_index < len(smith_deck):
+        smith_deck[upgrade_card_index]["is_upgraded"] = True
+        smith_deck[upgrade_card_index]["upgraded"] = True
+        upgraded_name = str(smith_deck[upgrade_card_index].get("name") or smith_deck[upgrade_card_index].get("id") or "")
+    else:
+        for c in smith_deck:
+            if not (c.get("is_upgraded") or c.get("upgraded")):
+                cid = str(c.get("id") or "").upper()
+                if not cid.startswith("STRIKE_") and not cid.startswith("DEFEND_"):
+                    c["is_upgraded"] = True
+                    c["upgraded"] = True
+                    upgraded_name = str(c.get("name") or cid)
+                    break
+
+    rest_pred = model.predict_combat_risk(
+        deck=deck, relics=relics, potions=potions,
+        hp=hp_rest, max_hp=max_hp, gold=gold, act=act, floor=floor,
+        ascension=ascension, room_type=target_room_type, encounter_profile=encounter_profile,
+    )
+    smith_pred = model.predict_combat_risk(
+        deck=smith_deck, relics=relics, potions=potions,
+        hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
+        ascension=ascension, room_type=target_room_type, encounter_profile=encounter_profile,
+    )
+    smith_veto = (smith_pred["rem_hp_p90"] < sf) or (smith_pred["lethal_prob"] >= lv)
+    rest_veto = (rest_pred["rem_hp_p90"] < sf) or (rest_pred["lethal_prob"] >= lv)
+    lethal_reduction = round(smith_pred["lethal_prob"] - rest_pred["lethal_prob"], 4)
+    rem90_gain = round(rest_pred["rem_hp_p90"] - smith_pred["rem_hp_p90"], 2)
+
+    recommend_rest = bool(
+        hp < max_hp - 2
+        and smith_veto
+        and (lethal_reduction >= 0.05 or rem90_gain >= 6.0 or (not rest_veto))
+    )
+    return {
+        "target_room_type": target_room_type,
+        "hp_now": int(hp),
+        "hp_after_rest": int(hp_rest),
+        "smith_sample_card": upgraded_name,
+        "rest": {**rest_pred, "veto": rest_veto},
+        "smith": {**smith_pred, "veto": smith_veto},
+        "rest_lethal_reduction": lethal_reduction,
+        "rest_rem90_gain": rem90_gain,
+        "recommend_rest": recommend_rest,
+    }
+
+
+def score_card_reward_risk_adjustment(
+    model: RiskGateModel,
+    *,
+    base_deck: List[Dict[str, Any]],
+    candidate_cards: List[Dict[str, Any]],
+    relics: Optional[List[Any]] = None,
+    potions: Optional[List[Any]] = None,
+    hp: int = 70,
+    max_hp: int = 70,
+    gold: int = 0,
+    act: int = 1,
+    floor: int = 1,
+    ascension: int = 10,
+    upcoming_pool_profile: Optional[Dict[str, Any]] = None,
+    safety_floor_hp: Optional[int] = None,
+    lethal_prob_veto: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Computes Track-2 score adjustments for card-reward candidates from counterfactual
+    P50/P90/lethal deltas relative to SKIP.
+    """
+    sf = get_safety_floor_hp() if safety_floor_hp is None else int(safety_floor_hp)
+    lv = get_lethal_prob_veto() if lethal_prob_veto is None else float(lethal_prob_veto)
+    cf = model.evaluate_card_candidates(
+        base_deck=base_deck,
+        candidate_cards=candidate_cards,
+        relics=relics,
+        potions=potions,
+        hp=hp,
+        max_hp=max_hp,
+        gold=gold,
+        act=act,
+        floor=floor,
+        ascension=ascension,
+        upcoming_pool_profile=upcoming_pool_profile,
+        safety_floor_hp=sf,
+        lethal_prob_veto=lv,
+    )
+    skip_let = float(cf["skip"].get("max_lethal_prob") or 0.0)
+    deck_len = len(base_deck or [])
+    adjustments: Dict[int, Dict[str, Any]] = {}
+    for pos, (card, cand) in enumerate(zip(candidate_cards, cf["candidates"])):
+        c_idx = int(card.get("index", pos))
+        dp50 = float(cand["delta_p50_loss"])
+        dp90 = float(cand["delta_p90_loss"])
+        dlet = float(cand["max_lethal_prob"]) - skip_let
+        # Deadband small single-tree split jitter (+/- 0.4 HP, +/- 0.015 lethal)
+        eff_dp50 = dp50 if abs(dp50) >= 0.4 else 0.0
+        eff_dp90 = dp90 if abs(dp90) >= 0.4 else 0.0
+        eff_dlet = dlet if abs(dlet) >= 0.015 else 0.0
+        # Negative delta = risk reduction -> positive score bonus
+        bonus = (-3.0 * eff_dp50) + (-2.5 * eff_dp90) + (-25.0 * eff_dlet)
+        # Bloat/greed veto penalty when deck is already sizable and candidate worsens tail risk
+        if deck_len >= 16 and dp90 > 1.0 and dlet > 0.025 and skip_let >= 0.12:
+            bonus -= 10.0
+        bonus = max(-15.0, min(18.0, bonus))
+        adjustments[c_idx] = {
+            "bonus": round(bonus, 2),
+            "delta_p50_loss": dp50,
+            "delta_p90_loss": dp90,
+            "delta_lethal_prob": round(dlet, 4),
+            "veto": bool(cand["veto"]),
+        }
+    return {
+        "skip": cf["skip"],
+        "candidates": cf["candidates"],
+        "adjustments": adjustments,
+    }
+
+
+def build_risk_gate_advisory(
+    state: Dict[str, Any],
+    *,
+    run_history_ref: Optional[Dict[str, Any]] = None,
+    upcoming_pool_profile: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Track 1 entry point for `context_compiler.safe_advisory(state)`.
+    Returns compact quantile damage forecasts and counterfactual candidate vetoes
+    for the external Coach/OOC agent, with clean soft fallback if unavailable.
+    """
+    if not isinstance(state, dict):
+        return {"available": False}
+    rh = run_history_ref if isinstance(run_history_ref, dict) else {}
+    run_info = state.get("run") or {}
+    player = state.get("player") or {}
+    character = str(player.get("character") or rh.get("character") or "").upper().strip()
+    build_id = str(run_info.get("build_id") or rh.get("game_version") or "v0.115.0").strip()
+    if not character:
+        return {"available": False}
+
+    model = load_risk_gate(character, build_id=build_id)
+    if model is None:
+        return {"available": False, "reason": f"no_verified_model_for_{character}_{build_id}"}
+
+    from ..state import get_current_deck
+    deck = get_current_deck(state)
+    if not deck:
+        return {"available": False, "reason": "empty_deck"}
+
+    relics = player.get("relics") or []
+    potions = player.get("potions") or []
+    hp = int(player.get("hp") or 50)
+    max_hp = max(1, int(player.get("max_hp") or 70))
+    gold = int(player.get("gold") or 0)
+    act = int(run_info.get("act") or rh.get("act") or 1)
+    floor = int(run_info.get("floor") or rh.get("floor") or 1)
+    raw_asc = run_info.get("ascension") if run_info.get("ascension") is not None else rh.get("ascension")
+    ascension = int(raw_asc) if raw_asc is not None else 10
+    sf = get_safety_floor_hp()
+    lv = get_lethal_prob_veto()
+
+    pool = upcoming_pool_profile
+    if pool is None:
+        try:
+            from . import monster_engine
+            pool = monster_engine.resolve_upcoming_pool_profile(state, rh)
+        except Exception:
+            pool = None
+
+    room_risks = evaluate_map_room_risks(
+        model,
+        deck=deck, relics=relics, potions=potions,
+        hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
+        ascension=ascension, upcoming_pool_profile=pool,
+        safety_floor_hp=sf, lethal_prob_veto=lv,
+    )
+
+    advisory: Dict[str, Any] = {
+        "available": True,
+        "model": f"{model.build_id}_{model.character.lower()}_lgbm_cqr",
+        "safety_floor_hp": sf,
+        "lethal_prob_veto": lv,
+        "room_risks": room_risks,
+        "warnings": [],
+    }
+    if room_risks["elite"]["veto"]:
+        advisory["warnings"].append(
+            f"[RiskGate] Elite VETO: P50={room_risks['elite']['p50_hp_loss']:.1f}, "
+            f"P90={room_risks['elite']['p90_hp_loss']:.1f} (rem_hp_p90={room_risks['elite']['rem_hp_p90']:.1f}, "
+            f"lethal={room_risks['elite']['lethal_prob']:.0%})"
+        )
+    if room_risks["boss"]["veto"] and (floor >= 12 or act >= 2):
+        advisory["warnings"].append(
+            f"[RiskGate] Boss ALERT: P50={room_risks['boss']['p50_hp_loss']:.1f}, "
+            f"P90={room_risks['boss']['p90_hp_loss']:.1f} (rem_hp_p90={room_risks['boss']['rem_hp_p90']:.1f}, "
+            f"lethal={room_risks['boss']['lethal_prob']:.0%})"
+        )
+
+    stype = str(state.get("state_type") or "").lower()
+    if stype == "card_reward" and isinstance(state.get("card_reward"), dict):
+        cards = [c for c in (state["card_reward"].get("cards") or []) if isinstance(c, dict)]
+        if cards:
+            cf = model.evaluate_card_candidates(
+                base_deck=deck, candidate_cards=cards,
+                relics=relics, potions=potions, hp=hp, max_hp=max_hp,
+                gold=gold, act=act, floor=floor, ascension=ascension,
+                upcoming_pool_profile=pool, safety_floor_hp=sf, lethal_prob_veto=lv,
+            )
+            safe_pool = []
+            if not cf["skip"]["veto"]:
+                safe_pool.append("SKIP")
+            for cand in cf["candidates"]:
+                if not cand["veto"]:
+                    safe_pool.append(cand["id"])
+            best_min_risk = min(
+                [{"id": "SKIP", "weighted_p90_loss": cf["skip"]["weighted_p90_loss"]}] + cf["candidates"],
+                key=lambda x: x["weighted_p90_loss"],
+            )["id"]
+            advisory["card_reward_counterfactual"] = {
+                "skip": {
+                    "weighted_p50_loss": cf["skip"]["weighted_p50_loss"],
+                    "weighted_p90_loss": cf["skip"]["weighted_p90_loss"],
+                    "worst_rem_hp_p90": cf["skip"]["worst_rem_hp_p90"],
+                    "max_lethal_prob": cf["skip"]["max_lethal_prob"],
+                    "veto": cf["skip"]["veto"],
+                },
+                "candidates": cf["candidates"],
+                "play_for_future_safe_pool": safe_pool,
+                "crisis_mode": len(safe_pool) == 0,
+                "min_p90_risk_option": best_min_risk,
+            }
+    elif stype == "rest_site":
+        boss_ahead = bool(rh.get("next_node_is_boss")) or (floor % 17 in (0, 15, 16))
+        tgt_rt = "boss" if boss_ahead else "elite"
+        advisory["rest_vs_smith"] = evaluate_rest_vs_smith(
+            model,
+            deck=deck, relics=relics, potions=potions,
+            hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
+            ascension=ascension, target_room_type=tgt_rt,
+            safety_floor_hp=sf, lethal_prob_veto=lv,
+        )
+    elif stype == "shop" and isinstance(state.get("shop"), dict):
+        items = state["shop"].get("items") or state["shop"].get("entries") or []
+        aff_cards = [
+            {
+                "id": it.get("card_id") or it.get("id") or "",
+                "name": it.get("card_name") or it.get("name") or "",
+                "type": it.get("card_type") or "Skill",
+                "cost": it.get("card_cost", 1),
+                "description": it.get("card_description") or it.get("description") or "",
+            }
+            for it in items
+            if isinstance(it, dict)
+            and str(it.get("category") or it.get("type") or "").lower() == "card"
+            and bool(it.get("is_stocked", True))
+            and (bool(it.get("can_afford")) if "can_afford" in it else gold >= int(it.get("price") or it.get("cost") or 999))
+        ][:5]
+        if aff_cards:
+            cf = model.evaluate_card_candidates(
+                base_deck=deck, candidate_cards=aff_cards,
+                relics=relics, potions=potions, hp=hp, max_hp=max_hp,
+                gold=gold, act=act, floor=floor, ascension=ascension,
+                upcoming_pool_profile=pool, safety_floor_hp=sf, lethal_prob_veto=lv,
+            )
+            advisory["shop_card_counterfactual"] = cf["candidates"]
+
+    return advisory
+

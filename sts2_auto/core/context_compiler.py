@@ -568,10 +568,7 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
             )
             removal_list.append(base_entry)
 
-    try:
-        advisory = get_actuarial_advisory(state)
-    except Exception:
-        advisory = {"available": False, "warnings": [], "recommended_actions": []}
+    advisory = safe_advisory(state)
 
     map_data = state.get("map")
     route_outlook = compile_route_outlook(map_data) if isinstance(map_data, dict) else []
@@ -646,11 +643,30 @@ def compile_shop_manifest(state: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def safe_advisory(state: Dict[str, Any]) -> Dict[str, Any]:
-    """Safely computes Monte-Carlo actuarial risk advisory with an offline fallback."""
+    """Safely computes Monte-Carlo actuarial advisory augmented with Quantile Risk Gate (Track 1)."""
     try:
-        return get_actuarial_advisory(state)
+        adv = get_actuarial_advisory(state)
+        if not isinstance(adv, dict):
+            adv = {"available": False, "warnings": [], "recommended_actions": []}
     except Exception:
-        return {"available": False, "warnings": [], "recommended_actions": []}
+        adv = {"available": False, "warnings": [], "recommended_actions": []}
+
+    try:
+        from . import risk_gate
+        rg_adv = risk_gate.build_risk_gate_advisory(state, run_history_ref=run_history)
+        if isinstance(rg_adv, dict) and rg_adv.get("available"):
+            adv = dict(adv)
+            adv["risk_gate"] = rg_adv
+            rg_warns = list(rg_adv.get("warnings") or [])
+            if rg_warns:
+                existing_w = list(adv.get("warnings") or [])
+                for w in rg_warns:
+                    if w not in existing_w:
+                        existing_w.append(w)
+                adv["warnings"] = existing_w
+    except Exception:
+        pass
+    return adv
 
 
 def consume_ooc_decision(

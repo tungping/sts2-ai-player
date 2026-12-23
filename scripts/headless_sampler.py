@@ -1424,6 +1424,8 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     max_steps = int(config.get("max_steps") or 2600)
     timeout_sec = float(config.get("timeout_sec") or 25.0)
     record_macro = bool(config.get("record_macro", True))
+    use_risk_gate = bool(config.get("risk_gate", False))
+    os.environ["STS2_RISK_GATE_ENABLED"] = "1" if use_risk_gate else "0"
 
     hydrator = _init_worker_runtime(catalog_path)
     _reset_run_history(character, seed, ascension, build_id)
@@ -2126,15 +2128,17 @@ def main() -> int:
     parser.add_argument("--no-telemetry", action="store_true", help="Do not write JSONL telemetry")
     parser.add_argument("--no-macro", action="store_true", help="Only emit combat_outcome records")
     parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument("--risk-gate", action="store_true", help="Enable Track-2 Quantile Risk Gate in OOC cruise")
     parser.add_argument("--summary-json", default="", help="Optional path to save run summary JSON")
     args = parser.parse_args()
 
     dll_path = resolve_headless_dll(args.dll or None)
     dotnet_bin = find_dotnet()
+    rg_suffix = "_rg" if args.risk_gate else ""
     policy_tag = args.policy_tag.strip() or (
-        f"headless_heuristic_exp{int(round(args.explore_rate * 100)):02d}"
+        f"headless_heuristic{rg_suffix}_exp{int(round(args.explore_rate * 100)):02d}"
         if args.explore_rate > 0
-        else "headless_heuristic"
+        else f"headless_heuristic{rg_suffix}"
     )
     output_path = args.output_jsonl or telemetry_logger._resolve_telemetry_path(
         args.build_id, policy_tag, telemetry_dir=args.telemetry_dir
@@ -2154,6 +2158,7 @@ def main() -> int:
             "catalog_path": args.catalog,
             "timeout_sec": args.timeout,
             "record_macro": not args.no_macro,
+            "risk_gate": bool(args.risk_gate),
         })
 
     print(
