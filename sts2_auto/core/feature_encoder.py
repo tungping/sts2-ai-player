@@ -339,41 +339,92 @@ def _resolve_card_entry(
 
 
 def _extract_encounter_flags(encounter_profile: Optional[Dict[str, Any]], room_type: str = "") -> Dict[str, float]:
+    from . import monster_engine
+
     ep = encounter_profile or {}
     rt = str(room_type or ep.get("room_type") or "").lower()
     eid = _norm_id(ep.get("encounter_id") or ep.get("id") or "")
+
+    # Auto-enrich with STS2 monster_engine elite/boss profiles so train & live inference stay 100% aligned
+    ref_prof = None
+    if eid:
+        if "boss" in rt or eid.endswith("_BOSS"):
+            ref_prof = monster_engine.get_boss_prep_profile(eid)
+        elif "elite" in rt or eid.endswith("_ELITE"):
+            ref_prof = monster_engine.get_elite_encounter_profile(eid)
+        if ref_prof is None:
+            ref_prof = monster_engine.get_elite_encounter_profile(eid) or monster_engine.get_boss_prep_profile(eid)
+
     tags = {str(t).upper() for t in (ep.get("tags") or [])}
     needs = {str(n).upper() for n in (ep.get("needs") or [])}
-    summary_low = str(ep.get("summary") or "").lower()
+    summary_parts = [str(ep.get("summary") or "").lower()]
+    if isinstance(ref_prof, dict):
+        tags.update(str(t).upper() for t in (ref_prof.get("tags") or []))
+        needs.update(str(n).upper() for n in (ref_prof.get("needs") or []))
+        if ref_prof.get("summary"):
+            summary_parts.append(str(ref_prof["summary"]).lower())
 
-    need_aoe = float("AOE" in tags or "AOE" in needs or "SWARM" in tags or "MULTI" in tags or "aoe" in summary_low)
-    need_burst = float("BURST" in needs or "SCALING_ENEMY" in tags or "burst" in summary_low)
-    need_block = float("BLOCK" in needs or "HEAVY_HIT" in tags or "block" in summary_low)
-    need_scaling = float("SCALING" in needs or "BOSS" in rt.upper() or "scaling" in summary_low)
-    need_debuff = float("WEAK" in needs or "DEBUFF" in needs or "weak" in summary_low)
+    tokens = tags | needs
+    token_blob = " ".join(sorted(tokens))
+    summary_low = " ".join(p for p in summary_parts if p)
+    enemies_list = ep.get("enemies") or ep.get("monsters") or []
+    is_multi_enemy = isinstance(enemies_list, list) and len(enemies_list) >= 2
+
+    is_weak = ("weak" in rt) or eid.endswith("_WEAK")
+    is_elite = ("elite" in rt) or eid.endswith("_ELITE")
+    is_boss = ("boss" in rt) or eid.endswith("_BOSS")
+    is_regular = (not is_weak) and (not is_elite) and (not is_boss) and (rt in ("monster", "regular", "regular_monster", ""))
+
+    need_aoe = float(
+        is_multi_enemy
+        or any(k in token_blob for k in ("AOE", "SWARM", "MULTI_ENEMY", "MINION"))
+        or "aoe" in summary_low
+    )
+    need_burst = float(
+        any(k in token_blob for k in ("BURST", "FRONTLOAD", "DPS_RACE", "SCALING_ENEMY"))
+        or "burst" in summary_low
+    )
+    need_block = float(
+        any(k in token_blob for k in ("BLOCK", "HEAVY_HIT", "DEFENSE"))
+        or "block" in summary_low
+        or "厚防" in summary_low
+    )
+    need_scaling = float(
+        is_boss
+        or "SCAL" in token_blob
+        or "scaling" in summary_low
+        or "成长" in summary_low
+    )
+    need_debuff = float(
+        any(k in token_blob for k in ("WEAK", "DEBUFF", "STR_DOWN", "ARTIFACT_STRIP"))
+        or "weak" in summary_low
+        or "减力" in summary_low
+    )
     anti_spam = float(
         any(k in eid for k in ("AEONGLASS", "GLOBE_HEAD", "QUEEN"))
-        or "ANTI_SPAM" in tags
+        or "ANTI_SPAM" in token_blob
+        or "SPAM" in token_blob
         or "galvanic" in summary_low
         or "withering" in summary_low
         or "bound" in summary_low
     )
     status_pollution = float(
-        any(k in eid for k in ("AEONGLASS", "ENTOMANCER", "INSATIABLE", "KNOWLEDGE_DEMON", "INFESTED"))
-        or "STATUS" in tags
-        or any(w in summary_low for w in ("wither", "dazed", "frantic", "status", "burn"))
+        any(k in eid for k in ("AEONGLASS", "ENTOMANCER", "INSATIABLE", "KNOWLEDGE_DEMON", "INFESTED", "MECHA_KNIGHT"))
+        or "STATUS" in token_blob
+        or any(w in summary_low for w in ("wither", "dazed", "frantic", "status", "burn", "塞状态"))
     )
     multi_hit = float(
-        any(k in eid for k in ("TEST_SUBJECT", "LAGAVULIN_MATRIARCH", "QUEEN", "KAISER_CRAB"))
-        or "MULTI_HIT" in tags
+        any(k in eid for k in ("TEST_SUBJECT", "LAGAVULIN_MATRIARCH", "QUEEN", "KAISER_CRAB", "SOUL_NEXUS"))
+        or "MULTI_HIT" in token_blob
         or "multi" in summary_low
+        or "多段" in summary_low
     )
 
     return {
-        "room_is_weak": 1.0 if "weak" in rt else 0.0,
-        "room_is_regular": 1.0 if rt in ("monster", "regular", "regular_monster") else 0.0,
-        "room_is_elite": 1.0 if "elite" in rt else 0.0,
-        "room_is_boss": 1.0 if "boss" in rt else 0.0,
+        "room_is_weak": 1.0 if is_weak else 0.0,
+        "room_is_regular": 1.0 if is_regular else 0.0,
+        "room_is_elite": 1.0 if is_elite else 0.0,
+        "room_is_boss": 1.0 if is_boss else 0.0,
         "enc_need_aoe": need_aoe,
         "enc_need_burst": need_burst,
         "enc_need_block": need_block,

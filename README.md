@@ -127,15 +127,21 @@ python3 -u autoplay.py 10
 │       ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
 │       ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
 │       ├── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
-│       ├── feature_encoder.py               # 线上/线下统一 85 维确定性特征编码器（支持 CardBase ⊕ Enchantment 组合）
+│       ├── feature_encoder.py               # 线上/线下统一 89 维确定性特征编码器（支持 CardBase ⊕ Enchantment 与遭遇画像对齐）
+│       ├── risk_gate.py                     # 纯标准库零依赖 P50/P90 分位数风险闸门推理器（支持版本/Schema 漂移软降级）
 │       └── telemetry_logger.py              # 结构化 JSONL 战斗与局外决策遥测采集器（单测严格隔离）
+├── notebooks/
+│   └── colab_train_risk_gate.ipynb          # Phase 4 Google Colab AI Pro 离线训练 Notebook（含 Drive 落盘与自动 runtime.unassign()）
 ├── scripts/
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
 │   ├── export_catalog.py                    # 从 /api/v1/catalog 导出当前版本全量 ModelDb 静态真值
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
-│   └── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-├── tests/                                   # 离线全链路回归测试套件（431 项全量通过，严格隔离）
+│   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
+│   ├── headless_sampler.py                  # 本地无头自博弈多进程采样器（sts2-cli ↔ sts2_auto 策略 π 适配 + 受控局外探索）
+│   ├── build_dataset.py                     # 按种子分组 80/10/10 数据集构建与 Colab 无二进制 .tar.gz 打包器
+│   └── colab_train_risk_gate.py             # LightGBM P50/P90/Lethal 训练、A10 Conformal 校准与扁平 JSON 树导出器
+├── tests/                                   # 离线全链路回归测试套件（439 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
