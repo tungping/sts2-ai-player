@@ -1554,7 +1554,15 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
 
     log(f"Visiting Shop (Gold: {gold}). Items offered: {len(items)}")
 
-    scored_cards = []
+    shop_run = state.get("run") or {}
+    shop_floor = int(shop_run.get("floor") or run_history.get("floor", 1) or 1)
+    shop_act = int(shop_run.get("act") or run_history.get("act", 1) or 1)
+    shop_bid = str(shop_run.get("build_id") or run_history.get("game_version") or "v0.115.0")
+    shop_asc_raw = shop_run.get("ascension") if shop_run.get("ascension") is not None else run_history.get("ascension")
+    shop_asc = int(shop_asc_raw) if shop_asc_raw is not None else 10
+    shop_pool_profile = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+
+    raw_aff_cards = []
     for it in items:
         if (it.get("category") == "card" or it.get("type") == "card") and it.get("is_stocked", True) and it.get("can_afford", False):
             c = {
@@ -1566,18 +1574,118 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 "rarity": it.get("card_rarity") or it.get("rarity", "Common"),
                 "description": it.get("card_description") or it.get("description", ""),
             }
-            sc = evaluate_card(c, deck=deck, character=character, player=player)
-            if it.get("on_sale"):
-                sc += 8
-            scored_cards.append((sc, it, c))
+            raw_aff_cards.append((it, c))
+
+    raw_aff_relics = [
+        it for it in items
+        if (it.get("category") == "relic" or it.get("type") == "relic")
+        and it.get("is_stocked", True)
+        and it.get("can_afford", False)
+    ]
+    removal_item = next(
+        (
+            it for it in items
+            if (it.get("category") == "card_removal" or it.get("type") == "card_removal")
+            and it.get("is_stocked", True)
+            and it.get("can_afford", False)
+        ),
+        None,
+    )
+
+    # Optional Track 2: Quantile Risk Gate counterfactual shop adjustments (cards, relics, removal)
+    rg_shop_card_adj = {}
+    rg_shop_relic_adj = {}
+    rg_recommend_early_removal = False
+    try:
+        from . import risk_gate
+        if risk_gate.is_risk_gate_cruise_enabled() and deck:
+            rg_model = risk_gate.load_risk_gate(character, build_id=shop_bid)
+            if rg_model is not None:
+                rm_price_arg = (
+                    int(removal_item.get("price") if removal_item.get("price") is not None else removal_item.get("cost", 75) or 75)
+                    if removal_item is not None else None
+                )
+                rg_shop = risk_gate.score_shop_risk_adjustments(
+                    rg_model,
+                    base_deck=deck,
+                    card_items=[(it.get("index"), c) for it, c in raw_aff_cards],
+                    relic_items=[(it.get("index"), it) for it in raw_aff_relics if not _is_fake_snecko_eye(it)],
+                    removal_price=rm_price_arg,
+                    relics=player.get("relics", []),
+                    potions=player.get("potions", []),
+                    hp=int(player.get("hp", 50)),
+                    max_hp=max(1, int(player.get("max_hp", 75))),
+                    gold=gold,
+                    act=shop_act,
+                    floor=shop_floor,
+                    ascension=shop_asc,
+                    upcoming_pool_profile=shop_pool_profile,
+                )
+                rg_shop_card_adj = rg_shop.get("card_adjustments") or {}
+                rg_shop_relic_adj = rg_shop.get("relic_adjustments") or {}
+                rg_recommend_early_removal = bool(rg_shop.get("recommend_early_removal"))
+    except Exception:
+        rg_shop_card_adj = {}
+        rg_shop_relic_adj = {}
+        rg_recommend_early_removal = False
+
+    # Optional Track 2 Layer-2: Set-Attention Synergy & Upside tie-breaker (only within safe pool)
+    syn_shop_card_adj = {}
+    syn_shop_relic_adj = {}
+    try:
+        from . import synergy_head
+        if synergy_head.is_synergy_head_cruise_enabled() and deck:
+            syn_model = synergy_head.load_synergy_head(build_id=shop_bid)
+            if syn_model is not None:
+                syn_shop = synergy_head.score_shop_upside_adjustments(
+                    syn_model,
+                    base_deck=deck,
+                    card_items=[(it.get("index"), c) for it, c in raw_aff_cards],
+                    relic_items=[(it.get("index"), it) for it in raw_aff_relics if not _is_fake_snecko_eye(it) and not _is_miniature_tent_item(it)],
+                    relics=player.get("relics", []),
+                    potions=player.get("potions", []),
+                    character=character,
+                    act=shop_act,
+                    floor=shop_floor,
+                    ascension=shop_asc,
+                    hp=int(player.get("hp", 50)),
+                    max_hp=max(1, int(player.get("max_hp", 75))),
+                    gold=gold,
+                    rg_card_adj=rg_shop_card_adj,
+                    rg_relic_adj=rg_shop_relic_adj,
+                )
+                syn_shop_card_adj = syn_shop.get("card_adjustments") or {}
+                syn_shop_relic_adj = syn_shop.get("relic_adjustments") or {}
+    except Exception:
+        syn_shop_card_adj = {}
+        syn_shop_relic_adj = {}
+
+    scored_cards = []
+    for it, c in raw_aff_cards:
+        sc = evaluate_card(c, deck=deck, character=character, player=player)
+        if it.get("on_sale"):
+            sc += 8
+        c_adj = rg_shop_card_adj.get(it.get("index"))
+        if isinstance(c_adj, dict):
+            sc += float(c_adj.get("bonus") or 0.0)
+        s_adj = syn_shop_card_adj.get(it.get("index"))
+        if isinstance(s_adj, dict):
+            sc += float(s_adj.get("bonus") or 0.0)
+        scored_cards.append((sc, it, c))
     scored_cards.sort(key=lambda x: x[0], reverse=True)
 
     scored_relics = []
-    for it in items:
-        if (it.get("category") == "relic" or it.get("type") == "relic") and it.get("is_stocked", True) and it.get("can_afford", False):
-            rsc = evaluate_shop_relic(it, deck=deck, held_relics=player.get("relics", []), character=character)
-            price = it.get("price", it.get("cost", 999))
-            scored_relics.append((rsc, -price, it))
+    for it in raw_aff_relics:
+        rsc = evaluate_shop_relic(it, deck=deck, held_relics=player.get("relics", []), character=character)
+        if not _is_fake_snecko_eye(it) and not _is_miniature_tent_item(it):
+            r_adj = rg_shop_relic_adj.get(it.get("index"))
+            if isinstance(r_adj, dict):
+                rsc += float(r_adj.get("bonus") or 0.0)
+            rs_adj = syn_shop_relic_adj.get(it.get("index"))
+            if isinstance(rs_adj, dict):
+                rsc += float(rs_adj.get("bonus") or 0.0)
+        price = it.get("price", it.get("cost", 999))
+        scored_relics.append((rsc, -price, it))
     scored_relics.sort(key=lambda x: (x[0], x[1]), reverse=True)
     potions = player.get("potions", [])
     max_potions = player.get("max_potion_slots", 3)
@@ -1586,8 +1694,6 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     shop_boss_list = [str(b).upper() for b in (run_history.get("act_bosses") or []) if b]
     if act_boss_shop and act_boss_shop not in shop_boss_list:
         shop_boss_list.append(act_boss_shop)
-    shop_floor = int(run_history.get("floor", 1) or 1)
-    shop_pool_profile = monster_engine.resolve_upcoming_pool_profile(state, run_history)
     shop_elites_ahead = 0 if run_history.get("next_node_is_boss") else 1
     for it in items:
         if (it.get("category") == "potion" or it.get("type") == "potion") and it.get("is_stocked", True) and it.get("can_afford", False):
@@ -1616,15 +1722,6 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         if (c.get("id", "").upper().startswith("STRIKE_") or c.get("name", "").replace("+", "").strip() == "Strike")
         and not c.get("enchantment")
     ]
-    removal_item = next(
-        (
-            it for it in items
-            if (it.get("category") == "card_removal" or it.get("type") == "card_removal")
-            and it.get("is_stocked", True)
-            and it.get("can_afford", False)
-        ),
-        None,
-    )
 
     has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
     # 1. CRITICAL SURVIVAL POTION FIRST: When at critical HP (<=22 HP or <=35% HP) or moderate HP (<58%) with open slots,
@@ -1679,9 +1776,13 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         return
 
     # 5. Strike Thinning Before Mediocre Cards: Remove Strike if >=2 unenchanted Strikes and >=11 cards
-    if removal_item and len(basic_strikes) >= 2 and len(deck) >= 11:
+    #    (or earlier when Risk Gate counterfactual confirms meaningful P50/P90 tail-risk reduction)
+    if removal_item and (
+        (len(basic_strikes) >= 2 and len(deck) >= 11)
+        or (rg_recommend_early_removal and len(basic_strikes) >= 1 and len(deck) >= 10)
+    ):
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
-        log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}) -> {res.get('status')}")
+        log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}, rg_early={rg_recommend_early_removal}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)
         return

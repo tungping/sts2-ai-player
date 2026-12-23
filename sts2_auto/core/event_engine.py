@@ -589,14 +589,18 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
     effective_min_score = min_score + pael_bonus
 
     rg_card_adj = {}
+    syn_card_adj = {}
+    cr_run = state.get("run") or {}
+    cr_bid = str(cr_run.get("build_id") or run_history.get("game_version") or "v0.115.0")
+    cr_asc = cr_run.get("ascension") if cr_run.get("ascension") is not None else run_history.get("ascension")
+    cr_asc_i = int(cr_asc) if cr_asc is not None else 10
+    cr_act_i = int(cr_run.get("act") or run_history.get("act") or 1)
+    cr_fl_i = int(cr_run.get("floor") or run_history.get("floor") or 1)
     try:
         from . import risk_gate
         if risk_gate.is_risk_gate_cruise_enabled() and deck and cards:
-            cr_run = state.get("run") or {}
-            cr_bid = str(cr_run.get("build_id") or run_history.get("game_version") or "v0.115.0")
             rg_model = risk_gate.load_risk_gate(character, build_id=cr_bid)
             if rg_model is not None:
-                cr_asc = cr_run.get("ascension") if cr_run.get("ascension") is not None else run_history.get("ascension")
                 cr_pool = monster_engine.resolve_upcoming_pool_profile(state, run_history)
                 rg_eval = risk_gate.score_card_reward_risk_adjustment(
                     rg_model,
@@ -607,22 +611,49 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
                     hp=int(player.get("hp") or 50),
                     max_hp=max(1, int(player.get("max_hp") or 70)),
                     gold=int(player.get("gold") or 0),
-                    act=int(cr_run.get("act") or run_history.get("act") or 1),
-                    floor=int(cr_run.get("floor") or run_history.get("floor") or 1),
-                    ascension=int(cr_asc) if cr_asc is not None else 10,
+                    act=cr_act_i,
+                    floor=cr_fl_i,
+                    ascension=cr_asc_i,
                     upcoming_pool_profile=cr_pool,
                 )
                 rg_card_adj = rg_eval.get("adjustments") or {}
     except Exception:
         rg_card_adj = {}
 
+    try:
+        from . import synergy_head
+        if synergy_head.is_synergy_head_cruise_enabled() and deck and cards:
+            syn_model = synergy_head.load_synergy_head(build_id=cr_bid)
+            if syn_model is not None:
+                syn_card_adj = synergy_head.score_card_reward_upside_adjustment(
+                    syn_model,
+                    base_deck=deck,
+                    candidate_cards=cards,
+                    relics=relics,
+                    potions=player.get("potions"),
+                    character=character,
+                    act=cr_act_i,
+                    floor=cr_fl_i,
+                    ascension=cr_asc_i,
+                    hp=int(player.get("hp") or 50),
+                    max_hp=max(1, int(player.get("max_hp") or 70)),
+                    gold=int(player.get("gold") or 0),
+                    rg_adjustments=rg_card_adj,
+                )
+    except Exception:
+        syn_card_adj = {}
+
     best_card = None
     best_score = -999
     for pos_c, c in enumerate(cards):
         score = evaluate_card(c, deck=deck, character=character, player=player)
-        c_adj = rg_card_adj.get(int(c.get("index", pos_c)))
+        c_idx_k = int(c.get("index", pos_c))
+        c_adj = rg_card_adj.get(c_idx_k)
         if isinstance(c_adj, dict):
             score += float(c_adj.get("bonus") or 0.0)
+        s_adj = syn_card_adj.get(c_idx_k)
+        if isinstance(s_adj, dict):
+            score += float(s_adj.get("bonus") or 0.0)
         if score > best_score:
             best_score = score
             best_card = c

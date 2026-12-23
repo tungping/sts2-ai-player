@@ -409,6 +409,264 @@ class RiskGateModel:
             "candidates": candidates_out,
         }
 
+    def evaluate_removal_candidates(
+        self,
+        *,
+        base_deck: List[Dict[str, Any]],
+        relics: Optional[List[Any]] = None,
+        potions: Optional[List[Any]] = None,
+        hp: int = 70,
+        max_hp: int = 70,
+        gold: int = 0,
+        removal_price: int = 75,
+        act: int = 1,
+        floor: int = 1,
+        ascension: int = 10,
+        upcoming_pool_profile: Optional[Dict[str, Any]] = None,
+        safety_floor_hp: int = DEFAULT_SAFETY_FLOOR_HP,
+        lethal_prob_veto: float = DEFAULT_LETHAL_PROB_VETO,
+        max_candidates: int = 8,
+    ) -> Dict[str, Any]:
+        """
+        Counterfactual risk evaluation for removing one card from `base_deck`
+        (e.g., Shop Card Removal service). Deduplicates identical card copies and
+        computes `delta_p50_loss`, `delta_p90_loss`, and `delta_lethal_prob` vs baseline.
+        """
+        base_eval = self.evaluate_upcoming_pool(
+            deck=base_deck,
+            relics=relics,
+            potions=potions,
+            hp=hp,
+            max_hp=max_hp,
+            gold=gold,
+            act=act,
+            floor=floor,
+            ascension=ascension,
+            upcoming_pool_profile=upcoming_pool_profile,
+            safety_floor_hp=safety_floor_hp,
+            lethal_prob_veto=lethal_prob_veto,
+        )
+        if not base_deck or len(base_deck) <= 5:
+            return {
+                "available": True,
+                "build_id": self.build_id,
+                "character": self.character,
+                "safety_floor_hp": int(safety_floor_hp),
+                "baseline": base_eval,
+                "best_removal": None,
+                "candidates": [],
+            }
+
+        # Deduplicate removable cards; prioritize Curses/Statuses and basic Starters first
+        seen_keys = set()
+        unique_targets: List[Tuple[int, int, Dict[str, Any]]] = []
+        for idx, c in enumerate(base_deck):
+            if not isinstance(c, dict):
+                continue
+            cid = fe._norm_id(c.get("id") or c.get("card_id"))
+            cname = str(c.get("name") or cid)
+            ctype = str(c.get("type") or "")
+            is_upg = bool(c.get("is_upgraded") or c.get("upgraded") or "+" in cname)
+            enc = c.get("enchantment")
+            enc_id = fe._norm_id(enc.get("id") if isinstance(enc, dict) else enc)
+            gkey = (cid, is_upg, enc_id)
+            if gkey in seen_keys:
+                continue
+            seen_keys.add(gkey)
+            # Lower priority number evaluated first
+            if fe.is_status_or_curse_id(cid, ctype):
+                prio = 0
+            elif fe._is_starter_strike(cid, cname) and not enc_id:
+                prio = 1
+            elif fe._is_starter_defend(cid, cname) and not enc_id:
+                prio = 2
+            elif not is_upg and not enc_id:
+                prio = 3
+            else:
+                prio = 4
+            unique_targets.append((prio, idx, c))
+
+        unique_targets.sort(key=lambda x: (x[0], x[1]))
+        gold_after = max(0, int(gold) - max(0, int(removal_price)))
+        candidates_out: List[Dict[str, Any]] = []
+        for _, rm_pos, card in unique_targets[: max(1, int(max_candidates))]:
+            hyp_deck = [c for i, c in enumerate(base_deck) if i != rm_pos]
+            c_eval = self.evaluate_upcoming_pool(
+                deck=hyp_deck,
+                relics=relics,
+                potions=potions,
+                hp=hp,
+                max_hp=max_hp,
+                gold=gold_after,
+                act=act,
+                floor=floor,
+                ascension=ascension,
+                upcoming_pool_profile=upcoming_pool_profile,
+                safety_floor_hp=safety_floor_hp,
+                lethal_prob_veto=lethal_prob_veto,
+            )
+            dp50 = round(c_eval["weighted_p50_loss"] - base_eval["weighted_p50_loss"], 2)
+            dp90 = round(c_eval["weighted_p90_loss"] - base_eval["weighted_p90_loss"], 2)
+            dlet = round(c_eval["max_lethal_prob"] - base_eval["max_lethal_prob"], 4)
+            candidates_out.append({
+                "id": fe._norm_id(card.get("id") or card.get("card_id")),
+                "name": str(card.get("name") or card.get("id") or ""),
+                "deck_index": rm_pos,
+                "is_upgraded": bool(card.get("is_upgraded") or card.get("upgraded") or "+" in str(card.get("name") or "")),
+                "weighted_p50_loss": c_eval["weighted_p50_loss"],
+                "weighted_p90_loss": c_eval["weighted_p90_loss"],
+                "delta_p50_loss": dp50,
+                "delta_p90_loss": dp90,
+                "delta_lethal_prob": dlet,
+                "worst_rem_hp_p90": c_eval["worst_rem_hp_p90"],
+                "max_lethal_prob": c_eval["max_lethal_prob"],
+                "veto": c_eval["veto"],
+                "veto_reason": c_eval["veto_reason"],
+            })
+
+        candidates_out.sort(key=lambda x: (x["delta_p90_loss"] + x["delta_p50_loss"], x["delta_lethal_prob"]))
+        best_rm = candidates_out[0] if candidates_out else None
+        return {
+            "available": True,
+            "build_id": self.build_id,
+            "character": self.character,
+            "safety_floor_hp": int(safety_floor_hp),
+            "removal_price": int(removal_price),
+            "baseline": base_eval,
+            "best_removal": best_rm,
+            "candidates": candidates_out,
+        }
+
+    def evaluate_relic_candidates(
+        self,
+        *,
+        base_deck: List[Dict[str, Any]],
+        candidate_relics: List[Dict[str, Any]],
+        relics: Optional[List[Any]] = None,
+        potions: Optional[List[Any]] = None,
+        hp: int = 70,
+        max_hp: int = 70,
+        gold: int = 0,
+        act: int = 1,
+        floor: int = 1,
+        ascension: int = 10,
+        upcoming_pool_profile: Optional[Dict[str, Any]] = None,
+        safety_floor_hp: int = DEFAULT_SAFETY_FLOOR_HP,
+        lethal_prob_veto: float = DEFAULT_LETHAL_PROB_VETO,
+    ) -> Dict[str, Any]:
+        """
+        Counterfactual risk + mechanism-loop synergy evaluation for purchasable
+        shop relics (`relics + candidate_relic`, deducting gold price).
+        """
+        base_eval = self.evaluate_upcoming_pool(
+            deck=base_deck,
+            relics=relics,
+            potions=potions,
+            hp=hp,
+            max_hp=max_hp,
+            gold=gold,
+            act=act,
+            floor=floor,
+            ascension=ascension,
+            upcoming_pool_profile=upcoming_pool_profile,
+            safety_floor_hp=safety_floor_hp,
+            lethal_prob_veto=lethal_prob_veto,
+        )
+        base_feats = fe.encode_state_features(
+            deck=base_deck,
+            relics=relics,
+            potions=potions,
+            hp=hp,
+            max_hp=max_hp,
+            gold=gold,
+            act=act,
+            floor=floor,
+            ascension=ascension,
+            mech_table=self.mech_table,
+        )
+        relic_map = (self.mech_table.get("relics") or {}) if isinstance(self.mech_table, dict) else {}
+
+        candidates_out: List[Dict[str, Any]] = []
+        for r in candidate_relics:
+            rid = fe._norm_id(r.get("relic_id") or r.get("id") or r.get("name"))
+            rname = str(r.get("relic_name") or r.get("name") or rid)
+            price = int(r.get("price") if r.get("price") is not None else r.get("cost", 0) or 0)
+            gold_after = max(0, int(gold) - max(0, price))
+            hyp_relics = list(relics or []) + [{"id": rid, "name": rname}]
+            c_eval = self.evaluate_upcoming_pool(
+                deck=base_deck,
+                relics=hyp_relics,
+                potions=potions,
+                hp=hp,
+                max_hp=max_hp,
+                gold=gold_after,
+                act=act,
+                floor=floor,
+                ascension=ascension,
+                upcoming_pool_profile=upcoming_pool_profile,
+                safety_floor_hp=safety_floor_hp,
+                lethal_prob_veto=lethal_prob_veto,
+            )
+
+            # Inspect mechanism table to surface explicit deck <-> relic synergy hooks
+            matched_loops: List[str] = []
+            triggers: List[str] = []
+            rentry = relic_map.get(rid)
+            if isinstance(rentry, dict):
+                for m in (rentry.get("mechanisms") or []):
+                    tr = str(m.get("trigger") or "")
+                    if tr and tr not in triggers:
+                        triggers.append(tr)
+                    if tr == "ON_EXHAUST" and base_feats.get("loop_exhaust_prod", 0.0) > 0:
+                        matched_loops.append(f"exhaust({int(base_feats['loop_exhaust_prod'])})")
+                    elif tr == "ON_DISCARD" and base_feats.get("loop_discard_prod", 0.0) > 0:
+                        matched_loops.append(f"discard({int(base_feats['loop_discard_prod'])})")
+                    elif tr == "ON_POISON_APPLY" and base_feats.get("loop_poison_prod", 0.0) > 0:
+                        matched_loops.append(f"poison({int(base_feats['loop_poison_prod'])})")
+                    elif tr == "ON_CARD_CREATED" and base_feats.get("loop_creation_prod", 0.0) > 0:
+                        matched_loops.append(f"creation({int(base_feats['loop_creation_prod'])})")
+                    elif tr in ("ON_ORB_CHANNEL", "ON_ORB_EVOKE") and base_feats.get("loop_orb_prod", 0.0) > 0:
+                        matched_loops.append(f"orb({int(base_feats['loop_orb_prod'])})")
+                    elif tr == "ON_STAR_CHANGE" and (base_feats.get("loop_star_prod", 0.0) + base_feats.get("loop_star_cons", 0.0)) > 0:
+                        matched_loops.append("star")
+                    elif tr == "ON_OSTY_CHANGE" and (base_feats.get("loop_osty_prod", 0.0) + base_feats.get("loop_osty_cons", 0.0)) > 0:
+                        matched_loops.append("osty")
+                    elif tr == "ON_POWER_PLAYED" and base_feats.get("power_ratio", 0.0) >= 0.08:
+                        matched_loops.append("power_deck")
+                    elif tr == "ON_ATTACK_PLAYED" and base_feats.get("attack_ratio", 0.0) >= 0.35:
+                        matched_loops.append("attack_tempo")
+                    elif tr == "ON_SKILL_PLAYED" and base_feats.get("skill_ratio", 0.0) >= 0.35:
+                        matched_loops.append("skill_tempo")
+
+            dp50 = round(c_eval["weighted_p50_loss"] - base_eval["weighted_p50_loss"], 2)
+            dp90 = round(c_eval["weighted_p90_loss"] - base_eval["weighted_p90_loss"], 2)
+            dlet = round(c_eval["max_lethal_prob"] - base_eval["max_lethal_prob"], 4)
+            candidates_out.append({
+                "id": rid,
+                "name": rname,
+                "price": price,
+                "weighted_p50_loss": c_eval["weighted_p50_loss"],
+                "weighted_p90_loss": c_eval["weighted_p90_loss"],
+                "delta_p50_loss": dp50,
+                "delta_p90_loss": dp90,
+                "delta_lethal_prob": dlet,
+                "worst_rem_hp_p90": c_eval["worst_rem_hp_p90"],
+                "max_lethal_prob": c_eval["max_lethal_prob"],
+                "veto": c_eval["veto"],
+                "veto_reason": c_eval["veto_reason"],
+                "triggers": triggers,
+                "matched_synergy_loops": matched_loops,
+            })
+
+        return {
+            "available": True,
+            "build_id": self.build_id,
+            "character": self.character,
+            "safety_floor_hp": int(safety_floor_hp),
+            "baseline": base_eval,
+            "candidates": candidates_out,
+        }
+
 
 def load_risk_gate(
     character: str,
@@ -672,6 +930,114 @@ def score_card_reward_risk_adjustment(
     }
 
 
+def score_shop_risk_adjustments(
+    model: RiskGateModel,
+    *,
+    base_deck: List[Dict[str, Any]],
+    card_items: Optional[List[Tuple[Any, Dict[str, Any]]]] = None,
+    relic_items: Optional[List[Tuple[Any, Dict[str, Any]]]] = None,
+    removal_price: Optional[int] = None,
+    relics: Optional[List[Any]] = None,
+    potions: Optional[List[Any]] = None,
+    hp: int = 70,
+    max_hp: int = 70,
+    gold: int = 0,
+    act: int = 1,
+    floor: int = 1,
+    ascension: int = 10,
+    upcoming_pool_profile: Optional[Dict[str, Any]] = None,
+    safety_floor_hp: Optional[int] = None,
+    lethal_prob_veto: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Computes Track-2 score adjustments for affordable shop cards, relics, and
+    card-removal service using counterfactual Risk Gate P50/P90/lethal deltas
+    and relic <-> deck mechanism-loop synergy matches.
+    """
+    sf = get_safety_floor_hp() if safety_floor_hp is None else int(safety_floor_hp)
+    lv = get_lethal_prob_veto() if lethal_prob_veto is None else float(lethal_prob_veto)
+
+    card_adjustments: Dict[Any, Dict[str, Any]] = {}
+    if card_items:
+        cards_only = [c for _, c in card_items]
+        cf = model.evaluate_card_candidates(
+            base_deck=base_deck, candidate_cards=cards_only,
+            relics=relics, potions=potions, hp=hp, max_hp=max_hp,
+            gold=gold, act=act, floor=floor, ascension=ascension,
+            upcoming_pool_profile=upcoming_pool_profile,
+            safety_floor_hp=sf, lethal_prob_veto=lv,
+        )
+        skip_let = float(cf["skip"].get("max_lethal_prob") or 0.0)
+        for (item_idx, _), cand in zip(card_items, cf["candidates"]):
+            dp50 = float(cand["delta_p50_loss"])
+            dp90 = float(cand["delta_p90_loss"])
+            dlet = float(cand["max_lethal_prob"]) - skip_let
+            eff_dp50 = dp50 if abs(dp50) >= 0.4 else 0.0
+            eff_dp90 = dp90 if abs(dp90) >= 0.4 else 0.0
+            eff_dlet = dlet if abs(dlet) >= 0.015 else 0.0
+            bonus = (-2.5 * eff_dp50) + (-2.0 * eff_dp90) + (-20.0 * eff_dlet)
+            bonus = max(-12.0, min(14.0, bonus))
+            card_adjustments[item_idx] = {
+                "bonus": round(bonus, 2),
+                "delta_p50_loss": dp50,
+                "delta_p90_loss": dp90,
+                "delta_lethal_prob": round(dlet, 4),
+                "veto": bool(cand["veto"]),
+            }
+
+    relic_adjustments: Dict[Any, Dict[str, Any]] = {}
+    if relic_items:
+        rels_only = [r for _, r in relic_items]
+        rcf = model.evaluate_relic_candidates(
+            base_deck=base_deck, candidate_relics=rels_only,
+            relics=relics, potions=potions, hp=hp, max_hp=max_hp,
+            gold=gold, act=act, floor=floor, ascension=ascension,
+            upcoming_pool_profile=upcoming_pool_profile,
+            safety_floor_hp=sf, lethal_prob_veto=lv,
+        )
+        for (item_idx, _), cand in zip(relic_items, rcf["candidates"]):
+            dp50 = float(cand["delta_p50_loss"])
+            dp90 = float(cand["delta_p90_loss"])
+            dlet = float(cand["delta_lethal_prob"])
+            eff_dp50 = dp50 if abs(dp50) >= 0.4 else 0.0
+            eff_dp90 = dp90 if abs(dp90) >= 0.4 else 0.0
+            eff_dlet = dlet if abs(dlet) >= 0.015 else 0.0
+            loop_bonus = min(10.0, 5.0 * len(cand.get("matched_synergy_loops") or []))
+            bonus = (-2.0 * eff_dp50) + (-1.5 * eff_dp90) + (-18.0 * eff_dlet) + loop_bonus
+            bonus = max(-10.0, min(15.0, bonus))
+            relic_adjustments[item_idx] = {
+                "bonus": round(bonus, 2),
+                "delta_p50_loss": dp50,
+                "delta_p90_loss": dp90,
+                "delta_lethal_prob": dlet,
+                "matched_synergy_loops": list(cand.get("matched_synergy_loops") or []),
+                "veto": bool(cand["veto"]),
+            }
+
+    removal_eval = None
+    recommend_early_removal = False
+    if removal_price is not None and len(base_deck or []) >= 8:
+        rmcf = model.evaluate_removal_candidates(
+            base_deck=base_deck, relics=relics, potions=potions,
+            hp=hp, max_hp=max_hp, gold=gold, removal_price=int(removal_price),
+            act=act, floor=floor, ascension=ascension,
+            upcoming_pool_profile=upcoming_pool_profile,
+            safety_floor_hp=sf, lethal_prob_veto=lv, max_candidates=6,
+        )
+        removal_eval = rmcf
+        best_rm = rmcf.get("best_removal")
+        if isinstance(best_rm, dict):
+            if float(best_rm.get("delta_p90_loss") or 0.0) <= -1.2 or float(best_rm.get("delta_p50_loss") or 0.0) <= -1.0:
+                recommend_early_removal = True
+
+    return {
+        "card_adjustments": card_adjustments,
+        "relic_adjustments": relic_adjustments,
+        "removal": removal_eval,
+        "recommend_early_removal": recommend_early_removal,
+    }
+
+
 def build_risk_gate_advisory(
     state: Dict[str, Any],
     *,
@@ -751,6 +1117,28 @@ def build_risk_gate_advisory(
             f"lethal={room_risks['boss']['lethal_prob']:.0%})"
         )
 
+    # Optional Layer-2 Set-Attention Synergy & Upside Head (Track 1 enrichment)
+    syn_model = None
+    try:
+        from . import synergy_head
+        syn_model = synergy_head.load_synergy_head(build_id=build_id)
+        if syn_model is not None:
+            syn_base = syn_model.evaluate_state(
+                deck=deck, relics=relics, potions=potions,
+                character=character, act=act, floor=floor, ascension=ascension,
+                hp=hp, max_hp=max_hp, gold=gold,
+            )
+            if syn_base.get("available", 1.0) != 0.0:
+                advisory["synergy_head"] = {
+                    "available": True,
+                    "model": f"{syn_model.build_id}_set_attention",
+                    **syn_base,
+                }
+            else:
+                syn_model = None
+    except Exception:
+        syn_model = None
+
     stype = str(state.get("state_type") or "").lower()
     if stype == "card_reward" and isinstance(state.get("card_reward"), dict):
         cards = [c for c in (state["card_reward"].get("cards") or []) if isinstance(c, dict)]
@@ -761,6 +1149,20 @@ def build_risk_gate_advisory(
                 gold=gold, act=act, floor=floor, ascension=ascension,
                 upcoming_pool_profile=pool, safety_floor_hp=sf, lethal_prob_veto=lv,
             )
+            if syn_model is not None:
+                try:
+                    scf = syn_model.evaluate_card_candidates_upside(
+                        base_deck=deck, candidate_cards=cards,
+                        relics=relics, potions=potions, character=character,
+                        act=act, floor=floor, ascension=ascension, hp=hp, max_hp=max_hp, gold=gold,
+                    )
+                    if scf.get("available"):
+                        for cand, scand in zip(cf["candidates"], scf["candidates"]):
+                            cand["delta_upside_p80"] = scand["delta_upside_p80"]
+                            cand["delta_next_act_prob"] = scand["delta_next_act_prob"]
+                            cand["delta_upside_score"] = scand["delta_upside_score"]
+                except Exception:
+                    pass
             safe_pool = []
             if not cf["skip"]["veto"]:
                 safe_pool.append("SKIP")
@@ -771,6 +1173,17 @@ def build_risk_gate_advisory(
                 [{"id": "SKIP", "weighted_p90_loss": cf["skip"]["weighted_p90_loss"]}] + cf["candidates"],
                 key=lambda x: x["weighted_p90_loss"],
             )["id"]
+            # Decoupled Layer-2 Play-for-Future recommendation strictly within Layer-1 safe_pool
+            pff_top = best_min_risk
+            if safe_pool:
+                safe_scored = []
+                if "SKIP" in safe_pool:
+                    safe_scored.append(("SKIP", 0.0))
+                for cand in cf["candidates"]:
+                    if not cand["veto"] and "delta_upside_score" in cand:
+                        safe_scored.append((cand["id"], float(cand["delta_upside_score"])))
+                if safe_scored:
+                    pff_top = max(safe_scored, key=lambda x: x[1])[0]
             advisory["card_reward_counterfactual"] = {
                 "skip": {
                     "weighted_p50_loss": cf["skip"]["weighted_p50_loss"],
@@ -781,6 +1194,7 @@ def build_risk_gate_advisory(
                 },
                 "candidates": cf["candidates"],
                 "play_for_future_safe_pool": safe_pool,
+                "play_for_future_top_pick": pff_top,
                 "crisis_mode": len(safe_pool) == 0,
                 "min_p90_risk_option": best_min_risk,
             }
@@ -794,8 +1208,18 @@ def build_risk_gate_advisory(
             ascension=ascension, target_room_type=tgt_rt,
             safety_floor_hp=sf, lethal_prob_veto=lv,
         )
-    elif stype == "shop" and isinstance(state.get("shop"), dict):
-        items = state["shop"].get("items") or state["shop"].get("entries") or []
+    elif stype in ("shop", "fake_merchant"):
+        shop_obj = (state.get("shop") or {}) if stype == "shop" else ((state.get("fake_merchant") or {}).get("shop") or {})
+        items = shop_obj.get("items") or shop_obj.get("entries") or []
+        shop_gold = int(shop_obj.get("gold") if shop_obj.get("gold") is not None else gold)
+
+        def _is_aff(it: Dict[str, Any]) -> bool:
+            if not bool(it.get("is_stocked", True)):
+                return False
+            if "can_afford" in it:
+                return bool(it.get("can_afford"))
+            return shop_gold >= int(it.get("price") if it.get("price") is not None else it.get("cost", 999) or 999)
+
         aff_cards = [
             {
                 "id": it.get("card_id") or it.get("id") or "",
@@ -803,21 +1227,108 @@ def build_risk_gate_advisory(
                 "type": it.get("card_type") or "Skill",
                 "cost": it.get("card_cost", 1),
                 "description": it.get("card_description") or it.get("description") or "",
+                "price": int(it.get("price") if it.get("price") is not None else it.get("cost", 0) or 0),
             }
             for it in items
             if isinstance(it, dict)
             and str(it.get("category") or it.get("type") or "").lower() == "card"
-            and bool(it.get("is_stocked", True))
-            and (bool(it.get("can_afford")) if "can_afford" in it else gold >= int(it.get("price") or it.get("cost") or 999))
+            and _is_aff(it)
         ][:5]
         if aff_cards:
             cf = model.evaluate_card_candidates(
                 base_deck=deck, candidate_cards=aff_cards,
                 relics=relics, potions=potions, hp=hp, max_hp=max_hp,
-                gold=gold, act=act, floor=floor, ascension=ascension,
+                gold=shop_gold, act=act, floor=floor, ascension=ascension,
                 upcoming_pool_profile=pool, safety_floor_hp=sf, lethal_prob_veto=lv,
             )
+            if syn_model is not None:
+                try:
+                    scf = syn_model.evaluate_card_candidates_upside(
+                        base_deck=deck, candidate_cards=aff_cards,
+                        relics=relics, potions=potions, character=character,
+                        act=act, floor=floor, ascension=ascension, hp=hp, max_hp=max_hp, gold=shop_gold,
+                    )
+                    if scf.get("available"):
+                        for cand, scand in zip(cf["candidates"], scf["candidates"]):
+                            cand["delta_upside_p80"] = scand["delta_upside_p80"]
+                            cand["delta_next_act_prob"] = scand["delta_next_act_prob"]
+                            cand["delta_upside_score"] = scand["delta_upside_score"]
+                except Exception:
+                    pass
+            advisory["shop_baseline"] = cf["skip"]
             advisory["shop_card_counterfactual"] = cf["candidates"]
+
+        aff_relics = [
+            it for it in items
+            if isinstance(it, dict)
+            and str(it.get("category") or it.get("type") or "").lower() == "relic"
+            and _is_aff(it)
+            and "FAKE_SNECKO" not in str(it.get("relic_id") or it.get("id") or "").upper()
+        ][:4]
+        if aff_relics:
+            rcf = model.evaluate_relic_candidates(
+                base_deck=deck, candidate_relics=aff_relics,
+                relics=relics, potions=potions, hp=hp, max_hp=max_hp,
+                gold=shop_gold, act=act, floor=floor, ascension=ascension,
+                upcoming_pool_profile=pool, safety_floor_hp=sf, lethal_prob_veto=lv,
+            )
+            if syn_model is not None:
+                try:
+                    srcf = syn_model.evaluate_relic_candidates_upside(
+                        base_deck=deck, candidate_relics=aff_relics,
+                        relics=relics, potions=potions, character=character,
+                        act=act, floor=floor, ascension=ascension, hp=hp, max_hp=max_hp, gold=shop_gold,
+                    )
+                    if srcf.get("available"):
+                        for cand, scand in zip(rcf["candidates"], srcf["candidates"]):
+                            cand["delta_upside_p80"] = scand["delta_upside_p80"]
+                            cand["delta_next_act_prob"] = scand["delta_next_act_prob"]
+                            cand["delta_upside_score"] = scand["delta_upside_score"]
+                except Exception:
+                    pass
+            advisory.setdefault("shop_baseline", rcf["baseline"])
+            advisory["shop_relic_counterfactual"] = rcf["candidates"]
+
+        rm_item = next(
+            (
+                it for it in items
+                if isinstance(it, dict)
+                and str(it.get("category") or it.get("type") or "").lower() in ("card_removal", "purge", "remove")
+                and _is_aff(it)
+            ),
+            None,
+        )
+        if rm_item is not None:
+            rm_price = int(rm_item.get("price") if rm_item.get("price") is not None else rm_item.get("cost", 75) or 75)
+            rmcf = model.evaluate_removal_candidates(
+                base_deck=deck, relics=relics, potions=potions,
+                hp=hp, max_hp=max_hp, gold=shop_gold, removal_price=rm_price,
+                act=act, floor=floor, ascension=ascension,
+                upcoming_pool_profile=pool, safety_floor_hp=sf, lethal_prob_veto=lv,
+                max_candidates=6,
+            )
+            if syn_model is not None and rmcf["candidates"]:
+                try:
+                    t_idxs = [int(c["deck_index"]) for c in rmcf["candidates"]]
+                    srm = syn_model.evaluate_removal_candidates_upside(
+                        base_deck=deck, target_indices=t_idxs,
+                        relics=relics, potions=potions, character=character,
+                        act=act, floor=floor, ascension=ascension,
+                        hp=hp, max_hp=max_hp, gold=shop_gold, removal_price=rm_price,
+                    )
+                    if srm.get("available"):
+                        for cand, scand in zip(rmcf["candidates"], srm["candidates"]):
+                            cand["delta_upside_p80"] = scand["delta_upside_p80"]
+                            cand["delta_next_act_prob"] = scand["delta_next_act_prob"]
+                            cand["delta_upside_score"] = scand["delta_upside_score"]
+                except Exception:
+                    pass
+            advisory.setdefault("shop_baseline", rmcf["baseline"])
+            advisory["shop_removal_counterfactual"] = {
+                "price": rm_price,
+                "best_removal": rmcf["best_removal"],
+                "candidates": rmcf["candidates"],
+            }
 
     return advisory
 

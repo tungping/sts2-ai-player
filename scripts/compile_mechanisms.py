@@ -643,7 +643,12 @@ def compile_enchantment(ench: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def compile_relic(relic: Dict[str, Any]) -> Dict[str, Any]:
-    """Deterministic baseline compilation for STS2 Relics; marks complex relics for LLM pass."""
+    """
+    Deterministic STS2 v0.115.0 relic mechanism compiler.
+    Covers combat-start, turn-start/end, card-play, exhaust/discard/orb/star/osty/poison/hp-loss
+    consumer triggers, and meta-run economic/upgrade/heal effects strictly using
+    closed enums from `mechanism_schema.json`.
+    """
     rid = _norm_id(relic.get("id"))
     name = str(relic.get("name") or rid)
     desc = str(relic.get("description") or "").strip()
@@ -651,38 +656,223 @@ def compile_relic(relic: Dict[str, Any]) -> Dict[str, Any]:
     mechanisms: List[Dict[str, Any]] = []
     unmodeled = True
 
-    # Well-structured STS2 Silent & shared relic rules
-    if rid == "RING_OF_THE_SNAKE":
-        mechanisms.append(_make_mech([_make_effect("DRAW_CARD", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START"))
-        unmodeled = False
-    elif rid == "NINJA_SCROLL":
-        mechanisms.append(_make_mech([_make_effect("CREATE_CARD", "HAND", 3, subtype="SHIV")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START"))
-        unmodeled = False
-    elif rid == "TWISTED_FUNNEL":
-        mechanisms.append(_make_mech([_make_effect("APPLY_POISON", "ALL_ENEMIES", 4, timing="ENEMY_SOT")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START"))
-        unmodeled = False
-    elif rid == "SNECKO_SKULL":
-        mechanisms.append(_make_mech([_make_effect("APPLY_POISON", "SINGLE_ENEMY", 1, timing="ENEMY_SOT")], scope="PERSISTENT_COMBAT", trigger="ON_POISON_APPLY"))
-        unmodeled = False
-    elif rid == "TOUGH_BANDAGES":
-        mechanisms.append(_make_mech([_make_effect("GAIN_BLOCK", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_DISCARD"))
-        unmodeled = False
-    elif rid == "TINGSHA":
-        mechanisms.append(_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", 3)], scope="PERSISTENT_COMBAT", trigger="ON_DISCARD"))
-        unmodeled = False
-    elif rid == "HELICAL_DART":
-        mechanisms.append(_make_mech([_make_effect("GAIN_DEXTERITY", "SELF", 1)], scope="TURN_LOCAL", trigger="ON_CARD_PLAYED", trigger_filter="SHIV"))
-        unmodeled = False
-    elif rid == "PAPER_KRANE":
-        mechanisms.append(_make_mech([_make_effect("SPECIAL_RULE", "ALL_ENEMIES", 0.4)], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA", trigger_filter="WEAK"))
+    def _add(effs: List[Dict[str, Any]], *, scope: str = "PERSISTENT_COMBAT", trigger: str = "ON_COMBAT_START",
+             trigger_filter: str = "NONE", conditions: Optional[List[str]] = None) -> None:
+        if effs:
+            mechanisms.append(_make_mech(effs, scope=scope, trigger=trigger, trigger_filter=trigger_filter, conditions=conditions))
+
+    # 1. Exact high-synergy & signature STS2 v0.115.0 relics (verified against ModelDb catalog)
+    _EXACT_RELICS: Dict[str, List[Dict[str, Any]]] = {
+        # Starter & Upgraded Starters
+        "BURNING_BLOOD": [_make_mech([_make_effect("HEAL_HP", "SELF", 6)], scope="META_RUN", trigger="ON_COMBAT_END")],
+        "BLACK_BLOOD": [_make_mech([_make_effect("HEAL_HP", "SELF", 12)], scope="META_RUN", trigger="ON_COMBAT_END")],
+        "RING_OF_THE_SNAKE": [_make_mech([_make_effect("DRAW_CARD", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "RING_OF_THE_DRAKE": [_make_mech([_make_effect("DRAW_CARD", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        "CRACKED_CORE": [_make_mech([_make_effect("CHANNEL_ORB", "ORB_QUEUE", 1, subtype="LIGHTNING")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "INFUSED_CORE": [_make_mech([_make_effect("CHANNEL_ORB", "ORB_QUEUE", 3, subtype="LIGHTNING")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "DIVINE_RIGHT": [_make_mech([_make_effect("GAIN_STARS", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "DIVINE_DESTINY": [_make_mech([_make_effect("GAIN_STARS", "SELF", 7)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "BOUND_PHYLACTERY": [_make_mech([_make_effect("SUMMON_OSTY", "OSTY", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        "PHYLACTERY_UNBOUND": [
+            _make_mech([_make_effect("SUMMON_OSTY", "OSTY", 5)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START"),
+            _make_mech([_make_effect("SUMMON_OSTY", "OSTY", 2)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"),
+        ],
+        "SONG_BOW": [_make_mech([_make_effect("GAIN_AIM", "SELF", 6)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "STORYTELLER": [
+            _make_mech([_make_effect("GAIN_AIM", "SELF", 12)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START"),
+            _make_mech([_make_effect("GAIN_AIM", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END"),
+        ],
+        # Silent & Discard / Poison / Shiv consumers
+        "NINJA_SCROLL": [_make_mech([_make_effect("CREATE_CARD", "HAND", 3, subtype="SHIV")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "TWISTED_FUNNEL": [_make_mech([_make_effect("APPLY_POISON", "ALL_ENEMIES", 4, timing="ENEMY_SOT")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "SNECKO_SKULL": [_make_mech([_make_effect("APPLY_POISON", "SINGLE_ENEMY", 1, timing="ENEMY_SOT")], scope="PERSISTENT_COMBAT", trigger="ON_POISON_APPLY")],
+        "TOUGH_BANDAGES": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_DISCARD")],
+        "TINGSHA": [_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", 3)], scope="PERSISTENT_COMBAT", trigger="ON_DISCARD")],
+        "HELICAL_DART": [_make_mech([_make_effect("GAIN_DEXTERITY", "SELF", 1)], scope="TURN_LOCAL", trigger="ON_CARD_PLAYED", trigger_filter="SHIV")],
+        "PAPER_KRANE": [_make_mech([_make_effect("SPECIAL_RULE", "ALL_ENEMIES", 0.4)], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA", trigger_filter="WEAK")],
+        "PAPER_PHROG": [_make_mech([_make_effect("SPECIAL_RULE", "ALL_ENEMIES", 0.75)], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA", trigger_filter="VULNERABLE")],
+        # Ironclad & Exhaust / HP-Loss / Strength consumers
+        "CHARONS_ASHES": [_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", 3)], scope="PERSISTENT_COMBAT", trigger="ON_EXHAUST")],
+        "FORGOTTEN_SOUL": [_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", 1)], scope="PERSISTENT_COMBAT", trigger="ON_EXHAUST")],
+        "JOSS_PAPER": [_make_mech([_make_effect("DRAW_CARD", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_EXHAUST")],
+        "BURNING_STICKS": [_make_mech([_make_effect("COPY_CARD", "HAND", 1)], scope="PERSISTENT_COMBAT", trigger="ON_EXHAUST", trigger_filter="SKILL")],
+        "SELF_FORMING_CLAY": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 3, timing="NEXT_TURN")], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS")],
+        "DEMON_TONGUE": [_make_mech([_make_effect("HEAL_HP", "SELF", 1, scaling="DYNAMIC")], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS")],
+        "CENTENNIAL_PUZZLE": [_make_mech([_make_effect("DRAW_CARD", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS")],
+        "RED_SKULL": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA", conditions=["HP_LE_50_PCT"])],
+        "RUINED_HELMET": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 2, scaling="DYNAMIC")], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA")],
+        "BRIMSTONE": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        "TOASTY_MITTENS": [_make_mech([_make_effect("EXHAUST_CARD", "HAND", 1), _make_effect("GAIN_STRENGTH", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        # Defect & Orb consumers
+        "DATA_DISK": [_make_mech([_make_effect("GAIN_FOCUS", "ORB_QUEUE", 1)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "RUNIC_CAPACITOR": [_make_mech([_make_effect("GAIN_ORB_SLOT", "ORB_QUEUE", 3)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "SYMBIOTIC_VIRUS": [_make_mech([_make_effect("CHANNEL_ORB", "ORB_QUEUE", 1, subtype="DARK")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "GOLD_PLATED_CABLES": [_make_mech([_make_effect("EVOKE_ORB", "ORB_QUEUE", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ORB_CHANNEL")],
+        "EMOTION_CHIP": [_make_mech([_make_effect("EVOKE_ORB", "ORB_QUEUE", 1, scaling="PER_ORB")], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS")],
+        "METRONOME": [_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", 30)], scope="PERSISTENT_COMBAT", trigger="ON_ORB_CHANNEL")],
+        "POWER_CELL": [_make_mech([_make_effect("DRAW_CARD", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        # Regent & Star / Creation / Forge consumers
+        "FENCING_MANUAL": [_make_mech([_make_effect("FORGE", "SELF", 10)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "GALACTIC_DUST": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 10)], scope="PERSISTENT_COMBAT", trigger="ON_STAR_CHANGE")],
+        "MINI_REGENT": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_STAR_CHANGE")],
+        "LUNAR_PASTRY": [_make_mech([_make_effect("GAIN_STARS", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "REGALITE": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 4)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_CREATED")],
+        "ORANGE_DOUGH": [_make_mech([_make_effect("CREATE_CARD", "HAND", 2, subtype="ANY")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        # Necrobinder & Osty / Doom / Soul / Retain consumers
+        "BONE_FLUTE": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_OSTY_CHANGE")],
+        "BOOK_REPAIR_KNIFE": [_make_mech([_make_effect("HEAL_HP", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_ENEMY_DEATH", trigger_filter="DOOM")],
+        "FUNERARY_MASK": [_make_mech([_make_effect("CREATE_CARD", "DRAW_PILE", 3, subtype="SOUL")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "UNDYING_SIGIL": [_make_mech([_make_effect("SPECIAL_RULE", "ALL_ENEMIES", 0.5)], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA", trigger_filter="DOOM")],
+        "BOOKMARK": [_make_mech([_make_effect("MODIFY_CARD_COST", "HAND", -1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "IVORY_TILE": [_make_mech([_make_effect("GAIN_ENERGY", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED", trigger_filter="COST_3_PLUS")],
+        "BIG_HAT": [_make_mech([_make_effect("CREATE_CARD", "HAND", 2, subtype="ANY")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        # Attack / Skill / Power / Card-play scaling relics (Shared)
+        "KUNAI": [_make_mech([_make_effect("GAIN_DEXTERITY", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "SHURIKEN": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "ORNAMENTAL_FAN": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 4)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "KUSARIGAMA": [_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", 6)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "DAUGHTER_OF_THE_WIND": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "NUNCHAKU": [_make_mech([_make_effect("GAIN_ENERGY", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "PEN_NIB": [_make_mech([_make_effect("REPLAY_EFFECT", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "MIGHTY_WINGS": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "MUSIC_BOX": [_make_mech([_make_effect("COPY_CARD", "HAND", 1, subtype="ATTACK")], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "STRIKE_DUMMY": [_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", 3)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED", trigger_filter="STRIKE")],
+        "FAKE_STRIKE_DUMMY": [_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED", trigger_filter="STRIKE")],
+        "MINIATURE_CANNON": [_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", 3)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED", trigger_filter="UPGRADED")],
+        "MYSTIC_LIGHTER": [_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", 9)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED", trigger_filter="ENCHANTED")],
+        "THUMBSCREW": [_make_mech([_make_effect("REPLAY_EFFECT", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED", trigger_filter="MULTI_HIT")],
+        "LETTER_OPENER": [_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", 5)], scope="PERSISTENT_COMBAT", trigger="ON_SKILL_PLAYED")],
+        "TUNING_FORK": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 7)], scope="PERSISTENT_COMBAT", trigger="ON_SKILL_PLAYED")],
+        "MUMMIFIED_HAND": [_make_mech([_make_effect("MODIFY_CARD_COST", "HAND", -1)], scope="PERSISTENT_COMBAT", trigger="ON_POWER_PLAYED")],
+        "GAME_PIECE": [_make_mech([_make_effect("DRAW_CARD", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_POWER_PLAYED")],
+        "LOST_WISP": [_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", 8)], scope="PERSISTENT_COMBAT", trigger="ON_POWER_PLAYED")],
+        "PERMAFROST": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 7)], scope="PERSISTENT_COMBAT", trigger="ON_POWER_PLAYED")],
+        "IRON_CLUB": [_make_mech([_make_effect("DRAW_CARD", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED")],
+        "INTIMIDATING_HELMET": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 4)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED", trigger_filter="COST_2_PLUS")],
+        "BRILLIANT_SCARF": [_make_mech([_make_effect("MODIFY_CARD_COST", "HAND", -1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED")],
+        "THROWING_AXE": [_make_mech([_make_effect("REPLAY_EFFECT", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED")],
+        "RAINBOW_RING": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 1), _make_effect("GAIN_DEXTERITY", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED")],
+        "RAZOR_TOOTH": [_make_mech([_make_effect("UPGRADE_CARD", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED")],
+        "UNCEASING_TOP": [_make_mech([_make_effect("DRAW_CARD", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED")],
+        "UNSETTLING_LAMP": [_make_mech([_make_effect("REPLAY_EFFECT", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_DEBUFF_APPLY")],
+        "HAND_DRILL": [_make_mech([_make_effect("APPLY_VULNERABLE", "SINGLE_ENEMY", 2)], scope="PERSISTENT_COMBAT", trigger="ON_ATTACK_PLAYED")],
+        "GREMLIN_HORN": [_make_mech([_make_effect("GAIN_ENERGY", "SELF", 1), _make_effect("DRAW_CARD", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_ENEMY_DEATH")],
+        "THE_ABACUS": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 6)], scope="PERSISTENT_COMBAT", trigger="ON_DRAW")],
+        "GAMBLING_CHIP": [_make_mech([_make_effect("DISCARD_CARD", "HAND", 3), _make_effect("DRAW_CARD", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "RUNIC_PYRAMID": [_make_mech([_make_effect("RETAIN_CARD", "HAND", 1, scaling="PER_CARD_IN_HAND")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "RINGING_TRIANGLE": [_make_mech([_make_effect("RETAIN_CARD", "HAND", 1, scaling="PER_CARD_IN_HAND")], scope="TURN_LOCAL", trigger="ON_TURN_END")],
+        "ICE_CREAM": [_make_mech([_make_effect("GAIN_NEXT_TURN_ENERGY", "SELF", 1, scaling="DYNAMIC")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "VAMBRACE": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 10, scaling="PER_BLOCK")], scope="PERSISTENT_COMBAT", trigger="ON_BLOCK_GAIN")],
+        "PAELS_LEGION": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 10, scaling="PER_BLOCK")], scope="PERSISTENT_COMBAT", trigger="ON_BLOCK_GAIN")],
+        "STURDY_CLAMP": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 10)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "TUNGSTEN_ROD": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS")],
+        "BEATING_REMNANT": [_make_mech([_make_effect("SPECIAL_RULE", "SELF", 20)], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS")],
+        "CHEMICAL_X": [_make_mech([_make_effect("SPECIAL_RULE", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED", trigger_filter="X_COST")],
+        "BELT_BUCKLE": [_make_mech([_make_effect("GAIN_DEXTERITY", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="PASSIVE_AURA")],
+        "CLOAK_CLASP": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 1, scaling="PER_CARD_IN_HAND")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "OBSIDIAN_VICE": [_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", 1, scaling="PER_CARD_IN_HAND")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "ORICHALCUM": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 6)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "FAKE_ORICHALCUM": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 3)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "RIPPLE_BASIN": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 4)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "PARRYING_SHIELD": [_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", 6)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "SCREAMING_FLAGON": [_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", 20)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "ART_OF_WAR": [_make_mech([_make_effect("GAIN_NEXT_TURN_ENERGY", "SELF", 1, timing="NEXT_TURN")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "PAELS_TEARS": [_make_mech([_make_effect("GAIN_NEXT_TURN_ENERGY", "SELF", 2, timing="NEXT_TURN")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "POCKETWATCH": [_make_mech([_make_effect("DRAW_CARD", "SELF", 3, timing="NEXT_TURN")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END")],
+        "SNECKO_EYE": [_make_mech([_make_effect("DRAW_CARD", "SELF", 2)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        "FIDDLE": [_make_mech([_make_effect("DRAW_CARD", "SELF", 2), _make_effect("PREVENT_DRAW", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        "HISTORY_COURSE": [_make_mech([_make_effect("COPY_CARD", "HAND", 1, subtype="ATTACK")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START")],
+        "JEWELED_MASK": [_make_mech([_make_effect("DRAW_CARD", "SELF", 1), _make_effect("MODIFY_CARD_COST", "HAND", -2)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "BELLOWS": [_make_mech([_make_effect("UPGRADE_CARD", "HAND", 5)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "STONE_CRACKER": [_make_mech([_make_effect("UPGRADE_CARD", "DRAW_PILE", 2)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "MEAT_ON_THE_BONE": [_make_mech([_make_effect("HEAL_HP", "SELF", 12)], scope="META_RUN", trigger="ON_COMBAT_END")],
+        "LIZARD_TAIL": [_make_mech([_make_effect("HEAL_HP", "SELF", 35)], scope="META_RUN", trigger="ON_HP_LOSS")],
+        "PANTOGRAPH": [_make_mech([_make_effect("HEAL_HP", "SELF", 25)], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "MINIATURE_TENT": [_make_mech([_make_effect("SPECIAL_RULE", "SELF", 1)], scope="META_RUN", trigger="PASSIVE_AURA")],
+        "MEMBERSHIP_CARD": [_make_mech([_make_effect("GAIN_GOLD", "SELF", 100, scaling="DYNAMIC")], scope="META_RUN", trigger="PASSIVE_AURA")],
+        "THE_COURIER": [_make_mech([_make_effect("GAIN_GOLD", "SELF", 40, scaling="DYNAMIC")], scope="META_RUN", trigger="PASSIVE_AURA")],
+        "MOLTEN_EGG": [_make_mech([_make_effect("UPGRADE_CARD", "DECK", 1)], scope="META_RUN", trigger="PASSIVE_AURA", trigger_filter="ATTACK")],
+        "TOXIC_EGG": [_make_mech([_make_effect("UPGRADE_CARD", "DECK", 1)], scope="META_RUN", trigger="PASSIVE_AURA", trigger_filter="SKILL")],
+        "FROZEN_EGG": [_make_mech([_make_effect("UPGRADE_CARD", "DECK", 1)], scope="META_RUN", trigger="PASSIVE_AURA", trigger_filter="POWER")],
+        # Fool relics
+        "TWINE": [_make_mech([_make_effect("GAIN_BLOCK", "SELF", 4)], scope="PERSISTENT_COMBAT", trigger="ON_ARROW_SHOT")],
+        "WHITTLING_KNIFE": [_make_mech([_make_effect("GAIN_AIM", "SELF", 5)], scope="PERSISTENT_COMBAT", trigger="ON_DRAW")],
+        "FERTILIZER": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_CREATED")],
+        "OCARINA": [_make_mech([_make_effect("CREATE_CARD", "HAND", 1, subtype="ANY")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+    }
+
+    if rid in _EXACT_RELICS:
+        mechanisms.extend(_EXACT_RELICS[rid])
         unmodeled = False
     else:
-        if re.search(r"at the start of each turn.*gain\s+(?:1\s+)?\[[^\]]*energy", desc_low) or "gain 1 energy at the start of" in desc_low:
-            mechanisms.append(_make_mech([_make_effect("GAIN_ENERGY", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
-        if re.search(r"at the end of combat.*heal\s+(\d+)\s+hp", desc_low):
-            m = re.search(r"heal\s+(\d+)\s+hp", desc_low)
+        # 2. General deterministic pattern parser over verified catalog text
+        # 2a. Determine primary trigger & scope
+        if any(p in desc_low for p in ("at the start of each combat", "start each combat", "start combat with", "at the start of elite combats", "at the start of each boss combat", "at the start of the next")):
+            trig, scope = "ON_COMBAT_START", "PERSISTENT_COMBAT"
+        elif any(p in desc_low for p in ("at the start of your turn", "at the start of each turn", "at the start of your 2nd turn", "at the start of your 3rd turn", "every 3 turns", "every 4 turns", "every 5 turns")):
+            trig, scope = "ON_TURN_START", "PERSISTENT_COMBAT"
+        elif any(p in desc_low for p in ("at the end of your turn", "at the end of each turn", "at the end of turn")):
+            trig, scope = "ON_TURN_END", "PERSISTENT_COMBAT"
+        elif "at the end of combat" in desc_low:
+            trig, scope = "ON_COMBAT_END", "META_RUN"
+        elif "upon pickup" in desc_low or "whenever you enter" in desc_low or "whenever you rest" in desc_low or "whenever you add a card" in desc_low or "whenever you kill" in desc_low or "whenever you climb" in desc_low:
+            trig, scope = "PASSIVE_AURA", "META_RUN"
+        else:
+            trig, scope = "PASSIVE_AURA", "PERSISTENT_COMBAT"
+
+        effs: List[Dict[str, Any]] = []
+        # Energy icons
+        m_en_block = re.search(rf"(?:gain|additional)\s+((?:{ENERGY_ICON_RE}\s*)+)", desc_low)
+        if m_en_block:
+            n_en = len(re.findall(ENERGY_ICON_RE, m_en_block.group(1), re.I))
+            if n_en > 0:
+                effs.append(_make_effect("GAIN_ENERGY", "SELF", n_en))
+        # Numeric combat stats & buffs
+        for pat, act_name, tgt in (
+            (r"(?:gain|with)\s+(\d+)\s+strength", "GAIN_STRENGTH", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+dexterity", "GAIN_DEXTERITY", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+vigor", "GAIN_VIGOR", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+plating", "GAIN_PLATING", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+stretch", "GAIN_STRETCH", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+thorns", "GAIN_THORNS", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+focus", "GAIN_FOCUS", "ORB_QUEUE"),
+            (r"(?:gain|with)\s+(\d+)\s+(?:additional\s+)?block", "GAIN_BLOCK", "SELF"),
+            (r"(?:gain|with)\s+(\d+)\s+aim", "GAIN_AIM", "SELF"),
+            (r"draw\s+(\d+)\s+(?:additional\s+)?cards?", "DRAW_CARD", "SELF"),
+            (r"deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", "DEAL_DAMAGE_ALL", "ALL_ENEMIES"),
+            (r"deal\s+(\d+)\s+damage\s+to\s+a\s+random\s+enemy", "DEAL_DAMAGE", "RANDOM_ENEMY"),
+            (r"apply\s+(\d+)\s+vulnerable\s+to\s+all\s+enemies", "APPLY_VULNERABLE", "ALL_ENEMIES"),
+            (r"apply\s+(\d+)\s+weak\s+to\s+all\s+enemies", "APPLY_WEAK", "ALL_ENEMIES"),
+            (r"apply\s+(\d+)\s+poison\s+to\s+all\s+enemies", "APPLY_POISON", "ALL_ENEMIES"),
+            (r"heal\s+(?:an\s+additional\s+)?(\d+)\s+hp", "HEAL_HP", "SELF"),
+            (r"raise\s+your\s+max\s+hp\s+by\s+(\d+)", "HEAL_HP", "SELF"),
+            (r"lose\s+(\d+)\s+hp", "LOSE_HP_SELF", "SELF"),
+            (r"(?:gain|drop)\s+(\d+)\s+(?:additional\s+)?gold", "GAIN_GOLD", "SELF"),
+            (r"upgrade\s+(\d+|a|all)\s+(?:random\s+)?(?:cards?|attacks?|skills?)", "UPGRADE_CARD", "DECK"),
+            (r"remove\s+(\d+)\s+cards?\s+from\s+your\s+deck", "EXHAUST_CARD", "DECK"),
+        ):
+            m = re.search(pat, desc_low)
             if m:
-                mechanisms.append(_make_mech([_make_effect("HEAL_HP", "SELF", int(m.group(1)))], scope="META_RUN", trigger="ON_COMBAT_END"))
+                raw_n = m.group(1)
+                amt = 1 if raw_n == "a" else (3 if raw_n == "all" else int(raw_n))
+                tim = "ENEMY_SOT" if act_name == "APPLY_POISON" else "NOW"
+                effs.append(_make_effect(act_name, tgt, amt, timing=tim))
+
+        if "add a random" in desc_low or "add 1 of" in desc_low or "choose 1 of 3 random colorless" in desc_low:
+            effs.append(_make_effect("CREATE_CARD", "HAND", 1, subtype="ANY"))
+        if "shuffle" in desc_low and ("dazed" in desc_low or "soot" in desc_low):
+            effs.append(_make_effect("CREATE_CARD", "DRAW_PILE", 2, subtype="STATUS"))
+
+        if effs:
+            _add(effs, scope=scope, trigger=trig)
+            # Only clear unmodeled flag for straightforward unconditional triggers/pickups;
+            # complex conditional ("whenever ...", "if you ...", "every ...", "first time ...")
+            # relics keep has_unmodeled_mechanic=True so LLM review can capture exact conditions.
+            is_conditional = any(
+                k in desc_low
+                for k in ("whenever", "if you ", "every ", "first time", "unless", "instead", "while ", "for each")
+            )
+            if not is_conditional and len(desc) <= 95 and (trig != "PASSIVE_AURA" or "upon pickup" in desc_low):
                 unmodeled = False
 
     return {

@@ -1611,8 +1611,10 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     record_turns = bool(config.get("record_turns", False))
     use_risk_gate = bool(config.get("risk_gate", False))
     use_combat_value = bool(config.get("combat_value", False))
+    use_synergy_head = bool(config.get("synergy_head", False))
     os.environ["STS2_RISK_GATE_ENABLED"] = "1" if use_risk_gate else "0"
     os.environ["STS2_COMBAT_VALUE_ENABLED"] = "1" if use_combat_value else "0"
+    os.environ["STS2_SYNERGY_HEAD_ENABLED"] = "1" if use_synergy_head else "0"
 
     hydrator = _init_worker_runtime(catalog_path)
     _reset_run_history(character, seed, ascension, build_id)
@@ -2358,12 +2360,13 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument("--risk-gate", action="store_true", help="Enable Track-2 Quantile Risk Gate in OOC cruise")
     parser.add_argument("--combat-value", action="store_true", help="Enable Refine 1B Beam Search Leaf Value Model V_theta(s)")
+    parser.add_argument("--synergy-head", action="store_true", help="Enable Refine 4 Set-Attention Synergy & Upside Head")
     parser.add_argument("--summary-json", default="", help="Optional path to save run summary JSON")
     args = parser.parse_args()
 
     dll_path = resolve_headless_dll(args.dll or None)
     dotnet_bin = find_dotnet()
-    rg_suffix = ("_rg" if args.risk_gate else "") + ("_cv" if args.combat_value else "")
+    rg_suffix = ("_rg" if args.risk_gate else "") + ("_cv" if args.combat_value else "") + ("_syn" if args.synergy_head else "")
     policy_tag = args.policy_tag.strip() or (
         f"headless_heuristic{rg_suffix}_exp{int(round(args.explore_rate * 100)):02d}"
         if args.explore_rate > 0
@@ -2390,6 +2393,7 @@ def main() -> int:
             "record_turns": bool(args.record_turns),
             "risk_gate": bool(args.risk_gate),
             "combat_value": bool(args.combat_value),
+            "synergy_head": bool(args.synergy_head),
         })
 
     print(

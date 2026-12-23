@@ -6,7 +6,7 @@
     "card_variants": 486,
     "unmodeled_card_variants": 347,
     "relics": 274,
-    "unmodeled_relics": 272,
+    "unmodeled_relics": 130,
     "enchantments": 22,
     "unmodeled_enchantments": 0
   },
@@ -17473,9 +17473,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_VIGOR",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 8,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, gain 8 Vigor."
       }
     },
@@ -17499,7 +17516,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Enemies drop 15 additional Gold."
@@ -17512,9 +17546,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 10 Block."
       }
     },
@@ -17551,9 +17602,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_NEXT_TURN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you do not play any Attacks during your turn, gain an additional [colorless_energy_icon.png] next turn."
       }
     },
@@ -17577,9 +17645,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_VULNERABLE",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, apply 1 Vulnerable to ALL enemies."
       }
     },
@@ -17590,9 +17675,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, draw 2 additional cards."
       }
     },
@@ -17616,9 +17718,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 8,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, heal 8 HP."
       }
     },
@@ -17629,9 +17748,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_HP_LOSS",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 20,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "You cannot lose more than 20 HP in a single turn."
       }
     },
@@ -17655,9 +17791,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first Hand you draw each combat is Upgraded."
       }
     },
@@ -17668,9 +17821,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "While you have no Potions, you have 2 additional Dexterity."
       }
     },
@@ -17681,9 +17851,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 20,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 20. At the start of each combat, draw 2 fewer cards."
       }
     },
@@ -17694,7 +17881,32 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EXHAUST_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "CREATE_CARD",
+              "target": "DRAW_PILE",
+              "subtype": "STATUS",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Upon pickup, remove 4 cards from your Deck. Whenever you shuffle your Draw Pile, add a Soot into your Draw Pile."
@@ -17763,7 +17975,32 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "CREATE_CARD",
+              "target": "DRAW_PILE",
+              "subtype": "STATUS",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. At the start of each combat, shuffle 3 Dazed into your Draw Pile."
@@ -17776,7 +18013,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Upon pickup, add 1 Enthralled to your Deck. Gain [colorless_energy_icon.png] at the start of each turn."
@@ -17789,9 +18043,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, heal 2 HP."
       }
     },
@@ -17815,7 +18086,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 20,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Every 5 cards you add to your Deck, heal 20 HP."
@@ -17828,9 +18116,34 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of Elite combats, draw 2 additional cards and gain [colorless_energy_icon.png]."
       }
     },
@@ -17854,7 +18167,24 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "At the start of your first turn, lose [colorless_energy_icon.png][colorless_energy_icon.png]. At the start of all other turns, gain [colorless_energy_icon.png]."
@@ -17867,9 +18197,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The 6th card you play from your hand each turn is free."
       }
     },
@@ -17880,9 +18227,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_THORNS",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 3 Thorns."
       }
     },
@@ -17893,9 +18257,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_EXHAUST",
+          "trigger_filter": "SKILL",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "COPY_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first time each combat you Exhaust a Skill, add a copy of it into your Hand."
       }
     },
@@ -17945,9 +18326,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your 2nd turn, gain [colorless_energy_icon.png][colorless_energy_icon.png]."
       }
     },
@@ -17958,9 +18356,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 18,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your 3rd turn, gain 18 Block."
       }
     },
@@ -17984,9 +18399,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_HP_LOSS",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first time you lose HP each combat, draw 3 cards."
       }
     },
@@ -17997,7 +18429,24 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "At the start of your 3rd turn, gain [colorless_energy_icon.png][colorless_energy_icon.png][colorless_energy_icon.png]."
@@ -18010,9 +18459,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "X_COST",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The effects of your cost X cards are increased by 2."
       }
     },
@@ -18023,7 +18489,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "ANY",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "At the start of each combat, add 1 of 5 random cards into your Hand. Add Retain to the chosen card."
@@ -18062,9 +18545,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the end of your turn, gain 1 Block for each card in your Hand."
       }
     },
@@ -18075,9 +18575,26 @@
         "rarity": "Starter",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CHANNEL_ORB",
+              "target": "ORB_QUEUE",
+              "subtype": "LIGHTNING",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, Channel 1 Lightning."
       }
     },
@@ -18088,9 +18605,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "ANY",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, add a random Attack into your Hand. It's free to play this turn."
       }
     },
@@ -18101,9 +18635,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 333,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, receive Greed. Gain 333 Gold."
       }
     },
@@ -18114,7 +18665,24 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you obtain a Curse, raise your Max HP by 6."
@@ -18127,9 +18695,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_FOCUS",
+              "target": "ORB_QUEUE",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 1 Focus."
       }
     },
@@ -18140,9 +18725,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you play an Attack, gain 1 Block."
       }
     },
@@ -18166,9 +18768,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 20,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start combat with 20 Block. Your Block is not removed at the start of your 2nd turn."
       }
     },
@@ -18205,9 +18824,26 @@
         "rarity": "Starter",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STARS",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, gain 7[star_icon.png]."
       }
     },
@@ -18244,7 +18880,24 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you gain Gold, raise your Max HP by 1."
@@ -18296,9 +18949,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "You can no longer gain Gold. Gain [colorless_energy_icon.png] at the start of each turn."
       }
     },
@@ -18322,9 +18992,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of the next 5 combats, gain 2 Strength."
       }
     },
@@ -18335,9 +19022,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_HP_LOSS",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EVOKE_ORB",
+              "target": "ORB_QUEUE",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_ORB",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you lost HP during the previous turn, trigger the passive ability of all Orbs at the start of your turn."
       }
     },
@@ -18348,9 +19052,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EXHAUST_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, remove 2 cards from your Deck."
       }
     },
@@ -18361,7 +19082,24 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "For every 5 cards in your Deck, heal 3 HP whenever you enter a Rest Site."
@@ -18374,9 +19112,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 4 Block."
       }
     },
@@ -18387,9 +19142,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, heal 1 HP."
       }
     },
@@ -18400,7 +19172,24 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Every 5 turns, gain [colorless_energy_icon.png]."
@@ -18426,9 +19215,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 3."
       }
     },
@@ -18452,9 +19258,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you end your turn without Block, gain 3 Block."
       }
     },
@@ -18478,9 +19301,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "STRIKE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Cards containing “Strike” deal 1 additional damage."
       }
     },
@@ -18491,7 +19331,24 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you enter a Rest Site, start the next combat with an additional [colorless_energy_icon.png]."
@@ -18504,9 +19361,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 9,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, deal 9 damage to ALL enemies."
       }
     },
@@ -18517,9 +19391,34 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "PREVENT_DRAW",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each turn, draw 2 additional cards. You may not draw cards during your turn."
       }
     },
@@ -18530,7 +19429,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Every 3 normal combats, Upgrade a random card in your Deck."
@@ -18543,9 +19459,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_EXHAUST",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you Exhaust a card, deal 1 damage to a random enemy."
       }
     },
@@ -18556,9 +19489,34 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "LOSE_HP_SELF",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, lose 15 HP and Upgrade 2 random cards."
       }
     },
@@ -18582,9 +19540,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "POWER",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you add a Power into your Deck, Upgrade it."
       }
     },
@@ -18608,9 +19583,34 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, discard any number of cards then draw that many."
       }
     },
@@ -18621,9 +19621,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_POWER_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you play a Power, draw 1 card."
       }
     },
@@ -18712,9 +19729,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 150,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, gain 150 Gold."
       }
     },
@@ -18725,9 +19759,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ORB_CHANNEL",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EVOKE_ORB",
+              "target": "ORB_QUEUE",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Your rightmost Orb triggers its passive an additional time."
       }
     },
@@ -18738,9 +19789,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_PLATING",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, gain 4 Plating."
       }
     },
@@ -18751,9 +19819,34 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ENEMY_DEATH",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever an enemy dies, gain [colorless_energy_icon.png] and draw 1 card."
       }
     },
@@ -18764,9 +19857,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_VULNERABLE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you break an enemy's Block, apply 2 Vulnerable."
       }
     },
@@ -18777,7 +19887,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Every 3 turns, gain [colorless_energy_icon.png]."
@@ -18803,9 +19930,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "COPY_CARD",
+              "target": "HAND",
+              "subtype": "ATTACK",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, play a copy of your last played Attack."
       }
     },
@@ -18816,9 +19960,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 14,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your 2nd turn, gain 14 Block."
       }
     },
@@ -18829,9 +19990,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_NEXT_TURN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "DYNAMIC",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Energy is now conserved between turns."
       }
     },
@@ -18842,9 +20020,26 @@
         "rarity": "Starter",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CHANNEL_ORB",
+              "target": "ORB_QUEUE",
+              "subtype": "LIGHTNING",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, Channel 3 Lightning. Lightning deals 1 additional damage."
       }
     },
@@ -18855,9 +20050,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "COST_2_PLUS",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you play a card that costs [colorless_energy_icon.png][colorless_energy_icon.png] or more, gain 4 Block."
       }
     },
@@ -18868,9 +20080,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every 4 cards you play, draw 1 card."
       }
     },
@@ -18881,9 +20110,34 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": -2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, put a random Power from your Draw Pile into your Hand. It's free to play this combat."
       }
     },
@@ -18907,9 +20161,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_EXHAUST",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every 5 times you Exhaust a card, draw 1 card."
       }
     },
@@ -18959,9 +20230,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 3 Attacks in a single turn, gain 1 Dexterity."
       }
     },
@@ -18972,9 +20260,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 3 Attacks in a single turn, deal 6 damage to a random enemy."
       }
     },
@@ -18985,9 +20290,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with an additional [colorless_energy_icon.png]."
       }
     },
@@ -19024,7 +20346,24 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "ON_COMBAT_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "At the end of combat, Upgrade all card rewards if you took no damage."
@@ -19076,9 +20415,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 7 and heal all of your HP."
       }
     },
@@ -19089,9 +20445,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_SKILL_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 3 Skills in a single turn, deal 5 damage to ALL enemies."
       }
     },
@@ -19102,9 +20475,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "ON_HP_LOSS",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 35,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "When your HP would be reduced to 0, heal to 50% of your Max HP instead (works once)."
       }
     },
@@ -19115,9 +20505,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 31,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 31."
       }
     },
@@ -19154,9 +20561,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_POWER_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 8,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you play a Power, deal 8 damage to ALL enemies."
       }
     },
@@ -19167,7 +20591,24 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you add a card to your Deck, gain 15 Gold."
@@ -19180,9 +20621,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 14,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 14."
       }
     },
@@ -19206,7 +20664,24 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 12,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you climb a floor, gain 12 Gold. No longer works when you spend any Gold at the shop."
@@ -19219,7 +20694,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you enter a shop room, heal 15 HP."
@@ -19275,9 +20767,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 100,
+              "scaling": "DYNAMIC",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "50% discount on all products!"
       }
     },
@@ -19288,9 +20797,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, deal 3 damage to ALL enemies."
       }
     },
@@ -19301,9 +20827,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ORB_CHANNEL",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 30,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first time you Channel 7 Orbs each combat, deal 30 damage to ALL enemies."
       }
     },
@@ -19314,9 +20857,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you deal 30 or more attack damage in a single hit, gain 2 Strength."
       }
     },
@@ -19327,9 +20887,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "UPGRADED",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upgraded Attacks deal 3 additional damage."
       }
     },
@@ -19340,9 +20917,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "You may choose any number of options at Rest Sites."
       }
     },
@@ -19353,9 +20947,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "ATTACK",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you add an Attack card to your Deck, Upgrade it."
       }
     },
@@ -19379,9 +20990,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_POWER_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you play a Power, a random card in your Hand is free to play that turn."
       }
     },
@@ -19392,9 +21020,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "COPY_CARD",
+              "target": "HAND",
+              "subtype": "ATTACK",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Create an Ethereal copy of the first Attack you play each turn."
       }
     },
@@ -19405,9 +21050,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "ENCHANTED",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 9,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Enchanted Attacks deal 9 additional damage."
       }
     },
@@ -19483,9 +21145,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 10 Attacks, gain [colorless_energy_icon.png]."
       }
     },
@@ -19496,9 +21175,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 11,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 11."
       }
     },
@@ -19522,9 +21218,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the end of your turn, deal 1 damage to a random enemy for each card in your Hand."
       }
     },
@@ -19535,9 +21248,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 1 Dexterity."
       }
     },
@@ -19548,9 +21278,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 300,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, gain 300 Gold."
       }
     },
@@ -19561,9 +21308,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you end your turn without Block, gain 6 Block."
       }
     },
@@ -19574,9 +21338,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 3 Attacks in a single turn, gain 4 Block."
       }
     },
@@ -19600,9 +21381,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, draw 1 additional card."
       }
     },
@@ -19639,7 +21437,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain an additional [colorless_energy_icon.png] at the start of your 3rd turn, and every turn after that."
@@ -19678,9 +21493,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_BLOCK_GAIN",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "PER_BLOCK",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Doubles Block gained from a card, then goes to sleep for 2 turns."
       }
     },
@@ -19691,9 +21523,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_NEXT_TURN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you end your turn with unspent [colorless_energy_icon.png], gain an additional [colorless_energy_icon.png][colorless_energy_icon.png] next turn."
       }
     },
@@ -19704,9 +21553,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EXHAUST_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, remove 5 cards from your Deck. After each combat, randomly add 1 back Upgraded."
       }
     },
@@ -19743,9 +21609,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 25,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each Boss combat, heal 25 HP."
       }
     },
@@ -19756,9 +21639,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you end a turn with at least 10 Block, deal 6 damage to a random enemy."
       }
     },
@@ -19769,9 +21669,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 10."
       }
     },
@@ -19782,7 +21699,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Every 3 turns, draw 1 card."
@@ -19795,9 +21729,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every 10th Attack you play deals double damage."
       }
     },
@@ -19808,9 +21759,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_POWER_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first time you play a Power each combat, gain 7 Block."
       }
     },
@@ -19847,7 +21815,32 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. ALL enemies start combat with 1 Strength."
@@ -19860,9 +21853,42 @@
         "rarity": "Starter",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SUMMON_OSTY",
+              "target": "OSTY",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SUMMON_OSTY",
+              "target": "OSTY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, Summon 5. At the start of your turn, Summon 2."
       }
     },
@@ -19873,7 +21899,24 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you enter a ? room, heal 5 HP."
@@ -19886,9 +21929,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you play 3 or fewer cards during your turn, draw 3 additional cards at the start of your next turn."
       }
     },
@@ -19899,7 +21959,24 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Every 4 turns, draw 2 additional cards."
@@ -19912,9 +21989,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, Upgrade a card."
       }
     },
@@ -19938,9 +22032,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, add 2 zero-cost cards from your Draw Pile into your Hand."
       }
     },
@@ -19964,9 +22075,34 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "LOSE_HP_SELF",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 16,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "EXHAUST_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, remove 2 cards from your Deck and lose 16 HP."
       }
     },
@@ -19977,9 +22113,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EXHAUST_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, remove 1 card from your Deck."
       }
     },
@@ -19990,9 +22143,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EXHAUST_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, remove 3 cards from your Deck. Add Folly to your Deck."
       }
     },
@@ -20003,7 +22173,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. Card rewards now contain cards from other colors."
@@ -20016,7 +22203,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. Extinguishes after 5 combats. Can be Kindled at Rest Sites."
@@ -20055,9 +22259,34 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first time you play an Attack, Skill, and Power each turn, gain 1 Strength and 1 Dexterity."
       }
     },
@@ -20068,9 +22297,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play an Attack or Skill, Upgrade it for the remainder of combat."
       }
     },
@@ -20081,9 +22327,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_WEAK",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, apply 1 Weak to ALL enemies."
       }
     },
@@ -20094,7 +22357,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you Rest, heal an additional 15 HP."
@@ -20107,7 +22387,24 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you use a potion, gain 3 Strength this turn."
@@ -20120,9 +22417,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Retain your Hand on the first turn of combat."
       }
     },
@@ -20133,9 +22447,26 @@
         "rarity": "Starter",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your first 3 turns, draw 2 additional cards."
       }
     },
@@ -20146,9 +22477,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you did not play any Attacks during your turn, gain 4 Block."
       }
     },
@@ -20159,9 +22507,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "LOSE_HP_SELF",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, lose 4 HP."
       }
     },
@@ -20185,9 +22550,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ORB_SLOT",
+              "target": "ORB_QUEUE",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 3 additional Orb Slots."
       }
     },
@@ -20198,9 +22580,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the end of your turn, you no longer discard your Hand."
       }
     },
@@ -20211,9 +22610,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, gain 7 Block."
       }
     },
@@ -20224,9 +22640,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, Upgrade 6 random cards."
       }
     },
@@ -20237,9 +22670,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 20,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "If you end your turn with no cards in your Hand, deal 20 damage to ALL enemies."
       }
     },
@@ -20263,9 +22713,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, spend 3 Gold to gain [colorless_energy_icon.png]."
       }
     },
@@ -20315,9 +22782,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 3 Attacks in a single turn, gain 1 Strength."
       }
     },
@@ -20328,9 +22812,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 888,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, gain 888 Gold."
       }
     },
@@ -20367,7 +22868,24 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Start each Elite combat with 2 Strength."
@@ -20393,9 +22911,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, draw 2 additional cards. Start each combat Confused."
       }
     },
@@ -20406,9 +22941,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. You can no longer obtain Potions."
       }
     },
@@ -20419,9 +22971,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your 3rd turn, gain 1 Strength and 1 Dexterity."
       }
     },
@@ -20432,7 +23001,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. Powers cost 1 more [colorless_energy_icon.png]."
@@ -20445,9 +23031,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 52,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the end of turn 7, deal 52 damage to ALL enemies."
       }
     },
@@ -20458,9 +23061,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DRAW_PILE",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, Upgrade 2 random cards in your Draw Pile for the rest of combat."
       }
     },
@@ -20471,7 +23091,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you Rest at a Rest Site, raise your Max HP by 5."
@@ -20497,9 +23134,42 @@
         "rarity": "Starter",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_AIM",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 12,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_AIM",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 12 Aim. At the end of your turn, gain 3 Aim."
       }
     },
@@ -20510,9 +23180,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "HEAL_HP",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, raise your Max HP by 7."
       }
     },
@@ -20523,9 +23210,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "STRIKE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Cards containing “Strike” deal 3 additional damage."
       }
     },
@@ -20536,9 +23240,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Up to 10 Block persists across turns."
       }
     },
@@ -20549,9 +23270,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 3 Strength."
       }
     },
@@ -20575,9 +23313,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.DEFECT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CHANNEL_ORB",
+              "target": "ORB_QUEUE",
+              "subtype": "DARK",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, Channel 1 Dark."
       }
     },
@@ -20601,9 +23356,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "DRAW_PILE",
+              "subtype": "STATUS",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of the next combat, shuffle 2 Dazed into your Draw Pile."
       }
     },
@@ -20614,9 +23386,26 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_DRAW",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you shuffle your Draw Pile, gain 6 Block."
       }
     },
@@ -20640,9 +23429,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_GOLD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 40,
+              "scaling": "DYNAMIC",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The merchant no longer runs out of cards, relics, or potions and his prices are reduced by 20%."
       }
     },
@@ -20653,9 +23459,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first card you play each combat is played an extra time."
       }
     },
@@ -20666,9 +23489,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "MULTI_HIT",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Attacks that hit multiple times hit one additional time."
       }
     },
@@ -20692,9 +23532,34 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "EXHAUST_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of your turn, Exhaust 1 card from your Hand and gain 1 Strength."
       }
     },
@@ -20705,7 +23570,24 @@
         "rarity": "Shop",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "ANY",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "At the start of each combat, choose 1 of 3 random Colorless cards and add the chosen card into your Hand."
@@ -20718,9 +23600,26 @@
         "rarity": "Event",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_WEAK",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of Elite combats, apply 2 Weak to ALL enemies."
       }
     },
@@ -20744,9 +23643,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "SKILL",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you add a Skill into your Deck, Upgrade it."
       }
     },
@@ -20783,9 +23699,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_HP_LOSS",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you would lose HP, lose 1 less."
       }
     },
@@ -20796,9 +23729,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_SKILL_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Every time you play 10 Skills, gain 7 Block."
       }
     },
@@ -20809,9 +23759,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Whenever you have no cards in Hand during your turn, draw a card."
       }
     },
@@ -20822,9 +23789,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_DEBUFF_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Each combat, the first time you play a card that Debuffs an enemy, double its effect."
       }
     },
@@ -20835,9 +23819,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Start each combat with 1 Strength."
       }
     },
@@ -20848,9 +23849,26 @@
         "rarity": "Uncommon",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_BLOCK_GAIN",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "PER_BLOCK",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "The first time you gain Block from a card each combat, double the amount gained."
       }
     },
@@ -20861,7 +23879,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. You cannot play more than 6 cards per turn."
@@ -20874,7 +23909,24 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you enter a Rest Site, start the next combat with an additional [colorless_energy_icon.png][colorless_energy_icon.png]."
@@ -20887,7 +23939,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Start each combat with an additional [colorless_energy_icon.png][colorless_energy_icon.png][colorless_energy_icon.png][colorless_energy_icon.png]."
@@ -20900,9 +23969,26 @@
         "rarity": "Rare",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "ANY",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "At the start of each combat, add a random card into your Hand. It's free to play this turn."
       }
     },
@@ -20913,7 +23999,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Whenever you kill an Elite, Upgrade 4 random cards."
@@ -20926,9 +24029,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, Upgrade 2 random Skills."
       }
     },
@@ -20939,9 +24059,26 @@
         "rarity": "Common",
         "pool": "RELIC_POOL.SHARED_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, Upgrade 2 random Attacks."
       }
     },
@@ -20952,7 +24089,24 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_ENERGY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
         "has_unmodeled_mechanic": true,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. Vakuu plays your first turn for you."
@@ -21056,9 +24210,26 @@
         "rarity": "Ancient",
         "pool": "RELIC_POOL.EVENT_RELIC_POOL"
       },
-      "mechanisms": [],
+      "mechanisms": [
+        {
+          "scope": "META_RUN",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "UPGRADE_CARD",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Upon pickup, Upgrade 4 cards."
       }
     }

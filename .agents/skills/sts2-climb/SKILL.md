@@ -228,7 +228,11 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 >
-> **分位数风险闸门（`actuarial_advisory.risk_gate`）**：当当前职业与 `build_id` 存在已校验权重包（现已覆盖 `IRONCLAD` / `SILENT` / `DEFECT` / `REGENT` / `NECROBINDER` `v0.115.0`）时，`actuarial_advisory.risk_gate` 会自动附带 `room_risks`（普通/精英/Boss 的 P50、Conformal 校准 P90 掉血与致死概率）及场景反事实预测（`card_reward_counterfactual` 含 `play_for_future_safe_pool` / `crisis_mode` / `min_p90_risk_option`；`rest_vs_smith`；`shop_card_counterfactual`）。宏观决策遵循「**先过 P90 安全红线、再在安全候选中按构筑上限拍板**」原则；若 `crisis_mode == true`（全员超红线），优先选 `min_p90_risk_option` 或立即回血/避精英保命。版本漂移或无权重职业（如 `FOOL`）自动软降级省略该字段。
+> **分位数风险闸门与 Set-Attention 联动上限头（`actuarial_advisory.risk_gate`）**：当当前职业与 `build_id` 存在已校验权重包（现已覆盖 `IRONCLAD` / `SILENT` / `DEFECT` / `REGENT` / `NECROBINDER` `v0.115.0`）时，`actuarial_advisory.risk_gate` 会自动附带：
+> 1. **Layer-1 分位数风险闸门**：`room_risks`（普通/精英/Boss 的 P50、Conformal 校准 P90 掉血与致死概率）及全场景反事实风险——`card_reward_counterfactual`（含 `play_for_future_safe_pool` / `crisis_mode` / `min_p90_risk_option`）、`rest_vs_smith`、`shop_card_counterfactual`、`shop_relic_counterfactual`（含卡组↔遗物因果环匹配 `matched_synergy_loops`）与 `shop_removal_counterfactual`（含 `best_removal`）。
+> 2. **Layer-2 Set-Attention 联动上限头（`synergy_head`）**：为卡选与商店卡牌/遗物/删牌候选补充纯卡组+遗物去混淆上尾增量 `delta_upside_p80`、`delta_next_act_prob`、`delta_upside_score`，并在 `card_reward_counterfactual` 中直接给出严格受限在安全池内的 `play_for_future_top_pick`。
+>
+> 宏观决策遵循三层解耦「**先过 P90 安全红线、再在安全池内按构筑上限拍板**」原则；若 `crisis_mode == true`（全员超红线），优先选 `min_p90_risk_option` 或立即回血/避精英保命。版本漂移或无权重职业（如 `FOOL`）自动软降级省略对应字段。
 
 ---
 

@@ -116,7 +116,7 @@ python3 -u autoplay.py 10
 │   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
 │   ├── profiles/                            # 6 角色静态与机制档案（Ironclad/Silent/Defect/Regent/Necrobinder/Fool）
 │   ├── params/                              # 分职业宏观参数与共享经验基线
-│   ├── data/                                # STS2 原生闭合机制因果 Schema、全 5 职业机制表、分位数风险闸门与 67 维战斗叶节点价值权重包（v0.115.0）
+│   ├── data/                                # STS2 原生闭合机制因果 Schema、全 5 职业机制表（含 144+ 遗物结构化解析）、分位数风险闸门、67 维战斗价值与 Set-Attention 联动上限权重包（v0.115.0）
 │   └── core/
 │       ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
 │       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
@@ -129,7 +129,8 @@ python3 -u autoplay.py 10
 │       ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
 │       ├── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 │       ├── feature_encoder.py               # 线上/线下统一 89 维确定性特征编码器（支持 CardBase ⊕ Enchantment 与遭遇画像对齐）
-│       ├── risk_gate.py                     # 纯标准库零依赖 P50/P90 分位数风险闸门推理器（支持版本/Schema 漂移软降级）
+│       ├── risk_gate.py                     # 纯标准库零依赖 P50/P90 分位数风险闸门推理器（覆盖卡选/营火/商店买牌·买遗物·删牌反事实与软降级）
+│       ├── synergy_head.py                  # 纯标准库零依赖 58 维实体 Token Set-Attention 联动与上尾潜力模型（三层解耦「战未来」层）
 │       └── telemetry_logger.py              # 结构化 JSONL 战斗、逐回合快照与局外决策遥测采集器（单测严格隔离）
 ├── notebooks/
 │   ├── colab_train_risk_gate.ipynb          # Phase 4 Google Colab AI Pro 分位数风险闸门离线训练 Notebook（含 Drive 落盘与自动 runtime.unassign()）
@@ -140,13 +141,15 @@ python3 -u autoplay.py 10
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
 │   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-│   ├── headless_sampler.py                  # 本地无头自博弈多进程采样器（支持 --risk-gate / --combat-value / --record-turns）
+│   ├── headless_sampler.py                  # 本地无头自博弈多进程采样器（支持 --risk-gate / --combat-value / --synergy-head / --record-turns）
 │   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
+│   ├── build_synergy_dataset.py             # 5 职业长程轨迹与 58 维去重实体 Token 数据集构建与打包器
 │   ├── colab_train_risk_gate.py             # LightGBM P50/P90/Lethal 训练、A10 Conformal 校准与扁平 JSON 树导出器
 │   ├── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
+│   ├── colab_train_synergy_head.py          # Colab GPU 两阶段去混淆 Set-Attention + PMA 上尾联动模型 PyTorch 训练与 JSON 导出器
 │   └── colab_train_r2_batch.py              # 基于 google-colab-cli 的多职业一键云端批量训练编排脚本
-├── tests/                                   # 离线全链路回归测试套件（457 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（465 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -172,7 +175,8 @@ python3 -u autoplay.py 10
 - **原子词条消去 + JIT 残余定量**：`semantic_sieve` 精确剥离原子伤害/格挡/多图标能量与星能/`Channel N`/`X times`/`Replay K` 并保留残余子句；未知残余效果按需挂起交由 Agent 按 `SKILL.md` 标量锚点定量后写入 `SessionCache`。
 - **完整二代原生战斗与构筑支持**：区分 `Poison`（敌回合初）与 `Doom`（敌回合末与阈值处决），支持 Regent `Stars` 跨回合蓄力、Necrobinder `Osty` 护盾承伤与资产保留、`Sly` 弃牌免费触发、`Glass`/`Dark` 充能球、多包卡选、`Driftwood` 重随、`Pael's Wing` 献祭、`Tinker Time` 自定义 `Mad Science` 及各类附魔交互。
 - **只读零透视怪物意图与遭遇分布建模**：`McpMod.MonsterModel.cs` 基于 `MoveStateMachine`、`StateLog`、各幕公开遭遇池与 `MapPointHistory` 已访问历史暴露下回合招式概率分布与剩余遭遇先验，严禁偷看未揭晓房间队列；Python 侧据此提供战中跨回合击杀/防守修正与道中弱/强池及剩余精英后验画像，并在 `build_id` 变更时自动告警。
-- **离线分位数风险闸门（5 职业双轨接入）**：`risk_gate.py` 以纯 Python 标准库加载 Colab 离线训练的 LightGBM 扁平 JSON 树（现已覆盖 `IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER` 全部 5 职业 `v0.115.0`，单次推理 `0.18~0.22 ms`，A10 测试集致死 AUROC `0.947~0.980`、Conformal P90 违约率 `5.6%~11.9%`），并在版本、特征 Schema 漂移或未建档职业（`FOOL`）时自动软降级。主轨经 `context_compiler.safe_advisory` 向外部 Coach / `ooc_only` Agent 暴露分房型 P50/P90 战损与反事实候选风险（支持「先过安全红线、再战未来」）；副轨经 `STS2_RISK_GATE_ENABLED=1` 或 `risk_gate_enabled` 为本地巡航提供精英一票否决、营火反事实 Rest/Smith 门控与选牌风险修正。
+- **离线分位数风险闸门（5 职业双轨接入，含商店全场景反事实）**：`risk_gate.py` 以纯 Python 标准库加载 Colab 离线训练的 LightGBM 扁平 JSON 树（现已覆盖 `IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER` 全部 5 职业 `v0.115.0`，单次推理 `0.18~0.22 ms`，A10 测试集致死 AUROC `0.947~0.980`、Conformal P90 违约率 `5.6%~11.9%`），并在版本、特征 Schema 漂移或未建档职业（`FOOL`）时自动软降级。主轨经 `context_compiler.safe_advisory` 向外部 Coach / `ooc_only` Agent 暴露分房型 P50/P90 战损与卡选/营火/商店买牌·买遗物·删牌反事实风险；副轨经 `STS2_RISK_GATE_ENABLED=1` 或 `risk_gate_enabled` 为本地巡航提供精英一票否决、营火反事实 Rest/Smith 门控、选牌与商店（买牌/遗物因果环匹配/提前删打击）风险修正。
+- **离线 Set-Attention 联动与上尾潜力模型（三层解耦「战未来」层）**：`synergy_head.py` 以纯 Python 标准库（结合 `math.sumprod` C 加速）加载在 Colab GPU 上基于 5 职业 4,500 局（42,016 轨迹）两阶段去混淆训练的 `32.8k` 参数 **Decomposed Set-Attention + PMA** 权重（`synergy_head_v0.115.0.json`，`303 KB`，PyTorch 数值误差 `< 3e-5`，单态推理 `~2.7 ms`）。输入完全采用 58 维纯属性机制多重集 Token（含副本计数与卡组稀释度，零离散 ID 死记），且 ContextBaseline 与卡组/遗物分支严格正交冻结，输出纯构筑上尾增量 `delta_upside_p80` / `delta_next_act_prob` / `delta_upside_score`（测试集 `79,266` 组同幕同层对配对一致率 `0.5961`，跨幕突破 AUROC `0.7997 -> 0.8098`）。仅在 Layer-1 风险闸门放行安全池内介入（绝不为超红线贪牌加分）；在已开启 `RG+CV` 之上对 5 职业共 297 组未见 A10 种子配对盲测，总均层由 `19.14 -> 19.28 (+0.13)`、配对 `21 胜 / 15 负`、**上尾 P80 推进层数 `24 -> 26 (+2.0 层)`**（Defect `+0.70` / P80 `29 -> 32`，Necrobinder P80 `17 -> 21`，Regent P80 `20 -> 22`）。
 - **离线战斗叶节点价值模型 $V_\theta(s)$（5 职业 67 维通用架构）**：`combat_value.py` 以纯 Python 标准库加载 67 维零泄漏回合起点特征（含 `Stars`、`Orbs/Frost/Dark`、`Osty HP`、`Doom` 与各职业持久化能力）训练的 LightGBM 扁平 JSON 树（5 职业 `v0.115.0`，单次推理 `< 0.10 ms`，Held-out 测试集全量 MAE `-48.9%~-55.0%` / Boss MAE `-62.5%~-77.3%`、致死 AUROC `0.956~0.974`），经 `STS2_COMBAT_VALUE_ENABLED=1` 或 `combat_value_enabled` 在 `beam_search_best_turn_action` 末层执行 Bellman 重排（1 回合必斩硬护栏永不跳过、目标分配等价类去重防 `max_enemy_hp` 混淆、长线战局门控 `horizon_min_hp=90`）。未见 A10 配对验收全 5 职业单调正向：Silent（`+0.90` RG + `+0.41` CV 留出集，A0 `+1.01`）；新增 4 职业合并 390 局未见 A10 均层 **`18.08 -> 18.72 (RG) -> 18.97 (RG+CV, +0.89)`**、配对 **`99 胜 / 65 负`（`p = 0.0098`）**、Act 1 见 Boss 前暴毙率 `-19.8%`、Act 2 到达率 `28.7% -> 32.6%`（其中 Defect A10 均层达 `22.10` 且 Act 3 到达 `3×`，Regent Act 2 到达 `+7.0%`）。
 - **离线单元测试与合规门禁运行**：
 

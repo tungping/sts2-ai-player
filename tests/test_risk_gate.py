@@ -325,6 +325,69 @@ class TestRiskGate(unittest.TestCase):
         # Unmodeled character (FOOL) cleanly soft-falls back to None
         self.assertIsNone(rg.load_risk_gate("FOOL", "v0.115.0"))
 
+    def test_shop_removal_and_relic_counterfactuals_and_synergy_loops(self):
+        model = rg.load_risk_gate("SILENT", "v0.115.0")
+        self.assertIsNotNone(model)
+        deck = (
+            [{"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": 1}] * 5
+            + [{"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "cost": 1}] * 4
+            + [{"id": "ACROBATICS", "name": "Acrobatics", "type": "Skill", "cost": 1}]
+            + [{"id": "DEADLY_POISON", "name": "Deadly Poison", "type": "Skill", "cost": 1}]
+        )
+        rmcf = model.evaluate_removal_candidates(
+            base_deck=deck, relics=[{"id": "RING_OF_THE_SNAKE"}],
+            hp=55, max_hp=70, gold=150, removal_price=75, act=1, floor=10, ascension=10,
+        )
+        self.assertTrue(rmcf["available"])
+        # 5 Strikes + 4 Defends + Acrobatics + Deadly Poison -> 4 unique removal candidates
+        self.assertEqual(len(rmcf["candidates"]), 4)
+        self.assertIsNotNone(rmcf["best_removal"])
+
+        rcf = model.evaluate_relic_candidates(
+            base_deck=deck,
+            candidate_relics=[
+                {"id": "TOUGH_BANDAGES", "name": "Tough Bandages", "price": 250},
+                {"id": "SNECKO_SKULL", "name": "Snecko Skull", "price": 150},
+            ],
+            relics=[{"id": "RING_OF_THE_SNAKE"}],
+            hp=55, max_hp=70, gold=300, act=1, floor=10, ascension=10,
+        )
+        self.assertTrue(rcf["available"])
+        by_id = {c["id"]: c for c in rcf["candidates"]}
+        self.assertIn("ON_DISCARD", by_id["TOUGH_BANDAGES"]["triggers"])
+        self.assertTrue(any("discard" in x for x in by_id["TOUGH_BANDAGES"]["matched_synergy_loops"]))
+        self.assertIn("ON_POISON_APPLY", by_id["SNECKO_SKULL"]["triggers"])
+        self.assertTrue(any("poison" in x for x in by_id["SNECKO_SKULL"]["matched_synergy_loops"]))
+
+        # Full Track 1 shop advisory surfaces shop_relic_counterfactual & shop_removal_counterfactual
+        shop_state = {
+            "state_type": "shop",
+            "run": {"act": 1, "floor": 10, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {
+                "character": "SILENT", "hp": 55, "max_hp": 70, "gold": 260,
+                "relics": [{"id": "RING_OF_THE_SNAKE"}], "potions": [], "deck": deck,
+            },
+            "shop": {
+                "gold": 260,
+                "items": [
+                    {"index": 0, "category": "card", "card_id": "FOOTWORK", "card_name": "Footwork", "card_type": "Power", "card_cost": 1, "price": 75, "is_stocked": True, "can_afford": True},
+                    {"index": 1, "category": "relic", "relic_id": "TOUGH_BANDAGES", "relic_name": "Tough Bandages", "price": 250, "is_stocked": True, "can_afford": True},
+                    {"index": 2, "category": "relic", "relic_id": "FAKE_SNECKO_EYE", "relic_name": "Fake Snecko Eye", "price": 50, "is_stocked": True, "can_afford": True},
+                    {"index": 3, "category": "card_removal", "name": "Card Removal", "price": 75, "is_stocked": True, "can_afford": True},
+                ],
+            },
+        }
+        adv = rg.build_risk_gate_advisory(shop_state)
+        self.assertTrue(adv["available"])
+        self.assertIn("shop_card_counterfactual", adv)
+        self.assertIn("shop_relic_counterfactual", adv)
+        self.assertIn("shop_removal_counterfactual", adv)
+        # Fake Snecko Eye must be excluded from shop_relic_counterfactual recommendations
+        rel_ids = [r["id"] for r in adv["shop_relic_counterfactual"]]
+        self.assertIn("TOUGH_BANDAGES", rel_ids)
+        self.assertNotIn("FAKE_SNECKO_EYE", rel_ids)
+        self.assertIn("delta_upside_score", adv["shop_relic_counterfactual"][0])
+
 
 if __name__ == "__main__":
     unittest.main()
