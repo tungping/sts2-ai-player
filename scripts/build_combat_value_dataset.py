@@ -115,6 +115,11 @@ def build_dataset_directory(
             next_turn_block=float(snap.get("next_turn_block") or 0.0),
             next_turn_energy_bonus=float(snap.get("next_turn_energy_bonus") or 0.0),
             next_turn_draw_bonus=float(snap.get("next_turn_draw_bonus") or 0.0),
+            player_stars=float(snap.get("player_stars") or 0.0),
+            orb_count=float(snap.get("orb_count") or 0.0),
+            orb_frost_count=float(snap.get("orb_frost_count") or 0.0),
+            orb_dark_max_evoke=float(snap.get("orb_dark_max_evoke") or 0.0),
+            osty_hp=float(snap.get("osty_hp") or 0.0),
             enemies=snap.get("enemies") or [],
             deck_summary=snap.get("deck_summary") or {},
         )

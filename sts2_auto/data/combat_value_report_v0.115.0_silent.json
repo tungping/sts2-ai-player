@@ -1,7 +1,7 @@
 {
   "build_id": "v0.115.0",
   "character": "SILENT",
-  "feature_schema_hash": "5110a176492ebf7d",
+  "feature_schema_hash": "6fc8d0d6237aaa4b",
   "train_rows": 39078,
   "val_rows": 4851,
   "test_rows": 4961,
@@ -127,6 +127,6 @@
       8341.3
     ]
   ],
-  "bundle_size_bytes": 399123,
-  "train_elapsed_sec": 7.69
+  "bundle_size_bytes": 537244,
+  "train_elapsed_sec": 7.61
 }

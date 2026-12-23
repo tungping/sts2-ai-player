@@ -102,7 +102,7 @@ python3 autoplay.py inject --payload '{"decision": "quit"}'
   - `enemies`（存活敌人 `id`, `entity_id`, `name`, `hp`, `max_hp`, `block`, `intents`, `statuses`, `thorns`, 可选只读零透视 `next_turn_forecast` 含 `expected_damage` / `max_damage` / `attack_prob` / `moves` / `conditional_alternatives`）
   - `hand`（实时手牌：`index`, `card_id`, `name`, `type`, `cost`, `star_cost`, `can_play`, `upgraded`, `enchantment`, `target_type`, `description`）
   - `pile_summary`（`draw_pile` / `discard_pile` / `exhaust_pile` 摘要与计数）
-  - **`combat_advisor`**：含 `has_guaranteed_lethal`、`lethal_sequence`、`recommended_sequence`、`est_unblocked`、`acceptable_chip`、`incoming_damage`、`effective_block`、`warnings`（Thorns 反伤、手牌回合末伤害、Slumber 沉睡、分裂/共生、收割锁提示）；当启用 `combat_value_enabled` 且当前职业存在已校验叶节点价值权重包（如 `sts2_auto/data/combat_value_v0.115.0_silent.json`）时，在长线战斗（Boss/Elite 或总敌血 $\ge 90$）中自动经 `combat_value.rerank_beam_leaves` 对非必斩叶节点做跨回合 Bellman 重排（1 回合必斩硬护栏永不跳过）。
+  - **`combat_advisor`**：含 `has_guaranteed_lethal`、`lethal_sequence`、`recommended_sequence`、`est_unblocked`、`acceptable_chip`、`incoming_damage`、`effective_block`、`warnings`（Thorns 反伤、手牌回合末伤害、Slumber 沉睡、分裂/共生、收割锁提示）；当启用 `combat_value_enabled` 且当前职业存在已校验 67 维叶节点价值权重包（现已覆盖 `IRONCLAD` / `SILENT` / `DEFECT` / `REGENT` / `NECROBINDER` `v0.115.0`）时，在长线战斗（Boss/Elite 或总敌血 $\ge 90$）中自动经 `combat_value.rerank_beam_leaves` 对非必斩叶节点做跨回合 Bellman 重排（1 回合必斩硬护栏永不跳过）。
 - **合法 `inject` 载荷**：
   ```json
   {"accept_advisor": true}
@@ -228,7 +228,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 >
-> **分位数风险闸门（`actuarial_advisory.risk_gate`）**：当当前职业与 `build_id` 存在已校验权重包（如 `sts2_auto/data/risk_gate_v0.115.0_silent.json`）时，`actuarial_advisory.risk_gate` 会自动附带 `room_risks`（普通/精英/Boss 的 P50、Conformal 校准 P90 掉血与致死概率）及场景反事实预测（`card_reward_counterfactual` 含 `play_for_future_safe_pool` / `crisis_mode` / `min_p90_risk_option`；`rest_vs_smith`；`shop_card_counterfactual`）。宏观决策遵循「**先过 P90 安全红线、再在安全候选中按构筑上限拍板**」原则；若 `crisis_mode == true`（全员超红线），优先选 `min_p90_risk_option` 或立即回血/避精英保命。版本漂移或无权重职业自动软降级省略该字段。
+> **分位数风险闸门（`actuarial_advisory.risk_gate`）**：当当前职业与 `build_id` 存在已校验权重包（现已覆盖 `IRONCLAD` / `SILENT` / `DEFECT` / `REGENT` / `NECROBINDER` `v0.115.0`）时，`actuarial_advisory.risk_gate` 会自动附带 `room_risks`（普通/精英/Boss 的 P50、Conformal 校准 P90 掉血与致死概率）及场景反事实预测（`card_reward_counterfactual` 含 `play_for_future_safe_pool` / `crisis_mode` / `min_p90_risk_option`；`rest_vs_smith`；`shop_card_counterfactual`）。宏观决策遵循「**先过 P90 安全红线、再在安全候选中按构筑上限拍板**」原则；若 `crisis_mode == true`（全员超红线），优先选 `min_p90_risk_option` 或立即回血/避精英保命。版本漂移或无权重职业（如 `FOOL`）自动软降级省略该字段。
 
 ---
 

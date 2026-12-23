@@ -409,6 +409,89 @@ def compile_card_variant(
                 )
                 matched = True
 
+        # Cross-class STS2 Producer <-> Consumer triggers (Ironclad / Defect / Regent / Necrobinder)
+        if not matched:
+            m_exh_d = re.fullmatch(r"whenever\s+a\s+card\s+is\s+exhausted,\s*draw\s+(\d+)\s+cards?", cl_low)
+            if m_exh_d:
+                extra_mechs.append(_make_mech([_make_effect("DRAW_CARD", "SELF", int(m_exh_d.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_EXHAUST"))
+                matched = True
+        if not matched:
+            m_exh_b = re.fullmatch(r"whenever\s+a\s+card\s+is\s+exhausted,\s*gain\s+(\d+)\s+block", cl_low)
+            if m_exh_b:
+                extra_mechs.append(_make_mech([_make_effect("GAIN_BLOCK", "SELF", int(m_exh_b.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_EXHAUST"))
+                matched = True
+        if not matched:
+            m_hpl_s = re.fullmatch(r"whenever\s+you\s+lose\s+hp\s+on\s+your\s+turn,\s*gain\s+(\d+)\s+strength", cl_low)
+            if m_hpl_s:
+                extra_mechs.append(_make_mech([_make_effect("GAIN_STRENGTH", "SELF", int(m_hpl_s.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS"))
+                matched = True
+        if not matched:
+            m_blk_d = re.fullmatch(r"whenever\s+you\s+gain\s+block,\s*deal\s+(\d+)\s+damage\s+to\s+a\s+random\s+enemy", cl_low)
+            if m_blk_d:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", int(m_blk_d.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_BLOCK_GAIN"))
+                matched = True
+        if not matched:
+            m_cre_s = re.fullmatch(r"whenever\s+you\s+create\s+a\s+card,\s*gain\s+(\d+)\s+(strength|block)", cl_low)
+            if m_cre_s:
+                act_c = "GAIN_STRENGTH" if m_cre_s.group(2) == "strength" else "GAIN_BLOCK"
+                extra_mechs.append(_make_mech([_make_effect(act_c, "SELF", int(m_cre_s.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_CARD_CREATED"))
+                matched = True
+        if not matched:
+            m_star_d = re.fullmatch(r"whenever\s+you\s+spend\s+or\s+gain\s+\[star_icon\.png\],\s*deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", cl_low)
+            if m_star_d:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", int(m_star_d.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_STAR_CHANGE"))
+                matched = True
+        if not matched:
+            m_star_b = re.fullmatch(r"whenever\s+you\s+spend\s+\[star_icon\.png\],\s*gain\s+(\d+)\s+block\s+for\s+each\s+\[star_icon\.png\]\s+spent", cl_low)
+            if m_star_b:
+                extra_mechs.append(_make_mech([_make_effect("GAIN_BLOCK", "SELF", int(m_star_b.group(1)), scaling="PER_STAR")], scope="PERSISTENT_COMBAT", trigger="ON_STAR_CHANGE"))
+                matched = True
+        if not matched:
+            m_evk_d = re.fullmatch(r"whenever\s+you\s+evoke\s+lightning,\s*deal\s+(\d+)\s+damage\s+to\s+each\s+enemy\s+hit", cl_low)
+            if m_evk_d:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", int(m_evk_d.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_ORB_EVOKE", trigger_filter="LIGHTNING"))
+                matched = True
+        if not matched:
+            m_pw_l = re.fullmatch(r"whenever\s+you\s+play\s+a\s+power,\s*channel\s+(\d+)\s+lightning", cl_low)
+            if m_pw_l:
+                extra_mechs.append(_make_mech([_make_effect("CHANNEL_ORB", "ORB_QUEUE", int(m_pw_l.group(1)), subtype="LIGHTNING")], scope="PERSISTENT_COMBAT", trigger="ON_POWER_PLAYED"))
+                matched = True
+        if not matched:
+            m_osty_b = re.fullmatch(r"osty's\s+attacks\s+deal\s+(\d+)\s+additional\s+damage", cl_low)
+            if m_osty_b:
+                extra_mechs.append(_make_mech([_make_effect("OSTY_ATTACK", "SINGLE_ENEMY", int(m_osty_b.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_OSTY_CHANGE"))
+                matched = True
+        if not matched:
+            m_osty_m = re.fullmatch(r"whenever\s+osty\s+loses\s+hp,\s*all\s+enemies\s+lose\s+that\s+much\s+hp\s+as\s+well", cl_low)
+            if m_osty_m:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", 1, scaling="PER_OSTY_HP")], scope="PERSISTENT_COMBAT", trigger="ON_OSTY_CHANGE"))
+                matched = True
+        if not matched:
+            m_soul_h = re.fullmatch(r"whenever\s+you\s+play\s+a\s+soul,\s*a\s+random\s+enemy\s+loses\s+(\d+)\s+hp", cl_low)
+            if m_soul_h:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", int(m_soul_h.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_SOUL_GAIN"))
+                matched = True
+        if not matched:
+            m_soul_s = re.fullmatch(r"whenever\s+you\s+play\s+a\s+soul,\s*summon\s+(\d+)", cl_low)
+            if m_soul_s:
+                extra_mechs.append(_make_mech([_make_effect("SUMMON_OSTY", "OSTY", int(m_soul_s.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_SOUL_GAIN"))
+                matched = True
+        if not matched:
+            m_doom_b = re.fullmatch(r"whenever\s+you\s+apply\s+doom,\s*gain\s+(\d+)\s+block", cl_low)
+            if m_doom_b:
+                extra_mechs.append(_make_mech([_make_effect("GAIN_BLOCK", "SELF", int(m_doom_b.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_DEBUFF_APPLY"))
+                matched = True
+        if not matched:
+            m_deb_d = re.fullmatch(r"whenever\s+you\s+apply\s+a\s+debuff\s+to\s+an\s+enemy,\s*they\s+take\s+(\d+)\s+damage", cl_low)
+            if m_deb_d:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", int(m_deb_d.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_DEBUFF_APPLY"))
+                matched = True
+        if not matched:
+            m_vuln_dr = re.fullmatch(r"whenever\s+you\s+apply\s+vulnerable,\s*draw\s+(\d+)\s+cards?", cl_low)
+            if m_vuln_dr:
+                extra_mechs.append(_make_mech([_make_effect("DRAW_CARD", "SELF", int(m_vuln_dr.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_DEBUFF_APPLY"))
+                matched = True
+
         # The Fool resources
         if not matched:
             m_arr = re.fullmatch(r"gain\s+(\d+|a|an)\s+arrows?", cl_low)

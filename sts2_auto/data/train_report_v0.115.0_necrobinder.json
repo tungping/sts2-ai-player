@@ -1,0 +1,269 @@
+{
+  "bundle_version": "1.0.0",
+  "model_type": "lightgbm_quantile_risk_gate",
+  "build_id": "v0.115.0",
+  "character": "NECROBINDER",
+  "target_ascension": 10,
+  "feature_schema_hash": "9ebb05d600bfee06",
+  "feature_names": [
+    "act",
+    "floor",
+    "ascension",
+    "hp",
+    "max_hp",
+    "hp_pct",
+    "gold",
+    "potion_count",
+    "max_potion_slots",
+    "usable_combat_potions",
+    "relic_count",
+    "deck_size",
+    "starter_strike_ratio",
+    "starter_defend_ratio",
+    "curse_status_count",
+    "curse_status_ratio",
+    "upgraded_ratio",
+    "enchanted_count",
+    "cost_0_cnt",
+    "cost_1_cnt",
+    "cost_2_cnt",
+    "cost_3plus_cnt",
+    "cost_x_cnt",
+    "avg_cost",
+    "attack_ratio",
+    "block_ratio",
+    "power_ratio",
+    "skill_ratio",
+    "avg_dmg_per_card",
+    "avg_aoe_dmg_per_card",
+    "avg_blk_per_card",
+    "draw_density",
+    "energy_gen_density",
+    "weak_density",
+    "vuln_density",
+    "poison_density",
+    "doom_density",
+    "strength_sources",
+    "dexterity_sources",
+    "focus_sources",
+    "exhaust_card_ratio",
+    "ethereal_count",
+    "innate_count",
+    "retain_count",
+    "sly_count",
+    "replay_total",
+    "loop_exhaust_prod",
+    "loop_exhaust_cons",
+    "loop_exhaust_synergy",
+    "loop_discard_prod",
+    "loop_discard_cons",
+    "loop_discard_synergy",
+    "loop_poison_prod",
+    "loop_poison_cons",
+    "loop_poison_synergy",
+    "loop_creation_prod",
+    "loop_creation_cons",
+    "loop_creation_synergy",
+    "loop_orb_prod",
+    "loop_orb_cons",
+    "loop_orb_synergy",
+    "loop_star_prod",
+    "loop_star_cons",
+    "loop_star_synergy",
+    "loop_osty_prod",
+    "loop_osty_cons",
+    "loop_osty_synergy",
+    "loop_arrow_prod",
+    "loop_arrow_cons",
+    "loop_arrow_synergy",
+    "loop_melody_prod",
+    "loop_melody_cons",
+    "loop_melody_synergy",
+    "room_is_weak",
+    "room_is_regular",
+    "room_is_elite",
+    "room_is_boss",
+    "enc_need_aoe",
+    "enc_need_burst",
+    "enc_need_block",
+    "enc_need_scaling",
+    "enc_need_debuff",
+    "enc_anti_spam",
+    "enc_status_pollution",
+    "enc_multi_hit",
+    "deck_aoe_x_need_aoe",
+    "deck_spam_x_anti_spam",
+    "deck_size_x_pollution",
+    "deck_blk_x_multi_hit"
+  ],
+  "trained_at_utc": "2026-12-23T09:34:49Z",
+  "calibration": {
+    "alpha": 0.9,
+    "target_exceedance": 0.1,
+    "conformal_p90_offset_all": 1.4714,
+    "conformal_p90_offset_by_room": {
+      "monster": 0.8745,
+      "elite": 1.4714,
+      "boss": 1.4714
+    },
+    "val_a10_rows": 246,
+    "test_a10_p90_exceedance_before": 0.1154,
+    "test_a10_p90_exceedance_after": 0.0629
+  },
+  "training_summary": {
+    "train_sec": 4.16,
+    "train_rows": 4072,
+    "val_rows": 477,
+    "test_rows": 532,
+    "a10_test_metrics": {
+      "rows": 286,
+      "baseline_const_pinball_p50": 4.8899,
+      "baseline_const_pinball_p90": 3.6633,
+      "pinball_p50": 2.3104,
+      "mae_p50": 4.6209,
+      "pinball_p90_raw": 1.1423,
+      "pinball_p90_cal": 1.1476,
+      "exceedance_p90_raw": 0.1154,
+      "exceedance_p90_cal": 0.0629,
+      "no_potion_rows": 179,
+      "no_potion_exceedance_p90_cal": 0.0447,
+      "lethal_auroc": 0.9802,
+      "lethal_brier": 0.0389,
+      "by_room_type": {
+        "monster": {
+          "rows": 243,
+          "mae_p50": 4.324,
+          "pinball_p90_raw": 1.103,
+          "pinball_p90_cal": 1.139,
+          "exceedance_p90_raw": 0.07,
+          "exceedance_p90_cal": 0.0494
+        },
+        "elite": {
+          "rows": 17,
+          "mae_p50": 10.827,
+          "pinball_p90_raw": 2.578,
+          "pinball_p90_cal": 2.257,
+          "exceedance_p90_raw": 0.3529,
+          "exceedance_p90_cal": 0.2941
+        },
+        "boss": {
+          "rows": 26,
+          "mae_p50": 3.34,
+          "pinball_p90_raw": 0.571,
+          "pinball_p90_cal": 0.498,
+          "exceedance_p90_raw": 0.3846,
+          "exceedance_p90_cal": 0.0385
+        }
+      }
+    },
+    "json_export_max_abs_diff": {
+      "p50": 1.64e-05,
+      "p90": 7.16e-06,
+      "lethal": 1.96e-06
+    },
+    "top_25_p90_features_by_gain": [
+      [
+        "enc_need_scaling",
+        2574.21
+      ],
+      [
+        "hp",
+        1957.72
+      ],
+      [
+        "floor",
+        349.65
+      ],
+      [
+        "room_is_elite",
+        321.27
+      ],
+      [
+        "hp_pct",
+        320.79
+      ],
+      [
+        "room_is_boss",
+        248.47
+      ],
+      [
+        "enc_need_debuff",
+        236.66
+      ],
+      [
+        "room_is_weak",
+        174.08
+      ],
+      [
+        "ascension",
+        172.23
+      ],
+      [
+        "enc_need_block",
+        144.73
+      ],
+      [
+        "upgraded_ratio",
+        140.75
+      ],
+      [
+        "doom_density",
+        139.97
+      ],
+      [
+        "curse_status_ratio",
+        131.34
+      ],
+      [
+        "potion_count",
+        114.32
+      ],
+      [
+        "avg_cost",
+        113.98
+      ],
+      [
+        "gold",
+        110.04
+      ],
+      [
+        "avg_dmg_per_card",
+        105.1
+      ],
+      [
+        "avg_blk_per_card",
+        100.25
+      ],
+      [
+        "attack_ratio",
+        97.02
+      ],
+      [
+        "draw_density",
+        79.4
+      ],
+      [
+        "enc_need_aoe",
+        78.6
+      ],
+      [
+        "starter_defend_ratio",
+        73.06
+      ],
+      [
+        "avg_aoe_dmg_per_card",
+        67.85
+      ],
+      [
+        "deck_size_x_pollution",
+        64.79
+      ],
+      [
+        "curse_status_count",
+        56.45
+      ]
+    ]
+  },
+  "bundle_file": "risk_gate_v0.115.0_necrobinder.json",
+  "bundle_size_kb": 824.72
+}

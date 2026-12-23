@@ -199,7 +199,13 @@ class CatalogHydrator:
                         elif norm_entry.get("upgraded_cost") is not None:
                             norm_entry["upgraded_cost"] = _norm_cost(norm_entry.get("upgraded_cost"))
                         if norm_entry.get("star_cost") is None and base_v.get("star_cost") is not None:
-                            norm_entry["star_cost"] = base_v.get("star_cost")
+                            norm_entry["star_cost"] = _norm_cost(base_v.get("star_cost"))
+                        elif norm_entry.get("star_cost") is not None:
+                            norm_entry["star_cost"] = _norm_cost(norm_entry.get("star_cost"))
+                        if norm_entry.get("upgraded_star_cost") is None and upg_v.get("star_cost") is not None:
+                            norm_entry["upgraded_star_cost"] = _norm_cost(upg_v.get("star_cost"))
+                        elif norm_entry.get("upgraded_star_cost") is not None:
+                            norm_entry["upgraded_star_cost"] = _norm_cost(norm_entry.get("upgraded_star_cost"))
                         if not norm_entry.get("description") and base_v.get("description"):
                             norm_entry["description"] = str(base_v.get("description") or "")
                         if not norm_entry.get("upgraded_description") and upg_v.get("description"):
@@ -464,10 +470,19 @@ class CatalogHydrator:
             "description": desc,
             "keywords": kws,
         }
-        if raw.get("star_cost") is not None or cat.get("star_cost") is not None:
-            sc = raw.get("star_cost") if raw.get("star_cost") is not None else cat.get("star_cost")
-            if sc is not None and int(sc or 0) > 0:
-                out["star_cost"] = int(sc)
+        cat_sc = cat.get("upgraded_star_cost") if (is_upg and cat.get("upgraded_star_cost") is not None) else cat.get("star_cost")
+        raw_sc = raw.get("star_cost") if raw.get("star_cost") is not None else cat_sc
+        if raw_sc is not None:
+            s_sc = str(raw_sc).strip().upper()
+            if s_sc == "X":
+                out["star_cost"] = "X"
+            else:
+                try:
+                    sc_int = int(s_sc)
+                    if sc_int > 0:
+                        out["star_cost"] = sc_int
+                except (TypeError, ValueError):
+                    pass
         if "can_play" in raw:
             out["can_play"] = bool(raw.get("can_play"))
         if raw.get("target_type"):
@@ -624,14 +639,43 @@ def adapt_player(
         player["powers"] = powers
         if raw_resp.get("stars") is not None:
             player["stars"] = int(raw_resp.get("stars") or 0)
-        if raw_resp.get("orbs") is not None:
-            orbs = list(raw_resp.get("orbs") or [])
-            cap = int(raw_resp.get("orb_slots") or len(orbs))
+        if raw_resp.get("orbs") is not None or raw_resp.get("orb_slots") is not None or char_id == "DEFECT":
+            raw_orbs = list(raw_resp.get("orbs") or [])
+            orbs: List[Dict[str, Any]] = []
+            for oi, ro in enumerate(raw_orbs):
+                if not isinstance(ro, dict):
+                    continue
+                otype = str(ro.get("id") or ro.get("type") or ro.get("name") or "").strip()
+                oid = norm_id(otype) if otype else ""
+                pval = int(ro.get("passive_val") if ro.get("passive_val") is not None else (ro.get("passive") or 0))
+                eval_v = int(ro.get("evoke_val") if ro.get("evoke_val") is not None else (ro.get("evoke") or 0))
+                orbs.append({
+                    "index": int(ro.get("index") if ro.get("index") is not None else oi),
+                    "id": oid,
+                    "type": otype,
+                    "name": str(ro.get("name") or otype or oid),
+                    "passive_val": pval,
+                    "evoke_val": eval_v,
+                })
+            cap = int(raw_resp.get("orb_slots") if raw_resp.get("orb_slots") is not None else (3 if char_id == "DEFECT" else len(orbs)))
             player["orbs"] = orbs
+            player["orb_slots"] = max(cap, len(orbs))
             player["orb_empty_slots"] = max(0, cap - len(orbs))
         if isinstance(raw_resp.get("osty"), dict):
-            player["pets"] = [raw_resp["osty"]]
-            player["osty_hp"] = int(raw_resp["osty"].get("hp") or 0)
+            ro = raw_resp["osty"]
+            o_alive = bool(ro.get("alive"))
+            o_hp = int(ro.get("hp") or 0) if o_alive else 0
+            o_blk = int(ro.get("block") or 0) if o_alive else 0
+            osty_norm = {
+                "id": "OSTY",
+                "name": str(ro.get("name") or "Osty"),
+                "hp": o_hp,
+                "max_hp": int(ro.get("max_hp") or o_hp),
+                "block": o_blk,
+                "alive": o_alive,
+            }
+            player["pets"] = [osty_norm]
+            player["osty_hp"] = o_hp
     return player
 
 

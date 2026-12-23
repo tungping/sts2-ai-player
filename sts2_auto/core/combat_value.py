@@ -56,7 +56,7 @@ DEFAULT_MAX_LEAVES = 16
 
 _CV_BUNDLE_CACHE: Dict[str, Optional["CombatValueModel"]] = {}
 
-# Strictly ordered, zero-leakage post-turn / start-of-next-turn combat features (61 dims)
+# Strictly ordered, zero-leakage post-turn / start-of-next-turn combat features (67 dims)
 COMBAT_VALUE_FEATURE_NAMES: Tuple[str, ...] = (
     # 1. Context (8)
     "act",
@@ -67,7 +67,7 @@ COMBAT_VALUE_FEATURE_NAMES: Tuple[str, ...] = (
     "room_is_elite",
     "room_is_boss",
     "potions_count",
-    # 2. Player Survival & Next-Turn Tempo (7)
+    # 2. Player Survival & Next-Turn Tempo & Class Resources (12)
     "hp_current",
     "hp_max",
     "hp_ratio",
@@ -75,6 +75,11 @@ COMBAT_VALUE_FEATURE_NAMES: Tuple[str, ...] = (
     "next_turn_energy_bonus",
     "next_turn_draw_bonus",
     "player_debuff_stacks",
+    "player_stars",
+    "orb_count",
+    "orb_frost_count",
+    "orb_dark_max_evoke",
+    "osty_hp",
     # 3. Persistent Player Combat Powers (16)
     "pw_strength",
     "pw_dexterity",
@@ -92,7 +97,7 @@ COMBAT_VALUE_FEATURE_NAMES: Tuple[str, ...] = (
     "pw_blur",
     "pw_intangible",
     "pw_other_buff_count",
-    # 4. Enemy Board State Post-Turn (18)
+    # 4. Enemy Board State Post-Turn (19)
     "enemies_alive",
     "non_minions_alive",
     "minions_alive",
@@ -104,6 +109,7 @@ COMBAT_VALUE_FEATURE_NAMES: Tuple[str, ...] = (
     "total_enemy_poison",
     "max_enemy_poison",
     "poison_kill_turns_est",
+    "total_enemy_doom",
     "max_enemy_strength",
     "sum_enemy_strength",
     "enemies_weak_count",
@@ -261,6 +267,11 @@ def encode_turn_state_features(
     next_turn_block: float = 0.0,
     next_turn_energy_bonus: float = 0.0,
     next_turn_draw_bonus: float = 0.0,
+    player_stars: float = 0.0,
+    orb_count: float = 0.0,
+    orb_frost_count: float = 0.0,
+    orb_dark_max_evoke: float = 0.0,
+    osty_hp: float = 0.0,
     enemies: Optional[Sequence[Dict[str, Any]]] = None,
     deck_summary: Optional[Dict[str, float]] = None,
     deck: Optional[Sequence[Dict[str, Any]]] = None,
@@ -323,6 +334,7 @@ def encode_turn_state_features(
     tot_eblk = 0.0
     tot_poi = 0.0
     max_poi = 0.0
+    tot_doom = 0.0
     max_estr = 0.0
     sum_estr = 0.0
     wk_cnt = 0
@@ -351,6 +363,7 @@ def encode_turn_state_features(
             tot_eblk += eblk
 
             epoi = float(max(0, int(e.get("poison") or 0)))
+            edoom = float(max(0, int(e.get("doom") or 0)))
             estr = float(int(e.get("strength") or 0))
             ewk = int(e.get("weak") or 0)
             evl = int(e.get("vuln") or 0)
@@ -359,6 +372,7 @@ def encode_turn_state_features(
             eplow = int(e.get("plow_threshold") or 0)
 
             tot_poi += epoi
+            tot_doom += edoom
             if epoi > max_poi:
                 max_poi = epoi
             if estr > max_estr:
@@ -410,6 +424,11 @@ def encode_turn_state_features(
         "next_turn_energy_bonus": float(max(0.0, nt_ene)),
         "next_turn_draw_bonus": float(max(0.0, nt_drw)),
         "player_debuff_stacks": float(debuff_stacks),
+        "player_stars": float(max(0.0, player_stars or 0.0)),
+        "orb_count": float(max(0.0, orb_count or 0.0)),
+        "orb_frost_count": float(max(0.0, orb_frost_count or 0.0)),
+        "orb_dark_max_evoke": float(max(0.0, orb_dark_max_evoke or 0.0)),
+        "osty_hp": float(max(0.0, osty_hp or 0.0)),
         "pw_strength": float(pw_str),
         "pw_dexterity": float(pw_dex),
         "pw_focus": float(pw_foc),
@@ -437,6 +456,7 @@ def encode_turn_state_features(
         "total_enemy_poison": float(tot_poi),
         "max_enemy_poison": float(max_poi),
         "poison_kill_turns_est": float(poi_kill_max_t),
+        "total_enemy_doom": float(tot_doom),
         "max_enemy_strength": float(max_estr),
         "sum_enemy_strength": float(sum_estr),
         "enemies_weak_count": float(wk_cnt),
@@ -504,6 +524,7 @@ def extract_turn_snapshot_from_adapted_state(
             "block": int(e.get("block") or 0),
             "is_minion": is_m,
             "poison": emap.get("POISON", 0),
+            "doom": emap.get("DOOM", 0),
             "strength": emap.get("STRENGTH", 0),
             "weak": emap.get("WEAK", 0),
             "vuln": emap.get("VULNERABLE", 0),
@@ -513,6 +534,33 @@ def extract_turn_snapshot_from_adapted_state(
         })
 
     dsum = deck_summary if isinstance(deck_summary, dict) else summarize_deck_for_combat_value(player.get("deck") or ())
+
+    # Character-native STS2 resources (Regent Stars, Defect Orbs, Necrobinder Osty)
+    orbs_raw = player.get("orbs") or []
+    orb_cnt = 0
+    orb_frost = 0
+    orb_dark_max = 0
+    for o in orbs_raw:
+        if not isinstance(o, dict):
+            continue
+        oid = str(o.get("id") or o.get("type") or o.get("name") or "").lower()
+        if not oid:
+            continue
+        orb_cnt += 1
+        if "frost" in oid:
+            orb_frost += 1
+        elif "dark" in oid:
+            ev_v = int(o.get("evoke_val") if o.get("evoke_val") is not None else (o.get("evoke") or o.get("amount") or 0))
+            if ev_v > orb_dark_max:
+                orb_dark_max = ev_v
+
+    osty_hp_val = 0
+    for pet in (player.get("pets") or []):
+        if isinstance(pet, dict) and "osty" in str(pet.get("id") or pet.get("name") or "").lower() and pet.get("alive"):
+            osty_hp_val = max(0, int(pet.get("hp") or 0) + int(pet.get("block") or 0))
+            break
+    if osty_hp_val == 0 and player.get("osty_hp"):
+        osty_hp_val = max(0, int(player.get("osty_hp") or 0))
 
     return {
         "act": int(run.get("act") or 1),
@@ -528,6 +576,11 @@ def extract_turn_snapshot_from_adapted_state(
         "next_turn_block": float(player.get("block") or 0.0),
         "next_turn_energy_bonus": max(0.0, float(player.get("energy") or 0.0) - float(player.get("max_energy") or 3.0)),
         "next_turn_draw_bonus": 0.0,
+        "player_stars": float(max(0, int(player.get("stars") or 0))),
+        "orb_count": float(orb_cnt),
+        "orb_frost_count": float(orb_frost),
+        "orb_dark_max_evoke": float(orb_dark_max),
+        "osty_hp": float(osty_hp_val),
         "enemies": enemies_out,
         "deck_summary": dsum,
     }
@@ -580,10 +633,29 @@ def _apply_played_card_persistent_effects(
             nt_blk_add += max(0.0, (6.0 if is_upg else 4.0) + player_dex)
         elif cid == "PREDATOR":
             nt_drw_add += 2.0
-        elif cid in ("MASTER_PLANNER", "SERPENT_FORM", "SPEEDSTER", "TRACKING", "PHANTOM_BLADES", "FAN_OF_KNIVES", "ECHO_FORM", "DEMON_FORM", "BARRICADE", "CORRUPTION"):
+        elif cid in (
+            # Silent STS2 Powers
+            "MASTER_PLANNER", "SERPENT_FORM", "SPEEDSTER", "TRACKING", "PHANTOM_BLADES", "FAN_OF_KNIVES",
+            # Ironclad STS2 Powers
+            "AGGRESSION", "BARRICADE", "CORRUPTION", "CRIMSON_MANTLE", "CRUELTY", "DARK_EMBRACE",
+            "DEMON_FORM", "FEEL_NO_PAIN", "HELLRAISER", "INFERNO", "JUGGERNAUT", "JUGGLING",
+            "PYRE", "RUPTURE", "STAMPEDE", "UNMOVABLE", "VICIOUS",
+            # Defect STS2 Powers
+            "BUFFER", "CAPACITOR", "CONSUMING_SHADOW", "COOLANT", "CREATIVE_AI", "ECHO_FORM",
+            "FERAL", "HAILSTORM", "ITERATION", "LOOP", "MACHINE_LEARNING", "SMOKESTACK",
+            "SPINNER", "STORM", "SUBROUTINE", "THUNDER", "TRASH_TO_TREASURE",
+            # Regent STS2 Powers
+            "ARSENAL", "BLACK_HOLE", "CHILD_OF_THE_STARS", "FURNACE", "GENESIS", "MONARCHS_GAZE",
+            "ORBIT", "PALE_BLUE_DOT", "PARRY", "PILLAR_OF_CREATION", "SEEKING_EDGE",
+            "SPECTRUM_SHIFT", "SWORD_SAGE", "THE_SEALED_THRONE", "TYRANNY", "VOID_FORM",
+            # Necrobinder STS2 Powers
+            "CALCIFY", "COUNTDOWN", "DANSE_MACABRE", "DEMESNE", "DEVOUR_LIFE", "HAUNT",
+            "LETHALITY", "NECRO_MASTERY", "NEUROSURGE", "PAGESTORM", "REAPER_FORM",
+            "SENTRY_MODE", "SHROUD", "SLEIGHT_OF_FLESH", "SPIRIT_OF_ASH",
+        ):
             pmap[cid] = pmap.get(cid, 0.0) + 1.0
-    if has_blur_this_turn and sim_unblk <= 0.0 and sim_block > 0.0:
-        # Remaining unused block carries into next turn via Blur
+    if (has_blur_this_turn or pmap.get("BARRICADE", 0.0) > 0) and sim_unblk <= 0.0 and sim_block > 0.0:
+        # Remaining unused block carries into next turn via Blur or Barricade
         nt_blk_add += max(0.0, sim_block)
     return nt_blk_add, nt_drw_add
 
@@ -694,6 +766,7 @@ def project_sim_leaf_to_turn_features(
             "block": 0,  # Standard enemy block clears at start of their turn
             "is_minion": bool(en.get("is_minion")),
             "poison": poi_e,
+            "doom": max(0, int(en.get("doom") or 0)),
             "strength": estr_next,
             "weak": max(0, int(en.get("weak") or 0) - 1),
             "vuln": max(0, int(en.get("vuln") or 0) - 1),
@@ -706,6 +779,29 @@ def project_sim_leaf_to_turn_features(
     if proj_enemies and all(e["is_minion"] for e in proj_enemies):
         if any(not en.get("is_minion") for en in (sim.get("enemies") or ())):
             proj_enemies = []
+
+    # Project STS2 character resources (Stars, Orbs, Osty HP) to Turn t+1 start
+    sim_orbs = sim.get("orbs") or ()
+    p_orb_cnt = 0
+    p_orb_frost = 0
+    p_orb_dark_max = 0
+    for o in sim_orbs:
+        if not isinstance(o, dict):
+            continue
+        oid = str(o.get("id") or o.get("type") or o.get("name") or "").lower()
+        if not oid:
+            continue
+        p_orb_cnt += 1
+        if "frost" in oid:
+            p_orb_frost += 1
+        elif "dark" in oid:
+            ev_v = int(o.get("evoke_val") if o.get("evoke_val") is not None else (o.get("evoke") or o.get("amount") or 0))
+            if ev_v > p_orb_dark_max:
+                p_orb_dark_max = ev_v
+
+    p_osty_hp = 0.0
+    if sim.get("osty_alive") and int(sim.get("osty_hp") or 0) > 0:
+        p_osty_hp = float(max(0, int(sim.get("osty_hp") or 0)))
 
     return encode_turn_state_features(
         act=act,
@@ -721,6 +817,11 @@ def project_sim_leaf_to_turn_features(
         next_turn_block=nt_blk,
         next_turn_energy_bonus=nt_ene,
         next_turn_draw_bonus=nt_drw,
+        player_stars=float(max(0, int(sim.get("stars") or 0))),
+        orb_count=float(p_orb_cnt),
+        orb_frost_count=float(p_orb_frost),
+        orb_dark_max_evoke=float(p_orb_dark_max),
+        osty_hp=p_osty_hp,
         enemies=proj_enemies,
         deck_summary=deck_summary,
         deck=player.get("deck") or (),
@@ -731,29 +832,30 @@ def _strategic_leaf_key(fdict: Dict[str, float], unblk: float) -> Tuple[Any, ...
     """
     Target-agnostic strategic equivalence signature for a Beam Search leaf.
     Leaves sharing the exact same immediate unblocked damage, kill counts, total enemy
-    HP/block/poison/debuffs, special boss thresholds, next-turn resources, and player
-    powers differ ONLY in how damage/debuffs were distributed across surviving targets.
-    Keeping only the highest deterministic `h_sc` leaf per equivalence class prevents
-    spurious `max_enemy_hp` / `min_enemy_hp` tree confounding from overriding exact
-    multi-enemy focus-fire heuristics (e.g. Kin Follower vs Kin Priest).
+    HP/block/poison/doom/debuffs, special boss thresholds, next-turn resources, class
+    resources (Stars/Orbs/Osty), and player powers differ ONLY in how damage/debuffs were
+    distributed across surviving targets. Keeping only the highest deterministic `h_sc`
+    leaf per equivalence class prevents spurious `max_enemy_hp` / `min_enemy_hp` tree
+    confounding from overriding exact multi-enemy focus-fire heuristics.
     """
     return (
         int(round(unblk)),
         int(round(fdict.get("enemies_alive", 0.0))),
-        int(round(fdict.get("non_minion_enemies_alive", 0.0))),
+        int(round(fdict.get("non_minions_alive", 0.0))),
         int(round(fdict.get("total_enemy_hp", 0.0))),
         int(round(fdict.get("total_enemy_block", 0.0))),
         int(round(fdict.get("total_enemy_poison", 0.0))),
-        int(round(fdict.get("total_enemy_weak", 0.0))),
-        int(round(fdict.get("total_enemy_vuln", 0.0))),
+        int(round(fdict.get("total_enemy_doom", 0.0))),
+        int(round(fdict.get("enemies_weak_count", 0.0))),
+        int(round(fdict.get("enemies_vuln_count", 0.0))),
         int(round(fdict.get("min_enemy_sandpit", 0.0))),
-        int(round(fdict.get("any_enemy_plow_near", 0.0))),
+        int(round(fdict.get("enemy_plow_active", 0.0))),
         int(round(fdict.get("pw_strength", 0.0))),
         int(round(fdict.get("pw_dexterity", 0.0))),
         int(round(fdict.get("pw_focus", 0.0))),
         int(round(fdict.get("pw_thorns", 0.0))),
         int(round(fdict.get("pw_plating", 0.0))),
-        int(round(fdict.get("pw_afterimage", 0.0))),
+        int(round(fdict.get("pw_after_image", 0.0))),
         int(round(fdict.get("pw_noxious_fumes", 0.0))),
         int(round(fdict.get("pw_envenom", 0.0))),
         int(round(fdict.get("pw_accuracy", 0.0))),
@@ -763,10 +865,15 @@ def _strategic_leaf_key(fdict: Dict[str, float], unblk: float) -> Tuple[Any, ...
         int(round(fdict.get("pw_accelerant", 0.0))),
         int(round(fdict.get("pw_blur", 0.0))),
         int(round(fdict.get("pw_intangible", 0.0))),
-        int(round(fdict.get("pw_other_buffs", 0.0))),
+        int(round(fdict.get("pw_other_buff_count", 0.0))),
         int(round(fdict.get("next_turn_block", 0.0))),
         int(round(fdict.get("next_turn_energy_bonus", 0.0))),
         int(round(fdict.get("next_turn_draw_bonus", 0.0))),
+        int(round(fdict.get("player_stars", 0.0))),
+        int(round(fdict.get("orb_count", 0.0))),
+        int(round(fdict.get("orb_frost_count", 0.0))),
+        int(round(fdict.get("orb_dark_max_evoke", 0.0))),
+        int(round(fdict.get("osty_hp", 0.0))),
     )
 
 

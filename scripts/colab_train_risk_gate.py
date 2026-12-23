@@ -60,7 +60,7 @@ def flatten_lgb_tree(tree_structure: Dict[str, Any]) -> Dict[str, List[Any]]:
             return idx
 
         f_arr.append(int(node["split_feature"]))
-        t_arr.append(round(float(node["threshold"]), 6))
+        t_arr.append(float(node["threshold"]))
         l_arr.append(-1)
         r_arr.append(-1)
         v_arr.append(0.0)

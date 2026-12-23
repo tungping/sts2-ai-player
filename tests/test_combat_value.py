@@ -349,6 +349,64 @@ class TestCombatValueModel(unittest.TestCase):
         avg_ms = (time.perf_counter() - t0) * 1000.0 / 200.0
         self.assertLess(avg_ms, 1.0)
 
+    def test_all_five_character_67dim_bundles_and_class_resource_adapters(self):
+        import time
+        from scripts import headless_sampler as hs
+
+        # 1. All 5 characters load cleanly on universal 67-dim schema with sub-ms latency
+        self.assertEqual(len(cv.COMBAT_VALUE_FEATURE_NAMES), 67)
+        for ch in ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"):
+            model = cv.load_combat_value_model(ch, "v0.115.0")
+            self.assertIsNotNone(model, f"67-dim Combat Value bundle missing for {ch}")
+            self.assertEqual(model.feature_schema_hash, cv.compute_combat_value_schema_hash())
+            f_state = cv.encode_turn_state_features(
+                act=1, floor=17, ascension=10, round_num=1, room_type="boss",
+                encounter_id="CEREMONIAL_BEAST_BOSS", hp=55, max_hp=75,
+                player_stars=3 if ch == "REGENT" else 0,
+                orb_count=3 if ch == "DEFECT" else 0,
+                orb_frost_count=2 if ch == "DEFECT" else 0,
+                orb_dark_max_evoke=18 if ch == "DEFECT" else 0,
+                osty_hp=12 if ch == "NECROBINDER" else 0,
+                enemies=[{"id": "CEREMONIAL_BEAST", "hp": 250, "max_hp": 262, "doom": 20 if ch == "NECROBINDER" else 0}],
+            )
+            t0 = time.perf_counter()
+            pred = model.predict_from_features(f_state)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertGreaterEqual(pred["pred_rem_hp_loss"], 0.0)
+            self.assertGreaterEqual(pred["pred_lethal_prob"], 0.0)
+            self.assertLessEqual(pred["pred_lethal_prob"], 1.0)
+            self.assertLess(dt_ms, 5.0)
+        self.assertIsNone(cv.load_combat_value_model("FOOL", "v0.115.0"))
+
+        # 2. Headless adapter regressions: Regent X-star-cost, Defect orb keys/empty slots, Necrobinder Osty ID
+        hyd = hs.CatalogHydrator({
+            "build_id": "v0.115.0",
+            "cards": [{"id": "TEST_X_STAR", "name": "Star X", "type": "Attack", "base": {"cost": "1", "star_cost": "X", "description": "Deal 5 damage."}}],
+        })
+        c_x = hyd.hydrate_card({"id": "TEST_X_STAR", "cost": 1, "star_cost": "X"}, in_combat=True)
+        self.assertEqual(c_x.get("star_cost"), "X")
+
+        p_def_empty = hs.adapt_player({"player": {"id": "DEFECT", "hp": 60, "max_hp": 75}}, hyd, in_combat=True)
+        self.assertEqual(p_def_empty.get("orb_slots"), 3)
+        self.assertEqual(p_def_empty.get("orb_empty_slots"), 3)
+
+        p_def_orbs = hs.adapt_player({
+            "player": {"id": "DEFECT", "hp": 60, "max_hp": 75},
+            "orbs": [{"index": 0, "name": "Lightning", "type": "Lightning", "passive": 3, "evoke": 8}],
+            "orb_slots": 3,
+        }, hyd, in_combat=True)
+        self.assertEqual(p_def_orbs["orbs"][0]["id"], "LIGHTNING")
+        self.assertEqual(p_def_orbs["orbs"][0]["passive_val"], 3)
+        self.assertEqual(p_def_orbs["orbs"][0]["evoke_val"], 8)
+        self.assertEqual(p_def_orbs["orb_empty_slots"], 2)
+
+        p_necro = hs.adapt_player({
+            "player": {"id": "NECROBINDER", "hp": 50, "max_hp": 66},
+            "osty": {"name": "奥斯提", "hp": 14, "max_hp": 14, "block": 3, "alive": True},
+        }, hyd, in_combat=True)
+        self.assertEqual(p_necro["pets"][0]["id"], "OSTY")
+        self.assertEqual(p_necro["osty_hp"], 14)
+
 
 if __name__ == "__main__":
     unittest.main()

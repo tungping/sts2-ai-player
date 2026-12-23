@@ -178,9 +178,9 @@ class TestRiskGate(unittest.TestCase):
         self.assertIn("card_reward_counterfactual", adv["risk_gate"])
         self.assertEqual(len(adv["risk_gate"]["card_reward_counterfactual"]["candidates"]), 2)
 
-        # Soft fallback on unsupported character or drifted build_id
-        ironclad_state = dict(card_state, player=dict(card_state["player"], character="IRONCLAD"))
-        self.assertNotIn("risk_gate", cc.safe_advisory(ironclad_state))
+        # Soft fallback on unsupported character (FOOL) or drifted build_id
+        fool_state = dict(card_state, player=dict(card_state["player"], character="FOOL"))
+        self.assertNotIn("risk_gate", cc.safe_advisory(fool_state))
         drifted_state = dict(card_state, run=dict(card_state["run"], build_id="v0.999.0"))
         self.assertNotIn("risk_gate", cc.safe_advisory(drifted_state))
 
@@ -302,6 +302,28 @@ class TestRiskGate(unittest.TestCase):
             adaptive._CACHED_MTIME = old_mtime
             if old_env is not None:
                 os.environ["STS2_RISK_GATE_ENABLED"] = old_env
+
+    def test_all_five_character_v0115_bundles_and_mechanisms_load_and_predict(self):
+        import time
+
+        for ch in ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"):
+            model = rg.load_risk_gate(ch, "v0.115.0")
+            self.assertIsNotNone(model, f"Trained v0.115.0 Risk Gate bundle missing for {ch}")
+            self.assertIsNotNone(model.mech_table, f"Mechanism table missing for {ch}")
+            self.assertEqual(model.character, ch)
+            self.assertEqual(model.build_id, "v0.115.0")
+            t0 = time.perf_counter()
+            pred = model.predict_combat_risk(
+                deck=[{"id": f"STRIKE_{ch}", "upgraded": False}, {"id": f"DEFEND_{ch}", "upgraded": False}],
+                hp=55, max_hp=70, act=1, floor=7, ascension=10, room_type="elite",
+            )
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertGreaterEqual(pred["p90_hp_loss"], pred["p50_hp_loss"])
+            self.assertGreaterEqual(pred["lethal_prob"], 0.0)
+            self.assertLessEqual(pred["lethal_prob"], 1.0)
+            self.assertLess(dt_ms, 5.0)
+        # Unmodeled character (FOOL) cleanly soft-falls back to None
+        self.assertIsNone(rg.load_risk_gate("FOOL", "v0.115.0"))
 
 
 if __name__ == "__main__":

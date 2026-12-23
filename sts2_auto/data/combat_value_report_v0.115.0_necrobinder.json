@@ -1,0 +1,132 @@
+{
+  "build_id": "v0.115.0",
+  "character": "NECROBINDER",
+  "feature_schema_hash": "6fc8d0d6237aaa4b",
+  "train_rows": 19588,
+  "val_rows": 2532,
+  "test_rows": 2920,
+  "trees": {
+    "rem_hp_loss": 158,
+    "lethal_prob": 160
+  },
+  "parity_max_abs_diff": {
+    "rem_hp_loss": 9e-06,
+    "lethal_prob": 1.3e-06
+  },
+  "test_metrics": {
+    "all": {
+      "n": 2920,
+      "mae_hp_loss": 5.3205,
+      "const_mae_hp_loss": 10.4185,
+      "mae_improvement_pct": 48.93,
+      "rmse_hp_loss": 8.7648,
+      "lethal_rate": 0.1798,
+      "lethal_auroc": 0.956,
+      "lethal_brier": 0.0658
+    },
+    "a10": {
+      "n": 1088,
+      "mae_hp_loss": 4.2676,
+      "const_mae_hp_loss": 9.8998,
+      "mae_improvement_pct": 56.89,
+      "rmse_hp_loss": 7.1588,
+      "lethal_rate": 0.1976,
+      "lethal_auroc": 0.9556,
+      "lethal_brier": 0.0675
+    },
+    "boss": {
+      "n": 525,
+      "mae_hp_loss": 8.5267,
+      "const_mae_hp_loss": 22.7562,
+      "mae_improvement_pct": 62.53,
+      "rmse_hp_loss": 11.6981,
+      "lethal_rate": 0.5371,
+      "lethal_auroc": 0.8583,
+      "lethal_brier": 0.1485
+    },
+    "elite": {
+      "n": 378,
+      "mae_hp_loss": 9.0276,
+      "const_mae_hp_loss": 17.045,
+      "mae_improvement_pct": 47.04,
+      "rmse_hp_loss": 12.2499,
+      "lethal_rate": 0.3545,
+      "lethal_auroc": 0.7813,
+      "lethal_brier": 0.1812
+    },
+    "act2_3": {
+      "n": 558,
+      "mae_hp_loss": 8.4909,
+      "const_mae_hp_loss": 14.6487,
+      "mae_improvement_pct": 42.04,
+      "rmse_hp_loss": 12.2167,
+      "lethal_rate": 0.2634,
+      "lethal_auroc": 0.9589,
+      "lethal_brier": 0.0827
+    }
+  },
+  "top_features_by_gain": [
+    [
+      "total_enemy_hp",
+      260264.7
+    ],
+    [
+      "hp_current",
+      71115.2
+    ],
+    [
+      "max_enemy_hp",
+      52313.7
+    ],
+    [
+      "room_is_monster",
+      29371.6
+    ],
+    [
+      "hp_ratio",
+      15065.8
+    ],
+    [
+      "room_is_elite",
+      12949.7
+    ],
+    [
+      "ascension",
+      11856.1
+    ],
+    [
+      "floor",
+      10405.0
+    ],
+    [
+      "enc_is_multi_enemy",
+      9813.4
+    ],
+    [
+      "enc_is_status_heavy",
+      8759.6
+    ],
+    [
+      "min_enemy_hp",
+      8431.1
+    ],
+    [
+      "deck_upgraded_ratio",
+      5663.7
+    ],
+    [
+      "enemy_hp_ratio",
+      5631.7
+    ],
+    [
+      "total_enemy_block",
+      5470.0
+    ],
+    [
+      "deck_skill_ratio",
+      3826.5
+    ]
+  ],
+  "bundle_size_bytes": 502119,
+  "train_elapsed_sec": 3.91
+}
