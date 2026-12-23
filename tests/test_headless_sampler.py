@@ -282,6 +282,151 @@ class TestHeadlessSamplerAdapter(unittest.TestCase):
         self.assertTrue(rec["used_any_potion"])
         self.assertFalse(rec["died"])
 
+    def test_nested_catalog_hydration_shop_card_cost_and_smartformat_choose(self):
+        nested_cat = {
+            "build_id": "v0.115.0",
+            "cards": [
+                {
+                    "id": "DAGGER_SPRAY",
+                    "name": "Dagger Spray",
+                    "type": "Attack",
+                    "rarity": "Common",
+                    "target_type": "AllEnemies",
+                    "base": {
+                        "cost": "1",
+                        "description": "Deal 4 damage to ALL enemies twice.",
+                        "keywords": [],
+                    },
+                    "upgraded": {
+                        "cost": "1",
+                        "description": "Deal 6 damage to ALL enemies twice.",
+                        "keywords": [],
+                    },
+                },
+                {
+                    "id": "ABRASIVE",
+                    "name": "Abrasive",
+                    "type": "Power",
+                    "rarity": "Rare",
+                    "target_type": "Self",
+                    "base": {
+                        "cost": "3",
+                        "description": "Sly. Gain 1 Dexterity. Gain 4 Thorns.",
+                        "keywords": [{"name": "Sly", "description": "Play for free when discarded."}],
+                    },
+                    "upgraded": {
+                        "cost": "3",
+                        "description": "Sly. Gain 1 Dexterity. Gain 6 Thorns.",
+                        "keywords": [{"name": "Sly", "description": "Play for free when discarded."}],
+                    },
+                },
+            ],
+            "relics": [],
+            "potions": [],
+            "enchantments": [],
+        }
+        hyd = hs.CatalogHydrator(nested_cat)
+        wcache = {}
+        hyd.populate_wiki_cache(wcache)
+        self.assertEqual(wcache["DAGGER_SPRAY"]["description"], "Deal 4 damage to ALL enemies twice.")
+        self.assertEqual(wcache["DAGGER_SPRAY"]["upgraded_description"], "Deal 6 damage to ALL enemies twice.")
+        self.assertEqual(wcache["ABRASIVE"]["cost"], 3)
+
+        # SmartFormat {HitCount:choose(2):twice|...} renders cleanly in combat
+        c_ds = hyd.hydrate_card(
+            {
+                "id": "CARD.DAGGER_SPRAY",
+                "name": "Dagger Spray",
+                "cost": 1,
+                "upgraded": True,
+                "stats": {"damage": 6, "hitcount": 2},
+                "description": "Deal {Damage:diff()} damage to ALL enemies {HitCount:choose(2):twice|{HitCount} times}.",
+            },
+            in_combat=True,
+        )
+        self.assertEqual(c_ds["description"], "Deal 6 damage to ALL enemies twice.")
+
+        # Shop card: `card_cost` (energy=3) must NOT be overwritten by `cost` (gold price=150)
+        shop_raw = {
+            "context": {"act": 1, "total_floor": 6, "ascension": 10},
+            "cards": [
+                {
+                    "index": 0,
+                    "id": "CARD.ABRASIVE",
+                    "name": "Abrasive",
+                    "card_cost": 3,
+                    "cost": 150,
+                    "is_stocked": True,
+                }
+            ],
+            "relics": [],
+            "potions": [],
+            "player": {"id": "SILENT", "hp": 60, "max_hp": 70, "gold": 200, "relics": [], "potions": [], "deck": []},
+        }
+        s_state, _ = hs.adapt_shop_state(shop_raw, hyd, character="SILENT", ascension=10, seed="s1", build_id="v0.115.0")
+        item0 = s_state["shop"]["items"][0]
+        self.assertEqual(item0["card_cost"], 3)
+        self.assertEqual(item0["price"], 150)
+        self.assertEqual(item0["description"], "Sly. Gain 1 Dexterity. Gain 4 Thorns.")
+
+    def test_card_select_protects_frantic_escape_and_handles_free_select(self):
+        import sts2_auto.state as sts_state
+
+        # 1. Survivor discard under active Sandpit must NEVER discard Frantic Escape
+        combat_state = {
+            "battle": {
+                "enemies": [
+                    {"id": "THE_INSATIABLE", "hp": 280, "status": [{"id": "SANDPIT", "amount": 4}]}
+                ]
+            }
+        }
+        cs_sandpit = {
+            "in_combat": True,
+            "room_class": "CombatRoom",
+            "min_select": 1,
+            "max_select": 1,
+            "cards": [
+                {"index": 0, "id": "CARD.FRANTIC_ESCAPE", "name": "Frantic Escape", "cost": 1, "type": "Status"},
+                {"index": 1, "id": "CARD.STRIKE_SILENT", "name": "Strike", "cost": 1, "type": "Attack"},
+                {"index": 2, "id": "CARD.SURVIVOR", "name": "Survivor", "cost": 1, "type": "Skill"},
+            ],
+            "player": {"id": "SILENT", "hp": 59, "max_hp": 79, "gold": 50, "relics": [], "potions": [], "deck": []},
+        }
+        act, idxs = hs.choose_card_select_indices(
+            cs_sandpit,
+            self.hydrator,
+            character="SILENT",
+            last_played_card_id="SURVIVOR",
+            last_hand_ids=["FRANTIC_ESCAPE", "STRIKE_SILENT", "SURVIVOR"],
+            last_combat_adapted_state=combat_state,
+        )
+        self.assertEqual(act, "select_cards")
+        self.assertEqual(idxs, [1])  # Discards Strike, protects Frantic Escape!
+
+        # 2. Touch of Insanity (`pending_combat_free_select=True`) picks highest-cost Power, not starter Defend
+        sts_state.run_history["pending_combat_free_select"] = True
+        cs_free = {
+            "in_combat": True,
+            "room_class": "CombatRoom",
+            "min_select": 1,
+            "max_select": 1,
+            "cards": [
+                {"index": 0, "id": "CARD.DEFEND_SILENT", "name": "Defend", "cost": 1, "type": "Skill"},
+                {"index": 1, "id": "CARD.MASTER_PLANNER", "name": "Master Planner", "cost": 2, "type": "Power", "description": "When you play a Skill, it gains Sly."},
+                {"index": 2, "id": "CARD.NEUTRALIZE", "name": "Neutralize", "cost": 0, "type": "Attack"},
+            ],
+            "player": {"id": "SILENT", "hp": 70, "max_hp": 70, "gold": 50, "relics": [], "potions": [], "deck": []},
+        }
+        act2, idxs2 = hs.choose_card_select_indices(
+            cs_free,
+            self.hydrator,
+            character="SILENT",
+            last_played_card_id="",
+            last_hand_ids=["DEFEND_SILENT", "MASTER_PLANNER", "NEUTRALIZE"],
+        )
+        self.assertEqual(act2, "select_cards")
+        self.assertEqual(idxs2, [1])  # Picks 2-cost Master Planner!
+
 
 if __name__ == "__main__":
     unittest.main()

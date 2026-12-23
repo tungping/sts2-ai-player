@@ -2689,7 +2689,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     return -5000
                 # 2b. Protect Frantic Escape under Sandpit so we don't discard our survival card!
                 if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
-                    return 10000 if min_sandpit <= 2 else 300
+                    return 10000 if min_sandpit <= 3 else 300
                 # 3. Ethereal Curses (e.g. Ascender's Bane / Clumsy) naturally exhaust at end of turn:
                 #    - Discard: protect at 500 so they aren't cycled back into the Discard Pile.
                 #    - Exhaust: rank at 55 (strictly below Status cards, basic Strikes/Defends, and low-value cards,

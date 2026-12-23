@@ -175,7 +175,42 @@ class CatalogHydrator:
                 if isinstance(c, dict):
                     cid = norm_id(c.get("id"))
                     if cid:
-                        self.cards[cid] = c
+                        base_v = c.get("base") if isinstance(c.get("base"), dict) else {}
+                        upg_v = c.get("upgraded") if isinstance(c.get("upgraded"), dict) else {}
+
+                        def _norm_cost(val: Any) -> Any:
+                            if val is None:
+                                return None
+                            s = str(val).strip().upper()
+                            if s == "X":
+                                return "X"
+                            try:
+                                return int(s)
+                            except (TypeError, ValueError):
+                                return val
+
+                        norm_entry = dict(c)
+                        if norm_entry.get("cost") is None and base_v.get("cost") is not None:
+                            norm_entry["cost"] = _norm_cost(base_v.get("cost"))
+                        elif norm_entry.get("cost") is not None:
+                            norm_entry["cost"] = _norm_cost(norm_entry.get("cost"))
+                        if norm_entry.get("upgraded_cost") is None and upg_v.get("cost") is not None:
+                            norm_entry["upgraded_cost"] = _norm_cost(upg_v.get("cost"))
+                        elif norm_entry.get("upgraded_cost") is not None:
+                            norm_entry["upgraded_cost"] = _norm_cost(norm_entry.get("upgraded_cost"))
+                        if norm_entry.get("star_cost") is None and base_v.get("star_cost") is not None:
+                            norm_entry["star_cost"] = base_v.get("star_cost")
+                        if not norm_entry.get("description") and base_v.get("description"):
+                            norm_entry["description"] = str(base_v.get("description") or "")
+                        if not norm_entry.get("upgraded_description") and upg_v.get("description"):
+                            norm_entry["upgraded_description"] = str(upg_v.get("description") or "")
+                        if not norm_entry.get("keywords") and base_v.get("keywords"):
+                            norm_entry["keywords"] = list(base_v.get("keywords") or [])
+                        if not norm_entry.get("upgraded_keywords") and upg_v.get("keywords"):
+                            norm_entry["upgraded_keywords"] = list(upg_v.get("keywords") or [])
+                        if not norm_entry.get("target_type") and base_v.get("target_type"):
+                            norm_entry["target_type"] = base_v.get("target_type")
+                        self.cards[cid] = norm_entry
             for r in (catalog_data.get("relics") or []):
                 if isinstance(r, dict):
                     rid = norm_id(r.get("id"))
@@ -270,6 +305,30 @@ class CatalogHydrator:
 
         text = re.sub(r"\{([A-Za-z0-9_]+):(energyIcons|starIcons)\(\)\}", _repl_icons, text, flags=re.IGNORECASE)
 
+        # Resolve {Var:choose(N):match_text|other_text} (e.g. {HitCount:choose(2):twice|{HitCount} times})
+        def _repl_choose(m: re.Match) -> str:
+            var = m.group(1).lower()
+            target_v = m.group(2).strip()
+            yes_txt = m.group(3)
+            no_txt = m.group(4)
+            val = stat_map.get(var)
+            if val is None and var.endswith("power"):
+                val = stat_map.get(var[:-5])
+            if val is not None and str(val).strip() == target_v:
+                return yes_txt
+            return no_txt
+
+        for _ in range(2):
+            new_text = re.sub(
+                r"\{([A-Za-z0-9_]+):choose\(([^)]+)\):([^{}|]*)\|([^{}]*)\}",
+                _repl_choose,
+                text,
+                flags=re.IGNORECASE,
+            )
+            if new_text == text:
+                break
+            text = new_text
+
         # Resolve {Var:plural:singular|plural}
         def _repl_plural(m: re.Match) -> str:
             var = m.group(1).lower()
@@ -302,17 +361,28 @@ class CatalogHydrator:
         is_upg = bool(raw.get("upgraded") or raw.get("is_upgraded") or "+" in str(raw.get("name") or ""))
         stats = raw.get("stats") if isinstance(raw.get("stats"), dict) else {}
 
-        # Cost handling (X-cost cards must use "X" for sts2_auto)
-        costs_x = bool(raw.get("costs_x")) or str(cat.get("cost") or "").upper() == "X"
-        raw_cost = raw.get("cost")
-        if raw_cost is None and "card_cost" in raw:
+        # Cost handling (X-cost cards must use "X" for sts2_auto).
+        # CRITICAL: In sts2-cli shop JSON, `card_cost` is energy cost and `cost` is gold price!
+        # Always check `card_cost` BEFORE `cost` so shop cards never get 75-energy cost.
+        cat_cost = cat.get("upgraded_cost") if (is_upg and cat.get("upgraded_cost") is not None) else cat.get("cost")
+        costs_x = bool(raw.get("costs_x")) or str(cat_cost or "").upper() == "X"
+        if "card_cost" in raw and raw.get("card_cost") is not None:
             raw_cost = raw.get("card_cost")
+        else:
+            raw_cost = raw.get("cost")
         if costs_x:
             cost_val: Any = "X"
         elif raw_cost is not None:
-            cost_val = int(raw_cost) if isinstance(raw_cost, (int, float)) else str(raw_cost)
+            if isinstance(raw_cost, (int, float)):
+                cost_val = int(raw_cost)
+            else:
+                s_rc = str(raw_cost).strip().upper()
+                try:
+                    cost_val = "X" if s_rc == "X" else int(s_rc)
+                except (TypeError, ValueError):
+                    cost_val = str(raw_cost)
         else:
-            cost_val = cat.get("upgraded_cost") if (is_upg and cat.get("upgraded_cost") is not None) else cat.get("cost", 1)
+            cost_val = cat_cost if cat_cost is not None else 1
 
         # Description hydration:
         # - Out of combat: prefer exact live catalog description (upgraded vs base).
@@ -365,9 +435,22 @@ class CatalogHydrator:
                 "amount": int(raw.get("enchantment_amount") or 1),
             }
 
-        kws = list(raw.get("keywords") or [])
-        if not kws and cat.get("keywords"):
-            kws = list(cat.get("keywords") or [])
+        raw_kws = list(raw.get("keywords") or [])
+        cat_kws = list((cat.get("upgraded_keywords") if is_upg else cat.get("keywords")) or cat.get("keywords") or [])
+        # Normalize keywords into {"name": ...} dicts expected by sts2_auto (merging catalog + live runtime keywords)
+        kws: List[Dict[str, Any]] = []
+        seen_kw_names = set()
+        for kw_item in raw_kws + cat_kws:
+            if isinstance(kw_item, dict):
+                kname = str(kw_item.get("name") or "").strip()
+                if kname and kname.lower() not in seen_kw_names:
+                    seen_kw_names.add(kname.lower())
+                    kws.append(kw_item)
+            elif isinstance(kw_item, str) and kw_item.strip():
+                kname = kw_item.strip()
+                if kname.lower() not in seen_kw_names:
+                    seen_kw_names.add(kname.lower())
+                    kws.append({"name": kname})
 
         out: Dict[str, Any] = {
             "index": raw.get("index", 0),
@@ -1048,10 +1131,46 @@ def choose_card_select_indices(
 
     # 3. In-Combat Card Selection
     if in_combat:
+        import sts2_auto.state as sts_state
+        from sts2_auto.core.combat_engine import get_enemy_status_amount
+
+        # 3a. Free-cost selection (Touch of Insanity / Liquid Memories / etc.): pick highest-cost impactful card!
+        if sts_state.run_history.pop("pending_combat_free_select", False):
+            def _free_sel_score(c: Dict[str, Any]) -> Tuple[int, float]:
+                cid = c["id"]
+                ctype = str(c.get("type") or "")
+                if is_status_or_curse_id(cid, ctype):
+                    return (-10, -1000.0)
+                raw_c = c.get("cost", 0)
+                c_cost = 2 if str(raw_c).upper() == "X" else (int(raw_c) if isinstance(raw_c, (int, float)) else 0)
+                if c_cost <= 0:
+                    return (0, -100.0)
+                base_val = float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                if cid.startswith("STRIKE_") or cid.startswith("DEFEND_"):
+                    base_val -= 45.0
+                if ctype == "Power":
+                    base_val += 30.0
+                return (c_cost, base_val)
+
+            scored = sorted(cards, key=_free_sel_score, reverse=True)
+            k = max(min_sel, min(max_sel, 1))
+            return "select_cards", [int(c["index"]) for c in scored[:k]]
+
         trig = norm_id(last_played_card_id)
         cand_ids = [c["id"] for c in cards]
         hand_overlap = sum(1 for cid in cand_ids if cid in last_hand_ids)
         looks_like_hand = bool(last_hand_ids) and hand_overlap >= max(1, len(cand_ids) // 2) and len(cand_ids) <= max(10, len(last_hand_ids))
+
+        # Check live enemy Sandpit so Frantic Escape is NEVER discarded during The Insatiable!
+        _lc_enemies = ((last_combat_adapted_state or {}).get("battle") or {}).get("enemies") or []
+        min_sandpit = min(
+            (
+                get_enemy_status_amount(e, "SANDPIT")
+                for e in _lc_enemies
+                if int(e.get("hp") or 0) > 0 and get_enemy_status_amount(e, "SANDPIT") > 0
+            ),
+            default=0,
+        )
 
         if trig in _RETAIN_TRIGGER_CARDS:
             scored = sorted(
@@ -1065,6 +1184,8 @@ def choose_card_select_indices(
         if trig in _EXHAUST_TRIGGER_CARDS:
             def _ex_prio(c: Dict[str, Any]) -> float:
                 cid = c["id"]
+                if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
+                    return 10000.0
                 if is_status_or_curse_id(cid, c.get("type", "")):
                     return -2000.0
                 if cid.startswith("STRIKE_"):
@@ -1082,11 +1203,30 @@ def choose_card_select_indices(
         if trig in _DISCARD_TRIGGER_CARDS or (looks_like_hand and trig not in _TO_DRAW_PILE_TRIGGER_CARDS and len(cards) != 3):
             def _discard_prio(c: Dict[str, Any]) -> float:
                 cid = c["id"]
+                ctype = str(c.get("type") or "")
                 desc = str(c.get("description") or "").lower()
-                # Prioritize Sly / discard-triggered cards FIRST!
-                if cid in _SLY_OR_DISCARD_PAYOFF_IDS or "sly" in desc or "when discarded" in desc or "if this card is discarded" in desc:
+                kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
+                # 1. End-of-turn self-harm statuses (Wither/Burn/Decay/Beckon/Regret/Toxic)
+                if cid in ("BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"):
+                    return -4500.0
+                # 2. Sly / discard-triggered cards FIRST!
+                if (
+                    cid in _SLY_OR_DISCARD_PAYOFF_IDS
+                    or "sly" in kw_names
+                    or bool(re.search(r"\bsly\b", desc))
+                    or "when discarded" in desc
+                    or "if this card is discarded" in desc
+                ):
                     return -3000.0
-                if is_status_or_curse_id(cid, c.get("type", "")):
+                # 3. NEVER discard Frantic Escape while Sandpit is active!
+                if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
+                    return 10000.0
+                # 4. Ethereal Curses (Ascender's Bane, Clumsy) naturally exhaust at EOT -> protect from cycling back into discard pile
+                if (ctype == "Curse" or "ASCENDERS_BANE" in cid) and (
+                    "ASCENDERS_BANE" in cid or "ethereal" in kw_names or "ethereal" in desc
+                ):
+                    return 500.0
+                if is_status_or_curse_id(cid, ctype):
                     return -1500.0
                 if cid.startswith("STRIKE_"):
                     return -300.0
@@ -1691,6 +1831,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                             return {"status": "error", "error": resp.get("message", "use_potion_error")}
                         if active_combat is not None and pot_obj:
                             active_combat.setdefault("potions_used", []).append(pot_obj.get("id") or "POTION")
+                        last_played_card_id = ""
                         dispatched["called"] = True
                         dispatched["next_state"] = resp
                         return {"status": "ok"}

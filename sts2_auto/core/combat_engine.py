@@ -4345,6 +4345,9 @@ def _init_turn_action_state(
             "hardened_shell_rem": get_enemy_status_amount(e, "HARDENED_SHELL"),
             "flutter": get_enemy_status_amount(e, "FLUTTER"),
             "shriek_threshold": get_enemy_status_amount(e, "SHRIEK"),
+            "plow_threshold": get_enemy_status_amount(e, "PLOW"),
+            "init_strength": get_enemy_status_amount(e, "STRENGTH"),
+            "plow_triggered": False,
             "ravenous": get_enemy_status_amount(e, "RAVENOUS"),
             "intangible": get_enemy_status_amount(e, "INTANGIBLE"),
             "slippery": get_enemy_status_amount(e, "SLIPPERY"),
@@ -4439,6 +4442,11 @@ def _init_turn_action_state(
         "has_sandpit_enemy": any(en.get("sandpit", 0) > 0 for en in init_enemies),
         "has_withering_presence": any(en.get("withering_presence", 0) > 0 for en in init_enemies),
         "has_shiv_gen_in_hand": any(_get_shiv_generator_spec(c) is not None for c in hand),
+        "has_precise_cut_in_hand": any(
+            _norm_card_id(c.get("id")) == "PRECISE_CUT"
+            or "less damage for each other card in your hand" in (c.get("description") or "").lower()
+            for c in hand
+        ),
     }
 
 
@@ -4542,6 +4550,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 pre_loss = _sim_pre_attack_hp_loss(en, cur_accel, sim_node=sim)
                 eff_hp_lost = max(0, en["init_hp"] - max(0, en["hp"] - pre_loss))
                 blk_broken = max(0, en["init_block"] - en["block"])
+                if en.get("plow_triggered"):
+                    # Triggering Ceremonial Beast's Plow threshold stuns it AND wipes all accumulated Strength!
+                    dmg_score += 55.0 + max(0, int(en.get("init_strength") or 0)) * 14.0
                 if not en["is_minion"]:
                     next_dmg_bonus = min(24.0, max(0.0, float(en.get("next_exp_dmg") or 0.0)) * 1.5)
                     prio_mult = 1.0 + max(0.0, min(220.0, en["prio"] + next_dmg_bonus)) / 250.0
@@ -4549,8 +4560,22 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
                         vuln_setup_bonus += 10.0
                 elif not en["is_eye"]:
-                    minion_dmg_w = 0.25 if (avoid_pen > 0 and other_non_minion_alive) else 0.9
-                    dmg_score += eff_hp_lost * minion_dmg_w
+                    _eid_l = str(en.get("id") or "").lower()
+                    _ename_l = str(en.get("name") or "").lower()
+                    _is_kin_follower = ("kin_follower" in _eid_l or "kin follower" in _ename_l)
+                    _leader_high_hp = any(
+                        (not oe["is_minion"]) and int(oe.get("hp") or 0) > 85
+                        for oe in sim["enemies"]
+                    )
+                    if _is_kin_follower and _leader_high_hp and avoid_pen <= 0:
+                        # Kin Followers scale +3 Strength every cycle and are NOT resummoned by Kin Priest (199 HP).
+                        # Prioritize focusing them down with direct attacks (while still letting non-lethal Poison target Priest).
+                        direct_hp_lost = max(0, en["init_hp"] - max(0, en["hp"]))
+                        dot_hp_lost = max(0, eff_hp_lost - direct_hp_lost)
+                        dmg_score += direct_hp_lost * 3.1 + dot_hp_lost * 0.9 + blk_broken * 1.1
+                    else:
+                        minion_dmg_w = 0.25 if (avoid_pen > 0 and other_non_minion_alive) else 0.9
+                        dmg_score += eff_hp_lost * minion_dmg_w
     # End-of-turn status cards damage / HP loss
     non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
     target_group = non_minions if non_minions else [en for en in sim["enemies"] if not en["is_eye"]]
@@ -4793,19 +4818,33 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     if not all_enemies_dead and unblk > 0 and surviving_next_exp > 0 and (hp - unblk) <= surviving_next_exp:
         hp_penalty += (min(float(hp), surviving_next_exp + 1.0) - float(hp - unblk)) * 22.0
     effective_minion_kills = 0 if all_enemies_dead else minion_kills
+    kin_follower_kill_bonus = 0.0
     if not all_enemies_dead and any(not e["is_minion"] and e["hp"] > 0 for e in sim["enemies"]):
         # Avoid inflating minion kill rewards when a non-minion leader is still alive and minions flee/revive.
-        effective_minion_kills = sum(
-            1 for en in sim["enemies"]
-            if en["is_minion"]
-            and not en["is_eye"]
-            and en.get("avoid_kill_pen", 0.0) <= 0
-            and is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
-            and (int(en.get("threat") or 0) > 0 or not _is_reviving_or_fleeing_minion(en.get("raw_ref") or {}))
-        )
+        # Exception: Kin Followers (non-resummoned, +3 Str scaling minions of 199-HP Kin Priest) are always high-value kills!
+        _leader_high_hp_k = any((not e["is_minion"]) and int(e.get("hp") or 0) > 85 for e in sim["enemies"])
+        effective_minion_kills = 0
+        for en in sim["enemies"]:
+            if not (
+                en["is_minion"]
+                and not en["is_eye"]
+                and en.get("avoid_kill_pen", 0.0) <= 0
+                and is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+            ):
+                continue
+            _is_kf = (
+                "kin_follower" in str(en.get("id") or "").lower()
+                or "kin follower" in str(en.get("name") or "").lower()
+            )
+            if _is_kf and _leader_high_hp_k:
+                effective_minion_kills += 1
+                kin_follower_kill_bonus += 100.0
+            elif int(en.get("threat") or 0) > 0 or not _is_reviving_or_fleeing_minion(en.get("raw_ref") or {}):
+                effective_minion_kills += 1
     total_score = (
         dmg_score
         + effective_minion_kills * 65.0
+        + kin_follower_kill_bonus
         + vuln_setup_bonus
         + harvest_adj
         + preservation_bonus
@@ -5237,6 +5276,53 @@ def _decide_combat_potions(
                     or (effective_unblocked_after_hand >= max(12, hp // 3))
                 ) and (playable_hand_block < unblocked) and (len(hand) >= 2 or unblocked >= hp - 4)
                 if not glowwater_needed:
+                    continue
+
+            # Pure Draw Potions (e.g. Swift Potion): never burn on a full hand (>= 7 cards) or a zero-pressure opener!
+            is_pure_draw_potion = (
+                ("draw " in pdesc or "draw cards" in pdesc)
+                and not is_glowwater
+                and "energy" not in pdesc
+                and "block" not in pdesc
+                and "damage" not in pdesc
+            )
+            if is_pure_draw_potion:
+                if get_player_status_amount(player, "NO_DRAW") > 0:
+                    continue
+                if len(hand) >= 7:
+                    continue
+                if not is_emergency and unblocked == 0 and len(hand) >= 5:
+                    continue
+
+            # Hand Free-Cost Potions (e.g. Touch of Insanity): only fire when hand actually contains a 2+ cost card
+            # (or an unaffordable emergency survival card), never to make a starter 1-cost Strike/Defend free on Turn 1!
+            is_hand_free_potion = (
+                "TOUCH_OF_INSANITY" in str(pot.get("id") or "").upper()
+                or ("free to play" in pdesc and "hand" in pdesc and "discard pile" not in pdesc)
+            )
+            if is_hand_free_potion:
+                has_high_cost_in_hand = any(
+                    isinstance(c, dict)
+                    and not is_status_or_curse_id(c.get("id", ""), c.get("type", ""))
+                    and (
+                        str(c.get("cost", "")).upper() == "X"
+                        or (isinstance(c.get("cost"), (int, float)) and int(c.get("cost")) >= 2)
+                    )
+                    for c in hand
+                )
+                if not has_high_cost_in_hand and not is_emergency:
+                    continue
+
+            # Single-hit damage potions: never throw into active SLIPPERY (capped to 1 HP damage)!
+            is_single_hit_dmg_pot = (
+                pot.get("target_type") == "AnyEnemy"
+                and "deal " in pdesc
+                and "damage" in pdesc
+                and "times" not in pdesc
+                and "poison" not in pdesc
+            )
+            if is_single_hit_dmg_pot and attack_target is not None:
+                if get_enemy_status_amount(attack_target, "SLIPPERY") > 0 and int(attack_target.get("hp") or 0) > 1:
                     continue
 
             # High-tier / S-tier potions (q >= 75, e.g. Entropic Brew, Blessing of the Forge, Lucky Tonic):
@@ -5953,12 +6039,21 @@ def _expand_sim_beam_candidates(
                 m_sp = re.search(r"increase\s+sandpit\s+by\s+(\d+)", desc_low)
                 sp_gain = (int(m_sp.group(1)) if m_sp else 1) * replay_mult
                 new_sandpit_delta += sp_gain
-                min_sp_rem = min(
-                    (en["sandpit"] + int(sim.get("sandpit_delta", 0)) for en in new_enemies if en.get("sandpit", 0) > 0 and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)),
-                    default=0,
-                )
-                if min_sp_rem == 2:
-                    util += 4.0 * sp_gain
+                live_sp = [
+                    (en["sandpit"] + int(sim.get("sandpit_delta", 0)), int(en.get("hp") or 0) + int(en.get("block") or 0))
+                    for en in new_enemies
+                    if en.get("sandpit", 0) > 0 and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+                ]
+                if live_sp:
+                    min_sp_rem, sp_ehp = min(live_sp, key=lambda x: x[0])
+                    # Only one Frantic Escape exists in the deck (~3-4 turns to redraw): play proactively
+                    # whenever The Insatiable cannot be killed before Sandpit expires.
+                    if min_sp_rem <= 2 and sp_ehp > 40:
+                        util += 180.0 * sp_gain
+                    elif min_sp_rem == 3 and sp_ehp > 95:
+                        util += 75.0 * sp_gain
+                    elif min_sp_rem == 4 and c_cost <= 1 and sp_ehp > 170:
+                        util += 28.0 * sp_gain
 
             if cid == "UNMOVABLE":
                 new_unmovable = True
@@ -6656,6 +6751,17 @@ def _expand_sim_beam_candidates(
             )
             if cid == "FIEND_FIRE":
                 dmg_dealt = 0
+            elif norm_cid == "PRECISE_CUT" or "less damage for each other card in your hand" in desc_low:
+                # Dynamically adjust Precise Cut damage as remaining hand shrinks during simulated play order!
+                _init_other = max(0, len(hand) - 1)
+                _sim_other = max(0, int(sim.get("hand_count", len(hand))) - 1)
+                _hand_delta = _init_other - _sim_other
+                if _hand_delta != 0:
+                    _m_pc = re.search(r"deals?\s+(\d+)\s+less\s+damage\s+for\s+each\s+other\s+card", desc_low)
+                    _pc_step = int(_m_pc.group(1)) if _m_pc else 2
+                    _pc_v = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                    _pc_w = _player_atk_debuff_mult(player)
+                    dmg_dealt = max(0, dmg_dealt + int(_hand_delta * _pc_step * _pc_w * _pc_v))
             elif cid == "MAUL":
                 v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                 dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * _player_atk_debuff_mult(player) * v_mult)
@@ -8280,6 +8386,14 @@ def beam_search_best_turn_action(
             hen["extra_threat"] = 0.0
             hen["hits"] = 1
             hen["stunned"] = True
+        plow_thr = int(hen.get("plow_threshold") or 0)
+        if plow_thr > 0 and hen["hp"] > 0 and hen["hp"] <= plow_thr:
+            hen["plow_threshold"] = 0
+            hen["threat"] = 0
+            hen["extra_threat"] = 0.0
+            hen["hits"] = 1
+            hen["stunned"] = True
+            hen["plow_triggered"] = True
 
     has_passive_eot_sources = bool(
         orbs
@@ -8381,6 +8495,8 @@ def beam_search_best_turn_action(
                 en.get("hardened_shell_rem", 0) if en.get("has_hardened_shell") else 0,
                 en.get("flutter", 0),
                 en.get("shriek_threshold", 0),
+                en.get("plow_threshold", 0),
+                bool(en.get("plow_triggered", False)),
                 bool(en.get("stunned", False)),
                 bool(en.get("burrowed", False)),
                 bool(en.get("crab_rage", False)),
@@ -8464,7 +8580,7 @@ def beam_search_best_turn_action(
             bool(sim.get("fan_of_knives", False)),
             int(sim.get("burst_charges", 0)),
             bool(sim.get("armaments_upg", False)),
-            int(sim.get("hand_count", 0)) if has_shiv_gen_in_hand else 0,
+            int(sim.get("hand_count", 0)) if (has_shiv_gen_in_hand or ctx.get("has_precise_cut_in_hand", False)) else 0,
             orb_sig,
             sim["played_ids_tuple"],
             en_sig,
@@ -10505,6 +10621,11 @@ def build_combat_advisor(
                 warnings.append(
                     f"Sandpit=1 CRITICAL: {ename} will eat & kill you this turn unless killed before acting or extended via Frantic Escape"
                 )
+        plow_warn = get_enemy_status_amount(e, "PLOW")
+        if plow_warn > 0 and int(e.get("hp") or 0) > plow_warn and (int(e.get("hp") or 0) - plow_warn) <= 45:
+            warnings.append(
+                f"Plow threshold: {ename} stuns (0 dmg) & wipes all Strength at <= {plow_warn} HP ({int(e.get('hp') or 0) - plow_warn} dmg needed)"
+            )
         intan_warn = get_enemy_status_amount(e, "INTANGIBLE")
         if intan_warn > 0:
             warnings.append(
