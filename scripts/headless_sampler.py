@@ -1564,14 +1564,17 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     max_steps = int(config.get("max_steps") or 2600)
     timeout_sec = float(config.get("timeout_sec") or 25.0)
     record_macro = bool(config.get("record_macro", True))
+    record_turns = bool(config.get("record_turns", False))
     use_risk_gate = bool(config.get("risk_gate", False))
+    use_combat_value = bool(config.get("combat_value", False))
     os.environ["STS2_RISK_GATE_ENABLED"] = "1" if use_risk_gate else "0"
+    os.environ["STS2_COMBAT_VALUE_ENABLED"] = "1" if use_combat_value else "0"
 
     hydrator = _init_worker_runtime(catalog_path)
     _reset_run_history(character, seed, ascension, build_id)
 
     import sts2_auto.state as sts_state
-    from sts2_auto.core import combat_engine, event_engine, route_shop_engine
+    from sts2_auto.core import combat_engine, combat_value, event_engine, route_shop_engine
 
     rng = random.Random(f"explore::{seed}")
     records: List[Dict[str, Any]] = []
@@ -1619,6 +1622,26 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
             policy_tag=policy_tag,
         )
         records.append(rec)
+        if record_turns and active_combat.get("turn_snapshots"):
+            post_heal = int(rec.get("post_combat_heal_est") or 0)
+            hp_combat_end = 0 if died else max(0, hp_after - post_heal)
+            tot_turns = max(1, int(active_combat.get("turns") or 1))
+            for snap in active_combat["turn_snapshots"]:
+                t_hp = max(0, int(snap.get("hp") or 0))
+                rem_loss = t_hp if died else max(0, t_hp - hp_combat_end)
+                records.append({
+                    "record_type": "combat_turn_snapshot",
+                    "schema_ver": "1.0",
+                    "build_id": str(build_id),
+                    "seed": str(seed),
+                    "character": norm_id(character),
+                    "policy_tag": str(policy_tag),
+                    "combat_idx": combat_count,
+                    "snapshot": snap,
+                    "rem_hp_loss": int(rem_loss),
+                    "died": bool(died),
+                    "rem_turns": max(1, tot_turns - int(snap.get("round_num") or 1) + 1),
+                })
         combat_count += 1
         active_combat = None
 
@@ -1759,6 +1782,9 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         "potions_before": copy.deepcopy(p_snap["potions"]),
                         "potions_used": [],
                         "turns": rnd,
+                        "deck_summary": combat_value.summarize_deck_for_combat_value(p_snap["deck"]),
+                        "turn_snapshots": [],
+                        "recorded_rounds": set(),
                     }
                     last_combat_round = rnd
                     cards_played_this_turn = 0
@@ -1783,6 +1809,16 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                     attacks_played_this_turn=attacks_played_this_turn,
                 )
                 last_combat_adapted = adapted
+                if record_turns and active_combat is not None and cards_played_this_turn == 0:
+                    rec_rounds = active_combat.setdefault("recorded_rounds", set())
+                    if rnd not in rec_rounds:
+                        rec_rounds.add(rnd)
+                        active_combat.setdefault("turn_snapshots", []).append(
+                            combat_value.extract_turn_snapshot_from_adapted_state(
+                                adapted,
+                                deck_summary=active_combat.get("deck_summary"),
+                            )
+                        )
                 hand_list = adapted["player"].get("hand") or []
                 last_hand_ids = [c["id"] for c in hand_list]
 
@@ -2145,11 +2181,17 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                     event_engine.handle_event(adapted_ev, api_post_fn=_ev_api_post, yield_for_agent=False)
                     chosen_ev_idx = ev_box["index"] if ev_box["index"] is not None else int(unlocked[0]["index"])
 
-                state = sim.send({
+                ev_resp = sim.send({
                     "cmd": "action",
                     "action": "choose_option",
                     "args": {"option_index": chosen_ev_idx},
                 })
+                if ev_resp.get("type") == "error" and "NullReferenceException" in str(ev_resp.get("message") or ""):
+                    # Headless Godot UI-overlay event (e.g. Crystal Sphere minigame / Act 3 Trial):
+                    # cleanly exit the broken UI room back to the map instead of aborting the run.
+                    state = sim.send({"cmd": "action", "action": "leave_room"})
+                else:
+                    state = ev_resp
                 continue
 
             # ── 8. CARD SELECT ──────────────────────────────────────────────
@@ -2268,14 +2310,16 @@ def main() -> int:
     parser.add_argument("--output-jsonl", default="", help="Explicit output JSONL file path")
     parser.add_argument("--no-telemetry", action="store_true", help="Do not write JSONL telemetry")
     parser.add_argument("--no-macro", action="store_true", help="Only emit combat_outcome records")
+    parser.add_argument("--record-turns", action="store_true", help="Also emit per-turn combat_turn_snapshot records for V_theta training")
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument("--risk-gate", action="store_true", help="Enable Track-2 Quantile Risk Gate in OOC cruise")
+    parser.add_argument("--combat-value", action="store_true", help="Enable Refine 1B Beam Search Leaf Value Model V_theta(s)")
     parser.add_argument("--summary-json", default="", help="Optional path to save run summary JSON")
     args = parser.parse_args()
 
     dll_path = resolve_headless_dll(args.dll or None)
     dotnet_bin = find_dotnet()
-    rg_suffix = "_rg" if args.risk_gate else ""
+    rg_suffix = ("_rg" if args.risk_gate else "") + ("_cv" if args.combat_value else "")
     policy_tag = args.policy_tag.strip() or (
         f"headless_heuristic{rg_suffix}_exp{int(round(args.explore_rate * 100)):02d}"
         if args.explore_rate > 0
@@ -2299,7 +2343,9 @@ def main() -> int:
             "catalog_path": args.catalog,
             "timeout_sec": args.timeout,
             "record_macro": not args.no_macro,
+            "record_turns": bool(args.record_turns),
             "risk_gate": bool(args.risk_gate),
+            "combat_value": bool(args.combat_value),
         })
 
     print(

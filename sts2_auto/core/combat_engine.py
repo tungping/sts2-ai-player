@@ -8227,6 +8227,7 @@ def beam_search_best_turn_action(
     state_bucket=None,
     _out_details: Optional[Dict[str, Any]] = None,
     max_cards_to_play: Optional[int] = None,
+    combat_state: Optional[Dict[str, Any]] = None,
 ):
     """
     Turn-level Forward Beam Search + Transposition Table (State Deduplication).
@@ -8876,7 +8877,26 @@ def beam_search_best_turn_action(
     sim_ctx["card_fast_meta"] = card_fast_meta
 
     beam = [init_sim]
+    init_sim["_score"] = init_score
+    init_sim["_unblk"] = init_unblk
     visited_best = {state_signature(init_sim): init_score}
+
+    # Optional Refine 1B Leaf-Node Value Model V_theta(s): zero overhead when disabled/absent
+    _cv_model = None
+    _cv_leaf_pool: Optional[Dict[Any, Dict[str, Any]]] = None
+    if combat_state is not None:
+        try:
+            from . import combat_value as _cv_mod
+            if _cv_mod.is_combat_value_enabled():
+                _cv_char = str((player or {}).get("character") or run_history.get("character") or "").upper().strip()
+                _cv_bid = str((combat_state.get("run") or {}).get("build_id") or run_history.get("game_version") or "v0.115.0").strip()
+                if _cv_char:
+                    _cv_model = _cv_mod.load_combat_value_model(_cv_char, build_id=_cv_bid)
+                    if _cv_model is not None:
+                        _cv_leaf_pool = {state_signature(init_sim): init_sim}
+        except Exception:
+            _cv_model = None
+            _cv_leaf_pool = None
 
     for _depth in range(max_depth):
         next_candidates = []
@@ -8947,6 +8967,10 @@ def beam_search_best_turn_action(
                     e_pot = min(rem_e, rem_needed_e) * 8.0 + (min(rem_e, 2) * 4.5 if rem_has_draw else 0.0)
                     child_sim["_beam_rank"] = sc + e_pot
                     next_candidates.append(child_sim)
+                    if _cv_leaf_pool is not None and sc > -50000.0:
+                        _prev_leaf = _cv_leaf_pool.get(sig)
+                        if _prev_leaf is None or sc > float(_prev_leaf.get("_score", -1e18)):
+                            _cv_leaf_pool[sig] = child_sim
 
                     if sc > best_overall_score + 0.2:
                         best_overall = child_sim
@@ -8978,6 +9002,40 @@ def beam_search_best_turn_action(
         next_candidates.sort(key=lambda x: x["_beam_rank"], reverse=True)
         beam = next_candidates[:beam_width]
 
+    # Refine 1B: Bellman leaf-node value re-ranking over top non-lethal surviving frontier
+    _cv_diag: Optional[Dict[str, Any]] = None
+    if (
+        _cv_model is not None
+        and _cv_leaf_pool
+        and best_lethal_node is None
+        and best_overall_score > -50000.0
+    ):
+        _hp_lim = max(1, int((player or {}).get("hp") or 50))
+        _cand_list = [
+            nd for nd in _cv_leaf_pool.values()
+            if float(nd.get("_score", -1e18)) >= (best_overall_score - 180.0)
+            and int(nd.get("_unblk") or 0) < _hp_lim
+            and not nd.get("_is_lethal", False)
+        ]
+        if best_overall not in _cand_list and int(best_overall_unblk) < _hp_lim:
+            _cand_list.append(best_overall)
+        _cand_list.sort(key=lambda nd: float(nd.get("_score", -1e18)), reverse=True)
+        _rerank_pool = _cand_list[:16]
+        if len(_rerank_pool) >= 2:
+            try:
+                _cv_best, _cv_best_sc, _cv_diag = _cv_model.rerank_beam_leaves(
+                    _rerank_pool,
+                    state=combat_state,
+                    player=player,
+                    round_num=round_num,
+                    accel_amt=accel_amt,
+                )
+                best_overall = _cv_best
+                best_overall_score = _cv_best_sc
+                best_overall_unblk = int(_cv_best.get("_unblk") or 0)
+            except Exception:
+                _cv_diag = None
+
     if isinstance(_out_details, dict):
         _out_details.clear()
         _out_details.update({
@@ -8988,6 +9046,7 @@ def beam_search_best_turn_action(
             "has_guaranteed_lethal": bool(best_lethal_node is not None),
             "lethal_plan_steps": list(best_lethal_node.get("plan_steps") or []) if best_lethal_node is not None else [],
             "harvest_ctx": dict(harvest_ctx),
+            "combat_value_diag": _cv_diag,
         })
 
     if best_overall["first_card"] is not None:
@@ -10215,6 +10274,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         session_cache=session_cache,
         state_bucket=state_bucket,
         max_cards_to_play=_rem_card_plays,
+        combat_state=state,
     )
     if (
         (_harvest_suppressed_kill or (_harvest_guard.get("active") and _harvest_guard.get("has_harvest_card") and bs_card is None))
@@ -10529,6 +10589,7 @@ def build_combat_advisor(
             state_bucket=state_bucket,
             _out_details=bs_details,
             max_cards_to_play=max_cards_to_play,
+            combat_state=state,
         )
         has_guaranteed_lethal = bool(bs_details.get("has_guaranteed_lethal", False))
         if not has_guaranteed_lethal and not (harvest_ctx.get("active") and harvest_ctx.get("has_harvest_card")):

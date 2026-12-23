@@ -116,12 +116,13 @@ python3 -u autoplay.py 10
 │   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
 │   ├── profiles/                            # 6 角色静态与机制档案（Ironclad/Silent/Defect/Regent/Necrobinder/Fool）
 │   ├── params/                              # 分职业宏观参数与共享经验基线
-│   ├── data/                                # STS2 原生闭合机制因果 Schema、离线编译机制表与离线训练分位数风险闸门权重包（Silent v0.115.0）
+│   ├── data/                                # STS2 原生闭合机制因果 Schema、离线编译机制表、分位数风险闸门与战斗叶节点价值权重包（Silent v0.115.0）
 │   └── core/
 │       ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
 │       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
 │       ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
 │       ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
+│       ├── combat_value.py                  # 纯标准库零依赖战斗叶节点价值模型 V_theta(s)（Refine 1B：目标等价去重 + 长线门控重排）
 │       ├── turn_planner.py                  # smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
 │       ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
 │       ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
@@ -129,19 +130,22 @@ python3 -u autoplay.py 10
 │       ├── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 │       ├── feature_encoder.py               # 线上/线下统一 89 维确定性特征编码器（支持 CardBase ⊕ Enchantment 与遭遇画像对齐）
 │       ├── risk_gate.py                     # 纯标准库零依赖 P50/P90 分位数风险闸门推理器（支持版本/Schema 漂移软降级）
-│       └── telemetry_logger.py              # 结构化 JSONL 战斗与局外决策遥测采集器（单测严格隔离）
+│       └── telemetry_logger.py              # 结构化 JSONL 战斗、逐回合快照与局外决策遥测采集器（单测严格隔离）
 ├── notebooks/
-│   └── colab_train_risk_gate.ipynb          # Phase 4 Google Colab AI Pro 离线训练 Notebook（含 Drive 落盘与自动 runtime.unassign()）
+│   ├── colab_train_risk_gate.ipynb          # Phase 4 Google Colab AI Pro 分位数风险闸门离线训练 Notebook（含 Drive 落盘与自动 runtime.unassign()）
+│   └── colab_train_combat_value.ipynb       # Refine 1B Google Colab AI Pro 战斗叶节点价值模型 V_theta(s) 训练 Notebook
 ├── scripts/
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
 │   ├── export_catalog.py                    # 从 /api/v1/catalog 导出当前版本全量 ModelDb 静态真值
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
 │   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-│   ├── headless_sampler.py                  # 本地无头自博弈多进程采样器（sts2-cli ↔ sts2_auto 策略 π 适配 + 受控局外探索）
-│   ├── build_dataset.py                     # 按种子分组 80/10/10 数据集构建与 Colab 无二进制 .tar.gz 打包器
-│   └── colab_train_risk_gate.py             # LightGBM P50/P90/Lethal 训练、A10 Conformal 校准与扁平 JSON 树导出器
-├── tests/                                   # 离线全链路回归测试套件（441 项全量通过，严格隔离）
+│   ├── headless_sampler.py                  # 本地无头自博弈多进程采样器（支持 --risk-gate / --combat-value / --record-turns）
+│   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
+│   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
+│   ├── colab_train_risk_gate.py             # LightGBM P50/P90/Lethal 训练、A10 Conformal 校准与扁平 JSON 树导出器
+│   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
+├── tests/                                   # 离线全链路回归测试套件（455 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -168,6 +172,7 @@ python3 -u autoplay.py 10
 - **完整二代原生战斗与构筑支持**：区分 `Poison`（敌回合初）与 `Doom`（敌回合末与阈值处决），支持 Regent `Stars` 跨回合蓄力、Necrobinder `Osty` 护盾承伤与资产保留、`Sly` 弃牌免费触发、`Glass`/`Dark` 充能球、多包卡选、`Driftwood` 重随、`Pael's Wing` 献祭、`Tinker Time` 自定义 `Mad Science` 及各类附魔交互。
 - **只读零透视怪物意图与遭遇分布建模**：`McpMod.MonsterModel.cs` 基于 `MoveStateMachine`、`StateLog`、各幕公开遭遇池与 `MapPointHistory` 已访问历史暴露下回合招式概率分布与剩余遭遇先验，严禁偷看未揭晓房间队列；Python 侧据此提供战中跨回合击杀/防守修正与道中弱/强池及剩余精英后验画像，并在 `build_id` 变更时自动告警。
 - **离线分位数风险闸门（双轨接入）**：`risk_gate.py` 以纯 Python 标准库加载 Colab 离线训练的 LightGBM 扁平 JSON 树（`sts2_auto/data/risk_gate_v0.115.0_silent.json`，单次推理 `< 0.3 ms`，A10 测试集 Conformal P90 违约率 `9.64%`、致死 AUROC `0.9652`），并在版本或特征 Schema 漂移时自动软降级。主轨经 `context_compiler.safe_advisory` 向外部 Coach / `ooc_only` Agent 暴露分房型 P50/P90 战损与反事实候选风险（支持「先过安全红线、再战未来」）；副轨经 `STS2_RISK_GATE_ENABLED=1` 或 `risk_gate_enabled` 为本地巡航提供精英一票否决、营火反事实 Rest/Smith 门控与选牌风险修正（100 种子未见 A10 配对 A/B 验收：`+0.90` 均层、28 胜 / 8 负 `p=0.0006`、Act 1 暴毙率 `-33.3%`）。
+- **离线战斗叶节点价值模型 $V_\theta(s)$（Refine 1B）**：`combat_value.py` 以纯 Python 标准库加载 61 维零泄漏回合起点特征训练的 LightGBM 扁平 JSON 树（`sts2_auto/data/combat_value_v0.115.0_silent.json`，单次推理 `< 0.1 ms`，Held-out 测试集全量 MAE `-50.0%` / A10 `-60.1%` / Boss `-68.1%`、致死 AUROC `0.9670`），经 `STS2_COMBAT_VALUE_ENABLED=1` 或 `combat_value_enabled` 在 `combat_engine.beam_search_best_turn_action` 末层对至多 16 个非致死叶节点执行 Bellman 重排（1 回合必斩硬护栏永不跳过、目标分配等价类去重防 `max_enemy_hp` 混淆、默认仅对 Boss/Elite 或总敌血 $\ge 90$ 的多回合战局启用）。三组 100 种子未见配对验收（共 290 局）全面正向：A0 均层 `28.28 -> 29.29 (+1.01)`、Act 3 到达 `21.3% -> 28.0%`、Act 2 Boss（`Knowledge Demon` `21% -> 43%`、`The Insatiable` `12% -> 27%`）胜率翻倍；A10 开发集 `19.19 -> 19.37 (+0.18)`、A10 盲测留出集 `19.72 -> 20.13 (+0.41)`、Boss 战败率三组均下降 `-3.1% ~ -5.5%`。
 - **离线单元测试与合规门禁运行**：
 
 ```bash

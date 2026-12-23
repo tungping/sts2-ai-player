@@ -102,7 +102,7 @@ python3 autoplay.py inject --payload '{"decision": "quit"}'
   - `enemies`（存活敌人 `id`, `entity_id`, `name`, `hp`, `max_hp`, `block`, `intents`, `statuses`, `thorns`, 可选只读零透视 `next_turn_forecast` 含 `expected_damage` / `max_damage` / `attack_prob` / `moves` / `conditional_alternatives`）
   - `hand`（实时手牌：`index`, `card_id`, `name`, `type`, `cost`, `star_cost`, `can_play`, `upgraded`, `enchantment`, `target_type`, `description`）
   - `pile_summary`（`draw_pile` / `discard_pile` / `exhaust_pile` 摘要与计数）
-  - **`combat_advisor`**：含 `has_guaranteed_lethal`、`lethal_sequence`、`recommended_sequence`、`est_unblocked`、`acceptable_chip`、`incoming_damage`、`effective_block`、`warnings`（Thorns 反伤、手牌回合末伤害、Slumber 沉睡、分裂/共生、收割锁提示）。
+  - **`combat_advisor`**：含 `has_guaranteed_lethal`、`lethal_sequence`、`recommended_sequence`、`est_unblocked`、`acceptable_chip`、`incoming_damage`、`effective_block`、`warnings`（Thorns 反伤、手牌回合末伤害、Slumber 沉睡、分裂/共生、收割锁提示）；当启用 `combat_value_enabled` 且当前职业存在已校验叶节点价值权重包（如 `sts2_auto/data/combat_value_v0.115.0_silent.json`）时，在长线战斗（Boss/Elite 或总敌血 $\ge 90$）中自动经 `combat_value.rerank_beam_leaves` 对非必斩叶节点做跨回合 Bellman 重排（1 回合必斩硬护栏永不跳过）。
 - **合法 `inject` 载荷**：
   ```json
   {"accept_advisor": true}
