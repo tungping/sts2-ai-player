@@ -60,6 +60,12 @@ from sts2_auto.events import (
 )
 from sts2_auto.core.context_compiler import compile_deck_profile
 from sts2_auto.core.session_cache import SessionCache
+from sts2_auto.core.telemetry_logger import (
+    record_combat_outcome,
+    slim_deck_snapshot,
+    slim_potion_ids,
+    slim_relic_ids,
+)
 
 _default_api_get = api_get
 _default_api_post = api_post
@@ -750,14 +756,24 @@ def is_in_combat_context(state: Dict[str, Any]) -> bool:
     return False
 
 
+def _resolve_live_policy_tag() -> str:
+    amode = str(run_history.get("autonomy_mode") or "").strip().lower()
+    if amode == "ooc_only":
+        return "live_ooc_human"
+    cmode = str(run_history.get("combat_mode") or "smart").strip().lower() or "smart"
+    return f"live_{cmode}"
+
+
 def _update_combat_journal_snapshot(state: Dict[str, Any]) -> None:
     """
-    Captures combat entry telemetry on frame 1 of combat and records heavy HP loss
-    (`>= 10` HP) + held potion opportunity cost into `decision_journal` upon leaving combat.
+    Captures combat entry telemetry on frame 1 of combat, records heavy HP loss
+    (`>= 10` HP) + held potion opportunity cost into `decision_journal` upon leaving combat,
+    and emits structured `combat_outcome` JSONL telemetry (strictly isolated in tests).
     """
     stype = str(state.get("state_type") or "").lower()
     player = state.get("player") or {}
     battle = state.get("battle") or {}
+    run_info = state.get("run") or {}
     enemies = battle.get("enemies") or []
     alive_enemies = [e for e in enemies if (e.get("hp") or 0) > 0]
     in_combat_screen = stype in ("monster", "elite", "boss")
@@ -766,6 +782,7 @@ def _update_combat_journal_snapshot(state: Dict[str, Any]) -> None:
     if in_combat_screen and in_active_battle:
         cur_act = int(run_history.get("act") or 1)
         cur_floor = int(run_history.get("floor") or 1)
+        cur_round = max(1, int(battle.get("round") or 1))
         enc_sig = f"{cur_act}:{cur_floor}:{stype}:" + "|".join(
             f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
             for e in enemies
@@ -781,25 +798,48 @@ def _update_combat_journal_snapshot(state: Dict[str, Any]) -> None:
                 for p in (player.get("potions") or [])
                 if p and (p.get("name") or p.get("id"))
             ]
+            enc_id = str(battle.get("encounter_id") or battle.get("encounter") or enc_label or "UNKNOWN")
             run_history["combat_entry_snapshot"] = {
                 "enc_sig": enc_sig,
                 "floor": cur_floor,
                 "act": cur_act,
                 "room_type": stype,
                 "hp": int(player.get("hp") or 0),
+                "max_hp": int(player.get("max_hp") or 0),
+                "gold": int(player.get("gold") or 0),
                 "encounter": enc_label or "Enemy",
+                "encounter_id": enc_id,
+                "enemies_snapshot": [
+                    {
+                        "entity_id": e.get("entity_id") or e.get("id") or e.get("name"),
+                        "max_hp": int(e.get("max_hp") or e.get("hp") or 0),
+                    }
+                    for e in enemies
+                    if isinstance(e, dict)
+                ],
+                "deck_snapshot": slim_deck_snapshot(get_current_deck(state)),
+                "relics_snapshot": slim_relic_ids(player.get("relics") or run_history.get("tracked_relics")),
+                "potions_before": slim_potion_ids(player.get("potions")),
                 "held_potions": pots,
                 "explicit_hold": False,
                 "used_potion": False,
+                "max_round": cur_round,
             }
+        else:
+            snap["max_round"] = max(int(snap.get("max_round") or 1), cur_round)
         return
 
     is_in_combat_popup = bool(enemies) or bool((state.get("card_reward") or {}).get("in_combat"))
-    if stype in OUT_OF_COMBAT_SCREENS and not is_in_combat_popup:
+    is_game_over = stype == "game_over"
+    if (stype in OUT_OF_COMBAT_SCREENS and not is_in_combat_popup) or is_game_over:
         snap = run_history.get("combat_entry_snapshot")
         if isinstance(snap, dict):
-            if player.get("hp") is not None:
-                exit_hp = int(player.get("hp") or 0)
+            go_info = state.get("game_over") or {}
+            victory_flag = bool(go_info.get("victory")) if is_game_over else False
+            exit_hp = int(player.get("hp") or 0) if player.get("hp") is not None else (0 if (is_game_over and not victory_flag) else int(snap.get("hp") or 0))
+            died_flag = bool(is_game_over and (not victory_flag or exit_hp <= 0))
+
+            if not is_game_over and player.get("hp") is not None:
                 hp_lost = int(snap.get("hp") or 0) - exit_hp
                 if hp_lost >= 10:
                     room_label = {"monster": "Monster", "elite": "Elite", "boss": "Boss"}.get(
@@ -819,6 +859,32 @@ def _update_combat_journal_snapshot(state: Dict[str, Any]) -> None:
                     append_decision_journal(
                         f"F{snap.get('floor', run_history.get('floor', 1))} {room_label} {snap.get('encounter', 'Enemy')}: -{hp_lost} HP{held_note}"
                     )
+
+            try:
+                record_combat_outcome(
+                    build_id=str(run_info.get("build_id") or run_history.get("game_version") or "unknown"),
+                    seed=str(run_info.get("seed") or run_history.get("seed") or "UNKNOWN"),
+                    character=str(player.get("character") or run_history.get("character") or "UNKNOWN"),
+                    ascension=run_info.get("ascension") if run_info.get("ascension") is not None else run_history.get("ascension"),
+                    policy_tag=_resolve_live_policy_tag(),
+                    act=int(snap.get("act") or run_history.get("act") or 1),
+                    floor=int(snap.get("floor") or run_history.get("floor") or 1),
+                    room_type=str(snap.get("room_type") or "monster"),
+                    encounter_id=str(snap.get("encounter_id") or snap.get("encounter") or "UNKNOWN"),
+                    enemies=snap.get("enemies_snapshot") or [],
+                    hp_before=int(snap.get("hp") or 0),
+                    max_hp=int(snap.get("max_hp") or player.get("max_hp") or 75),
+                    gold=int(snap.get("gold") or player.get("gold") or 0),
+                    deck=snap.get("deck_snapshot") or [],
+                    relics=snap.get("relics_snapshot") or [],
+                    potions_before=snap.get("potions_before") or [],
+                    hp_after=exit_hp,
+                    potions_after=player.get("potions") if "potions" in player else None,
+                    turns=int(snap.get("max_round") or 1),
+                    died=died_flag,
+                )
+            except Exception:
+                pass
             run_history["combat_entry_snapshot"] = None
 
 

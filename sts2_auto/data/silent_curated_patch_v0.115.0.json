@@ -1,0 +1,2840 @@
+{
+  "build_id": "v0.115.0",
+  "pool": "SILENT",
+  "cards": {
+    "ACCELERANT::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_POISON_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_POISON",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ACCELERANT::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_POISON_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "PER_POISON",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ACCURACY::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "SHIV",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SHIV",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ACCURACY::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "SHIV",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SHIV",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ANTICIPATE::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ANTICIPATE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BLADE_SYMPHONY::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BLADE_SYMPHONY::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BLUR::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "RETAIN_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BLUR::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 8,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "RETAIN_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BOUNCING_FLASK::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT",
+              "hits": 3
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BOUNCING_FLASK::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT",
+              "hits": 4
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BUBBLE_BUBBLE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_POISON_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "ENEMY_HAS_POISON"
+          ],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 9,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BUBBLE_BUBBLE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_POISON_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "ENEMY_HAS_POISON"
+          ],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 12,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BULLET_TIME::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "PREVENT_DRAW",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 0,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BULLET_TIME::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "PREVENT_DRAW",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 0,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BURST::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "SKILL",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "BURST::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "SKILL",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "CALCULATED_GAMBLE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            },
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_DISCARDED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "CALCULATED_GAMBLE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            },
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_DISCARDED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "CONCOCT::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "CONCOCT::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ECHOING_SLASH::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_ENEMY_DEATH",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ECHOING_SLASH::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 13,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_ENEMY_DEATH",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ENVENOM::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ENVENOM::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ESCAPE_PLAN::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "DREW_SKILL"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "ESCAPE_PLAN::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "DREW_SKILL"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "EXPERTISE::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "EXPERTISE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "EXPOSE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "APPLY_VULNERABLE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "EXPOSE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "APPLY_VULNERABLE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FADE::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FADE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 9,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FAN_OF_KNIVES::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "SHIV",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "SHIV",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FAN_OF_KNIVES::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "SHIV",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "SHIV",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FINISHER::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 6,
+              "scaling": "PER_ATTACK_PLAYED_TURN",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FINISHER::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 8,
+              "scaling": "PER_ATTACK_PLAYED_TURN",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FLANKING::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FLANKING::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FLECHETTES::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SKILL",
+              "amount": 5,
+              "scaling": "PER_NON_ATTACK_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "FLECHETTES::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SKILL",
+              "amount": 7,
+              "scaling": "PER_NON_ATTACK_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "GRAND_FINALE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "EMPTY_DRAW_PILE"
+          ],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 60,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "GRAND_FINALE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "EMPTY_DRAW_PILE"
+          ],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE_ALL",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 75,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "HAND_TRICK::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "SPECIAL_RULE",
+              "target": "HAND",
+              "subtype": "SKILL",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "HAND_TRICK::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "SPECIAL_RULE",
+              "target": "HAND",
+              "subtype": "SKILL",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "KNIFE_TRAP::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_EXHAUST",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SHIV",
+              "amount": 4,
+              "scaling": "PER_EXHAUSTED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "KNIFE_TRAP::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_EXHAUST",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SHIV",
+              "amount": 4,
+              "scaling": "PER_EXHAUSTED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MALAISE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "X_COST",
+              "timing": "NOW"
+            },
+            {
+              "action": "APPLY_WEAK",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "X_COST",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MALAISE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": -2,
+              "scaling": "X_COST",
+              "timing": "NOW"
+            },
+            {
+              "action": "APPLY_WEAK",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "X_COST",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MASTER_PLANNER::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_SKILL_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "DECK",
+              "subtype": "SKILL",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MASTER_PLANNER::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_SKILL_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "DECK",
+              "subtype": "SKILL",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MEMENTO_MORI::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 19,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_DISCARD",
+          "trigger_filter": "SELF",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MEMENTO_MORI::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 23,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_DISCARD",
+          "trigger_filter": "SELF",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MIRAGE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_POISON_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_POISON",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MIRAGE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_POISON_APPLY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_POISON",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MURDER::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "DYNAMIC",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "MURDER::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "DYNAMIC",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "NIGHTMARE::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "COPY_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "NIGHTMARE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "COPY_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "NOXIOUS_FUMES::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "NOXIOUS_FUMES::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "OUTBREAK::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 9,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            },
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_POISON",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "OUTBREAK::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 12,
+              "scaling": "FIXED",
+              "timing": "ENEMY_SOT"
+            },
+            {
+              "action": "APPLY_POISON",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_POISON",
+              "timing": "ENEMY_SOT"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PHANTOM_BLADES::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "SHIV",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SHIV",
+              "amount": 8,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PHANTOM_BLADES::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_CARD_PLAYED",
+          "trigger_filter": "SHIV",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "SHIV",
+              "amount": 11,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PIERCING_WAIL::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": -6,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PIERCING_WAIL::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_STRENGTH",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": -8,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PINPOINT::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "PER_CARD_PLAYED_TURN",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PINPOINT::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 19,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "PER_CARD_PLAYED_TURN",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "POUNCE::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 14,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "SKILL",
+              "amount": 0,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "POUNCE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 20,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "HAND",
+              "subtype": "SKILL",
+              "amount": 0,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PRECISE_CUT::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 13,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "PRECISE_CUT::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 16,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "RICOCHET::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW",
+              "hits": 4
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_DISCARD",
+          "trigger_filter": "SELF",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "RICOCHET::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "RANDOM_ENEMY",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW",
+              "hits": 5
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_DISCARD",
+          "trigger_filter": "SELF",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "SHADOWMELD::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_BLOCK_GAIN",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_BLOCK",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "SHADOWMELD::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_BLOCK_GAIN",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_BLOCK",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "SHADOW_STEP::base": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            },
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SELF",
+              "subtype": "ATTACK",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "SHADOW_STEP::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            },
+            {
+              "action": "SPECIAL_RULE",
+              "target": "SELF",
+              "subtype": "ATTACK",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NEXT_TURN"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "SNEAKY::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_DISCARD",
+          "trigger_filter": "SELF",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "SNEAKY::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_ATTACK_PLAYED",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_DISCARD",
+          "trigger_filter": "SELF",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "REPLAY_EFFECT",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "STORM_OF_STEEL::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            },
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 1,
+              "scaling": "PER_DISCARDED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "STORM_OF_STEEL::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            },
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 1,
+              "scaling": "PER_DISCARDED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "THE_HUNT::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 10,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "META_RUN",
+          "trigger": "ON_FATAL",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "THE_HUNT::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DEAL_DAMAGE",
+              "target": "SINGLE_ENEMY",
+              "subtype": "NONE",
+              "amount": 15,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "META_RUN",
+          "trigger": "ON_FATAL",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "DECK",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "TOOLS_OF_THE_TRADE::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "TOOLS_OF_THE_TRADE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "DRAW_CARD",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "DISCARD_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "TRACKING::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "WEAK",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "ALL_ENEMIES",
+              "subtype": "ATTACK",
+              "amount": 1.5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "TRACKING::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "PASSIVE_AURA",
+          "trigger_filter": "WEAK",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "SPECIAL_RULE",
+              "target": "ALL_ENEMIES",
+              "subtype": "ATTACK",
+              "amount": 1.5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "UP_MY_SLEEVE::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "UP_MY_SLEEVE::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CREATE_CARD",
+              "target": "HAND",
+              "subtype": "SHIV",
+              "amount": 4,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
+              "action": "MODIFY_CARD_COST",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "WELL_LAID_PLANS::base": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "WELL_LAID_PLANS::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "RETAIN_CARD",
+              "target": "HAND",
+              "subtype": "NONE",
+              "amount": 1,
+              "scaling": "PER_CARD_IN_HAND",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "WRAITH_FORM::base": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_INTANGIBLE",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 2,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    },
+    "WRAITH_FORM::upgraded": {
+      "mechanisms": [
+        {
+          "scope": "IMMEDIATE",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_INTANGIBLE",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_DEXTERITY",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": []
+      }
+    }
+  },
+  "relics": {},
+  "enchantments": {}
+}

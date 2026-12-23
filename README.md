@@ -17,6 +17,7 @@
      - 状态与指令接口：`http://127.0.0.1:15526/api/v1/singleplayer`
      - 存档与解锁档案接口：`http://127.0.0.1:15526/api/v1/profile`
      - 实时卡牌/遗物百科接口：`http://127.0.0.1:15526/api/v1/wiki`
+     - 全量静态目录只读导出接口：`http://127.0.0.1:15526/api/v1/catalog`（枚举 `ModelDb` 全量卡牌基/升、遗物、药水、附魔与各幕遭遇池）
 
 ---
 
@@ -115,6 +116,7 @@ python3 -u autoplay.py 10
 │   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
 │   ├── profiles/                            # 6 角色静态与机制档案（Ironclad/Silent/Defect/Regent/Necrobinder/Fool）
 │   ├── params/                              # 分职业宏观参数与共享经验基线
+│   ├── data/                                # STS2 原生闭合机制因果 Schema 与离线编译机制表（含 Silent v0.115.0 全量精编表）
 │   └── core/
 │       ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
 │       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
@@ -124,10 +126,16 @@ python3 -u autoplay.py 10
 │       ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
 │       ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
 │       ├── route_shop_engine.py             # 地图单行快进/分叉挂起、营火与 shop_plan 队列执行器
-│       └── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
+│       ├── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
+│       ├── feature_encoder.py               # 线上/线下统一 85 维确定性特征编码器（支持 CardBase ⊕ Enchantment 组合）
+│       └── telemetry_logger.py              # 结构化 JSONL 战斗与局外决策遥测采集器（单测严格隔离）
 ├── scripts/
-│   └── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
-├── tests/                                   # 离线全链路回归测试套件（407 项全量通过，严格隔离）
+│   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
+│   ├── export_catalog.py                    # 从 /api/v1/catalog 导出当前版本全量 ModelDb 静态真值
+│   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
+│   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
+│   └── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
+├── tests/                                   # 离线全链路回归测试套件（431 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件

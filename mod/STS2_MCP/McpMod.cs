@@ -338,6 +338,13 @@ public static partial class McpMod
                 else
                     SendError(response, 405, "Method not allowed");
             }
+            else if (path == "/api/v1/catalog")
+            {
+                if (request.HttpMethod == "GET")
+                    HandleGetCatalog(request, response);
+                else
+                    SendError(response, 405, "Method not allowed");
+            }
             else
             {
                 SendError(response, 404, "Not found");
