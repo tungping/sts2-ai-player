@@ -141,7 +141,9 @@ python3 -u autoplay.py 10
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
 │   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-│   ├── headless_sampler.py                  # 本地无头自博弈多进程采样器（支持 --risk-gate / --combat-value / --synergy-head / --record-turns）
+│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主与 --risk-gate / --combat-value / --synergy-head / --record-turns）
+│   ├── pack_cloud_runtime.py                # 最小私有云端运行时打包/校验器（产出 ~5 MB .local/export/sts2_cloud_runtime_*.tar.gz，含纯 IL PE 架构自动对齐与 .NET 10 Harmony 适配，绝不进 Git）
+│   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3、多职业采样并打包纯遥测 .tar.gz）
 │   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
 │   ├── build_synergy_dataset.py             # 5 职业长程轨迹与 58 维去重实体 Token 数据集构建与打包器
@@ -149,7 +151,7 @@ python3 -u autoplay.py 10
 │   ├── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
 │   ├── colab_train_synergy_head.py          # Colab GPU 两阶段去混淆 Set-Attention + PMA 上尾联动模型 PyTorch 训练与 JSON 导出器
 │   └── colab_train_r2_batch.py              # 基于 google-colab-cli 的多职业一键云端批量训练编排脚本
-├── tests/                                   # 离线全链路回归测试套件（465 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（472 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓 STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -178,6 +180,9 @@ python3 -u autoplay.py 10
 - **离线分位数风险闸门（5 职业双轨接入，含商店全场景反事实）**：`risk_gate.py` 以纯 Python 标准库加载 Colab 离线训练的 LightGBM 扁平 JSON 树（现已覆盖 `IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER` 全部 5 职业 `v0.115.0`，单次推理 `0.18~0.22 ms`，A10 测试集致死 AUROC `0.947~0.980`、Conformal P90 违约率 `5.6%~11.9%`），并在版本、特征 Schema 漂移或未建档职业（`FOOL`）时自动软降级。主轨经 `context_compiler.safe_advisory` 向外部 Coach / `ooc_only` Agent 暴露分房型 P50/P90 战损与卡选/营火/商店买牌·买遗物·删牌反事实风险；副轨经 `STS2_RISK_GATE_ENABLED=1` 或 `risk_gate_enabled` 为本地巡航提供精英一票否决、营火反事实 Rest/Smith 门控、选牌与商店（买牌/遗物因果环匹配/提前删打击）风险修正。
 - **离线 Set-Attention 联动与上尾潜力模型（三层解耦「战未来」层）**：`synergy_head.py` 以纯 Python 标准库（结合 `math.sumprod` C 加速）加载在 Colab GPU 上基于 5 职业 4,500 局（42,016 轨迹）两阶段去混淆训练的 `32.8k` 参数 **Decomposed Set-Attention + PMA** 权重（`synergy_head_v0.115.0.json`，`303 KB`，PyTorch 数值误差 `< 3e-5`，单态推理 `~2.7 ms`）。输入完全采用 58 维纯属性机制多重集 Token（含副本计数与卡组稀释度，零离散 ID 死记），且 ContextBaseline 与卡组/遗物分支严格正交冻结，输出纯构筑上尾增量 `delta_upside_p80` / `delta_next_act_prob` / `delta_upside_score`（测试集 `79,266` 组同幕同层对配对一致率 `0.5961`，跨幕突破 AUROC `0.7997 -> 0.8098`）。仅在 Layer-1 风险闸门放行安全池内介入（绝不为超红线贪牌加分）；在已开启 `RG+CV` 之上对 5 职业共 297 组未见 A10 种子配对盲测，总均层由 `19.14 -> 19.28 (+0.13)`、配对 `21 胜 / 15 负`、**上尾 P80 推进层数 `24 -> 26 (+2.0 层)`**（Defect `+0.70` / P80 `29 -> 32`，Necrobinder P80 `17 -> 21`，Regent P80 `20 -> 22`）。
 - **离线战斗叶节点价值模型 $V_\theta(s)$（5 职业 67 维通用架构）**：`combat_value.py` 以纯 Python 标准库加载 67 维零泄漏回合起点特征（含 `Stars`、`Orbs/Frost/Dark`、`Osty HP`、`Doom` 与各职业持久化能力）训练的 LightGBM 扁平 JSON 树（5 职业 `v0.115.0`，单次推理 `< 0.10 ms`，Held-out 测试集全量 MAE `-48.9%~-55.0%` / Boss MAE `-62.5%~-77.3%`、致死 AUROC `0.956~0.974`），经 `STS2_COMBAT_VALUE_ENABLED=1` 或 `combat_value_enabled` 在 `beam_search_best_turn_action` 末层执行 Bellman 重排（1 回合必斩硬护栏永不跳过、目标分配等价类去重防 `max_enemy_hp` 混淆、长线战局门控 `horizon_min_hp=90`）。未见 A10 配对验收全 5 职业单调正向：Silent（`+0.90` RG + `+0.41` CV 留出集，A0 `+1.01`）；新增 4 职业合并 390 局未见 A10 均层 **`18.08 -> 18.72 (RG) -> 18.97 (RG+CV, +0.89)`**、配对 **`99 胜 / 65 负`（`p = 0.0098`）**、Act 1 见 Boss 前暴毙率 `-19.8%`、Act 2 到达率 `28.7% -> 32.6%`（其中 Defect A10 均层达 `22.10` 且 Act 3 到达 `3×`，Regent Act 2 到达 `+7.0%`）。
+- **云端无头采样 + 本地评估微调 + Colab 训练三段式闭环（已实测 Linux x64 100% 一致）**：
+  - 本地打包最小私有运行时（仅含 `sts2.dll` 等必要托管 DLL、本地化文本与 `catalog`，绝不进 Git）：`python3 scripts/pack_cloud_runtime.py`（产出 ~5.05 MB `.local/export/sts2_cloud_runtime_v0.115.0.tar.gz`）；
+  - 在任意 Linux x64 云端环境（如 Gemini 云端或 Colab CPU）拉取仓库并上传该私有包后一键采样：`./scripts/cloud_sample.sh --bundle /path/to/sts2_cloud_runtime_v0.115.0.tar.gz --characters ALL --runs 100 --ascension 10 --risk-gate --combat-value --synergy-head`（自动将 Apple Silicon 纯 IL `sts2.dll` 的 PE 架构头对齐至宿主 `x64`、无 `sudo` 安装 `.NET 10 Runtime` + `Lib.Harmony 2.4.3` 规避容器 cgroup v2 段错误，并输出仅含 `.jsonl` 与汇总的纯遥测 `.tar.gz`）。已在 Colab `Linux x86_64`（2 vCPU）完成 5 职业 10 局同种子验收：**`10/10` 完成、全部 `84/84` 场 `combat_outcome` 与本机 macOS 逐场 `0` 偏差（93.0s）**。
 - **离线单元测试与合规门禁运行**：
 
 ```bash

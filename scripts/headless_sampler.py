@@ -16,6 +16,7 @@ Emits structured `combat_outcome` and `macro_decision` JSONL records via
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import concurrent.futures
 import copy
 import io
@@ -128,19 +129,63 @@ def norm_id(raw: Any) -> str:
     return s
 
 
-def find_dotnet() -> str:
-    for cand in (
+def _probe_dotnet_candidate(cand: str) -> Tuple[bool, bool]:
+    """Returns (is_usable_dotnet, has_supported_runtime).
+
+    Works on both full .NET SDK hosts and lightweight runtime-only Linux hosts
+    (where `dotnet --version` fails because no SDK is installed, while
+    `dotnet --list-runtimes` succeeds). Accepts .NET 9 and .NET 10 runtimes
+    (`Sts2Headless.runtimeconfig.json` enables `rollForward: LatestMajor`).
+    """
+    try:
+        r = subprocess.run([cand, "--list-runtimes"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            out = (r.stdout or "") + "\n" + (r.stderr or "")
+            has_supported = (
+                "Microsoft.NETCore.App 10." in out
+                or "Microsoft.NETCore.App 9." in out
+            )
+            return True, has_supported
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return False, False
+    try:
+        r2 = subprocess.run([cand, "--version"], capture_output=True, text=True, timeout=5)
+        if r2.returncode == 0:
+            ver = (r2.stdout or "").strip()
+            return True, ver.startswith(("10.", "9."))
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return False, False
+
+
+def find_dotnet(explicit_bin: Optional[str] = None) -> str:
+    raw_candidates: List[str] = []
+    if explicit_bin:
+        raw_candidates.append(os.path.expanduser(explicit_bin.strip()))
+    env_bin = os.environ.get("STS2_DOTNET_BIN", "").strip()
+    if env_bin:
+        raw_candidates.append(os.path.expanduser(env_bin))
+    dotnet_root = os.environ.get("DOTNET_ROOT", "").strip()
+    if dotnet_root:
+        raw_candidates.append(os.path.join(os.path.expanduser(dotnet_root), "dotnet"))
+    raw_candidates.extend([
         os.path.expanduser("~/.dotnet-arm64/dotnet"),
+        os.path.expanduser("~/.dotnet10/dotnet"),
         os.path.expanduser("~/.dotnet/dotnet"),
         "dotnet",
-    ):
-        try:
-            r = subprocess.run([cand, "--version"], capture_output=True, timeout=5)
-            if r.returncode == 0:
-                return cand
-        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+    ])
+    seen = set()
+    fallback: Optional[str] = None
+    for cand in raw_candidates:
+        if not cand or cand in seen:
             continue
-    return "dotnet"
+        seen.add(cand)
+        usable, has_supported = _probe_dotnet_candidate(cand)
+        if usable and has_supported:
+            return cand
+        if usable and fallback is None:
+            fallback = cand
+    return fallback or (explicit_bin or "dotnet")
 
 
 def resolve_headless_dll(explicit_path: Optional[str] = None) -> str:
@@ -1431,13 +1476,16 @@ class HeadlessProcess:
             [dotnet_bin, "exec", dll_path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
         )
         self._q: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._stderr_tail: "deque[str]" = deque(maxlen=20)
         self._reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self._stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self._reader.start()
+        self._stderr_reader.start()
 
     def _read_stdout(self) -> None:
         assert self.proc.stdout is not None
@@ -1445,14 +1493,33 @@ class HeadlessProcess:
             self._q.put(line)
         self._q.put(None)
 
+    def _read_stderr(self) -> None:
+        assert self.proc.stderr is not None
+        for line in self.proc.stderr:
+            s = line.strip()
+            if s:
+                self._stderr_tail.append(s)
+
+    def stderr_summary(self, max_chars: int = 600) -> str:
+        joined = " | ".join(self._stderr_tail)
+        if len(joined) > max_chars:
+            return joined[-max_chars:]
+        return joined
+
     def read_json(self) -> Dict[str, Any]:
         while True:
             try:
                 line = self._q.get(timeout=self.timeout_sec)
             except queue.Empty:
-                raise TimeoutError(f"Simulator response timed out after {self.timeout_sec}s") from None
+                tail = self.stderr_summary()
+                suffix = f" (stderr: {tail})" if tail else ""
+                raise TimeoutError(f"Simulator response timed out after {self.timeout_sec}s{suffix}") from None
             if line is None:
-                raise RuntimeError("Simulator process exited unexpectedly (EOF)")
+                self._stderr_reader.join(timeout=0.5)
+                rc = self.proc.poll()
+                tail = self.stderr_summary()
+                detail = f"rc={rc}" + (f", stderr={tail}" if tail else "")
+                raise RuntimeError(f"Simulator process exited unexpectedly (EOF; {detail})")
             s = line.strip()
             if s.startswith("{"):
                 return json.loads(s)
@@ -1476,6 +1543,13 @@ class HeadlessProcess:
         except Exception:
             try:
                 self.proc.kill()
+                self.proc.wait(timeout=1)
+            except Exception:
+                pass
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                if stream:
+                    stream.close()
             except Exception:
                 pass
 
@@ -2352,6 +2426,7 @@ def main() -> int:
     parser.add_argument("--build-id", default="v0.115.0")
     parser.add_argument("--catalog", default=DEFAULT_CATALOG_PATH)
     parser.add_argument("--dll", default="", help="Explicit path to Sts2Headless.dll")
+    parser.add_argument("--dotnet", default="", help="Explicit path to dotnet binary (supports runtime-only .NET 9 hosts)")
     parser.add_argument("--telemetry-dir", default=telemetry_logger.DEFAULT_TELEMETRY_DIR)
     parser.add_argument("--output-jsonl", default="", help="Explicit output JSONL file path")
     parser.add_argument("--no-telemetry", action="store_true", help="Do not write JSONL telemetry")
@@ -2365,7 +2440,7 @@ def main() -> int:
     args = parser.parse_args()
 
     dll_path = resolve_headless_dll(args.dll or None)
-    dotnet_bin = find_dotnet()
+    dotnet_bin = find_dotnet(args.dotnet or None)
     rg_suffix = ("_rg" if args.risk_gate else "") + ("_cv" if args.combat_value else "") + ("_syn" if args.synergy_head else "")
     policy_tag = args.policy_tag.strip() or (
         f"headless_heuristic{rg_suffix}_exp{int(round(args.explore_rate * 100)):02d}"
