@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import os
 import struct
@@ -9,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -226,6 +228,101 @@ class TestPackCloudRuntime(unittest.TestCase):
             self._make_synthetic_pe32plus(bad, machine=pack_cloud_runtime.PE_MACHINE_ARM64, cor_flags=1, r2r_rva=0x4000)
             with self.assertRaises(ValueError):
                 pack_cloud_runtime.align_pe_arch_for_host(bad, target_arch="x64")
+
+    def _make_synthetic_harmony_nupkg(self, dll_payload: bytes) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("lib/net10.0/0Harmony.dll", dll_payload)
+        return buf.getvalue()
+
+    def test_ensure_harmony_retries_on_incomplete_read_and_truncated_length(self):
+        payload = b"MZ_HARMONY_2.4.3_net10.0_PAYLOAD"
+        nupkg = self._make_synthetic_harmony_nupkg(payload)
+
+        class _FakeResp:
+            def __init__(self, chunks, content_length=None, raise_exc=None):
+                self._chunks = list(chunks)
+                self._raise = raise_exc
+                self.headers = {} if content_length is None else {"Content-Length": str(content_length)}
+
+            def read(self, _n=-1):
+                if self._chunks:
+                    return self._chunks.pop(0)
+                if self._raise is not None:
+                    raise self._raise
+                return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        responses = [
+            _FakeResp([nupkg[:10]], raise_exc=http.client.IncompleteRead(nupkg[:10], len(nupkg) - 10)),
+            _FakeResp([nupkg[:20]], content_length=len(nupkg)),  # truncated vs Content-Length
+            _FakeResp([nupkg[:32], nupkg[32:]], content_length=len(nupkg)),  # valid chunked response
+        ]
+        call_count = 0
+
+        def fake_urlopen(_req, timeout=60):
+            nonlocal call_count
+            call_count += 1
+            return responses.pop(0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pack_cloud_runtime.urllib.request, "urlopen", side_effect=fake_urlopen):
+                res = pack_cloud_runtime.ensure_harmony_for_net10(tmp, retry_delay=0.0)
+            self.assertTrue(res["updated"])
+            self.assertEqual(res["transport"], "urllib")
+            self.assertEqual(call_count, 3)
+            with open(os.path.join(tmp, "0Harmony.dll"), "rb") as fp:
+                self.assertEqual(fp.read(), payload)
+            # Second call hits cache marker without network access
+            res_cached = pack_cloud_runtime.ensure_harmony_for_net10(tmp, retry_delay=0.0)
+            self.assertFalse(res_cached["updated"])
+            self.assertEqual(res_cached["reason"], "cached")
+
+    def test_ensure_harmony_falls_back_to_curl_after_urllib_failures(self):
+        payload = b"MZ_CURL_FALLBACK_2.4.3_net10.0"
+        nupkg = self._make_synthetic_harmony_nupkg(payload)
+
+        def failing_urlopen(_req, timeout=60):
+            raise http.client.IncompleteRead(b"partial", 14000000)
+
+        def fake_curl_run(cmd, capture_output=True, text=True, check=False):
+            out_idx = cmd.index("-o") + 1
+            with open(cmd[out_idx], "wb") as fp:
+                fp.write(nupkg)
+            r = mock.MagicMock()
+            r.returncode = 0
+            r.stdout = ""
+            r.stderr = ""
+            return r
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pack_cloud_runtime.urllib.request, "urlopen", side_effect=failing_urlopen), \
+                 mock.patch.object(pack_cloud_runtime.shutil, "which", return_value="/usr/bin/curl"), \
+                 mock.patch.object(pack_cloud_runtime.subprocess, "run", side_effect=fake_curl_run) as run_mock:
+                res = pack_cloud_runtime.ensure_harmony_for_net10(tmp, max_urllib_attempts=2, retry_delay=0.0)
+            self.assertTrue(res["updated"])
+            self.assertEqual(res["transport"], "curl")
+            self.assertEqual(run_mock.call_count, 1)
+            with open(os.path.join(tmp, "0Harmony.dll"), "rb") as fp:
+                self.assertEqual(fp.read(), payload)
+
+    def test_ensure_harmony_raises_combined_error_if_urllib_and_curl_both_fail(self):
+        def failing_urlopen(_req, timeout=60):
+            raise http.client.IncompleteRead(b"partial", 100)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pack_cloud_runtime.urllib.request, "urlopen", side_effect=failing_urlopen), \
+                 mock.patch.object(pack_cloud_runtime.shutil, "which", return_value=None):
+                with self.assertRaises(RuntimeError) as ctx:
+                    pack_cloud_runtime.ensure_harmony_for_net10(tmp, max_urllib_attempts=2, retry_delay=0.0)
+            self.assertIn("urllib after 2 attempts", str(ctx.exception))
+            self.assertIn("curl fallback", str(ctx.exception))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "0Harmony.dll")))
 
 
 if __name__ == "__main__":

@@ -20,16 +20,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import os
 import platform
+import shutil
 import struct
+import subprocess
 import sys
 import tarfile
+import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -273,23 +279,69 @@ def align_pe_arch_for_host(dll_path: str, target_arch: Optional[str] = None) -> 
     }
 
 
-def ensure_harmony_for_net10(
-    lib_dir: str,
-    version: str = DEFAULT_HARMONY_NET10_VERSION,
-) -> Dict[str, Any]:
-    """Ensure `<lib_dir>/0Harmony.dll` supports CoreCLR 10 (`Lib.Harmony >= 2.4.3`)."""
-    target = os.path.join(os.path.abspath(lib_dir), "0Harmony.dll")
-    marker = os.path.join(os.path.abspath(lib_dir), f".harmony_net10_{version}.ok")
-    if os.path.isfile(marker) and os.path.isfile(target):
-        return {"updated": False, "version": version, "path": target, "reason": "cached"}
-    if os.path.isfile(target):
-        raw = open(target, "rb").read()
-        if version.encode("ascii") in raw and b"net10.0" in raw:
-            return {"updated": False, "version": version, "path": target, "reason": "already_net10"}
+def _read_url_chunked(url: str, *, timeout: float = 60.0, chunk_size: int = 65536) -> bytes:
+    """Download `url` in chunks and reject truncated bodies when Content-Length is provided."""
+    req = urllib.request.Request(url, headers={"User-Agent": "sts2-cloud-runtime/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        expected_len: Optional[int] = None
+        raw_cl = resp.headers.get("Content-Length") if getattr(resp, "headers", None) is not None else None
+        if raw_cl:
+            try:
+                parsed = int(str(raw_cl).strip())
+                if parsed >= 0:
+                    expected_len = parsed
+            except ValueError:
+                expected_len = None
 
-    url = f"https://api.nuget.org/v3-flatcontainer/lib.harmony/{version}/lib.harmony.{version}.nupkg"
-    with urllib.request.urlopen(url, timeout=30) as resp:
-        nupkg_bytes = resp.read()
+        buf = bytearray()
+        while True:
+            chunk = resp.read(chunk_size)
+            if not chunk:
+                break
+            buf.extend(chunk)
+
+    if expected_len is not None and len(buf) != expected_len:
+        raise http.client.IncompleteRead(bytes(buf), max(0, expected_len - len(buf)))
+    return bytes(buf)
+
+
+def _download_with_curl(url: str, *, timeout: float = 180.0, retries: int = 3) -> bytes:
+    """Fallback downloader using system `curl` with built-in retry handling."""
+    curl_bin = shutil.which("curl")
+    if not curl_bin:
+        raise FileNotFoundError("curl executable not found in PATH")
+    fd, tmp_path = tempfile.mkstemp(prefix="sts2_harmony_", suffix=".nupkg")
+    os.close(fd)
+    try:
+        cmd = [
+            curl_bin,
+            "-fsSL",
+            "--retry",
+            str(max(1, int(retries))),
+            "--retry-delay",
+            "2",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            str(max(30, int(timeout))),
+            "-o",
+            tmp_path,
+            url,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            raise RuntimeError(f"curl failed (rc={res.returncode}): {err_msg}")
+        with open(tmp_path, "rb") as fp:
+            return fp.read()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def _extract_harmony_net10_dll(nupkg_bytes: bytes, version: str) -> bytes:
     with zipfile.ZipFile(io.BytesIO(nupkg_bytes)) as zf:
         entry = next(
             (n for n in zf.namelist() if n.lower() == "lib/net10.0/0harmony.dll"),
@@ -298,6 +350,65 @@ def ensure_harmony_for_net10(
         if not entry:
             raise RuntimeError(f"lib/net10.0/0Harmony.dll not found in Lib.Harmony {version}")
         dll_bytes = zf.read(entry)
+    if not dll_bytes:
+        raise RuntimeError(f"Empty lib/net10.0/0Harmony.dll in Lib.Harmony {version}")
+    return dll_bytes
+
+
+def ensure_harmony_for_net10(
+    lib_dir: str,
+    version: str = DEFAULT_HARMONY_NET10_VERSION,
+    *,
+    max_urllib_attempts: int = 3,
+    timeout: float = 60.0,
+    retry_delay: float = 1.5,
+) -> Dict[str, Any]:
+    """Ensure `<lib_dir>/0Harmony.dll` supports CoreCLR 10 (`Lib.Harmony >= 2.4.3`)."""
+    target = os.path.join(os.path.abspath(lib_dir), "0Harmony.dll")
+    marker = os.path.join(os.path.abspath(lib_dir), f".harmony_net10_{version}.ok")
+    if os.path.isfile(marker) and os.path.isfile(target):
+        return {"updated": False, "version": version, "path": target, "reason": "cached"}
+    if os.path.isfile(target):
+        with open(target, "rb") as fp:
+            raw = fp.read()
+        if version.encode("ascii") in raw and b"net10.0" in raw:
+            return {"updated": False, "version": version, "path": target, "reason": "already_net10"}
+
+    url = f"https://api.nuget.org/v3-flatcontainer/lib.harmony/{version}/lib.harmony.{version}.nupkg"
+    attempts = max(1, int(max_urllib_attempts))
+    dll_bytes: Optional[bytes] = None
+    transport = "urllib"
+    last_urllib_err: Optional[Exception] = None
+
+    for attempt in range(1, attempts + 1):
+        try:
+            nupkg_bytes = _read_url_chunked(url, timeout=timeout)
+            dll_bytes = _extract_harmony_net10_dll(nupkg_bytes, version)
+            transport = "urllib"
+            break
+        except (
+            http.client.HTTPException,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+        ) as exc:
+            last_urllib_err = exc
+            if attempt < attempts and retry_delay > 0:
+                time.sleep(retry_delay * attempt)
+
+    if dll_bytes is None:
+        try:
+            nupkg_bytes = _download_with_curl(url, timeout=max(180.0, timeout))
+            dll_bytes = _extract_harmony_net10_dll(nupkg_bytes, version)
+            transport = "curl"
+        except Exception as curl_exc:
+            raise RuntimeError(
+                f"Failed to download Lib.Harmony {version} from {url} "
+                f"(urllib after {attempts} attempts: {last_urllib_err}; curl fallback: {curl_exc})"
+            ) from curl_exc
 
     tmp = target + ".tmp"
     with open(tmp, "wb") as fp:
@@ -305,7 +416,13 @@ def ensure_harmony_for_net10(
     os.replace(tmp, target)
     with open(marker, "w", encoding="utf-8") as fp:
         fp.write(f"{version}\n")
-    return {"updated": True, "version": version, "bytes": len(dll_bytes), "path": target}
+    return {
+        "updated": True,
+        "version": version,
+        "bytes": len(dll_bytes),
+        "path": target,
+        "transport": transport,
+    }
 
 
 def verify_runtime_bundle(archive_path: str, build_id: str = "v0.115.0") -> Dict[str, Any]:
