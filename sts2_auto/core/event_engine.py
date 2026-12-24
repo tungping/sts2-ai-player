@@ -645,18 +645,34 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
 
     best_card = None
     best_score = -999
+    best_pre_syn_score = -999
+    best_rg_worsened_risk = False
     for pos_c, c in enumerate(cards):
         score = evaluate_card(c, deck=deck, character=character, player=player)
         c_idx_k = int(c.get("index", pos_c))
         c_adj = rg_card_adj.get(c_idx_k)
+        c_rg_worsened_risk = False
         if isinstance(c_adj, dict):
             score += float(c_adj.get("bonus") or 0.0)
+            c_rg_worsened_risk = bool(
+                float(c_adj.get("delta_p90_loss") or 0.0) > 1.2
+                or float(c_adj.get("delta_lethal_prob") or 0.0) > 0.02
+            )
+        pre_syn_score = score
         s_adj = syn_card_adj.get(c_idx_k)
         if isinstance(s_adj, dict):
             score += float(s_adj.get("bonus") or 0.0)
         if score > best_score:
             best_score = score
             best_card = c
+            best_pre_syn_score = pre_syn_score
+            best_rg_worsened_risk = c_rg_worsened_risk
+
+    # Layer-3 synergy_head preserves full card-vs-card ranking, but on thin/building decks (<=16 cards)
+    # must not single-handedly push a Layer-1-safe card below effective_min_score into SKIP.
+    pick_gate_score = best_score
+    if best_card and len(deck) <= 16 and not best_rg_worsened_risk and best_pre_syn_score >= effective_min_score:
+        pick_gate_score = max(best_score, best_pre_syn_score)
 
     # Driftwood reroll strategy: if no card meets effective_min_score, or the best card is only
     # borderline filler (< max(effective_min_score + 6, 68)), use our free reroll to see 3 new cards!
@@ -673,7 +689,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
             time.sleep(0.6)
         return
 
-    if best_card and best_score >= effective_min_score:
+    if best_card and pick_gate_score >= effective_min_score:
         run_history["current_pack_rerolled"] = False
         run_history["last_claimed_card_items_count"] = None
         run_history["entered_card_reward_screen"] = False

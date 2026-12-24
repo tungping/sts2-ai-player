@@ -55,6 +55,7 @@ Options:
   --policy-tag <str>      Optional explicit policy_tag override
   --timeout <sec>         Per-command simulator timeout in seconds (default: 25)
   --record-turns          Also record per-turn combat snapshots (for V_theta training)
+  --no-telemetry          Skip writing JSONL telemetry (lightweight cloud A/B evaluation mode)
   --no-macro              Skip macro_decision records (combat_outcome only)
   --risk-gate             Enable Track-2 Quantile Risk Gate during sampling
   --combat-value          Enable Refine 1B Combat Value leaf model during sampling
@@ -82,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --policy-tag) POLICY_TAG="$2"; shift 2 ;;
     --timeout) TIMEOUT_SEC="$2"; shift 2 ;;
     --record-turns) EXTRA_FLAGS+=(--record-turns); shift ;;
+    --no-telemetry) EXTRA_FLAGS+=(--no-telemetry); shift ;;
     --no-macro) EXTRA_FLAGS+=(--no-macro); shift ;;
     --risk-gate) EXTRA_FLAGS+=(--risk-gate); shift ;;
     --combat-value) EXTRA_FLAGS+=(--combat-value); shift ;;

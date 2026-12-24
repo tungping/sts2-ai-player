@@ -187,6 +187,127 @@ class TestSynergyHead(unittest.TestCase):
         if crcf["play_for_future_safe_pool"]:
             self.assertIn(crcf["play_for_future_top_pick"], crcf["play_for_future_safe_pool"])
 
+    def test_thin_deck_non_skip_guard_preserves_card_ranking_without_forced_skip(self):
+        from unittest import mock
+        from sts2_auto.core import event_engine as ee
+
+        # Deck <= 14 (effective_min_score=54): card 0 (base 55, syn -2 -> 53) beats card 1 (base 56, syn -6 -> 50),
+        # and even though 53 < 54, card 0's pre_syn=55 >= 54 is NOT forced into SKIP on thin decks (<= 16).
+        deck_thin = [{"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1}] * 12
+        cards = [
+            {"index": 0, "id": "HEADBUTT", "name": "Headbutt", "type": "Attack", "cost": 1, "description": "Deal 9 damage."},
+            {"index": 1, "id": "ANGER", "name": "Anger", "type": "Attack", "cost": 0, "description": "Deal 6 damage."},
+        ]
+        state_thin = {
+            "state_type": "card_reward",
+            "run": {"act": 1, "floor": 10, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {"character": "IRONCLAD", "hp": 65, "max_hp": 80, "gold": 100, "relics": [], "potions": [], "deck": deck_thin},
+            "card_reward": {"cards": cards, "can_skip": True},
+        }
+        posted = []
+
+        def _fake_eval_thin(c, **_kw):
+            return 55.0 if c["index"] == 0 else 56.0
+
+        with mock.patch.object(ee, "get_macro_param", return_value=[54, 62, 70, 76]), \
+             mock.patch.object(ee, "evaluate_card", side_effect=_fake_eval_thin), \
+             mock.patch.object(rg, "is_risk_gate_cruise_enabled", return_value=False), \
+             mock.patch.object(sh, "is_synergy_head_cruise_enabled", return_value=True), \
+             mock.patch.object(sh, "load_synergy_head", return_value=object()), \
+             mock.patch.object(sh, "score_card_reward_upside_adjustment", return_value={
+                 0: {"bonus": -2.0},
+                 1: {"bonus": -6.0},
+             }):
+            ee.handle_card_reward(
+                state_thin, yield_for_agent=False,
+                api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            )
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["action"], "select_card_reward")
+        self.assertEqual(posted[0]["card_index"], 0, "Expected synergy ranking to pick card 0 AND thin-deck guard to prevent SKIP")
+
+        # Thick deck (18 cards, effective_min_score=62): negative Layer-3 penalty CAN push borderline card below threshold into SKIP
+        posted.clear()
+        state_thick = dict(state_thin)
+        state_thick["player"] = dict(state_thin["player"], deck=deck_thin + deck_thin[:6])
+
+        def _fake_eval_thick(c, **_kw):
+            return 63.0 if c["index"] == 0 else 64.0
+
+        with mock.patch.object(ee, "get_macro_param", return_value=[54, 62, 70, 76]), \
+             mock.patch.object(ee, "evaluate_card", side_effect=_fake_eval_thick), \
+             mock.patch.object(rg, "is_risk_gate_cruise_enabled", return_value=False), \
+             mock.patch.object(sh, "is_synergy_head_cruise_enabled", return_value=True), \
+             mock.patch.object(sh, "load_synergy_head", return_value=object()), \
+             mock.patch.object(sh, "score_card_reward_upside_adjustment", return_value={
+                 0: {"bonus": -2.0},
+                 1: {"bonus": -6.0},
+             }):
+            ee.handle_card_reward(
+                state_thick, yield_for_agent=False,
+                api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            )
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["action"], "skip_card_reward")
+
+    def test_thin_deck_guard_uses_relative_risk_delta_not_absolute_crisis_veto(self):
+        from unittest import mock
+        from sts2_auto.core import event_engine as ee
+
+        # Low-HP crisis before Boss: Layer-1 sets veto=True for baseline & candidates alike,
+        # but BURNING_PACT reduces lethal prob (-0.008) & gets bonus +1.6 -> thin-deck guard must protect it from SKIP.
+        deck_15 = [{"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1}] * 15
+        cards = [
+            {"index": 0, "id": "BURNING_PACT", "name": "Burning Pact", "type": "Skill", "cost": 1, "description": "Exhaust 1 card. Draw 2 cards."},
+        ]
+        state_crisis = {
+            "state_type": "card_reward",
+            "run": {"act": 1, "floor": 13, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {"character": "IRONCLAD", "hp": 32, "max_hp": 80, "gold": 100, "relics": [], "potions": [], "deck": deck_15},
+            "card_reward": {"cards": cards, "can_skip": True},
+        }
+        posted = []
+        with mock.patch.object(ee, "get_macro_param", return_value=[54, 62, 70, 76]), \
+             mock.patch.object(ee, "evaluate_card", return_value=64.0), \
+             mock.patch.object(rg, "is_risk_gate_cruise_enabled", return_value=True), \
+             mock.patch.object(rg, "load_risk_gate", return_value=object()), \
+             mock.patch.object(rg, "score_card_reward_risk_adjustment", return_value={
+                 "adjustments": {0: {"bonus": 1.59, "delta_p90_loss": 0.2, "delta_lethal_prob": -0.0076, "veto": True}},
+             }), \
+             mock.patch.object(sh, "is_synergy_head_cruise_enabled", return_value=True), \
+             mock.patch.object(sh, "load_synergy_head", return_value=object()), \
+             mock.patch.object(sh, "score_card_reward_upside_adjustment", return_value={
+                 0: {"bonus": -7.0},
+             }):
+            ee.handle_card_reward(
+                state_crisis, yield_for_agent=False,
+                api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            )
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["action"], "select_card_reward")
+
+        # Conversely, if adding the card meaningfully worsens Layer-1 risk (delta_p90_loss > 1.2 or delta_lethal_prob > 0.02),
+        # the thin-deck guard must NOT rescue it from SKIP.
+        posted.clear()
+        with mock.patch.object(ee, "get_macro_param", return_value=[54, 62, 70, 76]), \
+             mock.patch.object(ee, "evaluate_card", return_value=64.0), \
+             mock.patch.object(rg, "is_risk_gate_cruise_enabled", return_value=True), \
+             mock.patch.object(rg, "load_risk_gate", return_value=object()), \
+             mock.patch.object(rg, "score_card_reward_risk_adjustment", return_value={
+                 "adjustments": {0: {"bonus": -1.5, "delta_p90_loss": 2.4, "delta_lethal_prob": 0.04, "veto": True}},
+             }), \
+             mock.patch.object(sh, "is_synergy_head_cruise_enabled", return_value=True), \
+             mock.patch.object(sh, "load_synergy_head", return_value=object()), \
+             mock.patch.object(sh, "score_card_reward_upside_adjustment", return_value={
+                 0: {"bonus": -7.0},
+             }):
+            ee.handle_card_reward(
+                state_crisis, yield_for_agent=False,
+                api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+            )
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["action"], "skip_card_reward")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -263,6 +263,227 @@ class TestBossCombatFixes(unittest.TestCase):
         self.assertIn("PRECISE_CUT", played)
         self.assertEqual(played[-1], "PRECISE_CUT", f"Expected PRECISE_CUT last for max hand-shrink damage, got {played}")
 
+    def test_vantom_slippery_orders_strip_before_bludgeon_and_maximizes_hits(self):
+        # 1. With SLIPPERY=1, Strike (1 cost) must be played BEFORE Bludgeon (3 cost) to break Slippery first
+        vantom_1 = _enemy(
+            "VANTOM_0", "Vantom", hp=173, max_hp=173, dmg=0,
+            statuses=[{"id": "SLIPPERY", "name": "Slippery", "amount": 1}],
+        )
+        hand_1 = [
+            _card("BLUDGEON", "Bludgeon", ctype="Attack", cost=3, desc="Deal 32 damage.", idx=0),
+            _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+        ]
+        adv_1 = ce.build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [vantom_1]},
+            "player": {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "block": 0, "energy": 4, "hand": hand_1},
+        })
+        played_1 = [s.get("card_id") for s in adv_1["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(played_1, ["STRIKE_IRONCLAD", "BLUDGEON"], f"Expected Strike before Bludgeon to break Slippery(1), got {played_1}")
+
+        # 2. With SLIPPERY=8, Twin Strike (2 hits) + Strike (1 hit) = 3 stacks stripped beats Bludgeon (1 stack)
+        vantom_8 = _enemy(
+            "VANTOM_0", "Vantom", hp=173, max_hp=173, dmg=0,
+            statuses=[{"id": "SLIPPERY", "name": "Slippery", "amount": 8}],
+        )
+        hand_8 = [
+            _card("BLUDGEON", "Bludgeon", ctype="Attack", cost=3, desc="Deal 32 damage.", idx=0),
+            _card("TWIN_STRIKE", "Twin Strike", ctype="Attack", cost=1, desc="Deal 5 damage twice.", idx=1),
+            _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+        ]
+        adv_8 = ce.build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [vantom_8]},
+            "player": {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "block": 0, "energy": 3, "hand": hand_8},
+        })
+        played_8 = [s.get("card_id") for s in adv_8["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertIn("TWIN_STRIKE", played_8)
+        self.assertIn("STRIKE_IRONCLAD", played_8)
+        self.assertNotIn("BLUDGEON", played_8, f"Expected multi-hit strip over Bludgeon into Slippery(8), got {played_8}")
+
+        # 3. Slippery strip weight must stay subordinate to playing a Power card or blocking heavy incoming damage
+        vantom_atk = _enemy(
+            "VANTOM_0", "Vantom", hp=173, max_hp=173, dmg=20,
+            statuses=[{"id": "SLIPPERY", "name": "Slippery", "amount": 8}],
+        )
+        hand_prio = [
+            _card("INFLAME", "Inflame", ctype="Power", cost=1, desc="Gain 2 Strength.", idx=0, target_type="Self"),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+            _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+        ]
+        adv_prio = ce.build_combat_advisor({
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [vantom_atk]},
+            "player": {"character": "IRONCLAD", "hp": 50, "max_hp": 80, "block": 0, "energy": 2, "hand": hand_prio},
+        })
+        played_prio = [s.get("card_id") for s in adv_prio["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertIn("INFLAME", played_prio, f"Expected Power card over Strike into Slippery(8), got {played_prio}")
+        self.assertIn("DEFEND_IRONCLAD", played_prio, f"Expected Defend over Strike vs 20 incoming dmg into Slippery(8), got {played_prio}")
+
+    def test_vantom_slippery_blocks_false_lethal_and_respects_enemy_block(self):
+        # Bludgeon (32) vs 15 HP Vantom with SLIPPERY(8) deals only 1 HP, NOT lethal!
+        vantom_low = _enemy(
+            "VANTOM_0", "Vantom", hp=15, max_hp=173, dmg=26,
+            statuses=[{"id": "SLIPPERY", "name": "Slippery", "amount": 8}],
+        )
+        hand = [
+            _card("BLUDGEON", "Bludgeon", ctype="Attack", cost=3, desc="Deal 32 damage.", idx=0),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self"),
+        ]
+        player = {"character": "IRONCLAD", "hp": 25, "max_hp": 80, "block": 0, "energy": 3, "hand": hand}
+        is_lethal, _, _, _, _ = ce.solve_lethal_knapsack(hand, 3, 0, vantom_low, alive_enemies=[vantom_low], player=player)
+        self.assertFalse(is_lethal, "Bludgeon into SLIPPERY(8) must NEVER be marked lethal")
+
+        # Enemy block absorbs hit before Slippery triggers (sts2.dll ModifyHpLostAfterOsty / AfterDamageReceived)
+        eff_absorbed, rem_b, next_slip = ce._apply_slippery_cap_to_hits(4, 1, 5, 8)
+        self.assertEqual((eff_absorbed, rem_b, next_slip), (4, 1, 8))
+        eff_break, rem_b2, next_slip2 = ce._apply_slippery_cap_to_hits(12, 1, 5, 8)
+        self.assertEqual((eff_break, rem_b2, next_slip2), (6, 0, 7))
+
+        # Delayed/reactive Skills (The Bomb / God Byrd / Flame Barrier) deal 0 immediate damage on play,
+        # and active The Bomb EOT explosion (amount=1) does NOT bypass SLIPPERY to auto-end turn without blocking!
+        bomb_card = _card("THE_BOMB", "The Bomb", ctype="Skill", cost=2, desc="At the end of 3 turns, deal 40 damage to ALL enemies.", idx=0, target_type="Self")
+        fb_card = _card("FLAME_BARRIER", "Flame Barrier", ctype="Skill", cost=2, desc="Gain 12 Block. Whenever you are attacked this turn, deal 4 damage back.", idx=1, target_type="Self")
+        gb_card = _card("GOD_BYRD", "God Byrd", ctype="Skill", cost=1, desc="At the start of your next turn, deal 30 damage to ALL enemies.", idx=2, target_type="Self")
+        self.assertEqual(ce.estimate_card_damage(bomb_card, enemy=vantom_low), 0)
+        self.assertEqual(ce.estimate_card_damage(fb_card, enemy=vantom_low), 0)
+        self.assertEqual(ce.estimate_card_damage(gb_card, enemy=vantom_low), 0)
+
+        inklet_slip = _enemy(
+            "INKLET_0", "Inklet", hp=16, max_hp=16, dmg=20,
+            statuses=[{"id": "SLIPPERY", "name": "Slippery", "amount": 1}],
+        )
+        posted_bomb = []
+        state_bomb_eot = {
+            "state_type": "combat",
+            "battle": {"round": 4, "is_play_phase": True, "enemies": [inklet_slip]},
+            "player": {
+                "character": "IRONCLAD", "hp": 30, "max_hp": 80, "block": 0, "energy": 3,
+                "statuses": [{"id": "THE_BOMB", "name": "The Bomb", "amount": 1, "description": "At the end of 1 turn, deal 40 damage to ALL enemies."}],
+                "hand": [_card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self")],
+            },
+        }
+        ce.handle_combat(state_bomb_eot, api_post_fn=lambda p: (posted_bomb.append(p), {"status": "ok"})[1])
+        self.assertTrue(posted_bomb)
+        self.assertEqual(posted_bomb[0].get("action"), "play_card", f"Must block instead of auto-ending turn when SLIPPERY caps The Bomb EOT to 1 HP! Got {posted_bomb}")
+
+    def test_bygone_effigy_slow_power_parsing_ordering_and_lethal(self):
+        from sts2_auto.core import monster_engine as me
+
+        self.assertTrue(me.is_known_enemy_status("SLOW"))
+        self.assertTrue(me.is_known_enemy_status("SLIPPERY"))
+
+        # Turn start: live STS2_MCP sends DisplayAmount=0; enemy_has_status_present must be True
+        effigy_live_0 = _enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", hp=132, max_hp=132, dmg=10,
+            statuses=[{"id": "SLOW", "name": "Slow", "amount": 0}],
+        )
+        self.assertFalse(ce.enemy_has_status(effigy_live_0, "SLOW"))
+        self.assertTrue(ce.enemy_has_status_present(effigy_live_0, "SLOW"))
+        self.assertEqual(ce.get_enemy_slow_stacks(effigy_live_0, player={"cards_played_this_turn": 0}), 0)
+
+        # Live STS2_MCP DisplayAmount=20 -> 2 stacks (+20%)
+        effigy_live_20 = _enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", hp=132, max_hp=132, dmg=10,
+            statuses=[{"id": "SLOW", "name": "Slow", "amount": 20, "description": "Receives 20% more damage"}],
+        )
+        self.assertEqual(ce.get_enemy_slow_stacks(effigy_live_20), 2)
+
+        # Headless sts2-cli sends static PowerModel.Amount=1 while player tracks cards_played_this_turn
+        effigy_headless = _enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", hp=132, max_hp=132, dmg=10,
+            statuses=[{"id": "SLOW", "name": "Slow", "amount": 1}],
+        )
+        self.assertEqual(ce.get_enemy_slow_stacks(effigy_headless, player={"cards_played_this_turn": 0}), 0)
+        self.assertEqual(ce.get_enemy_slow_stacks(effigy_headless, player={"cards_played_this_turn": 3}), 3)
+
+        # Multiplicative stacking with Vulnerable: 10 * 1.5 * 1.2 = 18
+        strike10 = _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 10 damage.", idx=0)
+        dmg_slow_vuln = ce.estimate_card_damage(
+            strike10, enemy=effigy_live_20, force_vulnerable=True, slow_override=2,
+        )
+        self.assertEqual(dmg_slow_vuln, 18)
+
+        # Beam Search orders Defends BEFORE Bludgeon to maximize Slow multiplier (32 * 1.2 = 38 vs 32)
+        hand_order = [
+            _card("BLUDGEON", "Bludgeon", ctype="Attack", cost=3, desc="Deal 32 damage.", idx=0),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self"),
+        ]
+        adv = ce.build_combat_advisor({
+            "state_type": "elite",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [effigy_live_0]},
+            "player": {
+                "character": "IRONCLAD", "hp": 60, "max_hp": 80, "block": 0, "energy": 5,
+                "cards_played_this_turn": 0, "hand": hand_order,
+            },
+        })
+        played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(played, ["DEFEND_IRONCLAD", "DEFEND_IRONCLAD", "BLUDGEON"], f"Expected Defends before Bludgeon against SLOW, got {played}")
+
+        # Knapsack lethal solver uses 0-cost Skill to trigger +10% Slow for exact 35 HP kill with Bludgeon (32 * 1.1 = 35)
+        effigy_35 = _enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", hp=35, max_hp=132, dmg=15,
+            statuses=[{"id": "SLOW", "name": "Slow", "amount": 0}],
+        )
+        hand_lethal = [
+            _card("BLUDGEON", "Bludgeon", ctype="Attack", cost=3, desc="Deal 32 damage.", idx=0),
+            _card("RAGE", "Rage", ctype="Skill", cost=0, desc="Whenever you play an Attack this turn, gain 3 Block.", idx=1, target_type="Self"),
+        ]
+        is_lethal, first_c, max_d, _, _ = ce.solve_lethal_knapsack(
+            hand_lethal, 3, 0, effigy_35, alive_enemies=[effigy_35],
+            player={"character": "IRONCLAD", "hp": 50, "cards_played_this_turn": 0},
+        )
+        self.assertTrue(is_lethal, f"Expected Rage -> Bludgeon (35 dmg) to be lethal with SlowPower, got max_d={max_d}")
+        self.assertEqual(first_c.get("id"), "RAGE")
+
+    def test_delayed_and_reactive_skills_beam_utility_without_false_lethal(self):
+        # 1. THE_BOMB (2E, 40 AoE in 3 turns): beats 2x Strike vs two healthy enemies when no Block exists,
+        #    but NEVER beats blocking heavy incoming damage and NEVER triggers same-turn lethal.
+        nib0 = _enemy("NIBBIT_0", "Nibbit", hp=47, max_hp=47, dmg=13)
+        nib1 = _enemy("NIBBIT_1", "Nibbit", hp=45, max_hp=45, dmg=13)
+        hand_no_blk = [
+            _card("THE_BOMB", "The Bomb", ctype="Skill", cost=2, desc="At the end of 3 turns, deal 40 damage to ALL enemies.", idx=0, target_type="Self"),
+            _card("STRIKE_NECROBINDER", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+            _card("STRIKE_NECROBINDER", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+            _card("DEFILE", "Defile+", ctype="Attack", cost=1, desc="Deal 17 damage.", idx=3, is_upgraded=True),
+        ]
+        adv_bomb = ce.build_combat_advisor({
+            "state_type": "combat",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [nib0, nib1]},
+            "player": {"character": "NECROBINDER", "hp": 53, "max_hp": 66, "block": 0, "energy": 3, "hand": hand_no_blk},
+        })
+        played_bomb = [s.get("card_id") for s in adv_bomb["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertIn("THE_BOMB", played_bomb, f"Expected Beam Search to play THE_BOMB over 2x Strike vs 2 healthy enemies, got {played_bomb}")
+
+        # With incoming damage that can be blocked, Defends beat THE_BOMB
+        hand_with_blk = [
+            _card("THE_BOMB", "The Bomb", ctype="Skill", cost=2, desc="At the end of 3 turns, deal 40 damage to ALL enemies.", idx=0, target_type="Self"),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+            _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self"),
+        ]
+        adv_blk = ce.build_combat_advisor({
+            "state_type": "combat",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_enemy("MAWLER_0", "Mawler", hp=60, max_hp=60, dmg=18)]},
+            "player": {"character": "IRONCLAD", "hp": 35, "max_hp": 80, "block": 0, "energy": 2, "hand": hand_with_blk},
+        })
+        played_blk = [s.get("card_id") for s in adv_blk["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(played_blk, ["DEFEND_IRONCLAD", "DEFEND_IRONCLAD"], f"Expected blocking 18 dmg to beat THE_BOMB, got {played_blk}")
+
+        # 2. GOD_BYRD (0E, 30 AoE start of next turn): Beam Search plays it for free, but knapsack lethal rejects it
+        mawler_25 = _enemy("MAWLER_0", "Mawler", hp=25, max_hp=60, dmg=12)
+        gb_card = _card("GOD_BYRD", "God Byrd", ctype="Skill", cost=0, desc="At the start of your next turn, deal 30 damage to ALL enemies.", idx=0, target_type="None")
+        is_lethal_gb, _, _, _, _ = ce.solve_lethal_knapsack([gb_card], 3, 0, mawler_25, alive_enemies=[mawler_25], player={"character": "IRONCLAD", "hp": 50})
+        self.assertFalse(is_lethal_gb, "GOD_BYRD triggers next turn and must never count as same-turn lethal")
+        adv_gb = ce.build_combat_advisor({
+            "state_type": "combat",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_enemy("MAWLER_0", "Mawler", hp=60, max_hp=60, dmg=0)]},
+            "player": {"character": "IRONCLAD", "hp": 60, "max_hp": 80, "block": 0, "energy": 1, "hand": [gb_card]},
+        })
+        played_gb = [s.get("card_id") for s in adv_gb["recommended_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(played_gb, ["GOD_BYRD"], f"Expected 0-cost GOD_BYRD to be played, got {played_gb}")
+
 
 if __name__ == "__main__":
     unittest.main()
