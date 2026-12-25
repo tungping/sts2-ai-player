@@ -177,6 +177,40 @@ class TestNightlyCombatFixes(unittest.TestCase):
         ee.handle_event(ev_high_hp, api_post_fn=lambda p: (posted2.append(p), {"status": "ok"})[1])
         self.assertEqual(posted2[0], {"action": "choose_event_option", "index": 0})
 
+    def test_knowledge_demon_avoids_disintegration_at_full_boss_hp(self):
+        from sts2_auto.core import monster_engine as me
+
+        curses = [
+            {"id": "DISINTEGRATION", "name": "Disintegration", "description": "At the end of your turn, take 6 damage."},
+            {"id": "MIND_ROT", "name": "Mind Rot", "description": "Draw 1 fewer card each turn."},
+            {"id": "SLOTH", "name": "Sloth", "description": "You cannot play more than 3 cards each turn."},
+        ]
+        res_full = me.evaluate_knowledge_demon_curse_choice(
+            curses,
+            player={"hp": 80, "max_hp": 82, "max_energy": 3},
+            deck=[{"cost": "1", "description": "Gain 5 Block."}] * 10,
+            enemies=[{"id": "KNOWLEDGE_DEMON", "hp": 379}],
+        )
+        self.assertNotEqual(res_full["recommended_id"], "DISINTEGRATION")
+        self.assertLess(res_full["scores"]["DISINTEGRATION"], res_full["scores"]["MIND_ROT"])
+
+        # Near end of fight (<= 110 HP, healthy player), Disintegration becomes acceptable again
+        res_low = me.evaluate_knowledge_demon_curse_choice(
+            curses,
+            player={"hp": 70, "max_hp": 82, "max_energy": 3},
+            deck=[{"cost": "1", "description": "Gain 5 Block."}] * 10,
+            enemies=[{"id": "KNOWLEDGE_DEMON", "hp": 90}],
+        )
+        self.assertGreater(res_low["scores"]["DISINTEGRATION"], res_full["scores"]["DISINTEGRATION"] + 20.0)
+
+    def test_sloth_status_enforces_card_play_limit_without_description(self):
+        rem, reasons = ce.get_remaining_card_play_limit(
+            {"cards_played_this_turn": 2, "status": [{"id": "SLOTH", "amount": 3}]},
+            hand=[],
+        )
+        self.assertEqual(rem, 1)
+        self.assertTrue(any("Sloth" in r for r in reasons))
+
 
 if __name__ == "__main__":
     unittest.main()

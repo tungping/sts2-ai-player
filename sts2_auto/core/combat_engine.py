@@ -462,6 +462,17 @@ def get_remaining_card_play_limit(player, hand=None, battle=None):
                 m = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+cards?", sdesc)
                 cap = int(m.group(1)) if m else 1
                 caps.append((cap, str(st.get("name") or "Ringing"), played_this_turn or 0))
+            elif "SLOTH" in sid or "SLOTH" in sname:
+                m = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+cards?", sdesc)
+                if m:
+                    cap = int(m.group(1))
+                else:
+                    try:
+                        amt_sl = int(st.get("amount") or 0)
+                    except Exception:
+                        amt_sl = 0
+                    cap = amt_sl if amt_sl > 0 else 3
+                caps.append((cap, str(st.get("name") or "Sloth"), played_this_turn or 0))
             elif ("cannot play more than" in sdesc or "can only play" in sdesc) and "card" in sdesc:
                 m = re.search(r"(?:only play|cannot play more than)\s+(\d+)\s+cards?", sdesc)
                 if m:

@@ -663,9 +663,10 @@ def evaluate_knowledge_demon_curse_choice(
         if nid == "DISINTEGRATION":
             m_d = re.search(r"(\d+)\s+damage", cdesc)
             add_dmg = int(m_d.group(1)) if m_d else 7
-            # Disintegration stacks linearly and taxes every turn's block; lethal if boss fight drags out
+            # Disintegration stacks linearly and taxes every turn's block across the remaining fight horizon
             eot_after = cur_disint + add_dmg
-            pen = -(add_dmg * 3.8 + cur_disint * 2.5)
+            est_turns = max(2.0, min(10.0, boss_hp / 42.0))
+            pen = -(add_dmg * (3.2 + 0.35 * est_turns) + cur_disint * 3.2)
             if hp_pct <= 0.55:
                 pen -= 22.0
             if block_cnt <= 5:
@@ -673,7 +674,7 @@ def evaluate_knowledge_demon_curse_choice(
             if boss_hp <= 110 and hp >= eot_after * 3:
                 pen += 14.0  # short fight remaining: 2-3 turns of EOT dmg is manageable
             scores[nid] = round(pen, 1)
-            reasons[nid] = f"每回合末受+{add_dmg}(总{eot_after})可格挡固伤; HP={hp}/{max_hp}, BossHP={boss_hp}"
+            reasons[nid] = f"每回合末受+{add_dmg}(总{eot_after})可格挡固伤; HP={hp}/{max_hp}, BossHP={boss_hp}, 预估{est_turns:.1f}回合"
         elif nid == "MIND_ROT":
             # Draw 1 fewer card/turn: mild if we have Pyramid, Pocketwatch, or >=3 draw cards
             pen = -24.0
