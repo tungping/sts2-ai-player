@@ -140,6 +140,43 @@ class TestNightlyCombatFixes(unittest.TestCase):
             sts_state.run_history["floor"] = old_floor
             sts_state.run_history["shop_cards_bought_on_floor"] = old_bought
 
+    def test_event_large_hp_loss_scales_and_avoids_bad_trade_with_rest_ahead(self):
+        from sts2_auto.core import event_engine as ee
+
+        ev_state = {
+            "state_type": "event",
+            "route_context": {"has_rest_ahead": True},
+            "player": {"character": "IRONCLAD", "hp": 44, "max_hp": 80, "gold": 80, "deck": [], "relics": []},
+            "event": {
+                "event_id": "HP_TRADE_TEST",
+                "title": "Test Shrine",
+                "options": [
+                    {"index": 0, "title": "Take Relic", "description": "Lose 24 HP. Gain a random Relic."},
+                    {"index": 1, "title": "Leave", "description": "Leave safely."},
+                ],
+            },
+        }
+        posted = []
+        ee.handle_event(ev_state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1])
+        self.assertEqual(posted[0], {"action": "choose_event_option", "index": 1})
+
+        # At high HP (70/80), taking 10 HP for a Relic is still worth it.
+        ev_high_hp = {
+            **ev_state,
+            "player": {"character": "IRONCLAD", "hp": 70, "max_hp": 80, "gold": 80, "deck": [], "relics": []},
+            "event": {
+                "event_id": "HP_TRADE_TEST",
+                "title": "Test Shrine",
+                "options": [
+                    {"index": 0, "title": "Take Relic", "description": "Lose 10 HP. Gain a random Relic."},
+                    {"index": 1, "title": "Leave", "description": "Leave safely."},
+                ],
+            },
+        }
+        posted2 = []
+        ee.handle_event(ev_high_hp, api_post_fn=lambda p: (posted2.append(p), {"status": "ok"})[1])
+        self.assertEqual(posted2[0], {"action": "choose_event_option", "index": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

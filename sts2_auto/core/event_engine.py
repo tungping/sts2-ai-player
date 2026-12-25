@@ -1553,8 +1553,9 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
 
             if is_hp_loss:
                 est_dmg = dmg_val if dmg_val > 0 else (5 if ("BRAIN_LEECH" in event_id and "rip" in title) else (8 if is_repeatable_self_harm else 10))
-                is_high_reward_trade = grants_relic or is_colorless_choice or ("max hp" in desc and "gain" in desc) or bool(route_context.get("has_rest_ahead"))
+                is_high_reward_trade = grants_relic or is_colorless_choice or ("max hp" in desc and "gain" in desc)
                 eff_scale = high_reward_hp_scale if is_high_reward_trade else caution_scale
+                rest_cushion = 0.85 if route_context.get("has_rest_ahead") else 1.0
                 safe_floor = 14 if route_context.get("has_rest_ahead") else 18
 
                 if est_dmg >= hp or (hp - est_dmg) <= 10:
@@ -1562,9 +1563,14 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                 elif hp <= 20 or hp_pct <= 0.32 or (hp - est_dmg) <= safe_floor:
                     score -= 300 * caution_scale
                 elif hp_pct <= 0.50 or (hp - est_dmg) <= 25:
-                    score -= (42 if is_high_reward_trade else 75) * eff_scale
+                    score -= (42 if is_high_reward_trade else 75) * eff_scale * rest_cushion
                 else:
-                    score -= (18 if is_high_reward_trade else 28) * eff_scale
+                    score -= (18 if is_high_reward_trade else 28) * eff_scale * rest_cushion
+
+                if est_dmg > 8 and (hp - est_dmg) > safe_floor and hp_pct > 0.32:
+                    dmg_excess = est_dmg - 8
+                    per_hp_w = 1.8 if is_high_reward_trade else 3.2
+                    score -= dmg_excess * per_hp_w * eff_scale * rest_cushion
 
                 if (
                     est_dmg >= 7
@@ -1572,7 +1578,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
                     and not is_high_reward_trade
                     and not ("remove" in desc or "transform" in desc or "purge" in desc)
                 ):
-                    score -= 28 * caution_scale
+                    score -= 28 * caution_scale * rest_cushion
 
                 if is_repeatable_self_harm:
                     repeat_cnt = sum(1 for e in recent_events if any(w in e for w in ["linger", "immerse", "hold on", "reach deeper"]))
