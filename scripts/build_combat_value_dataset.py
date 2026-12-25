@@ -41,7 +41,13 @@ def assign_seed_split(seed: str, train_ratio: float = 0.80, val_ratio: float = 0
     return "test"
 
 
-def load_turn_records(paths: Sequence[str], *, character: str = "SILENT", build_id: str = "v0.115.0") -> List[Dict[str, Any]]:
+def load_turn_records(
+    paths: Sequence[str],
+    *,
+    character: str = "SILENT",
+    build_id: str = "v0.115.0",
+    ascension_filter: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     char_u = str(character or "").upper().strip()
     bid = str(build_id or "").strip()
     seen = set()
@@ -68,6 +74,10 @@ def load_turn_records(paths: Sequence[str], *, character: str = "SILENT", build_
                 snap = rec.get("snapshot")
                 if not isinstance(snap, dict):
                     continue
+                if ascension_filter is not None:
+                    snap_asc = snap.get("ascension")
+                    if snap_asc is None or int(snap_asc) != int(ascension_filter):
+                        continue
                 dedup_key = (str(rec.get("seed") or ""), int(rec.get("combat_idx") or 0), int(snap.get("round_num") or 0))
                 if dedup_key in seen:
                     continue
@@ -82,9 +92,15 @@ def build_dataset_directory(
     *,
     character: str = "SILENT",
     build_id: str = "v0.115.0",
+    ascension_filter: Optional[int] = None,
     tar_path: str = "",
 ) -> Dict[str, Any]:
-    records = load_turn_records(jsonl_paths, character=character, build_id=build_id)
+    records = load_turn_records(
+        jsonl_paths,
+        character=character,
+        build_id=build_id,
+        ascension_filter=ascension_filter,
+    )
     if not records:
         raise ValueError("No matching combat_turn_snapshot records found.")
 
@@ -196,6 +212,12 @@ def main() -> int:
     parser.add_argument("--tar-out", default="", help="Optional output .tar.gz path")
     parser.add_argument("--character", default="SILENT")
     parser.add_argument("--build-id", default="v0.115.0")
+    parser.add_argument(
+        "--ascension",
+        type=int,
+        default=None,
+        help="Optional exact ascension filter (e.g. 10 to keep Combat Value V_theta pure A10)",
+    )
     args = parser.parse_args()
 
     resolved: List[str] = []
@@ -211,6 +233,7 @@ def main() -> int:
         args.out_dir,
         character=args.character,
         build_id=args.build_id,
+        ascension_filter=args.ascension,
         tar_path=args.tar_out,
     )
     print(json.dumps(manifest, indent=2, ensure_ascii=False))

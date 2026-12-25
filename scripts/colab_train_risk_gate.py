@@ -224,6 +224,39 @@ def _load_split_csv(path: str, feature_names: List[str]) -> Dict[str, Any]:
     }
 
 
+def compute_shrunk_room_conformal_offsets(
+    va_y: List[float],
+    va_p90: List[float],
+    va_rooms: List[str],
+    *,
+    alpha: float = 0.90,
+    min_room_n: int = 50,
+    shrink_denom: float = 200.0,
+    max_room_weight: float = 0.75,
+    max_room_delta: float = 1.5,
+    global_clamp: Tuple[float, float] = (-2.0, 2.5),
+) -> Tuple[float, Dict[str, float]]:
+    """
+    Computes Split Conformal Quantile Regression (CQR) global & per-room offsets with
+    strong Empirical Bayes shrinkage + bounded deviation so small Elite/Boss validation
+    slices (~50-80 rows) cannot explode into over-conservative +5..+6 HP penalties.
+    """
+    raw_global = conformal_quantile_offset(va_y, va_p90, alpha=alpha)
+    global_offset = round(max(global_clamp[0], min(global_clamp[1], raw_global)), 4)
+    room_offsets: Dict[str, float] = {}
+    for rtype in ("monster", "elite", "boss"):
+        r_y = [y for y, rt in zip(va_y, va_rooms) if rt == rtype]
+        r_p90 = [p for p, rt in zip(va_p90, va_rooms) if rt == rtype]
+        if len(r_y) >= min_room_n:
+            raw_off = conformal_quantile_offset(r_y, r_p90, alpha=alpha)
+            clamped_raw = max(global_offset - max_room_delta, min(global_offset + max_room_delta, raw_off))
+            w = min(max_room_weight, len(r_y) / max(1.0, float(shrink_denom)))
+            room_offsets[rtype] = round(w * clamped_raw + (1.0 - w) * global_offset, 4)
+        else:
+            room_offsets[rtype] = global_offset
+    return global_offset, room_offsets
+
+
 def train_and_export(
     *,
     dataset_path: str,
@@ -348,18 +381,9 @@ def train_and_export(
     va_p90 = np.maximum(0.0, bst_p90.predict(va["X"][va_idx])).tolist()
     va_rooms = [va["room_type"][i] for i in va_idx]
 
-    global_offset = conformal_quantile_offset(va_y, va_p90, alpha=0.90)
-    room_offsets: Dict[str, float] = {}
-    for rtype in ("monster", "elite", "boss"):
-        r_y = [y for y, rt in zip(va_y, va_rooms) if rt == rtype]
-        r_p90 = [p for p, rt in zip(va_p90, va_rooms) if rt == rtype]
-        if len(r_y) >= 30:
-            raw_off = conformal_quantile_offset(r_y, r_p90, alpha=0.90)
-            # Empirical Bayes shrinkage toward global offset when slice is moderate
-            w = min(1.0, len(r_y) / 100.0)
-            room_offsets[rtype] = round(w * raw_off + (1.0 - w) * global_offset, 4)
-        else:
-            room_offsets[rtype] = round(global_offset, 4)
+    global_offset, room_offsets = compute_shrunk_room_conformal_offsets(
+        va_y, va_p90, va_rooms, alpha=0.90
+    )
 
     # Evaluate on untouched A10 test set (before and after conformal calibration)
     te_idx = np.where(te_a10_mask)[0]

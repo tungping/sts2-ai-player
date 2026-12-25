@@ -114,6 +114,7 @@ def load_combat_records(
     *,
     character_filter: Optional[str] = "SILENT",
     build_id_filter: Optional[str] = None,
+    ascension_filter: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """Loads and deduplicates `combat_outcome` rows from one or more JSONL files."""
     stats = {
@@ -159,6 +160,11 @@ def load_combat_records(
                 if build_want and str(rec.get("build_id") or "").strip() != build_want:
                     stats["filtered_out"] += 1
                     continue
+                if ascension_filter is not None:
+                    rec_asc = rec.get("ascension")
+                    if rec_asc is None or int(rec_asc) != int(ascension_filter):
+                        stats["filtered_out"] += 1
+                        continue
 
                 # Basic sanity checks
                 hp_before = rec.get("hp_before")
@@ -203,6 +209,7 @@ def build_dataset_package(
     output_tar_gz: str,
     character_filter: Optional[str] = "SILENT",
     build_id_filter: Optional[str] = None,
+    ascension_filter: Optional[int] = None,
     train_ratio: float = 0.80,
     val_ratio: float = 0.10,
     salt: str = "sts2_p3_split_v1",
@@ -219,6 +226,7 @@ def build_dataset_package(
         input_paths,
         character_filter=character_filter,
         build_id_filter=build_id_filter,
+        ascension_filter=ascension_filter,
     )
     if not rows:
         raise ValueError("No valid combat_outcome records found in input telemetry files.")
@@ -454,6 +462,12 @@ def main() -> int:
     parser.add_argument("--character", default="SILENT")
     parser.add_argument("--build-id", default="", help="Optional exact build_id filter (e.g. v0.115.0)")
     parser.add_argument(
+        "--ascension",
+        type=int,
+        default=None,
+        help="Optional exact ascension filter (e.g. 10 to prevent A0 rows from diluting A10 Risk Gate calibration)",
+    )
+    parser.add_argument(
         "--output",
         default=os.path.join(DEFAULT_EXPORT_DIR, "sts2_dataset_v0115_silent.tar.gz"),
     )
@@ -472,6 +486,7 @@ def main() -> int:
         output_tar_gz=args.output,
         character_filter=args.character or None,
         build_id_filter=args.build_id or None,
+        ascension_filter=args.ascension,
         train_ratio=args.train_ratio,
         val_ratio=args.val_ratio,
     )
