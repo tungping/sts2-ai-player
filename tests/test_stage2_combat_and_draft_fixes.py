@@ -237,7 +237,8 @@ class TestStage2DraftFixes(unittest.TestCase):
             {"id": "LETHALITY", "name": "Lethality", "type": "Power", "rarity": "Uncommon", "cost": 1, "description": "Ethereal. The first Attack each turn deals 50% additional damage."},
             deck=necro_deck, relics=[], character="NECROBINDER",
         )
-        self.assertGreaterEqual(et_score, 68.0)
+        self.assertGreaterEqual(et_score, 60.0)
+        self.assertLess(et_score, 68.0)
         self.assertGreaterEqual(leth_score, 65.0)
 
     def test_scrape_and_prophesize_overvaluation_traps_fixed(self):
@@ -266,24 +267,33 @@ class TestStage2DraftFixes(unittest.TestCase):
         self.assertLess(prop_sc, 72.0)
         self.assertGreater(gb_sc, prop_sc + 15.0)
 
-    def test_necrobinder_osty_attack_flooding_gated_on_summoners(self):
-        fetch = {
-            "id": "FETCH", "name": "Fetch", "type": "Attack", "rarity": "Uncommon", "cost": 0,
-            "description": "Osty deals 3 damage. If this is the first time this card has been played this turn, draw 1 card.",
+    def test_necrobinder_osty_attacks_keep_synergy_with_bound_phylactery(self):
+        # Bound Phylactery summons Osty every turn start; early core Osty attacks (High Five, Fetch)
+        # must keep full NECRO_MINION synergy instead of dropping off after 1 Osty attack.
+        high_five = {
+            "id": "HIGH_FIVE", "name": "High Five", "type": "Attack", "rarity": "Uncommon", "cost": 2,
+            "description": "Osty deals 11 damage and applies 2 Vulnerable to ALL enemies.",
         }
-        thin_summon_deck = [
+        poke = {
+            "id": "POKE", "name": "Poke", "type": "Attack", "rarity": "Common", "cost": 0,
+            "description": "Osty deals 6 damage.",
+        }
+        early_deck = [
             {"id": "STRIKE_NECROBINDER"}, {"id": "DEFEND_NECROBINDER"},
             {"id": "BODYGUARD", "description": "Summon 5."},
             {"id": "UNLEASH", "description": "Osty deals 6 damage."},
+            {"id": "FLATTEN", "description": "Osty deals 12 damage."},
+        ]
+        flooded_deck = early_deck + [
             {"id": "SNAP", "description": "Osty deals 7 damage."},
+            {"id": "RATTLE", "description": "Osty deals 7 damage."},
+            {"id": "POKE", "description": "Osty deals 6 damage."},
         ]
-        rich_summon_deck = thin_summon_deck + [
-            {"id": "BODYGUARD", "description": "Summon 5."},
-            {"id": "AFTERLIFE", "description": "Summon 6."},
-        ]
-        sc_thin = de.evaluate_card(fetch, deck=thin_summon_deck, relics=[], character="NECROBINDER")
-        sc_rich = de.evaluate_card(fetch, deck=rich_summon_deck, relics=[], character="NECROBINDER")
-        self.assertGreater(sc_rich, sc_thin + 15.0)
+        sc_hf = de.evaluate_card(high_five, deck=early_deck, relics=[], character="NECROBINDER")
+        self.assertGreaterEqual(sc_hf, 85.0)
+        sc_poke_early = de.evaluate_card(poke, deck=early_deck, relics=[], character="NECROBINDER")
+        sc_poke_flood = de.evaluate_card(poke, deck=flooded_deck, relics=[], character="NECROBINDER")
+        self.assertGreater(sc_poke_early, sc_poke_flood)
 
 
 if __name__ == "__main__":

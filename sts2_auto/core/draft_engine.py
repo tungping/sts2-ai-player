@@ -320,12 +320,12 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     score += int(atomic.get("summon") or 0) * (2.5 / util_denom)
 
     # High-impact STS2 native mechanics not captured by basic atomic counts:
-    # 1. Temporary enemy Strength reduction (Piercing Wail, Enfeebling Touch, Dark Shackles, Dying Star, Mangle)
+    # 1. Temporary enemy Strength reduction (Piercing Wail AoE vs single-target Enfeebling Touch/Dark Shackles)
     m_str_dn = re.search(r"(all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength\s+this\s+turn", desc)
     if m_str_dn:
         is_all_str_dn = "all" in m_str_dn.group(1)
         str_dn_amt = int(m_str_dn.group(2))
-        score += (str_dn_amt * (4.6 if is_all_str_dn else 3.2)) / util_denom
+        score += (str_dn_amt * (4.6 if is_all_str_dn else 1.8)) / util_denom
     # 2. Plating (Stone Armor, Neutron Aegis, Eternal Armor)
     m_plat = re.search(r"gain\s+(\d+)\s+plating", desc)
     if m_plat:
@@ -521,7 +521,7 @@ def analyze_deck_archetype(deck, character=""):
 
         if any(w in card_id for w in ["INVOKE", "SNAP", "DIRGE", "BODYGUARD", "FETCH", "SIC_EM", "HIGH_FIVE", "POKE", "UNLEASH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY", "REANIMATE", "AFTERLIFE", "CLEANSE", "PULL_AGGRO", "NECRO_MASTERY"]) or "osty" in desc or "summon" in desc:
             analysis["synergies"].add("NECRO_MINION")
-        if "summon " in desc or card_id in {"BODYGUARD", "DIRGE", "SPUR", "PULL_AGGRO", "AFTERLIFE", "REANIMATE", "LEGION_OF_BONE", "NECRO_MASTERY", "CLEANSE"}:
+        if "summon " in desc or card_id in {"BODYGUARD", "DIRGE", "SPUR", "INVOKE", "SIC_EM", "PULL_AGGRO", "AFTERLIFE", "REANIMATE", "LEGION_OF_BONE", "NECRO_MASTERY", "CLEANSE"}:
             analysis["osty_summoners"] += 1
         if is_osty_attack(card) or card_id in {"UNLEASH", "FETCH", "HIGH_FIVE", "SIC_EM", "SNAP", "POKE", "FLATTEN", "RATTLE", "SQUEEZE"}:
             analysis["osty_attacks"] += 1
@@ -897,18 +897,19 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         elif cid in ["GLACIER", "COOLHEADED", "BALL_LIGHTNING", "CHILL", "HAILSTORM", "THUNDER", "VOLTAIC"]:
             if "DEFECT_FOCUS" in synergies:
                 score += 20
-        elif cid in ["DIRGE", "BODYGUARD", "CALCIFY", "NECRO_MASTERY", "REANIMATE"]:
+        elif cid in ["DIRGE", "BODYGUARD", "CALCIFY", "NECRO_MASTERY", "REANIMATE", "SPUR", "AFTERLIFE", "PULL_AGGRO", "INVOKE"]:
             if "NECRO_MINION" in synergies:
-                score += 16
+                score += 20
         elif cid in ["FETCH", "HIGH_FIVE", "SQUEEZE", "SNAP", "SIC_EM", "POKE", "FLATTEN", "RATTLE"]:
-            # Osty-dependent attacks are dead in hand when Osty dies (avg Osty HP in A1 Boss is ~2.3).
-            # Gate synergy bonus on having real Summon support instead of flooding the deck on starter Bodyguard alone.
-            summ_cnt = int(arch.get("osty_summoners", 0))
-            oatk_cnt = int(arch.get("osty_attacks", 0))
-            if summ_cnt >= 2 and oatk_cnt < summ_cnt * 2:
-                score += 14
-            elif oatk_cnt >= max(2, summ_cnt * 2):
-                score -= 14
+            # Bound Phylactery guarantees Summon 1 at turn start, so Osty attacks remain live every turn.
+            # Keep full synergy bonus for early/core Osty attacks and only gently taper once heavily stacked without summoners.
+            if "NECRO_MINION" in synergies:
+                summ_cnt = int(arch.get("osty_summoners", 0))
+                oatk_cnt = int(arch.get("osty_attacks", 0))
+                if oatk_cnt >= 5 and summ_cnt < 2 and cid not in ("HIGH_FIVE", "SIC_EM", "FETCH"):
+                    score += 8
+                else:
+                    score += 20
         elif cid in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "SEVERANCE"]:
             if "NECRO_SOUL" in synergies:
                 score += 20
