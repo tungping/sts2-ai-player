@@ -86,6 +86,64 @@ class TestDraftWave1Fixes(unittest.TestCase):
         sc_16 = de.evaluate_card(shrug, deck=self._ironclad_mid_act1_deck(), character="IRONCLAD", include_duplicate_penalty=False)
         self.assertAlmostEqual(sc_24, sc_16, delta=2.0)
 
+    def test_risk_gate_borderline_elite_uses_smooth_penalty_not_cliff(self):
+        import os
+        from unittest import mock
+        from sts2_auto.core import route_shop_engine as rse, risk_gate
+        from sts2_auto import state as sts_state
+
+        map_state = {
+            "state_type": "map",
+            "run": {"act": 1, "floor": 7, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {
+                "character": "IRONCLAD",
+                "hp": 64,
+                "max_hp": 80,
+                "gold": 80,
+                "potions": [{"id": "FIRE_POTION", "name": "Fire Potion"}],
+                "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
+                "deck": self._ironclad_mid_act1_deck(),
+            },
+            "map": {
+                "nodes": [
+                    {"col": 0, "row": 7, "type": "Elite", "children": []},
+                    {"col": 1, "row": 7, "type": "Monster", "children": []},
+                ],
+                "next_options": [
+                    {"index": 0, "col": 0, "row": 7, "type": "Elite", "leads_to": []},
+                    {"index": 1, "col": 1, "row": 7, "type": "Monster", "leads_to": []},
+                ],
+            },
+        }
+        old_pending = sts_state.run_history.get("_pending_map_transition")
+        borderline_risks = {
+            "monster": {"p50_hp_loss": 6.0, "p90_hp_loss": 14.0, "rem_hp_p90": 38.0, "lethal_prob": 0.01, "veto": False},
+            "elite": {"p50_hp_loss": 22.0, "p90_hp_loss": 43.0, "rem_hp_p90": 9.0, "lethal_prob": 0.05, "veto": True},
+            "boss": {"p50_hp_loss": 35.0, "p90_hp_loss": 55.0, "rem_hp_p90": 0.0, "lethal_prob": 0.20, "veto": True},
+        }
+        lethal_risks = {
+            **borderline_risks,
+            "elite": {"p50_hp_loss": 35.0, "p90_hp_loss": 50.0, "rem_hp_p90": 2.0, "lethal_prob": 0.25, "veto": True},
+        }
+        try:
+            with mock.patch.dict(os.environ, {"STS2_RISK_GATE_ENABLED": "1"}), \
+                 mock.patch.object(risk_gate, "load_risk_gate", return_value=object()), \
+                 mock.patch.object(risk_gate, "evaluate_map_room_risks", return_value=borderline_risks):
+                sts_state.run_history["_pending_map_transition"] = None
+                picked = []
+                rse.handle_map(map_state, api_post_fn=lambda p: (picked.append(p), {"status": "ok"})[1], yield_for_agent=False)
+                self.assertEqual(picked[0]["index"], 0)  # Borderline rem90=9, let=0.05 still beats Monster (76-6=70 > 48/58)
+
+            with mock.patch.dict(os.environ, {"STS2_RISK_GATE_ENABLED": "1"}), \
+                 mock.patch.object(risk_gate, "load_risk_gate", return_value=object()), \
+                 mock.patch.object(risk_gate, "evaluate_map_room_risks", return_value=lethal_risks):
+                sts_state.run_history["_pending_map_transition"] = None
+                picked2 = []
+                rse.handle_map(map_state, api_post_fn=lambda p: (picked2.append(p), {"status": "ok"})[1], yield_for_agent=False)
+                self.assertEqual(picked2[0]["index"], 1)  # Genuinely lethal elite still hard-vetoed -> Monster
+        finally:
+            sts_state.run_history["_pending_map_transition"] = old_pending
+
 
 if __name__ == "__main__":
     unittest.main()

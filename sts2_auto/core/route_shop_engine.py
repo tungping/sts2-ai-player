@@ -370,15 +370,25 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         if ntype == "Treasure":
             return 85
         if ntype == "Elite":
+            rg_el_adj = 0.0
             if rg_map_risks is not None:
                 el = rg_map_risks["elite"]
-                if el["veto"] or el["lethal_prob"] >= 0.22:
+                el_let = float(el.get("lethal_prob") or 0.0)
+                el_rem90 = float(el.get("rem_hp_p90") or 0.0)
+                sf_hp = float(risk_gate.get_safety_floor_hp())
+                # Hard veto ONLY on genuinely high lethal probability or near-zero worst-case remaining HP;
+                # borderline p90 tail shortfalls use a smooth penalty instead of a 300+ point cliff.
+                if el_let >= float(risk_gate.get_lethal_prob_veto()) or el_rem90 <= 2.0:
                     return -110 if is_lookahead else -240
+                if el_rem90 < sf_hp:
+                    rg_el_adj -= (sf_hp - el_rem90) * 6.0
+                if el_let > 0.08:
+                    rg_el_adj -= (el_let - 0.08) * 300.0
             if is_lookahead:
                 base_el = 35 if ready_for_elite else (-45 if hp_pct >= 0.65 else -95)
                 if rg_map_risks is not None and ready_for_elite and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
                     base_el += 15
-                return base_el
+                return base_el + rg_el_adj * 0.5
             if row_val <= 5 or hp_pct < (elite_min_hp_pct - 0.04) or not ready_for_elite:
                 return -180
             if row_val >= 13 and (hp_pct < 0.82 or deck_power < 5):
@@ -386,7 +396,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             base_el = 92 if (hp_pct >= 0.80 and good_potions >= 1) else 76
             if rg_map_risks is not None and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
                 base_el += 20
-            return base_el
+            return base_el + rg_el_adj
         if ntype == "Unknown":
             if row_val <= 2:
                 return 54
