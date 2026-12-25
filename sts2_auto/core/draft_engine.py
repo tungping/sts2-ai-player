@@ -360,6 +360,99 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     m_fnp = re.search(r"whenever\s+a\s+card\s+is\s+exhausted,\s+gain\s+(\d+)\s+block", desc)
     if m_fnp:
         score += (int(m_fnp.group(1)) * 6.0) / scaling_denom
+    # 11. Generic STS2-native scaling, delayed-turn, X-cost, and tutor mechanics (solo cards only)
+    is_mp_card = any(mp in desc for mp in ("another player", "all players", "other players", "all allies"))
+    if not is_mp_card:
+        # 11a. Delayed next-turn Block / Energy / Summon / Tutor / Retain Hand
+        m_nt_blk = re.search(r"next\s+turn,\s+gain\s+(\d+)\s+block", desc)
+        if m_nt_blk:
+            score += ((int(m_nt_blk.group(1)) * 0.75) / atk_blk_eff_cost) * 2.1
+        m_nt_sum = re.search(r"next\s+turn,\s+summon\s+(\d+)", desc)
+        if m_nt_sum:
+            score += (int(m_nt_sum.group(1)) * 2.2) / util_denom
+        nt_e_match = re.search(r"next\s+turn,.*?\bgain\s+((?:\[[^\]]*energy_icon[^\]]*\]\s*)+)", desc)
+        if nt_e_match:
+            n_nt_e = len(re.findall(r"energy_icon", nt_e_match.group(1)))
+            if n_nt_e > 0:
+                score += (8.0 + max(0, n_nt_e - 1) * 5.0) / max(0.85, 0.75 + 0.25 * cost)
+        m_nt_tut = re.search(r"next\s+turn,\s+put\s+(\d+)\s+cards?\s+from\s+your\s+(?:draw|discard)\s+pile\s+into\s+your\s+hand", desc)
+        if m_nt_tut:
+            score += (min(3, int(m_nt_tut.group(1))) * 10.0) / util_denom
+        if "retain your hand this turn" in desc:
+            score += 6.0
+        # Multi-card discard-pile tutor (e.g. Dredge: Put 3 cards)
+        m_put_multi = re.search(r"put\s+([2-9])\s+cards?\s+from\s+your\s+discard\s+pile\s+into\s+your\s+hand", desc)
+        if m_put_multi:
+            score += (min(3, int(m_put_multi.group(1))) * 11.0) / util_denom
+        # 11b. Turn-start recurring Power engines
+        m_st_str = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+(\d+)\s+strength", desc)
+        if m_st_str:
+            score += 22.0 + int(m_st_str.group(1)) * 6.0
+        if re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+draw\s+(\d+)", desc):
+            score += 24.0 / scaling_denom
+        if re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+add\s+(?:a|1)\s+random\s+power", desc):
+            score += 38.0
+        elif re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+add\s+(?:a|1)\s+random\s+(?:colorless\s+)?card", desc):
+            score += 18.0 / scaling_denom
+        if re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+\d+\s+block\s+for\s+each\s+unique\s+orb", desc):
+            score += 24.0 / scaling_denom
+        if re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+put\s+a\s+random\s+attack\s+from\s+your\s+discard", desc):
+            score += 24.0 / scaling_denom
+        m_st_vig = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+(\d+)\s+vigor", desc)
+        if m_st_vig:
+            score += (int(m_st_vig.group(1)) * 4.5) / scaling_denom
+        if re.search(r"gain\s+\[[^\]]*energy_icon[^\]]*\]\s+at\s+the\s+start\s+of\s+each\s+turn", desc):
+            score += 38.0 / scaling_denom
+        # 11c. Iconic survival / multiplicative / trigger Powers & Skills
+        if "prevent the next time you would lose hp" in desc:
+            score += 38.0 / scaling_denom
+        if "block is not removed at the start of your turn" in desc:
+            score += 32.0
+        if re.search(r"first\s+2\s+cards\s+you\s+play\s+each\s+turn\s+are\s+free", desc):
+            score += 48.0
+        m_play_dmg = re.search(r"whenever\s+you\s+play\s+a\s+card,\s+deal\s+(\d+)\s+damage", desc)
+        if m_play_dmg:
+            score += int(m_play_dmg.group(1)) * 8.0
+        if re.search(r"whenever\s+you\s+play\s+a\s+card,\s+gain\s+\[star_icon", desc):
+            score += 34.0
+        if re.search(r"whenever\s+you\s+apply\s+vulnerable,\s+draw\s+1\s+card", desc):
+            score += 18.0 / scaling_denom
+        m_vuln_pct = re.search(r"vulnerable\s+enemies\s+take\s+an\s+additional\s+(\d+)%\s+damage", desc)
+        if m_vuln_pct:
+            score += min(28.0, int(m_vuln_pct.group(1)) * 0.8) / scaling_denom
+        if re.search(r"your\s+next\s+(?:attack|skill)\s+is\s+played\s+an\s+extra\s+time", desc):
+            score += 20.0 / util_denom
+        if "discard your hand, then draw that many cards" in desc:
+            score += 10.0
+        if "all cards in your hand are free to play this turn" in desc:
+            score += 36.0
+        if re.search(r"next\s+turn,\s+add\s+3\s+copies\s+of\s+that\s+card", desc):
+            score += 30.0
+        if "double your energy" in desc:
+            score += 22.0 / util_denom
+        if "double your block gain" in desc:
+            score += 22.0 / util_denom
+        m_vig = re.search(r"(?<!turn, )gain\s+(\d+)\s+vigor", desc)
+        if m_vig:
+            score += (int(m_vig.group(1)) * 1.2) / util_denom
+        m_obliv = re.search(r"whenever\s+you\s+play\s+a\s+card\s+this\s+turn,\s+apply\s+(\d+)\s+doom", desc)
+        if m_obliv:
+            score += int(m_obliv.group(1)) * 7.0
+        # 11d. High-value X-cost cards
+        if re.search(r"\bchannel\s+x\s+(?:lightning|frost|dark|plasma)", desc):
+            score += 32.0
+        if re.search(r"\bevoke\s+your\s+rightmost\s+orb\s+x\s+times", desc):
+            score += 30.0
+        if re.search(r"enemy\s+loses\s+x\s+strength", desc) or re.search(r"\bapply\s+x\s+weak\b", desc):
+            score += 36.0
+        m_sum_x = re.search(r"\bsummon\s+(\d+)\s+x\s+times", desc)
+        if m_sum_x:
+            score += int(m_sum_x.group(1)) * 7.0
+        # 11e. Conditional Osty AoE+Block (Bone Shards)
+        m_osty_ab = re.search(r"if\s+osty\s+is\s+alive,\s+he\s+deals\s+(\d+)\s+damage\s+to\s+all\s+enemies\s+and\s+you\s+gain\s+(\d+)\s+block", desc)
+        if m_osty_ab:
+            od, ob = int(m_osty_ab.group(1)), int(m_osty_ab.group(2))
+            score += (((od * 1.45) * 2.2 + ob * 2.1) * 0.70) / atk_blk_eff_cost
 
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw in desc:
@@ -463,7 +556,7 @@ def analyze_deck_archetype(deck, character=""):
             analysis["energy_gen_cards"] += 1
         if any(w in desc for w in ["draw", "energy", "gain [star", "retain"]):
             analysis["draw_energy"] += 1
-        if card_id not in {"BASH"} and (applies_vulnerable(card) or "vulnerable" in desc):
+        if applies_vulnerable(card) or "vulnerable" in desc:
             analysis["vuln_enablers"] += 1
 
         if (("lose" in desc and "hp" in desc and re.search(r"lose\s+\d+\s+hp", desc)) or any(w in card_id for w in ["BLOODLETTING", "OFFERING", "HEMOKINESIS", "BREAKTHROUGH", "INFERNO", "BRAND", "CRIMSON_MANTLE", "SPITE"])):
@@ -868,8 +961,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         vuln_cnt = arch.get("vuln_enablers", 0)
         if vuln_cnt == 0:
             score -= 22
+        elif vuln_cnt == 1:
+            score -= 6
         elif vuln_cnt >= 2:
-            score += 20
+            score += 16
 
     if not is_reworked and cid == "EXPECT_A_FIGHT":
         if "IRONCLAD_STRENGTH" in synergies or arch.get("attacks", 0) >= 6:
@@ -981,9 +1076,9 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     non_starter_atks = arch.get("non_starter_attacks", 0)
     tempo_atks = arch.get("tempo_attacks", 0)
 
-    # 1A. Early Act 1 Slow/High-Cost Scaling Penalty: never brick early deck before basic tempo is online!
+    # 1A. Early Act 1 Slow/High-Cost Scaling Penalty: keep Act 2/3 ceiling high without bricking F1-F10 hands.
     is_slow_scaling = (
-        (c_cost >= 3 and (ctype == "Power" or cid in {"REAPER_FORM", "ECHO_FORM", "SERPENT_FORM", "DEMESNE", "VOID_FORM", "END_OF_DAYS", "VOLTAIC", "OUTBREAK", "HOWL_FROM_BEYOND", "REANIMATE"}))
+        (c_cost >= 3 and (ctype == "Power" or cid in {"REAPER_FORM", "ECHO_FORM", "SERPENT_FORM", "DEMESNE", "VOID_FORM", "END_OF_DAYS", "VOLTAIC", "OUTBREAK", "HOWL_FROM_BEYOND", "REANIMATE", "BARRICADE", "CREATIVE_AI", "NIGHTMARE", "BULLET_TIME", "DEMON_FORM"}))
         or (c_cost == 2 and ctype == "Power" and cid not in {"BUFFER", "NECRO_MASTERY", "PYRE", "FAN_OF_KNIVES"})
     )
     if is_slow_scaling and cur_act == 1:

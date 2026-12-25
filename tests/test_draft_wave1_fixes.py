@@ -144,6 +144,29 @@ class TestDraftWave1Fixes(unittest.TestCase):
         finally:
             sts_state.run_history["_pending_map_transition"] = old_pending
 
+    def test_wave3_scaling_powers_delayed_and_bash_vuln_enabler(self):
+        ic_deck = self._ironclad_mid_act1_deck()
+        arch = de.analyze_deck_archetype(ic_deck, "IRONCLAD")
+        self.assertGreaterEqual(arch["vuln_enablers"], 1)  # Bash counts as Vulnerable enabler
+
+        demon_form = {"id": "DEMON_FORM", "name": "Demon Form", "type": "Power", "rarity": "Rare", "cost": "3", "description": "At the start of your turn, gain 3 Strength."}
+        buffer_card = {"id": "BUFFER", "name": "Buffer", "type": "Power", "rarity": "Rare", "cost": "2", "description": "Prevent the next time you would lose HP."}
+        barricade = {"id": "BARRICADE", "name": "Barricade", "type": "Power", "rarity": "Rare", "cost": "3", "description": "Block is not removed at the start of your turn."}
+        invoke = {"id": "INVOKE", "name": "Invoke", "type": "Skill", "rarity": "Common", "cost": "1", "description": "Next turn, Summon 2 and gain [necrobinder_energy_icon.png][necrobinder_energy_icon.png]."}
+        dredge = {"id": "DREDGE", "name": "Dredge", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Put 3 cards from your Discard Pile into your Hand. Exhaust."}
+        tempest = {"id": "TEMPEST", "name": "Tempest", "type": "Skill", "rarity": "Uncommon", "cost": "X", "description": "Channel X Lightning."}
+        malaise = {"id": "MALAISE", "name": "Malaise", "type": "Skill", "rarity": "Rare", "cost": "X", "description": "Enemy loses X Strength. Apply X Weak. Exhaust."}
+        mp_card = {"id": "BELIEVE_IN_YOU", "name": "Believe In You", "type": "Skill", "rarity": "Uncommon", "cost": "0", "description": "Another player gains [colorless_energy_icon.png][colorless_energy_icon.png]."}
+
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(demon_form), 85.0)
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(buffer_card), 78.0)
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(barricade), 78.0)
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(invoke), 58.0)
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(dredge), 75.0)
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(tempest), 70.0)
+        self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(malaise), 82.0)
+        self.assertLessEqual(de.evaluate_card_dynamic_semantics(mp_card), 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()
