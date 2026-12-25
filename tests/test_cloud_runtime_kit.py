@@ -324,6 +324,54 @@ class TestPackCloudRuntime(unittest.TestCase):
             self.assertIn("curl fallback", str(ctx.exception))
             self.assertFalse(os.path.exists(os.path.join(tmp, "0Harmony.dll")))
 
+    def test_persistent_worker_sim_reuses_and_recycles_cleanly(self):
+        created = []
+
+        class FakeProc:
+            def __init__(self):
+                self.alive = True
+                self.closed = False
+                self.proc = self
+                self.timeout_sec = 25.0
+
+            def poll(self):
+                return None if self.alive else 0
+
+            def read_json(self):
+                return {"type": "ready"}
+
+            def close(self):
+                self.alive = False
+                self.closed = True
+
+        def fake_ctor(_dotnet, _dll, timeout_sec=25.0):
+            p = FakeProc()
+            p.timeout_sec = timeout_sec
+            created.append(p)
+            return p
+
+        headless_sampler._close_worker_sim()
+        try:
+            with mock.patch.object(headless_sampler, "HeadlessProcess", side_effect=fake_ctor):
+                s1, r1 = headless_sampler._acquire_worker_sim("dotnet", "sim.dll", 25.0, recycle_every=2)
+                self.assertFalse(r1)
+                headless_sampler._WORKER_SIM_RUNS += 1
+
+                s2, r2 = headless_sampler._acquire_worker_sim("dotnet", "sim.dll", 25.0, recycle_every=2)
+                self.assertTrue(r2)
+                self.assertIs(s1, s2)
+                headless_sampler._WORKER_SIM_RUNS += 1
+
+                # Reached recycle_every=2 -> closes old proc and spawns fresh one
+                s3, r3 = headless_sampler._acquire_worker_sim("dotnet", "sim.dll", 25.0, recycle_every=2)
+                self.assertFalse(r3)
+                self.assertIsNot(s1, s3)
+                self.assertTrue(s1.closed)
+                self.assertEqual(len(created), 2)
+        finally:
+            headless_sampler._close_worker_sim()
+            self.assertTrue(all(p.closed for p in created))
+
 
 if __name__ == "__main__":
     unittest.main()

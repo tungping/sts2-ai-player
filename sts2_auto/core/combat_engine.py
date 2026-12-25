@@ -87,39 +87,62 @@ def _has_any_debuff_card(player):
 
 _SIGNED_STATUS_IDS = frozenset({"STRENGTH", "DEXTERITY", "FOCUS"})
 
+# Re-entrant turn-scoped read-only lookup caches (active only inside beam_search / knapsack
+# where raw player/enemy status & relic lists are strictly read-only, cleared in finally).
+_LOOKUP_CACHE_DEPTH = 0
+_SCOPED_RELIC_CACHE: Dict[Tuple[int, int, str], Any] = {}
+_SCOPED_PSTATUS_CACHE: Dict[Tuple[int, int, str], int] = {}
+_SCOPED_ESTATUS_CACHE: Dict[Tuple[int, int, str], int] = {}
+
+
+def _enter_lookup_cache() -> None:
+    global _LOOKUP_CACHE_DEPTH
+    _LOOKUP_CACHE_DEPTH += 1
+
+
+def _exit_lookup_cache() -> None:
+    global _LOOKUP_CACHE_DEPTH
+    _LOOKUP_CACHE_DEPTH = max(0, _LOOKUP_CACHE_DEPTH - 1)
+    if _LOOKUP_CACHE_DEPTH == 0:
+        _SCOPED_RELIC_CACHE.clear()
+        _SCOPED_PSTATUS_CACHE.clear()
+        _SCOPED_ESTATUS_CACHE.clear()
+
 
 def _status_matches_keyword(sid: str, sname: str, kw: str) -> bool:
-    sid = str(sid or "").strip().upper()
-    sname = str(sname or "").strip().upper()
-    kw = str(kw or "").strip().upper()
+    sid = sid.strip().upper() if isinstance(sid, str) else str(sid or "").strip().upper()
+    sname = sname.strip().upper() if isinstance(sname, str) else str(sname or "").strip().upper()
+    kw = kw.strip().upper() if isinstance(kw, str) else str(kw or "").strip().upper()
     if sid == kw or sname == kw:
         return True
     if kw in _SIGNED_STATUS_IDS:
-        if any(p in sid for p in ("LOSE_", "TEMPORARY_", "TEMP_")):
+        if "LOSE_" in sid or "TEMPORARY_" in sid or "TEMP_" in sid:
             return False
         if (
-            sid == kw
-            or sid == f"{kw}_POWER"
+            sid == f"{kw}_POWER"
             or sid.endswith("." + kw)
             or sid.endswith("." + f"{kw}_POWER")
-            or (sname and (sname == kw or sname == f"{kw}_POWER"))
+            or (sname and sname == f"{kw}_POWER")
         ):
             return True
         return False
     if sid.endswith("." + kw) or sid.endswith("_" + kw):
         return True
-    if kw in sid or kw in sname:
-        return True
-    return False
+    return (kw in sid) or (kw in sname)
 
 
 def get_enemy_status_amount(enemy, keyword):
     if not enemy:
         return 0
-    s_list = enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []
+    s_list = enemy.get("status") or enemy.get("statuses") or enemy.get("powers")
     if not s_list:
         return 0
-    kw = str(keyword or "").upper()
+    kw = keyword.upper() if isinstance(keyword, str) else str(keyword or "").upper()
+    if _LOOKUP_CACHE_DEPTH > 0 and isinstance(s_list, list):
+        ck = (id(s_list), len(s_list), kw)
+        hit = _SCOPED_ESTATUS_CACHE.get(ck)
+        if hit is not None:
+            return hit
     total = 0
     is_signed = kw in _SIGNED_STATUS_IDS
     for s in s_list:
@@ -132,6 +155,8 @@ def get_enemy_status_amount(enemy, keyword):
         elif isinstance(s, str):
             if _status_matches_keyword(s.upper(), "", kw):
                 total += 1
+    if _LOOKUP_CACHE_DEPTH > 0 and isinstance(s_list, list):
+        _SCOPED_ESTATUS_CACHE[(id(s_list), len(s_list), kw)] = total
     return total
 
 
@@ -253,10 +278,15 @@ def _compute_poison_with_slippery(cur_poison: int, cur_accel: int, rem_slip: int
 def get_player_status_amount(player, keyword):
     if not player:
         return 0
-    s_list = player.get("status") or player.get("statuses") or player.get("powers") or []
+    s_list = player.get("status") or player.get("statuses") or player.get("powers")
     if not s_list:
         return 0
-    kw = str(keyword or "").upper()
+    kw = keyword.upper() if isinstance(keyword, str) else str(keyword or "").upper()
+    if _LOOKUP_CACHE_DEPTH > 0 and isinstance(s_list, list):
+        ck = (id(s_list), len(s_list), kw)
+        hit = _SCOPED_PSTATUS_CACHE.get(ck)
+        if hit is not None:
+            return hit
     total = 0
     is_signed = kw in _SIGNED_STATUS_IDS
     for s in s_list:
@@ -269,6 +299,8 @@ def get_player_status_amount(player, keyword):
         elif isinstance(s, str):
             if _status_matches_keyword(s.upper(), "", kw):
                 total += 1
+    if _LOOKUP_CACHE_DEPTH > 0 and isinstance(s_list, list):
+        _SCOPED_PSTATUS_CACHE[(id(s_list), len(s_list), kw)] = total
     return total
 
 def _compute_player_debuff_eot_damage(player, init_enemies=None, sim_enemies=None, is_dead_pre_fn=None):
@@ -469,16 +501,31 @@ def get_remaining_card_play_limit(player, hand=None, battle=None):
     reasons.extend(f"{label} (remaining {max(0, rem_v)})" for rem_v, label in rel_caps)
     return rem, reasons
 
+_RELIC_MISS = object()
+
+
 def get_player_relic(player, relic_keyword):
     if not player:
         return None
+    relics = player.get("relics")
+    if not relics:
+        return None
     kw = relic_keyword.upper()
-    for r in player.get("relics", []):
+    if _LOOKUP_CACHE_DEPTH > 0 and isinstance(relics, list):
+        ck = (id(relics), len(relics), kw)
+        hit = _SCOPED_RELIC_CACHE.get(ck, _RELIC_MISS)
+        if hit is not _RELIC_MISS:
+            return hit
+    found = None
+    for r in relics:
         rid = str(r.get("id", "")).upper()
         rname = str(r.get("name", "")).upper().replace(" ", "_").replace("-", "_")
         if kw in rid or kw in rname:
-            return r
-    return None
+            found = r
+            break
+    if _LOOKUP_CACHE_DEPTH > 0 and isinstance(relics, list):
+        _SCOPED_RELIC_CACHE[(id(relics), len(relics), kw)] = found
+    return found
 
 
 def player_has_relic(player, relic_keyword):
@@ -957,19 +1004,33 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
             return max(0, v) * replay_mult
     return 0
 
+_ORB_KIND_CACHE: Dict[str, str] = {}
+
+
 def _orb_kind(orb):
-    oid = str(orb.get("id", "") or orb.get("name", "")).lower()
+    raw = orb.get("id") or orb.get("name") or ""
+    if isinstance(raw, str):
+        hit = _ORB_KIND_CACHE.get(raw)
+        if hit is not None:
+            return hit
+        oid = raw.lower()
+    else:
+        oid = str(raw).lower()
     if "lightning" in oid:
-        return "lightning"
-    if "dark" in oid:
-        return "dark"
-    if "glass" in oid:
-        return "glass"
-    if "frost" in oid:
-        return "frost"
-    if "plasma" in oid:
-        return "plasma"
-    return ""
+        res = "lightning"
+    elif "dark" in oid:
+        res = "dark"
+    elif "glass" in oid:
+        res = "glass"
+    elif "frost" in oid:
+        res = "frost"
+    elif "plasma" in oid:
+        res = "plasma"
+    else:
+        res = ""
+    if isinstance(raw, str) and len(_ORB_KIND_CACHE) < 256:
+        _ORB_KIND_CACHE[raw] = res
+    return res
 
 
 def evoke_single_orb_damage(orb, enemy, alive_enemies=None, player=None):
@@ -8534,6 +8595,62 @@ def beam_search_best_turn_action(
     max_cards_to_play: Optional[int] = None,
     combat_state: Optional[Dict[str, Any]] = None,
 ):
+    _enter_lookup_cache()
+    try:
+        return _beam_search_best_turn_action_impl(
+            hand=hand,
+            energy=energy,
+            stars=stars,
+            player=player,
+            alive_enemies=alive_enemies,
+            enemy_threats=enemy_threats,
+            enemy_priority_fn=enemy_priority_fn,
+            is_minion_fn=is_minion_fn,
+            effective_block=effective_block,
+            hand_status_dmg=hand_status_dmg,
+            orbs=orbs,
+            orb_empty_slots=orb_empty_slots,
+            round_num=round_num,
+            is_dps_race=is_dps_race,
+            has_enrage=has_enrage,
+            acceptable_chip=acceptable_chip,
+            begone_skip=begone_skip,
+            has_fogmog_alive=has_fogmog_alive,
+            session_cache=session_cache,
+            state_bucket=state_bucket,
+            _out_details=_out_details,
+            max_cards_to_play=max_cards_to_play,
+            combat_state=combat_state,
+        )
+    finally:
+        _exit_lookup_cache()
+
+
+def _beam_search_best_turn_action_impl(
+    hand,
+    energy,
+    stars,
+    player,
+    alive_enemies,
+    enemy_threats,
+    enemy_priority_fn,
+    is_minion_fn,
+    effective_block,
+    hand_status_dmg,
+    orbs=None,
+    orb_empty_slots=0,
+    round_num=1,
+    is_dps_race=False,
+    has_enrage=False,
+    acceptable_chip=2,
+    begone_skip=False,
+    has_fogmog_alive=False,
+    session_cache=None,
+    state_bucket=None,
+    _out_details: Optional[Dict[str, Any]] = None,
+    max_cards_to_play: Optional[int] = None,
+    combat_state: Optional[Dict[str, Any]] = None,
+):
     """
     Turn-level Forward Beam Search + Transposition Table (State Deduplication).
     Jointly optimizes multi-card play sequences across:
@@ -8735,19 +8852,98 @@ def beam_search_best_turn_action(
         ))
     )
 
+    # Pre-extract turn-invariant passive EOT scalars once per beam search (100% equivalent to compute_sim_passive_eot_damage)
+    _eot_has_cables = player_has_relic(player, "GOLD_PLATED_CABLES")
+    _eot_base_focus = get_player_status_amount(player, "FOCUS") if player else 0
+    _eot_consuming_cnt = get_player_status_amount(player, "CONSUMING_SHADOW") if player else 0
+    _eot_thunder = get_player_status_amount(player, "THUNDER") if (player and _eot_consuming_cnt > 0) else 0
+    _eot_hailstorm = get_player_status_amount(player, "HAILSTORM") if player else 0
+    _eot_static_aoe = 0
+    if player:
+        for _ps in (player.get("status") or player.get("statuses") or player.get("powers") or ()):
+            _psid = str(_ps.get("id", "")).upper()
+            if "THE_BOMB" in _psid and int(_ps.get("amount") or 0) == 1:
+                _mb = re.search(r"deal\s+(\d+)\s+damage", str(_ps.get("description", "")), re.IGNORECASE)
+                _eot_static_aoe += int(_mb.group(1)) if _mb else 40
+        _cal = get_player_relic(player, "STONE_CALENDAR")
+        if _cal and (round_num == 7 or _cal.get("counter") == 7):
+            _mc = re.search(r"deal\s+(\d+)\s+damage", str(_cal.get("description", "")), re.IGNORECASE)
+            _eot_static_aoe += int(_mc.group(1)) if _mc else 52
+
     def _sim_pre_attack_hp_loss(en, cur_accel, sim_node=None):
         if sim_node is not None and (has_passive_eot_sources or sim_node.get("orbs")):
-            alive_refs = [e.get("raw_ref") for e in sim_node.get("enemies", []) if e.get("hp", 0) > 0 and e.get("raw_ref")]
-            eot_d = compute_sim_passive_eot_damage(
-                sim_node,
-                en.get("raw_ref") or en,
-                player,
-                alive_enemies=alive_refs if alive_refs else alive_enemies,
-                round_num=round_num,
-            )
+            _cache = sim_node.get("_eot_cache")
+            if _cache is None:
+                _cache = {}
+                sim_node["_eot_cache"] = _cache
+            _ck = (id(en), en["hp"], en["block"], en["poison"], cur_accel)
+            _hit = _cache.get(_ck)
+            if _hit is not None:
+                return _hit
+            s_orbs = sim_node.get("orbs") or ()
+            eot_d = _eot_static_aoe
+            if s_orbs:
+                sim_en_list = sim_node.get("enemies") or ()
+                alive_cnt = 0
+                min_raw_hp = 9999
+                for _se in sim_en_list:
+                    if _se.get("hp", 0) > 0:
+                        _rr = _se.get("raw_ref")
+                        if _rr:
+                            alive_cnt += 1
+                            if _eot_consuming_cnt > 0:
+                                _rhp = int(_rr.get("hp", 9999))
+                                if _rhp < min_raw_hp:
+                                    min_raw_hp = _rhp
+                if alive_cnt == 0:
+                    alive_cnt = len(alive_enemies) if alive_enemies else 1
+                    if _eot_consuming_cnt > 0 and alive_enemies:
+                        min_raw_hp = min((int(e.get("hp", 9999)) for e in alive_enemies if isinstance(e, dict)), default=9999)
+                f_delta = int(sim_node.get("focus", 0))
+                tot_focus = _eot_base_focus + f_delta
+                has_frost = False
+                for _idx, _orb in enumerate(s_orbs):
+                    _kind = _orb_kind(_orb)
+                    if _kind == "frost":
+                        has_frost = True
+                        continue
+                    if _kind == "glass":
+                        if _orb.get("_channeled_in_sim"):
+                            _pval = max(0, int(_orb.get("base_p", 4)) + tot_focus)
+                        else:
+                            _pval = max(0, int(_orb.get("passive_val") or 0) + f_delta)
+                        _tr = 2 if (_idx == 0 and _eot_has_cables) else 1
+                        for _t in range(_tr):
+                            eot_d += max(0, _pval - _t)
+                    elif _kind == "lightning" and alive_cnt == 1:
+                        if _orb.get("_channeled_in_sim"):
+                            _pval = max(0, int(_orb.get("base_p", 3)) + tot_focus)
+                        else:
+                            _pval = max(0, int(_orb.get("passive_val") or 0) + f_delta)
+                        eot_d += _pval * (2 if (_idx == 0 and _eot_has_cables) else 1)
+                if _eot_consuming_cnt > 0:
+                    _raw_en = en.get("raw_ref") or en
+                    _en_raw_hp = int(_raw_en.get("hp", 9999))
+                    for _orb in s_orbs[-_eot_consuming_cnt:]:
+                        _kind = _orb_kind(_orb)
+                        if _kind == "glass":
+                            _ev = max(0, (int(_orb.get("base_e", 4)) + tot_focus) if _orb.get("_channeled_in_sim") else (int(_orb.get("evoke_val") or 0) + f_delta))
+                            eot_d += _ev
+                        elif _kind == "lightning" and alive_cnt <= 1:
+                            _ev = max(0, (int(_orb.get("base_e", 8)) + tot_focus) if _orb.get("_channeled_in_sim") else (int(_orb.get("evoke_val") or 0) + f_delta))
+                            eot_d += _ev + _eot_thunder
+                        elif _kind == "dark" and (alive_cnt <= 1 or _en_raw_hp <= min_raw_hp):
+                            _ev = max(0, (int(_orb.get("base_e", 6)) + tot_focus) if _orb.get("_channeled_in_sim") else (int(_orb.get("evoke_val") or 0) + f_delta))
+                            eot_d += _ev
+                if has_frost and _eot_hailstorm > 0:
+                    eot_d += _eot_hailstorm
         elif sim_node is not None:
+            _cache = None
+            _ck = None
             eot_d = 0
         else:
+            _cache = None
+            _ck = None
             eot_d = int(en.get("eot_dmg", 0))
         is_intan = int(en.get("intangible") or 0) > 0
         rem_slip_eot = max(0, int(en.get("slippery") or 0))
@@ -8771,6 +8967,8 @@ def beam_search_best_turn_action(
         tot = unblk_eot + p_dmg
         if en.get("has_hardened_shell"):
             tot = min(tot, max(0, int(en.get("hardened_shell_rem") or 0)))
+        if _cache is not None:
+            _cache[_ck] = tot
         return tot
 
     def is_enemy_dead_pre_attack(en, cur_accel, sim_node=None):

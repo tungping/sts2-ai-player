@@ -16,6 +16,7 @@ Emits structured `combat_outcome` and `macro_decision` JSONL records via
 from __future__ import annotations
 
 import argparse
+import atexit
 from collections import deque
 import concurrent.futures
 import copy
@@ -1664,6 +1665,62 @@ def build_macro_decision_dict(
     }
 
 
+_WORKER_SIM: Optional[HeadlessProcess] = None
+_WORKER_SIM_KEY: Optional[Tuple[str, str]] = None
+_WORKER_SIM_RUNS: int = 0
+
+
+def _close_worker_sim() -> None:
+    global _WORKER_SIM, _WORKER_SIM_KEY, _WORKER_SIM_RUNS
+    if _WORKER_SIM is not None:
+        try:
+            _WORKER_SIM.close()
+        except Exception:
+            pass
+    _WORKER_SIM = None
+    _WORKER_SIM_KEY = None
+    _WORKER_SIM_RUNS = 0
+
+
+atexit.register(_close_worker_sim)
+
+
+def _acquire_worker_sim(
+    dotnet_bin: str,
+    dll_path: str,
+    timeout_sec: float,
+    recycle_every: int,
+) -> Tuple[HeadlessProcess, bool]:
+    """
+    Returns `(sim, was_reused)`. When `recycle_every > 1`, reuses one persistent
+    `Sts2Headless` child process per worker across up to `recycle_every` runs,
+    eliminating ~1.5-2.0s of cold .NET CLR + Harmony + sts2.dll boot per run.
+    """
+    global _WORKER_SIM, _WORKER_SIM_KEY, _WORKER_SIM_RUNS
+    key = (dotnet_bin, dll_path)
+    if (
+        recycle_every > 1
+        and _WORKER_SIM is not None
+        and _WORKER_SIM_KEY == key
+        and _WORKER_SIM_RUNS < recycle_every
+        and _WORKER_SIM.proc.poll() is None
+    ):
+        _WORKER_SIM.timeout_sec = timeout_sec
+        return _WORKER_SIM, True
+
+    _close_worker_sim()
+    sim = HeadlessProcess(dotnet_bin, dll_path, timeout_sec=timeout_sec)
+    ready = sim.read_json()
+    if ready.get("type") != "ready":
+        sim.close()
+        raise RuntimeError(f"bad_ready:{ready}")
+    if recycle_every > 1:
+        _WORKER_SIM = sim
+        _WORKER_SIM_KEY = key
+        _WORKER_SIM_RUNS = 0
+    return sim, False
+
+
 def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     """
     Executes one full headless STS2 run in an isolated worker process and returns
@@ -1681,6 +1738,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     catalog_path = str(config["catalog_path"])
     max_steps = int(config.get("max_steps") or 2600)
     timeout_sec = float(config.get("timeout_sec") or 25.0)
+    recycle_every = max(1, int(config.get("recycle_every") or 50))
     record_macro = bool(config.get("record_macro", True))
     record_turns = bool(config.get("record_turns", False))
     use_risk_gate = bool(config.get("risk_gate", False))
@@ -1700,7 +1758,9 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     records: List[Dict[str, Any]] = []
     combat_count = 0
     macro_count = 0
-    sim = HeadlessProcess(dotnet_bin, dll_path, timeout_sec=timeout_sec)
+    sim: Optional[HeadlessProcess] = None
+    was_reused = False
+    keep_sim = False
 
     # Active combat tracker
     active_combat: Optional[Dict[str, Any]] = None
@@ -1767,24 +1827,25 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
 
     step = 0
     try:
-        ready = sim.read_json()
-        if ready.get("type") != "ready":
-            return {
-                "seed": seed,
-                "completed": False,
-                "victory": False,
-                "error": f"bad_ready:{ready}",
-                "elapsed_sec": round(time.monotonic() - t0, 3),
-                "records": records,
-            }
-
-        state = sim.send({
+        sim, was_reused = _acquire_worker_sim(dotnet_bin, dll_path, timeout_sec, recycle_every)
+        start_payload = {
             "cmd": "start_run",
             "character": character,
             "ascension": ascension,
             "seed": seed,
             "lang": "en",
-        })
+        }
+        state = sim.send(start_payload)
+        if (
+            was_reused
+            and state.get("type") == "error"
+            and "State is already set" in str(state.get("message") or "")
+        ):
+            # Backwards-compatibility fallback for older Sts2Headless builds without StartRun CleanUp.
+            _close_worker_sim()
+            recycle_every = 1
+            sim, was_reused = _acquire_worker_sim(dotnet_bin, dll_path, timeout_sec, 1)
+            state = sim.send(start_payload)
 
         stuck_count = 0
         last_state_sig = None
@@ -1855,6 +1916,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
             # ── 1. GAME OVER ────────────────────────────────────────────────
             if decision == "game_over":
                 victory = bool(state.get("victory"))
+                keep_sim = (recycle_every > 1)
                 return {
                     "seed": seed,
                     "completed": True,
@@ -2394,7 +2456,14 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
             "records": records,
         }
     finally:
-        sim.close()
+        global _WORKER_SIM_RUNS
+        if keep_sim and sim is not None and sim is _WORKER_SIM and sim.proc.poll() is None:
+            _WORKER_SIM_RUNS += 1
+        elif sim is not None:
+            if sim is _WORKER_SIM:
+                _close_worker_sim()
+            else:
+                sim.close()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2433,6 +2502,12 @@ def main() -> int:
     parser.add_argument("--no-macro", action="store_true", help="Only emit combat_outcome records")
     parser.add_argument("--record-turns", action="store_true", help="Also emit per-turn combat_turn_snapshot records for V_theta training")
     parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument(
+        "--recycle-every",
+        type=int,
+        default=50,
+        help="Reuse one persistent Sts2Headless worker process for N consecutive runs (1 = cold boot every run)",
+    )
     parser.add_argument("--risk-gate", action="store_true", help="Enable Track-2 Quantile Risk Gate in OOC cruise")
     parser.add_argument("--combat-value", action="store_true", help="Enable Refine 1B Beam Search Leaf Value Model V_theta(s)")
     parser.add_argument("--synergy-head", action="store_true", help="Enable Refine 4 Set-Attention Synergy & Upside Head")
@@ -2464,6 +2539,7 @@ def main() -> int:
             "dotnet_bin": dotnet_bin,
             "catalog_path": args.catalog,
             "timeout_sec": args.timeout,
+            "recycle_every": max(1, int(args.recycle_every)),
             "record_macro": not args.no_macro,
             "record_turns": bool(args.record_turns),
             "risk_gate": bool(args.risk_gate),
@@ -2489,27 +2565,30 @@ def main() -> int:
 
     max_workers = max(1, min(args.workers, len(jobs)))
     if max_workers == 1:
-        for idx, job in enumerate(jobs, 1):
-            res = run_single_episode(job)
-            recs = res.pop("records", [])
-            if not args.no_telemetry:
-                write_records_atomic(recs, output_path)
-            results.append(res)
-            total_combats += int(res.get("combats") or 0)
-            total_macros += int(res.get("macros") or 0)
-            if res.get("completed"):
-                completed += 1
-            else:
-                errors += 1
-            if res.get("victory"):
-                wins += 1
-            status = "WIN" if res.get("victory") else ("LOSS" if res.get("completed") else f"ERR({res.get('error')})")
-            print(
-                f"  [{idx:3d}/{len(jobs)}] {res['seed']}: {status} | "
-                f"A{res.get('act', '?')} F{res.get('floor', '?')} | "
-                f"combats={res.get('combats', 0)} steps={res.get('steps', 0)} ({res.get('elapsed_sec', 0):.1f}s)",
-                flush=True,
-            )
+        try:
+            for idx, job in enumerate(jobs, 1):
+                res = run_single_episode(job)
+                recs = res.pop("records", [])
+                if not args.no_telemetry:
+                    write_records_atomic(recs, output_path)
+                results.append(res)
+                total_combats += int(res.get("combats") or 0)
+                total_macros += int(res.get("macros") or 0)
+                if res.get("completed"):
+                    completed += 1
+                else:
+                    errors += 1
+                if res.get("victory"):
+                    wins += 1
+                status = "WIN" if res.get("victory") else ("LOSS" if res.get("completed") else f"ERR({res.get('error')})")
+                print(
+                    f"  [{idx:3d}/{len(jobs)}] {res['seed']}: {status} | "
+                    f"A{res.get('act', '?')} F{res.get('floor', '?')} | "
+                    f"combats={res.get('combats', 0)} steps={res.get('steps', 0)} ({res.get('elapsed_sec', 0):.1f}s)",
+                    flush=True,
+                )
+        finally:
+            _close_worker_sim()
     else:
         with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as pool:
             fut_map = {pool.submit(run_single_episode, job): job["seed"] for job in jobs}

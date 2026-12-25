@@ -119,6 +119,9 @@ if [[ "${WORKERS}" == "auto" ]]; then
     WORKERS=8
   elif [[ "${DETECTED_CPUS}" -lt 1 ]]; then
     WORKERS=1
+  elif [[ "${DETECTED_CPUS}" -le 3 ]]; then
+    # Overlap Python CPU with dotnet IPC on small 2-3 vCPU cloud VMs.
+    WORKERS=$((DETECTED_CPUS + 1))
   else
     WORKERS="${DETECTED_CPUS}"
   fi

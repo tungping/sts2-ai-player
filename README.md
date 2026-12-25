@@ -141,12 +141,12 @@ python3 -u autoplay.py 10
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
 │   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主与 --risk-gate / --combat-value / --synergy-head / --record-turns）
+│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主、常驻 worker 进程复用 --recycle-every 与 --risk-gate / --combat-value / --synergy-head / --record-turns）
 │   ├── pack_cloud_runtime.py                # 最小私有云端运行时打包/校验器（产出 ~5 MB .local/export/sts2_cloud_runtime_*.tar.gz，含纯 IL PE 架构自动对齐与 .NET 10 Harmony 适配，绝不进 Git）
 │   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3、多职业采样并打包纯遥测 .tar.gz）
 │   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
-│   ├── build_synergy_dataset.py             # 5 职业长程轨迹与 58 维去重实体 Token 数据集构建与打包器
+│   ├── build_synergy_dataset.py             # 5 职业长程轨迹与 59 维去重实体 Token 数据集构建与打包器
 │   ├── colab_train_risk_gate.py             # LightGBM P50/P90/Lethal 训练、A10 Conformal 校准与扁平 JSON 树导出器
 │   ├── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
 │   ├── colab_train_synergy_head.py          # Colab GPU 两阶段去混淆 Set-Attention + PMA 上尾联动模型 PyTorch 训练与 JSON 导出器
