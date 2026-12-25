@@ -113,7 +113,7 @@ class TestSynergyHead(unittest.TestCase):
             + [{"id": "ZAP", "name": "Zap"}, {"id": "COOLHEADED", "name": "Coolheaded"}]
         )
         cands = [
-            {"index": 0, "id": "DEFRAGMENT", "name": "Defragment", "type": "Power", "cost": 1},
+            {"index": 0, "id": "GLACIER", "name": "Glacier", "type": "Skill", "cost": 2},
             {"index": 1, "id": "CLUMSY", "name": "Clumsy", "type": "Curse"},
         ]
         # Safe candidate gets positive upside bonus; vetoed candidate NEVER gets > 0; Curse skipped

@@ -29,4 +29,5 @@ mod/**/bin/
 mod/**/obj/
 mod/**/*.dll
 .local/
+sts2_auto/samples/
 

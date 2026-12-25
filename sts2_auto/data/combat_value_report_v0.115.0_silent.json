@@ -2,131 +2,131 @@
   "build_id": "v0.115.0",
   "character": "SILENT",
   "feature_schema_hash": "6fc8d0d6237aaa4b",
-  "train_rows": 39078,
-  "val_rows": 4851,
-  "test_rows": 4961,
+  "train_rows": 35576,
+  "val_rows": 4534,
+  "test_rows": 3565,
   "trees": {
     "rem_hp_loss": 160,
-    "lethal_prob": 159
+    "lethal_prob": 158
   },
   "parity_max_abs_diff": {
-    "rem_hp_loss": 8.6e-06,
+    "rem_hp_loss": 8e-06,
     "lethal_prob": 1.6e-06
   },
   "test_metrics": {
     "all": {
-      "n": 4961,
-      "mae_hp_loss": 4.8069,
-      "const_mae_hp_loss": 9.6142,
-      "mae_improvement_pct": 50.0,
-      "rmse_hp_loss": 8.2795,
-      "lethal_rate": 0.1353,
-      "lethal_auroc": 0.967,
-      "lethal_brier": 0.0489
+      "n": 3565,
+      "mae_hp_loss": 4.1999,
+      "const_mae_hp_loss": 9.5543,
+      "mae_improvement_pct": 56.04,
+      "rmse_hp_loss": 7.1126,
+      "lethal_rate": 0.1551,
+      "lethal_auroc": 0.9594,
+      "lethal_brier": 0.0576
     },
     "a10": {
-      "n": 2265,
-      "mae_hp_loss": 3.9245,
-      "const_mae_hp_loss": 9.8389,
-      "mae_improvement_pct": 60.11,
-      "rmse_hp_loss": 7.0309,
-      "lethal_rate": 0.1581,
-      "lethal_auroc": 0.9788,
-      "lethal_brier": 0.0435
+      "n": 3565,
+      "mae_hp_loss": 4.1999,
+      "const_mae_hp_loss": 9.5543,
+      "mae_improvement_pct": 56.04,
+      "rmse_hp_loss": 7.1126,
+      "lethal_rate": 0.1551,
+      "lethal_auroc": 0.9594,
+      "lethal_brier": 0.0576
     },
     "boss": {
-      "n": 922,
-      "mae_hp_loss": 6.9377,
-      "const_mae_hp_loss": 21.7722,
-      "mae_improvement_pct": 68.14,
-      "rmse_hp_loss": 10.5172,
-      "lethal_rate": 0.4772,
-      "lethal_auroc": 0.9052,
-      "lethal_brier": 0.1314
+      "n": 518,
+      "mae_hp_loss": 5.4552,
+      "const_mae_hp_loss": 20.0425,
+      "mae_improvement_pct": 72.78,
+      "rmse_hp_loss": 9.4802,
+      "lethal_rate": 0.4942,
+      "lethal_auroc": 0.8356,
+      "lethal_brier": 0.1704
     },
     "elite": {
-      "n": 343,
-      "mae_hp_loss": 8.3394,
-      "const_mae_hp_loss": 15.7376,
-      "mae_improvement_pct": 47.01,
-      "rmse_hp_loss": 11.2154,
-      "lethal_rate": 0.2041,
-      "lethal_auroc": 0.9155,
-      "lethal_brier": 0.0856
+      "n": 503,
+      "mae_hp_loss": 8.3207,
+      "const_mae_hp_loss": 20.3777,
+      "mae_improvement_pct": 59.17,
+      "rmse_hp_loss": 10.9747,
+      "lethal_rate": 0.3579,
+      "lethal_auroc": 0.8478,
+      "lethal_brier": 0.1508
     },
     "act2_3": {
-      "n": 1326,
-      "mae_hp_loss": 7.1456,
-      "const_mae_hp_loss": 12.871,
-      "mae_improvement_pct": 44.48,
-      "rmse_hp_loss": 11.0303,
-      "lethal_rate": 0.2059,
-      "lethal_auroc": 0.9362,
-      "lethal_brier": 0.0764
+      "n": 464,
+      "mae_hp_loss": 6.9027,
+      "const_mae_hp_loss": 12.4612,
+      "mae_improvement_pct": 44.61,
+      "rmse_hp_loss": 10.3816,
+      "lethal_rate": 0.278,
+      "lethal_auroc": 0.9377,
+      "lethal_brier": 0.0802
     }
   },
   "top_features_by_gain": [
     [
       "total_enemy_hp",
-      655514.9
-    ],
-    [
-      "max_enemy_hp",
-      115025.1
+      600671.6
     ],
     [
       "hp_current",
-      80011.9
+      109061.6
     ],
     [
-      "enc_is_status_heavy",
-      27471.2
-    ],
-    [
-      "hp_ratio",
-      25403.8
+      "max_enemy_hp",
+      77947.4
     ],
     [
       "room_is_monster",
-      18286.4
+      30805.5
     ],
     [
-      "floor",
-      18054.6
-    ],
-    [
-      "enc_is_multi_enemy",
-      17288.0
-    ],
-    [
-      "enemy_hp_ratio",
-      14880.0
+      "enc_is_status_heavy",
+      26608.9
     ],
     [
       "room_is_elite",
-      11469.6
-    ],
-    [
-      "total_enemy_poison",
-      10170.0
+      22274.6
     ],
     [
       "max_enemy_strength",
-      9423.1
+      16856.1
     ],
     [
-      "total_enemy_block",
-      9156.5
+      "enc_is_multi_enemy",
+      16583.0
     ],
     [
-      "ascension",
-      8346.1
+      "hp_ratio",
+      14996.6
+    ],
+    [
+      "enemy_hp_ratio",
+      12851.4
+    ],
+    [
+      "floor",
+      10084.7
+    ],
+    [
+      "round_num",
+      8429.0
+    ],
+    [
+      "min_enemy_hp",
+      6875.7
+    ],
+    [
+      "total_enemy_poison",
+      6462.9
     ],
     [
       "deck_upgraded_ratio",
-      8341.3
+      6456.3
     ]
   ],
-  "bundle_size_bytes": 537244,
-  "train_elapsed_sec": 7.61
+  "bundle_size_bytes": 530518,
+  "train_elapsed_sec": 5.12
 }

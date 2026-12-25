@@ -276,8 +276,23 @@ def main(argv=None) -> int:
         help="Output .tar.gz path",
     )
     parser.add_argument("--build-id", default="v0.115.0")
+    parser.add_argument(
+        "--telemetry-dir",
+        default="",
+        help="Optional root dir containing per-character subdirs (<dir>/<char_lower>/*.jsonl) or flat *.jsonl",
+    )
     args = parser.parse_args(argv)
-    meta = build_synergy_dataset(output_tar_gz=args.out, build_id=args.build_id)
+    tmap = DEFAULT_TELEMETRY_MAP
+    if args.telemetry_dir:
+        root = os.path.abspath(args.telemetry_dir)
+        tmap = {}
+        for ch in sh.CHARACTER_VOCAB:
+            sub = os.path.join(root, ch.lower())
+            if os.path.isdir(sub):
+                tmap[ch] = [os.path.join(sub, "*.jsonl")]
+            else:
+                tmap[ch] = [os.path.join(root, "*.jsonl")]
+    meta = build_synergy_dataset(output_tar_gz=args.out, build_id=args.build_id, telemetry_map=tmap)
     print(json.dumps(meta, indent=2))
     return 0
 
