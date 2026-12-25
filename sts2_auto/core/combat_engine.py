@@ -602,6 +602,14 @@ def _is_x_cost_card(card: Dict[str, Any]) -> bool:
     return _norm_card_id(card.get("id")) in _X_COST_CARD_IDS
 
 
+def _is_x_star_card(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("star_cost", "")).strip().upper() == "X":
+        return True
+    return _norm_card_id(card.get("id")) == "STARDUST"
+
+
 def _card_effective_x_yield(card: Dict[str, Any], current_energy: int, player: Optional[Dict[str, Any]] = None) -> int:
     eff_x = _effective_x_value(current_energy, player)
     if not isinstance(card, dict):
@@ -1606,7 +1614,7 @@ def _is_finisher_card(cid: str, desc_low: str) -> bool:
     return cid == "FINISHER" or ("for each attack" in desc_low and "played this turn" in desc_low)
 
 
-def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, bonus_melodies=0, player=None):
+def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, bonus_melodies=0, player=None, current_stars=None):
     if card.get("type") == "Power":
         return 0
     desc_low = (card.get("description") or "").lower()
@@ -1645,6 +1653,9 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
     m_times = re.search(r"(\d+)\s+times", desc_low)
     if m_times and "evoke" not in desc_low:
         return int(m_times.group(1))
+    if _is_x_star_card(card) and "x times" in desc_low and "evoke" not in desc_low:
+        eff_s = current_stars if current_stars is not None else int((player or {}).get("stars") or 0)
+        return max(0, int(eff_s))
     if str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
         return _effective_x_value(current_energy, player)
     return 1
@@ -1658,7 +1669,7 @@ def _player_atk_debuff_mult(player: Optional[Dict[str, Any]]) -> float:
     return weak_m * shrink_m
 
 
-def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, force_weak=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None, slow_override=None):
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, force_weak=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None, slow_override=None, current_stars=None):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
         return 0
@@ -1782,6 +1793,11 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                 m_times = re.search(r"(\d+)\s+times", desc_low)
                 if m_times and "evoke" not in desc_low:
                     hits = int(m_times.group(1))
+                elif _is_x_star_card(card) and "x times" in desc_low and "evoke" not in desc_low:
+                    eff_s = current_stars if current_stars is not None else int((player or {}).get("stars") or 0)
+                    hits = max(0, int(eff_s))
+                    if hits == 0:
+                        return 0
                 elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
                     hits = _effective_x_value(current_energy, player)
             base_dmg = hit_dmg * hits
@@ -2304,7 +2320,7 @@ def solve_lethal_knapsack(
     pen_nib_baked_knap = (pen_nib_init_knap == 9)
     kusa_init_knap = _safe_kusarigama_init(player, alive_enemy_count)
 
-    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0, cur_arrows=None, cur_flutter=0, str_delta=0, cur_slow=0, cur_slippery=0, cur_rem_blk=0):
+    def simulate_single_card(c, rem_e, cur_vuln, atk_played, cur_poison, cur_accel, cur_doom, osty_hp_bonus=0, cur_orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, cur_impaled=0, cur_pen_nib=-1, pen_nib_consumed=False, cur_kusa=-1, bonus_melodies=0, cur_arrows=None, cur_flutter=0, str_delta=0, cur_slow=0, cur_slippery=0, cur_rem_blk=0, rem_s=None):
         dmg = estimate_card_damage(
             c, current_energy=rem_e, enemy=enemy, force_vulnerable=cur_vuln,
             orbs=cur_orbs if cur_orbs is not None else orbs, orb_empty_slots=orb_empty_slots, alive_enemies=alive, player=player,
@@ -2312,9 +2328,9 @@ def solve_lethal_knapsack(
             attacks_played_this_turn=attacks_played_this_turn,
             aim_consumed=aim_consumed, aim_bonus=aim_bonus, force_impaled=(cur_impaled > 0), apply_enemy_caps=False,
             bonus_melodies=bonus_melodies, arrows_available=cur_arrows, flutter_override=cur_flutter,
-            enemy_doom_override=cur_doom, slow_override=cur_slow,
+            enemy_doom_override=cur_doom, slow_override=cur_slow, current_stars=rem_s,
         )
-        c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies, player=player))
+        c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies, player=player, current_stars=rem_s))
         c_replay = 1 + get_card_replay_count(c)
         next_pen = cur_pen_nib
         next_pen_cons = pen_nib_consumed
@@ -2589,10 +2605,12 @@ def solve_lethal_knapsack(
             c_cost = max(0, c_cost - 2 * new_melodies_cnt)
         if str(c.get("cost", "")).upper() != "X":
             c_cost = max(0, c_cost + turn_cost_delta)
-        s_cost = get_card_star_cost(c)
+        s_cost = rem_s if _is_x_star_card(c) else get_card_star_cost(c)
 
         can_play_state = True
         if _is_x_cost_card(c) and _card_effective_x_yield(c, rem_e, player) <= 0:
+            can_play_state = False
+        if _is_x_star_card(c) and rem_s <= 0:
             can_play_state = False
         if (is_osty_attack(c) or "if osty is alive" in desc_l) and not cur_osty_alive:
             can_play_state = False
@@ -2626,6 +2644,7 @@ def solve_lethal_knapsack(
                 cur_pen_nib=cur_pen_nib, pen_nib_consumed=pen_nib_consumed, cur_kusa=cur_kusa,
                 bonus_melodies=new_melodies_cnt, cur_arrows=arrows_rem, cur_flutter=cur_flutter,
                 str_delta=str_delta, cur_slow=cur_slow, cur_slippery=cur_slippery, cur_rem_blk=cur_rem_blk_k,
+                rem_s=rem_s,
             )
             vc_aoe_k = violent_chord_amt_knap if (vc_ready and "WAH" in _card_melodies(c)) else 0
             if vc_aoe_k > 0:
@@ -4381,10 +4400,15 @@ def _init_turn_action_state(
 
     harvest_ctx = _check_harvest_lock_context(hand, player, alive_enemies, is_minion_fn=is_minion_fn)
     draw_pile_cards = list(player.get("draw_pile") or [])
-    has_high_star_in_draw = any(
-        get_card_star_cost(dc) >= 2 or "BIG_BANG" in _norm_card_id(dc.get("id"))
-        for dc in draw_pile_cards
-    )
+    max_draw_star_need = 0
+    for dc in draw_pile_cards:
+        dc_sc = get_card_star_cost(dc)
+        if _is_x_star_card(dc) or "BIG_BANG" in _norm_card_id(dc.get("id")):
+            dc_sc = max(dc_sc, 3)
+        if dc_sc > max_draw_star_need:
+            max_draw_star_need = dc_sc
+    max_draw_star_need = min(3, max_draw_star_need)
+    has_high_star_in_draw = (max_draw_star_need >= 2)
     unplayable_hand = [c for c in hand if id(c) not in playable_ids]
     init_unplayable_all = len(unplayable_hand)
     init_unplayable_non_atk = sum(1 for c in unplayable_hand if c.get("type") != "Attack")
@@ -4590,6 +4614,7 @@ def _init_turn_action_state(
         "harvest_ctx": harvest_ctx,
         "draw_pile_cards": draw_pile_cards,
         "has_high_star_in_draw": has_high_star_in_draw,
+        "max_draw_star_need": max_draw_star_need,
         "draw_pile_def_density": draw_pile_def_density,
         "expected_next_turn_draw_dmg": expected_next_turn_draw_dmg,
         "init_raw_block": init_raw_block,
@@ -4653,6 +4678,7 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     can_zero_dmg_stall = ctx["can_zero_dmg_stall"]
     harvest_ctx = ctx["harvest_ctx"]
     has_high_star_in_draw = ctx["has_high_star_in_draw"]
+    max_draw_star_need = int(ctx.get("max_draw_star_need") or (2 if has_high_star_in_draw else 0))
     osty_hp = ctx["osty_hp"]
     draw_pile_cards = ctx["draw_pile_cards"]
     expected_next_turn_draw_dmg = ctx["expected_next_turn_draw_dmg"]
@@ -4912,7 +4938,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     preservation_bonus = 0.0
     if not all_enemies_dead:
         if has_high_star_in_draw and sim["stars"] > 0:
-            preservation_bonus += sim["stars"] * 10.0
+            # Cap star preservation to the draw pile's actual star demand (<=3) and bounded weight (8.5/star)
+            # so Regent saves stars over tiny 4-dmg chip plays for Big Bang while still spending on real payoffs.
+            preservation_bonus += min(int(sim["stars"]), max(2, max_draw_star_need)) * 8.5
         if sim.get("osty_alive") and sim.get("osty_hp", 0) > 0:
             # Credit Osty HP that actually survives incoming damage so leftover Defends protect Osty (and prefer Defend+ over Defend).
             post_hit_osty_hp = max(0, int(sim["osty_hp"]) - max(0, total_inc - (sim["block"] + eot_auto_blk)))
@@ -5890,10 +5918,12 @@ def _expand_sim_beam_candidates(
         if str(card.get("cost", "")).upper() != "X":
             _atk_disc_c = int(sim.get("atk_cost_delta") or 0) if ctype == "Attack" else 0
             c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"] + _atk_disc_c)
-        s_cost = get_card_star_cost(card)
+        s_cost = sim["stars"] if _is_x_star_card(card) else get_card_star_cost(card)
         if c_cost > sim["energy"] or s_cost > sim["stars"]:
             continue
         if _is_x_cost_card(card) and _card_effective_x_yield(card, sim["energy"], player) <= 0:
+            continue
+        if _is_x_star_card(card) and sim["stars"] <= 0:
             continue
 
         # Respect card-specific safety filters
@@ -6320,13 +6350,15 @@ def _expand_sim_beam_candidates(
 
             new_bad_statuses_tuple = tuple(new_bad_statuses)
 
-            # Osty sacrifice or summon
+            # Osty sacrifice, summon, or heal (e.g. Spur: Summon 3. Osty heals 5 HP.)
             new_osty_hp = sim["osty_hp"]
+            new_osty_max_hp = int(sim.get("osty_max_hp", new_osty_hp))
             new_osty_alive = sim["osty_alive"]
             new_osty_sacrificed = bool(sim.get("osty_sacrificed", False))
             if "osty dies" in desc_low or "he dies" in desc_low or cid in ["BONE_SHARDS", "SACRIFICE"]:
                 new_osty_alive = False
                 new_osty_hp = 0
+                new_osty_max_hp = 0
                 new_osty_sacrificed = True
 
             m_sum = _RE_SUMMON_N.search(desc) if "summon" in desc_low else None
@@ -6340,7 +6372,17 @@ def _expand_sim_beam_candidates(
             if sum_val > 0:
                 new_osty_alive = True
                 new_osty_hp += sum_val * replay_mult
+                new_osty_max_hp += sum_val * replay_mult
                 new_osty += sum_val * replay_mult
+            if new_osty_alive and "osty" in desc_low and "heal" in desc_low:
+                m_oheal = re.search(r"osty\s+heals?\s+(\d+)\s+hp", desc_low)
+                if m_oheal:
+                    heal_amt = int(m_oheal.group(1)) * replay_mult
+                    missing_osty = max(0, new_osty_max_hp - new_osty_hp)
+                    healed_osty = min(heal_amt, missing_osty)
+                    if healed_osty > 0:
+                        new_osty_hp += healed_osty
+                        new_osty += healed_osty
 
             # Turn rule mutations (Borrowed Time / Bullet Time)
             new_turn_cost_delta = sim["turn_cost_delta"]
@@ -6902,6 +6944,8 @@ def _expand_sim_beam_candidates(
                 card_hits = 2
             elif "thrice" in desc_low or "three times" in desc_low:
                 card_hits = 3
+            elif _is_x_star_card(card) and "x times" in desc_low and "evoke" not in desc_low:
+                card_hits = max(1, int(sim["stars"]))
             elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
                 card_hits = _effective_x_value(sim["energy"], player)
             else:
@@ -6939,6 +6983,7 @@ def _expand_sim_beam_candidates(
                 current_player_block=new_blk,
                 enemy_doom_override=t_en.get("doom", 0),
                 slow_override=t_en.get("slow", 0),
+                current_stars=sim["stars"],
             )
             t_slow_m = (1.0 + 0.10 * int(t_en.get("slow") or 0)) if (t_en and t_en.get("has_slow")) else 1.0
             if cid == "FIEND_FIRE":
@@ -7066,6 +7111,7 @@ def _expand_sim_beam_candidates(
                         current_player_block=new_blk,
                         enemy_doom_override=_oe.get("doom", 0),
                         slow_override=_oe.get("slow", 0),
+                        current_stars=sim["stars"],
                     )
                     _oe_slow_m = (1.0 + 0.10 * int(_oe.get("slow") or 0)) if _oe.get("has_slow") else 1.0
                     if _arm_dmg_bonus > 0 and _tot_oe > 0:
@@ -7214,6 +7260,7 @@ def _expand_sim_beam_candidates(
                             current_player_block=new_blk,
                             enemy_doom_override=hen.get("doom", 0),
                             slow_override=hen.get("slow", 0),
+                            current_stars=sim["stars"],
                         )
                         hen_slow_m = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
                         if cid == "MAUL":
@@ -7320,6 +7367,7 @@ def _expand_sim_beam_candidates(
                                 current_player_block=new_blk,
                                 enemy_doom_override=hen.get("doom", 0),
                                 slow_override=hen.get("slow", 0),
+                                current_stars=sim["stars"],
                             )
                             if ctype == "Attack" and pen_nib_active_on_this_card:
                                 eff_rep *= 2
@@ -8401,6 +8449,7 @@ def _expand_sim_beam_candidates(
                 "is_turn_ended": is_turn_ended,
                 "has_drawn": new_has_drawn,
                 "osty_hp": new_osty_hp,
+                "osty_max_hp": new_osty_max_hp,
                 "osty_alive": new_osty_alive,
                 "osty_sacrificed": new_osty_sacrificed,
                 "bad_statuses": new_bad_statuses_tuple,
@@ -8556,6 +8605,7 @@ def beam_search_best_turn_action(
     harvest_ctx = ctx["harvest_ctx"]
     draw_pile_cards = ctx["draw_pile_cards"]
     has_high_star_in_draw = ctx["has_high_star_in_draw"]
+    max_draw_star_need = int(ctx.get("max_draw_star_need") or (2 if has_high_star_in_draw else 0))
     draw_pile_def_density = ctx["draw_pile_def_density"]
     expected_next_turn_draw_dmg = ctx["expected_next_turn_draw_dmg"]
     init_raw_block = ctx["init_raw_block"]
@@ -8732,12 +8782,15 @@ def beam_search_best_turn_action(
             return False
         return (rem - en["demise"]) <= en["doom"] and (en["doom"] > 0 or en["demise"] > 0)
     osty_hp = 0
+    osty_max_hp = 0
     for p in player.get("pets", []):
         if "osty" in str(p.get("name") or p.get("id") or "").lower() and p.get("alive"):
             osty_hp = int(p.get("hp", 0) + p.get("block", 0))
+            osty_max_hp = max(osty_hp, int(p.get("max_hp", osty_hp) or osty_hp))
             break
-    if osty_hp == 0 and "osty" in str(player.get("character", "")).lower():
+    if osty_hp == 0 and any(k in str(player.get("character", "")).lower() for k in ("osty", "necro")):
         osty_hp = int(player.get("osty_hp", 0))
+        osty_max_hp = max(osty_hp, int(player.get("osty_max_hp", osty_hp) or osty_hp))
     osty_alive = (osty_hp > 0)
 
     search_ctx = {
@@ -8750,6 +8803,7 @@ def beam_search_best_turn_action(
         "can_zero_dmg_stall": can_zero_dmg_stall,
         "harvest_ctx": harvest_ctx,
         "has_high_star_in_draw": has_high_star_in_draw,
+        "max_draw_star_need": ctx.get("max_draw_star_need", 2 if has_high_star_in_draw else 0),
         "osty_hp": osty_hp,
         "draw_pile_cards": draw_pile_cards,
         "expected_next_turn_draw_dmg": expected_next_turn_draw_dmg,
@@ -8967,6 +9021,7 @@ def beam_search_best_turn_action(
         "is_turn_ended": False,
         "has_drawn": False,
         "osty_hp": osty_hp,
+        "osty_max_hp": osty_max_hp,
         "osty_alive": osty_alive,
         "osty_sacrificed": False,
         "bad_statuses": init_bad_statuses,

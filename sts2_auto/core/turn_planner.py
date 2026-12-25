@@ -935,7 +935,11 @@ class CombatSequenceExecutor:
             resolved_card = matches[0]
 
             c_cost = get_card_energy_cost(resolved_card, energy)
-            s_cost = get_card_star_cost(resolved_card)
+            is_x_star = (
+                str(resolved_card.get("star_cost", "")).strip().upper() == "X"
+                or str(resolved_card.get("id", "")).upper().replace("CARD.", "") == "STARDUST"
+            )
+            s_cost = max(1, stars) if is_x_star else get_card_star_cost(resolved_card)
             if c_cost > energy or s_cost > stars:
                 return self._clear_and_yield(
                     state,

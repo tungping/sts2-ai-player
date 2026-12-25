@@ -238,8 +238,19 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     sieved = sieve_card_text(c, in_combat=False)
     atomic = sieved.get("atomic", {})
     cost = get_card_energy_cost(c, 3)
-    star_cost = get_card_star_cost(c)
-    eff_cost = max(0.6, cost + 0.55 * star_cost)
+    cid_up = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+    is_x_star = str(c.get("star_cost", "")).strip().upper() == "X" or cid_up == "STARDUST"
+    star_cost = 2 if is_x_star else get_card_star_cost(c)
+    # Cards that permanently reduce their own cost each draw (e.g. Melancholy, Kingly Kick)
+    # effectively cost less than printed cost over a combat.
+    if cost >= 2 and (
+        "reduce this card's cost" in desc
+        or "reduce its cost" in desc
+        or cid_up in ("MELANCHOLY", "KINGLY_KICK")
+    ):
+        eff_cost = max(1.0, (cost - 1.0) + 0.55 * star_cost)
+    else:
+        eff_cost = max(0.6, cost + 0.55 * star_cost)
     util_denom = max(0.75, 0.55 + 0.45 * cost + 0.28 * star_cost)
     scaling_denom = max(0.80, 0.55 + 0.45 * cost + 0.30 * star_cost)
 
@@ -261,7 +272,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     osty_dmg = int(atomic.get("osty_damage") or 0)
     if dmg > 0 or osty_dmg > 0:
         hits = max(1, int(atomic.get("hits") or 1))
-        effective_hits = hits if not atomic.get("x_times") else 3
+        effective_hits = hits if not atomic.get("x_times") else (2.5 if is_x_star else 3)
         total_dmg = dmg * effective_hits + osty_dmg
         if atomic.get("is_aoe") or atomic.get("aoe_damage"):
             total_dmg *= 1.45
@@ -272,7 +283,24 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         score += (blk / atk_blk_eff_cost) * 2.1
 
     if draw_cnt > 0:
-        score += (draw_cnt * 11.5) / max(0.85, 0.65 + 0.40 * cost + 0.25 * star_cost)
+        eff_draw = float(draw_cnt)
+        # Scrape discards all non-0-cost cards drawn: scale draw value by actual 0-cost density
+        if "discard all cards drawn" in desc or cid_up == "SCRAPE":
+            zero_cnt = int((arch or {}).get("zero_cost_cards", 0))
+            tot_cnt = max(10, int((arch or {}).get("total_cards", 12)))
+            zero_ratio = min(0.85, max(0.12, zero_cnt / float(tot_cnt)))
+            eff_draw = draw_cnt * zero_ratio
+        # Draw-then-discard (e.g. Acrobatics) yields net (draw - discard) cards unless discard synergy is online
+        elif "discard" in desc and "discard pile" not in desc:
+            has_disc_syn = bool(arch and "SILENT_DISCARD" in (arch.get("synergies") or ()))
+            if not has_disc_syn:
+                eff_draw = max(1.0, draw_cnt - 0.85)
+        # 2+-cost pure draw (e.g. Prophesize: 2 cost Draw 6) bricks 3-energy Act 1 hands without energy gen
+        if cost >= 2 and dmg == 0 and blk == 0 and e_gain == 0:
+            has_e_gen = int((arch or {}).get("energy_gen_cards", 0)) >= 2
+            if not has_e_gen:
+                eff_draw = min(eff_draw, 2.5)
+        score += (eff_draw * 10.5) / max(0.85, 0.65 + 0.40 * cost + 0.25 * star_cost)
 
     if e_gain > 0:
         score += (18.0 + max(0, e_gain - 1) * 8.0) / max(0.85, 0.75 + 0.25 * cost)
@@ -290,6 +318,31 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     score += len(atomic.get("channel") or []) * (10.0 / scaling_denom)
     score += int(atomic.get("forge") or 0) * (2.5 / util_denom)
     score += int(atomic.get("summon") or 0) * (2.5 / util_denom)
+
+    # High-impact STS2 native mechanics not captured by basic atomic counts:
+    # 1. Temporary enemy Strength reduction (Piercing Wail, Enfeebling Touch, Dark Shackles, Dying Star, Mangle)
+    m_str_dn = re.search(r"(all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength\s+this\s+turn", desc)
+    if m_str_dn:
+        is_all_str_dn = "all" in m_str_dn.group(1)
+        str_dn_amt = int(m_str_dn.group(2))
+        score += (str_dn_amt * (4.6 if is_all_str_dn else 3.2)) / util_denom
+    # 2. Plating (Stone Armor, Neutron Aegis, Eternal Armor)
+    m_plat = re.search(r"gain\s+(\d+)\s+plating", desc)
+    if m_plat:
+        score += (int(m_plat.group(1)) * 6.5) / scaling_denom
+    # 3. Extra play / double-cast powers (Echo Form)
+    if "first card you play each turn is played an extra time" in desc or cid_up == "ECHO_FORM":
+        score += 48.0
+    # 4. Free random Power generation (White Noise)
+    if "random power into your hand" in desc and "free" in desc:
+        score += 22.0 / util_denom
+    # 5. Exhaust non-Attacks for Block (Second Wind)
+    if "exhaust all non-attack cards" in desc and "block" in desc:
+        score += 26.0 / util_denom
+    # 6. First Attack damage multiplier (Lethality)
+    if "first attack each turn deals 50% additional damage" in desc or cid_up == "LETHALITY":
+        score += 22.0 / scaling_denom
+
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw in desc:
             score += val
@@ -297,9 +350,11 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     # Penalize self-harm, fatal risk ("DIE"), or clunky high cost without immediate payoff
     if re.search(r"\bdie\b", desc):
         score -= 75.0
-    if re.search(r"(?:lose|take)\s+\d+\s+(?:hp|damage)", desc):
-        score -= 10.0
-    if cost >= 3 and "energy" not in desc:
+    m_self_hp = re.search(r"(?:lose|take)\s+(\d+)\s+(?:hp|damage)", desc)
+    if m_self_hp:
+        hp_n = int(m_self_hp.group(1))
+        score -= 10.0 + max(0, hp_n - 1) * 3.0
+    if cost >= 3 and "energy" not in desc and "reduce" not in desc:
         score -= 8.0
     return round(max(15.0, min(115.0, score)), 1)
 
@@ -319,6 +374,8 @@ def analyze_deck_archetype(deck, character=""):
         "create_enablers": 0,
         "status_creators": 0,
         "necro_debuffers": 0,
+        "osty_summoners": 0,
+        "osty_attacks": 0,
         "self_hp_loss_enablers": 0,
         "vuln_enablers": 0,
         "ethereal_cards": 0,
@@ -464,6 +521,10 @@ def analyze_deck_archetype(deck, character=""):
 
         if any(w in card_id for w in ["INVOKE", "SNAP", "DIRGE", "BODYGUARD", "FETCH", "SIC_EM", "HIGH_FIVE", "POKE", "UNLEASH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY", "REANIMATE", "AFTERLIFE", "CLEANSE", "PULL_AGGRO", "NECRO_MASTERY"]) or "osty" in desc or "summon" in desc:
             analysis["synergies"].add("NECRO_MINION")
+        if "summon " in desc or card_id in {"BODYGUARD", "DIRGE", "SPUR", "PULL_AGGRO", "AFTERLIFE", "REANIMATE", "LEGION_OF_BONE", "NECRO_MASTERY", "CLEANSE"}:
+            analysis["osty_summoners"] += 1
+        if is_osty_attack(card) or card_id in {"UNLEASH", "FETCH", "HIGH_FIVE", "SIC_EM", "SNAP", "POKE", "FLATTEN", "RATTLE", "SQUEEZE"}:
+            analysis["osty_attacks"] += 1
         if any(w in card_id for w in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE"]) or "soul" in desc:
             analysis["synergies"].add("NECRO_SOUL")
         if any(w in card_id for w in ["NEGATIVE_PULSE", "SCOURGE", "BLIGHT_STRIKE", "DEATHBRINGER", "END_OF_DAYS", "COUNTDOWN", "OBLIVION", "REAPER_FORM", "SHROUD", "TIMES_UP"]) or ("doom" in desc and card_id != "NEUROSURGE"):
@@ -780,7 +841,10 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             score += 20
 
     if not is_reworked and cid == "EXPECT_A_FIGHT":
-        score += 30 if "IRONCLAD_STRENGTH" in synergies else -30
+        if "IRONCLAD_STRENGTH" in synergies or arch.get("attacks", 0) >= 6:
+            score += 18
+        else:
+            score += 6
 
     # === 摄政王产星/耗星供需比与铸剑动态评分 ===
     if cand_star_cost > 0:
@@ -833,9 +897,18 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         elif cid in ["GLACIER", "COOLHEADED", "BALL_LIGHTNING", "CHILL", "HAILSTORM", "THUNDER", "VOLTAIC"]:
             if "DEFECT_FOCUS" in synergies:
                 score += 20
-        elif cid in ["DIRGE", "BODYGUARD", "FETCH", "HIGH_FIVE", "SQUEEZE", "CALCIFY", "NECRO_MASTERY", "REANIMATE", "SNAP", "SIC_EM"]:
+        elif cid in ["DIRGE", "BODYGUARD", "CALCIFY", "NECRO_MASTERY", "REANIMATE"]:
             if "NECRO_MINION" in synergies:
-                score += 20
+                score += 16
+        elif cid in ["FETCH", "HIGH_FIVE", "SQUEEZE", "SNAP", "SIC_EM", "POKE", "FLATTEN", "RATTLE"]:
+            # Osty-dependent attacks are dead in hand when Osty dies (avg Osty HP in A1 Boss is ~2.3).
+            # Gate synergy bonus on having real Summon support instead of flooding the deck on starter Bodyguard alone.
+            summ_cnt = int(arch.get("osty_summoners", 0))
+            oatk_cnt = int(arch.get("osty_attacks", 0))
+            if summ_cnt >= 2 and oatk_cnt < summ_cnt * 2:
+                score += 14
+            elif oatk_cnt >= max(2, summ_cnt * 2):
+                score -= 14
         elif cid in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "SEVERANCE"]:
             if "NECRO_SOUL" in synergies:
                 score += 20
