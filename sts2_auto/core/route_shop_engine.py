@@ -1785,19 +1785,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             time.sleep(1.0)
         return
 
-    # 5. Strike Thinning Before Mediocre Cards: Remove Strike if >=2 unenchanted Strikes and >=11 cards
-    #    (or earlier when Risk Gate counterfactual confirms meaningful P50/P90 tail-risk reduction)
-    if removal_item and (
-        (len(basic_strikes) >= 2 and len(deck) >= 11)
-        or (rg_recommend_early_removal and len(basic_strikes) >= 1 and len(deck) >= 10)
-    ):
-        res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
-        log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}, rg_early={rg_recommend_early_removal}) -> {res.get('status')}")
-        if _should_sleep:
-            time.sleep(1.0)
-        return
-
-    # 6. High-tier cards (score >= 80) subject to quota and min score
+    # 5. High-tier cards (score >= 80) before Strike thinning so we don't spend gold removing a Strike over a core card
     if best_card_score >= 80 and best_card_score >= min_shop_card_score:
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
@@ -1810,7 +1798,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             time.sleep(1.0)
         return
 
-    # 7. Good Relics (score >= 70)
+    # 6. Good Relics (score >= 70) before Strike thinning (permanent relic upside > 1 Strike removal)
     if scored_relics and best_relic_score >= 70:
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
@@ -1820,8 +1808,20 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             time.sleep(1.0)
         return
 
+    # 7. Strike Thinning Before Mediocre Cards (< 80): Remove Strike if >=2 unenchanted Strikes and >=11 cards
+    #    (or earlier when Risk Gate counterfactual confirms meaningful P50/P90 tail-risk reduction)
+    if removal_item and (
+        (len(basic_strikes) >= 2 and len(deck) >= 11)
+        or (rg_recommend_early_removal and len(basic_strikes) >= 1 and len(deck) >= 10)
+    ):
+        res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
+        log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}, rg_early={rg_recommend_early_removal}) -> {res.get('status')}")
+        if _should_sleep:
+            time.sleep(1.0)
+        return
+
     # 8. Regular good cards (score >= min_shop_card_score) subject to single-card limit
-    if scored_cards and best_card_score >= min_shop_card_score and len(deck) <= 21:
+    if scored_cards and best_card_score >= min_shop_card_score and len(deck) <= 28:
         sc, it, c = scored_cards[0]
         res = api_post({"action": "shop_purchase", "index": it["index"]})
         log(f"Purchased good card from shop: {c['name']} (score {sc}) -> {res.get('status')}")

@@ -105,6 +105,41 @@ class TestNightlyCombatFixes(unittest.TestCase):
         self.assertTrue(posted)
         self.assertNotEqual(posted[0].get("action"), "use_potion")
 
+    def test_shop_buys_high_tier_card_before_strike_removal(self):
+        from sts2_auto.core import route_shop_engine as rse
+        from sts2_auto import state as sts_state
+
+        old_floor = sts_state.run_history.get("floor")
+        old_bought = sts_state.run_history.get("shop_cards_bought_on_floor")
+        sts_state.run_history["floor"] = 12
+        sts_state.run_history["shop_cards_bought_on_floor"] = {}
+        deck = [
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."},
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."},
+            {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."},
+            {"id": "BASH", "name": "Bash", "type": "Attack", "cost": "2", "description": "Deal 8 damage. Apply 2 Vulnerable."},
+            {"id": "POMMEL_STRIKE", "name": "Pommel Strike", "type": "Attack", "cost": "1", "description": "Deal 9 damage. Draw 1 card."},
+            {"id": "HEADBUTT", "name": "Headbutt", "type": "Attack", "cost": "1", "description": "Deal 9 damage. Put a card from your Discard Pile on top of your Draw Pile."},
+        ] + [{"id": f"X{i}", "name": f"Card {i}", "type": "Skill", "cost": "1", "description": "Gain 6 Block."} for i in range(5)]
+        shop_state = {
+            "shop": {
+                "items": [
+                    {"index": 0, "type": "card_removal", "price": 75, "can_afford": True, "is_stocked": True},
+                    {"index": 1, "type": "card", "card_id": "IMPERVIOUS", "name": "Impervious", "card_type": "Skill", "card_cost": "2", "card_rarity": "Rare", "card_description": "Gain 30 Block. Exhaust.", "price": 100, "can_afford": True, "is_stocked": True},
+                ]
+            },
+            "player": {"character": "IRONCLAD", "hp": 60, "max_hp": 80, "gold": 120, "relics": [], "potions": [], "deck": deck},
+            "deck": deck,
+        }
+        posted = []
+        try:
+            rse.handle_shop(shop_state, api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1], yield_for_agent=False)
+            self.assertEqual(posted[0], {"action": "shop_purchase", "index": 1})
+        finally:
+            sts_state.run_history["floor"] = old_floor
+            sts_state.run_history["shop_cards_bought_on_floor"] = old_bought
+
 
 if __name__ == "__main__":
     unittest.main()
