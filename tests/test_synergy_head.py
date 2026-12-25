@@ -308,6 +308,20 @@ class TestSynergyHead(unittest.TestCase):
         self.assertEqual(len(posted), 1)
         self.assertEqual(posted[0]["action"], "skip_card_reward")
 
+    def test_focus_and_orb_slot_are_decoupled_in_59d_tokenizer(self):
+        from sts2_auto.core import feature_encoder as fe
+
+        self.assertEqual(sh.ENTITY_DIM, 59)
+        self.assertEqual(sh.ENTITY_BASE_FEATURE_NAMES[35], "act_focus")
+        self.assertEqual(sh.ENTITY_BASE_FEATURE_NAMES[56], "act_orb_slot")
+        mt = fe.load_mechanism_table("sts2_auto/data/mechanisms_v0.115.0_defect.json")
+        v_def = sh.encode_card_base_token({"id": "DEFRAGMENT", "name": "Defragment", "type": "Power"}, mt)
+        v_cap = sh.encode_card_base_token({"id": "CAPACITOR", "name": "Capacitor", "type": "Power"}, mt)
+        self.assertGreater(v_def[35], 0.0)
+        self.assertEqual(v_def[56], 0.0)
+        self.assertEqual(v_cap[35], 0.0)
+        self.assertGreater(v_cap[56], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

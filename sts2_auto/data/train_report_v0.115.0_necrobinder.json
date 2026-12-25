@@ -96,174 +96,174 @@
     "deck_size_x_pollution",
     "deck_blk_x_multi_hit"
   ],
-  "trained_at_utc": "2026-12-25T05:06:03Z",
+  "trained_at_utc": "2026-12-25T12:29:24Z",
   "calibration": {
     "alpha": 0.9,
     "target_exceedance": 0.1,
-    "conformal_p90_offset_all": 0.7241,
+    "conformal_p90_offset_all": 1.0527,
     "conformal_p90_offset_by_room": {
-      "monster": 0.2706,
-      "elite": 1.9228,
-      "boss": 0.961
+      "monster": 0.709,
+      "elite": 2.0588,
+      "boss": 1.3099
     },
-    "val_a10_rows": 717,
-    "test_a10_p90_exceedance_before": 0.1265,
-    "test_a10_p90_exceedance_after": 0.1067
+    "val_a10_rows": 523,
+    "test_a10_p90_exceedance_before": 0.1336,
+    "test_a10_p90_exceedance_after": 0.0789
   },
   "training_summary": {
-    "train_sec": 1.41,
-    "train_rows": 5793,
-    "val_rows": 717,
-    "test_rows": 759,
+    "train_sec": 2.24,
+    "train_rows": 7074,
+    "val_rows": 864,
+    "test_rows": 871,
     "a10_test_metrics": {
-      "rows": 759,
-      "baseline_const_pinball_p50": 4.9769,
-      "baseline_const_pinball_p90": 3.534,
-      "pinball_p50": 2.68,
-      "mae_p50": 5.3599,
-      "pinball_p90_raw": 1.2653,
-      "pinball_p90_cal": 1.2507,
-      "exceedance_p90_raw": 0.1265,
-      "exceedance_p90_cal": 0.1067,
-      "no_potion_rows": 471,
-      "no_potion_exceedance_p90_cal": 0.0998,
-      "lethal_auroc": 0.9513,
-      "lethal_brier": 0.0598,
+      "rows": 494,
+      "baseline_const_pinball_p50": 4.8462,
+      "baseline_const_pinball_p90": 3.4818,
+      "pinball_p50": 2.4163,
+      "mae_p50": 4.8326,
+      "pinball_p90_raw": 1.0362,
+      "pinball_p90_cal": 1.0114,
+      "exceedance_p90_raw": 0.1336,
+      "exceedance_p90_cal": 0.0789,
+      "no_potion_rows": 317,
+      "no_potion_exceedance_p90_cal": 0.0631,
+      "lethal_auroc": 0.9652,
+      "lethal_brier": 0.0551,
       "by_room_type": {
         "monster": {
-          "rows": 616,
-          "mae_p50": 4.504,
-          "pinball_p90_raw": 1.216,
-          "pinball_p90_cal": 1.212,
-          "exceedance_p90_raw": 0.1153,
-          "exceedance_p90_cal": 0.1039
+          "rows": 400,
+          "mae_p50": 3.875,
+          "pinball_p90_raw": 0.942,
+          "pinball_p90_cal": 0.954,
+          "exceedance_p90_raw": 0.0975,
+          "exceedance_p90_cal": 0.07
         },
         "elite": {
-          "rows": 89,
-          "mae_p50": 10.103,
-          "pinball_p90_raw": 1.864,
-          "pinball_p90_cal": 1.793,
-          "exceedance_p90_raw": 0.1573,
-          "exceedance_p90_cal": 0.1236
+          "rows": 64,
+          "mae_p50": 10.302,
+          "pinball_p90_raw": 1.729,
+          "pinball_p90_cal": 1.501,
+          "exceedance_p90_raw": 0.2656,
+          "exceedance_p90_cal": 0.125
         },
         "boss": {
-          "rows": 54,
-          "mae_p50": 7.307,
-          "pinball_p90_raw": 0.846,
-          "pinball_p90_cal": 0.793,
-          "exceedance_p90_raw": 0.2037,
-          "exceedance_p90_cal": 0.1111
+          "rows": 30,
+          "mae_p50": 5.936,
+          "pinball_p90_raw": 0.819,
+          "pinball_p90_cal": 0.733,
+          "exceedance_p90_raw": 0.3333,
+          "exceedance_p90_cal": 0.1
         }
       }
     },
     "json_export_max_abs_diff": {
-      "p50": 1.657e-05,
-      "p90": 1.226e-05,
-      "lethal": 1.5e-06
+      "p50": 1.956e-05,
+      "p90": 8.45e-06,
+      "lethal": 2.22e-06
     },
     "top_25_p90_features_by_gain": [
       [
         "hp",
-        3864.97
+        3241.57
       ],
       [
         "enc_need_scaling",
-        3041.92
-      ],
-      [
-        "hp_pct",
-        1516.37
+        2842.49
       ],
       [
         "room_is_elite",
-        848.41
-      ],
-      [
-        "enc_need_block",
-        781.34
+        865.59
       ],
       [
         "floor",
-        628.51
+        692.91
       ],
       [
-        "enc_need_burst",
-        431.2
+        "hp_pct",
+        576.25
       ],
       [
-        "avg_dmg_per_card",
-        368.26
-      ],
-      [
-        "room_is_boss",
-        349.87
-      ],
-      [
-        "room_is_weak",
-        319.75
-      ],
-      [
-        "avg_blk_per_card",
-        273.51
-      ],
-      [
-        "attack_ratio",
-        273.04
-      ],
-      [
-        "upgraded_ratio",
-        260.64
+        "enc_need_block",
+        437.16
       ],
       [
         "enc_need_debuff",
-        237.27
+        403.92
       ],
       [
-        "max_hp",
-        218.86
+        "room_is_boss",
+        318.0
       ],
       [
-        "gold",
-        213.76
+        "curse_status_ratio",
+        295.75
+      ],
+      [
+        "avg_dmg_per_card",
+        287.96
+      ],
+      [
+        "room_is_weak",
+        282.02
       ],
       [
         "avg_cost",
-        179.77
+        256.83
       ],
       [
-        "skill_ratio",
-        178.6
+        "avg_blk_per_card",
+        229.33
+      ],
+      [
+        "gold",
+        225.17
       ],
       [
         "act",
-        176.81
+        220.08
       ],
       [
-        "power_ratio",
-        171.6
-      ],
-      [
-        "starter_strike_ratio",
-        164.19
-      ],
-      [
-        "doom_density",
-        144.66
+        "upgraded_ratio",
+        217.0
       ],
       [
         "potion_count",
-        143.98
+        212.64
+      ],
+      [
+        "ascension",
+        182.66
+      ],
+      [
+        "enc_need_burst",
+        167.13
       ],
       [
         "block_ratio",
-        118.08
+        157.88
       ],
       [
         "enc_need_aoe",
-        117.83
+        143.21
+      ],
+      [
+        "starter_defend_ratio",
+        140.86
+      ],
+      [
+        "doom_density",
+        137.86
+      ],
+      [
+        "draw_density",
+        136.16
+      ],
+      [
+        "starter_strike_ratio",
+        126.62
       ]
     ]
   },
   "bundle_file": "risk_gate_v0.115.0_necrobinder.json",
-  "bundle_size_kb": 795.09
+  "bundle_size_kb": 1180.52
 }

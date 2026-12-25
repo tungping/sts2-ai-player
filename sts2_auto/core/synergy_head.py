@@ -4,7 +4,7 @@ Pure-Python Zero-Dependency Set Attention Synergy & Upside Head (Refine 4).
 Implements the decoupled "Play-for-Future" (战未来) upper-tail build-ceiling
 evaluator trained offline on Colab GPU (`sts2_auto/data/synergy_head_<build_id>.json`):
 
-  1. Pure-Attribute Multiset Entity Tokenizer (58 dims, ZERO discrete ID memorization):
+  1. Pure-Attribute Multiset Entity Tokenizer (59 dims, ZERO discrete ID memorization):
      Encodes every Card (base/upgraded/enchanted) and Relic from the STS2 causal
      mechanism table into symmetric Producer/Consumer vectors with explicit
      multiplicity (`log1p(count)`) and draw-dilution (`count / deck_size`) features.
@@ -41,7 +41,7 @@ CHARACTER_VOCAB: Tuple[str, ...] = (
     "NECROBINDER",
 )
 
-# 56 base entity attributes + 2 multiset multiplicity/dilution features = 58 dims
+# 57 base entity attributes + 2 multiset multiplicity/dilution features = 59 dims
 ENTITY_BASE_FEATURE_NAMES: Tuple[str, ...] = (
     # 0..13: Entity Kind & Structural Metadata
     "is_card",
@@ -81,7 +81,7 @@ ENTITY_BASE_FEATURE_NAMES: Tuple[str, ...] = (
     "act_doom",
     "act_strength",
     "act_dexterity",
-    "act_focus_orbslot",
+    "act_focus",
     "act_exhaust_prod",
     "act_discard_prod",
     "act_create_card",
@@ -103,6 +103,8 @@ ENTITY_BASE_FEATURE_NAMES: Tuple[str, ...] = (
     "trig_on_orb",
     "trig_on_star_or_forge",
     "trig_on_osty_or_soul",
+    # 56: Decoupled Orb Slot scaling (separated from Focus to prevent Defragment vs Capacitor collision)
+    "act_orb_slot",
 )
 
 ENTITY_FEATURE_NAMES: Tuple[str, ...] = ENTITY_BASE_FEATURE_NAMES + (
@@ -138,7 +140,7 @@ RUN_CTX_NAMES: Tuple[str, ...] = (
     "potion_count_norm",
 )
 
-ENTITY_DIM = len(ENTITY_FEATURE_NAMES)      # 58
+ENTITY_DIM = len(ENTITY_FEATURE_NAMES)      # 59
 DECK_CTX_DIM = len(DECK_CTX_NAMES)          # 10
 RUN_CTX_DIM = len(RUN_CTX_NAMES)            # 12 (strictly zero deck_size/relic_count leakage)
 
@@ -220,7 +222,8 @@ def _encode_mechanisms_into_vec(
     doom = 0.0
     strength = 0.0
     dexterity = 0.0
-    focus_slot = 0.0
+    focus = 0.0
+    orb_slot = 0.0
     exh_prod = 0.0
     disc_prod = 0.0
     cre_prod = 0.0
@@ -308,9 +311,9 @@ def _encode_mechanisms_into_vec(
             elif act in ("GAIN_PLATING", "GAIN_THORNS"):
                 dexterity += val * 0.25
             elif act == "GAIN_FOCUS":
-                focus_slot += val
+                focus += val
             elif act == "GAIN_ORB_SLOT":
-                focus_slot += val * 0.5
+                orb_slot += val
             elif act == "EXHAUST_CARD":
                 exh_prod += min(2.0, val)
             elif act == "DISCARD_CARD":
@@ -352,7 +355,7 @@ def _encode_mechanisms_into_vec(
     vec[32] = min(doom, 25.0) / 12.0
     vec[33] = min(strength, 5.0) / 3.0
     vec[34] = min(dexterity, 4.0) / 2.0
-    vec[35] = min(focus_slot, 4.0) / 2.0
+    vec[35] = min(focus, 4.0) / 2.0
     vec[36] = min(vec[36] + exh_prod, 2.5) / 2.0
     vec[37] = min(disc_prod, 2.5) / 2.0
     vec[38] = min(cre_prod, 3.0) / 2.0
@@ -360,13 +363,14 @@ def _encode_mechanisms_into_vec(
     vec[40] = min(star_forge, 3.0) / 2.0
     vec[41] = min(osty_prod, 3.0) / 2.0
     vec[42] = min(heal_meta, 2.0)
+    vec[56] = min(orb_slot, 4.0) / 2.0
 
 
 def encode_card_base_token(
     card: Dict[str, Any],
     mech_table: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, ...]:
-    """Deterministically converts a card dict into a 56-dim pure-attribute vector."""
+    """Deterministically converts a card dict into a 57-dim pure-attribute vector."""
     vec = [0.0] * len(ENTITY_BASE_FEATURE_NAMES)
     vec[0] = 1.0  # is_card
 
@@ -448,7 +452,7 @@ def encode_relic_base_token(
     relic: Any,
     mech_table: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, ...]:
-    """Deterministically converts a relic dict/id into a 56-dim pure-attribute vector."""
+    """Deterministically converts a relic dict/id into a 57-dim pure-attribute vector."""
     vec = [0.0] * len(ENTITY_BASE_FEATURE_NAMES)
     vec[1] = 1.0  # is_relic
     vec[21] = 1.0  # relics are persistent by nature
@@ -501,8 +505,8 @@ def encode_entity_multiset(
     token_cache: Optional[Dict[str, Tuple[float, ...]]] = None,
 ) -> List[List[float]]:
     """
-    Encodes `deck ∪ relics` as a compact list of unique 58-dim tokens:
-      base_56d + [log1p(count), count / deck_size (for cards) or 0.0 (for relics)].
+    Encodes `deck ∪ relics` as a compact list of unique 59-dim tokens:
+      base_57d + [log1p(count), count / deck_size (for cards) or 0.0 (for relics)].
     Identical copies are merged losslessly, making deck-size dilution explicit
     on every card token while cutting O(N^2) attention cost by ~3-4x.
     """
