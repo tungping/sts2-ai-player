@@ -4757,6 +4757,7 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
 
     cur_accel = accel_amt + sim["bonus_accel"]
     total_inc = 0
+    enemy_hit_events: List[int] = []
     paper_cuts_risk = 0
     kills_pre = 0
     kills_post_doom = 0
@@ -4805,6 +4806,11 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             if ravenous_stunned and not doomed_post:
                 dmg_score -= float(ravenous_amt) * 1.5
             total_inc += en_atk_inc
+            if en_atk_inc > 0:
+                _eh = max(1, int(en.get("hits") or 1))
+                _q, _r = divmod(int(en_atk_inc), _eh)
+                for _hi in range(_eh):
+                    enemy_hit_events.append(_q + (1 if _hi < _r else 0))
             if en_atk_inc > 0 and en.get("paper_cuts", 0) > 0:
                 paper_cuts_risk += int(en["paper_cuts"])
             if not en["is_minion"] and not doomed_post and en.get("enrage", 0) > 0 and en.get("str_up", 0) > 0:
@@ -4951,9 +4957,49 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
     inc_after_osty = max(0, total_inc - osty_pool)
     eot_auto_blk = compute_sim_eot_auto_block(sim, player)
-    enemy_unblk_raw = max(0, max(0, enemy_inc - osty_pool) - (sim["block"] + eot_auto_blk))
-    combat_unblk = max(0, inc_after_osty - (sim["block"] + eot_auto_blk)) + int(sim.get("self_dmg_unblk", 0))
-    unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
+    total_blk = sim["block"] + eot_auto_blk
+    enemy_unblk_raw = max(0, max(0, enemy_inc - osty_pool) - total_blk)
+    combat_unblk = max(0, inc_after_osty - total_blk) + int(sim.get("self_dmg_unblk", 0))
+    init_buf_total = get_player_status_amount(player, "BUFFER") + int(sim.get("buffer_delta", 0))
+    rem_buf = max(0, int(init_buf_total))
+    eff_eot_hp_loss = eot_hp_loss
+    if rem_buf > 0 and not all_enemies_dead:
+        _rem_blk_b = total_blk
+        _rem_osty_b = osty_pool
+        _buf_combat = 0
+        if eot_status_dmg > 0:
+            _abs_eot = min(_rem_blk_b, eot_status_dmg)
+            _rem_blk_b -= _abs_eot
+            _u_eot = eot_status_dmg - _abs_eot
+            if _u_eot > 0:
+                if rem_buf > 0:
+                    rem_buf -= 1
+                else:
+                    _buf_combat += _u_eot
+        if eff_eot_hp_loss > 0 and rem_buf > 0:
+            rem_buf -= 1
+            eff_eot_hp_loss = 0
+        for _hd in enemy_hit_events:
+            if _hd <= 0:
+                continue
+            _rem_h = _hd
+            if _rem_osty_b > 0:
+                _abs_o = min(_rem_osty_b, _rem_h)
+                _rem_osty_b -= _abs_o
+                _rem_h -= _abs_o
+            if _rem_h > 0 and _rem_blk_b > 0:
+                _abs_b = min(_rem_blk_b, _rem_h)
+                _rem_blk_b -= _abs_b
+                _rem_h -= _abs_b
+            if _rem_h > 0:
+                if rem_buf > 0:
+                    rem_buf -= 1
+                else:
+                    _buf_combat += _rem_h
+        combat_unblk = _buf_combat + int(sim.get("self_dmg_unblk", 0))
+        unblk = combat_unblk + sim["self_hp_loss"] + eff_eot_hp_loss
+    else:
+        unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
 
     # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
     has_gambit = (
@@ -4998,6 +5044,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     # Tactic 3: Cross-Turn Resource Preservation & 1st-Order Lookahead
     preservation_bonus = 0.0
     if not all_enemies_dead:
+        if int(sim.get("buffer_delta", 0)) > 0 and rem_buf > get_player_status_amount(player, "BUFFER"):
+            _gained_unused_buf = min(3, rem_buf - get_player_status_amount(player, "BUFFER"))
+            preservation_bonus += _gained_unused_buf * 32.0
         if has_high_star_in_draw and sim["stars"] > 0:
             # Cap star preservation to the draw pile's actual star demand (<=3) and bounded weight (8.5/star)
             # so Regent saves stars over tiny 4-dmg chip plays for Big Bang while still spending on real payoffs.
@@ -5598,6 +5647,16 @@ def _decide_combat_potions(
             )
             if is_single_hit_dmg_pot and attack_target is not None:
                 if get_enemy_status_amount(attack_target, "SLIPPERY") > 0 and int(attack_target.get("hp") or 0) > 1:
+                    continue
+
+            # Temporary 1-turn Strength potions (e.g. Flex Potion): wasted if every live non-minion has active SLIPPERY!
+            is_temp_str_pot = (
+                "FLEX_POTION" in str(pot.get("id") or "").upper()
+                or ("lose" in pdesc and "strength" in pdesc and "end of your turn" in pdesc)
+            )
+            if is_temp_str_pot:
+                _nm_alive = [e for e in alive_enemies if not is_minion_enemy(e)] or alive_enemies
+                if _nm_alive and all(get_enemy_status_amount(e, "SLIPPERY") > 0 and int(e.get("hp") or 0) > 1 for e in _nm_alive):
                     continue
 
             # High-tier / S-tier potions (q >= 75, e.g. Entropic Brew, Blessing of the Forge, Lucky Tonic):
@@ -6586,6 +6645,7 @@ def _expand_sim_beam_candidates(
                     new_stars_gained += jit_s_delta
 
             new_plating_delta = int(sim.get("plating_delta", 0))
+            new_buffer_delta = int(sim.get("buffer_delta", 0))
             new_black_hole = int(sim.get("black_hole_amt", 0))
             new_child_of_stars = int(sim.get("child_of_stars_amt", 0))
             total_card_stars_gained = new_stars_gained - sim["stars_gained_this_turn"]
@@ -6726,6 +6786,10 @@ def _expand_sim_beam_candidates(
                 new_plating_delta += plat_gain
                 new_orichalcum = False
                 util += plat_gain * 2.5
+            if norm_cid == "BUFFER" or "prevent the next" in desc_low and "lose hp" in desc_low:
+                m_buf = re.search(r"prevent\s+the\s+next\s+(\d+)\s+times?\s+you\s+would\s+lose\s+hp", desc_low)
+                buf_gain = int(m_buf.group(1)) if m_buf else (2 if (norm_cid == "BUFFER" and is_upg) else 1)
+                new_buffer_delta += buf_gain * replay_mult
             if norm_cid == "BLACK_HOLE" or (ctype == "Power" and "whenever you spend or gain" in desc_low and "star" in desc_low and "deal" in desc_low):
                 m_bh = re.search(r"deal\s+(\d+)\s+damage", desc_low)
                 bh_val = int(m_bh.group(1)) if m_bh else (4 if is_upg else 3)
@@ -8482,6 +8546,7 @@ def _expand_sim_beam_candidates(
                 "rage": new_rage,
                 "afterimage": new_afterimage,
                 "plating_delta": new_plating_delta,
+                "buffer_delta": new_buffer_delta,
                 "black_hole_amt": new_black_hole,
                 "child_of_stars_amt": new_child_of_stars,
                 "parry_amt": new_parry_amt,
@@ -9068,6 +9133,7 @@ def _beam_search_best_turn_action_impl(
             sim.get("rage", 0),
             int(sim.get("afterimage", 0)),
             int(sim.get("plating_delta", 0)),
+            int(sim.get("buffer_delta", 0)),
             int(sim.get("black_hole_amt", 0)),
             int(sim.get("child_of_stars_amt", 0)),
             int(sim.get("parry_amt", 0)),
@@ -9192,6 +9258,7 @@ def _beam_search_best_turn_action_impl(
         "afterimage": get_player_status_amount(player, "AFTERIMAGE"),
         "atk3_relic_init": atk3_relic_init,
         "plating_delta": 0,
+        "buffer_delta": 0,
         "black_hole_amt": get_player_status_amount(player, "BLACK_HOLE"),
         "child_of_stars_amt": get_player_status_amount(player, "CHILD_OF_THE_STARS"),
         "parry_amt": init_parry_amt,
