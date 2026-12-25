@@ -149,6 +149,44 @@ class TestDraftWave1Fixes(unittest.TestCase):
         arch = de.analyze_deck_archetype(ic_deck, "IRONCLAD")
         self.assertGreaterEqual(arch["vuln_enablers"], 1)  # Bash counts as Vulnerable enabler
 
+    def test_wave4_zero_pick_sts2_class_mechanics_valued(self):
+        # Regent
+        child = {"id": "CHILD_OF_THE_STARS", "type": "Power", "rarity": "Uncommon", "cost": "1", "description": "Whenever you spend [star_icon.png], gain 2 Block for each [star_icon.png] spent."}
+        black_hole = {"id": "BLACK_HOLE", "type": "Power", "rarity": "Rare", "cost": "1", "description": "Whenever you spend or gain [star_icon.png], deal 3 damage to ALL enemies."}
+        parry = {"id": "PARRY", "type": "Power", "rarity": "Uncommon", "cost": "1", "description": "Sovereign Blade now gains 10 Block."}
+        conqueror = {"id": "CONQUEROR", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Forge 3. Sovereign Blade deals double damage to the enemy this turn."}
+        # Necrobinder
+        sleight = {"id": "SLEIGHT_OF_FLESH", "type": "Power", "rarity": "Uncommon", "cost": "2", "description": "Whenever you apply a debuff to an enemy, they take 9 damage."}
+        no_escape = {"id": "NO_ESCAPE", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Apply 10 Doom, plus an additional 5 Doom for every 10 Doom already on this enemy."}
+        cleanse = {"id": "CLEANSE", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Summon 3. Exhaust 1 card from your Draw Pile."}
+        enfeeble = {"id": "ENFEEBLING_TOUCH", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Ethereal. Enemy loses 8 Strength this turn."}
+        # Defect
+        gen_alg = {"id": "GENETIC_ALGORITHM", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Gain 1 Block. Permanently increase this card's Block by 3. Exhaust."}
+        gfte = {"id": "GO_FOR_THE_EYES", "type": "Attack", "rarity": "Common", "cost": "0", "description": "Deal 3 damage. If the enemy intends to attack, apply 1 Weak."}
+        barrage = {"id": "BARRAGE", "type": "Attack", "rarity": "Common", "cost": "1", "description": "Deal 5 damage for each Channeled Orb."}
+        tesla = {"id": "TESLA_COIL", "type": "Attack", "rarity": "Uncommon", "cost": "0", "description": "Deal 3 damage. Trigger all Lightning against the enemy."}
+        # Silent & Ironclad
+        speedster = {"id": "SPEEDSTER", "type": "Power", "rarity": "Uncommon", "cost": "2", "description": "Whenever you draw a card during your turn, deal 3 damage to ALL enemies."}
+        finisher = {"id": "FINISHER", "type": "Attack", "rarity": "Uncommon", "cost": "1", "description": "Deal 6 damage for each Attack already played this turn."}
+        rage = {"id": "RAGE", "type": "Skill", "rarity": "Uncommon", "cost": "0", "description": "Whenever you play an Attack this turn, gain 3 Block."}
+        body_slam = {"id": "BODY_SLAM", "type": "Attack", "rarity": "Common", "cost": "1", "description": "Deal damage equal to your Block."}
+
+        for card, floor in [
+            (child, 70.0), (black_hole, 76.0), (parry, 70.0), (conqueror, 70.0),
+            (sleight, 62.0), (no_escape, 66.0), (cleanse, 64.0), (enfeeble, 62.0),
+            (gen_alg, 66.0), (gfte, 60.0), (barrage, 64.0), (tesla, 68.0),
+            (speedster, 60.0), (finisher, 66.0), (rage, 64.0), (body_slam, 54.0),
+        ]:
+            self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(card), floor, msg=card["id"])
+
+        # Synergy guards stay intact (no forge -> Parry penalized; <2 debuffers -> Sleight penalized)
+        regent_no_forge = [{"id": "STRIKE_REGENT", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."}] * 5 + [
+            {"id": "DEFEND_REGENT", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."}
+        ] * 5
+        self.assertLess(de.evaluate_card(parry, deck=regent_no_forge, character="REGENT"), 25.0)
+        regent_with_forge = regent_no_forge + [{"id": "WROUGHT_IN_WAR", "name": "Wrought in War", "type": "Attack", "cost": "1", "description": "Deal 7 damage. Forge 5."}]
+        self.assertGreaterEqual(de.evaluate_card(parry, deck=regent_with_forge, character="REGENT"), 68.0)
+
         demon_form = {"id": "DEMON_FORM", "name": "Demon Form", "type": "Power", "rarity": "Rare", "cost": "3", "description": "At the start of your turn, gain 3 Strength."}
         buffer_card = {"id": "BUFFER", "name": "Buffer", "type": "Power", "rarity": "Rare", "cost": "2", "description": "Prevent the next time you would lose HP."}
         barricade = {"id": "BARRICADE", "name": "Barricade", "type": "Power", "rarity": "Rare", "cost": "3", "description": "Block is not removed at the start of your turn."}

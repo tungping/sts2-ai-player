@@ -453,6 +453,48 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         if m_osty_ab:
             od, ob = int(m_osty_ab.group(1)), int(m_osty_ab.group(2))
             score += (((od * 1.45) * 2.2 + ob * 2.1) * 0.70) / atk_blk_eff_cost
+        # 11f. Class-native scaling / conditional / payoff patterns verified against catalog v0.115.0 (solo only)
+        m_spend_star_blk = re.search(r"whenever\s+you\s+spend\s+\[star_icon[^\]]*\],\s+gain\s+(\d+)\s+block", desc)
+        if m_spend_star_blk:
+            score += (int(m_spend_star_blk.group(1)) * 12.0) / scaling_denom
+        m_star_aoe = re.search(r"whenever\s+you\s+spend\s+or\s+gain\s+\[star_icon[^\]]*\],\s+deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", desc)
+        if m_star_aoe:
+            score += (int(m_star_aoe.group(1)) * 8.0) / scaling_denom
+        m_sb_blk = re.search(r"sovereign\s+blade\s+now\s+gains?\s+(\d+)\s+block", desc)
+        if m_sb_blk:
+            score += (int(m_sb_blk.group(1)) * 2.4) / scaling_denom
+        if "sovereign blade deals double damage" in desc:
+            score += 18.0 / util_denom
+        m_debuff_dmg = re.search(r"whenever\s+you\s+apply\s+a\s+debuff\s+to\s+an\s+enemy,\s+they\s+take\s+(\d+)\s+damage", desc)
+        if m_debuff_dmg:
+            score += (int(m_debuff_dmg.group(1)) * 2.8) / scaling_denom
+        m_doom_scale = re.search(r"additional\s+(\d+)\s+doom\s+for\s+every\s+10\s+doom", desc)
+        if m_doom_scale:
+            score += (int(m_doom_scale.group(1)) * 1.6) / util_denom
+        if "exhaust 1 card from your draw pile" in desc:
+            score += 9.0 / util_denom
+        m_perm_blk = re.search(r"permanently\s+increase\s+this\s+card's\s+block\s+by\s+(\d+)", desc)
+        if m_perm_blk:
+            score += (min(12.0, int(m_perm_blk.group(1)) * 3.0) * 2.1) / atk_blk_eff_cost
+        m_cond_weak = re.search(r"if\s+the\s+enemy\s+intends\s+to\s+attack,\s+apply\s+(\d+)\s+weak", desc)
+        if m_cond_weak:
+            score += (int(m_cond_weak.group(1)) * 8.0) / util_denom
+        m_orb_hits = re.search(r"deal\s+(\d+)\s+damage\s+for\s+each\s+channeled\s+orb", desc)
+        if m_orb_hits:
+            score += ((int(m_orb_hits.group(1)) * 2.2) / atk_blk_eff_cost) * 2.2
+        if "trigger all lightning" in desc:
+            score += 10.0 / util_denom
+        m_draw_aoe = re.search(r"whenever\s+you\s+draw\s+a\s+card\s+during\s+your\s+turn,\s+deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", desc)
+        if m_draw_aoe:
+            score += (int(m_draw_aoe.group(1)) * 8.0) / scaling_denom
+        m_fin = re.search(r"deal\s+(\d+)\s+damage\s+for\s+each\s+attack\s+already\s+played\s+this\s+turn", desc)
+        if m_fin:
+            score += ((int(m_fin.group(1)) * 1.6) / atk_blk_eff_cost) * 2.2
+        m_atk_blk = re.search(r"whenever\s+you\s+play\s+an\s+attack\s+this\s+turn,\s+gain\s+(\d+)\s+block", desc)
+        if m_atk_blk:
+            score += ((int(m_atk_blk.group(1)) * 2.0) / atk_blk_eff_cost) * 2.1
+        if "deal damage equal to your block" in desc:
+            score += 14.0 / atk_blk_eff_cost
 
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw in desc:
@@ -461,7 +503,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     # Penalize self-harm, fatal risk ("DIE"), or clunky high cost without immediate payoff
     if re.search(r"\bdie\b", desc):
         score -= 75.0
-    m_self_hp = re.search(r"(?:lose|take)\s+(\d+)\s+(?:hp|damage)", desc)
+    m_self_hp = re.search(r"(?<!they )(?<!enemies )(?<!enemy )(?:lose|take)\s+(\d+)\s+(?:hp|damage)", desc)
     if m_self_hp:
         hp_n = int(m_self_hp.group(1))
         if hp_n <= 2:
