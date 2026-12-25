@@ -342,6 +342,24 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     # 6. First Attack damage multiplier (Lethality)
     if "first attack each turn deals 50% additional damage" in desc or cid_up == "LETHALITY":
         score += 22.0 / scaling_denom
+    # 7. Shiv generation (STS2 Shiv = 0-cost, Deal 4 dmg, Exhaust)
+    m_shivs = re.search(r"add\s+(\d+)\s+shivs?\s+(?:into|to)\s+your\s+hand", desc)
+    if m_shivs:
+        n_shivs = int(m_shivs.group(1))
+        shiv_denom = max(1.0, eff_cost) if "discard" in desc else atk_blk_eff_cost
+        score += ((n_shivs * 4.0) / shiv_denom) * 2.2
+    # 8. Discard-pile tutor back to hand (Hologram, Graveblast)
+    if re.search(r"put\s+a\s+card\s+from\s+your\s+discard\s+pile\s+into\s+your\s+hand", desc):
+        score += 12.0 / util_denom
+    # 9. In-combat card upgrades (Armaments, Drain Power)
+    if re.search(r"upgrade\s+all\s+cards?\s+in\s+your\s+(?:hand|discard)", desc) or re.search(r"upgrade\s+[2-9]\s+(?:random\s+)?cards?", desc):
+        score += 15.0 / util_denom
+    elif re.search(r"upgrade\s+(?:a|1)\s+(?:random\s+)?card\s+in\s+your\s+(?:hand|discard)", desc):
+        score += 10.0 / util_denom
+    # 10. Exhaust-triggered Block Power (Feel No Pain)
+    m_fnp = re.search(r"whenever\s+a\s+card\s+is\s+exhausted,\s+gain\s+(\d+)\s+block", desc)
+    if m_fnp:
+        score += (int(m_fnp.group(1)) * 6.0) / scaling_denom
 
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw in desc:
@@ -353,7 +371,10 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     m_self_hp = re.search(r"(?:lose|take)\s+(\d+)\s+(?:hp|damage)", desc)
     if m_self_hp:
         hp_n = int(m_self_hp.group(1))
-        score -= 10.0 + max(0, hp_n - 1) * 3.0
+        if hp_n <= 2:
+            score -= hp_n * 2.5
+        else:
+            score -= 6.0 + (hp_n - 2) * 3.0
     if cost >= 3 and "energy" not in desc and "reduce" not in desc:
         score -= 8.0
     return round(max(15.0, min(115.0, score)), 1)
@@ -760,9 +781,19 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         or (not is_reworked and cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK", "MEMENTO_MORI", "SNEAKY"])
     )
     if is_sly_card:
+        # Only hard-gate Sly cards that are unplayable/dead outside discard (e.g., 3-cost Reflex/Tactician/Abrasive/Memento Mori,
+        # 2-cost 6-Block Untouchable, multiplayer-only Sneaky). Playable 1-cost Sly cards like Flick-Flack (7 AoE) score normally.
+        c_cost_sly = get_card_energy_cost(c, 3)
+        is_hard_gated_sly = (
+            c_cost_sly >= 2
+            or "another player" in desc
+            or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "MEMENTO_MORI", "SNEAKY"]
+        )
         if arch.get("discard_enablers", 0) < 3:
-            return -200
-        score += 30
+            if is_hard_gated_sly:
+                return -200
+        else:
+            score += 30
 
     if not is_reworked and cid in ["BUBBLE_BUBBLE", "ACCELERANT", "MIRAGE"]:
         if arch.get("poison_appliers", 0) < 1:
@@ -961,12 +992,30 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         elif cur_floor < scaling_pivot or tempo_atks < tempo_sat_cnt:
             score -= round(26.0 * act1_tempo_w, 1)
 
-    # 1B. Tempo Attack Boost (0..1 cards) & Strict Saturation Cutoff (>= tempo_saturation_count)
+    # 1B. Tempo Attack Boost (0..1 cards) & Soft Saturation (never penalize AoE/debuff/multi-hit/scaling attacks)
+    _atk_atomic = sieve_card_text(c, in_combat=False).get("atomic", {}) if ctype == "Attack" else {}
+    _is_strategic_atk = bool(
+        _atk_atomic.get("is_aoe")
+        or int(_atk_atomic.get("vulnerable") or 0) > 0
+        or int(_atk_atomic.get("weak") or 0) > 0
+        or int(_atk_atomic.get("poison") or 0) > 0
+        or int(_atk_atomic.get("doom") or 0) > 0
+        or int(_atk_atomic.get("hits") or 1) >= 2
+        or _atk_atomic.get("x_times")
+        or _atk_atomic.get("channel")
+        or int(_atk_atomic.get("forge") or 0) > 0
+        or int(_atk_atomic.get("star_gain") or 0) > 0
+        or "exhaust 1 card" in desc
+        or "discard pile into your hand" in desc
+        or "upgrade " in desc
+        or "shiv" in desc
+    )
     is_tempo_filler_atk = (
         ctype == "Attack"
         and c_cost <= 2
         and cid not in {"FEED", "HAND_OF_GREED"}
         and "draw" not in desc
+        and not _is_strategic_atk
     )
     if ctype == "Attack" and score >= 52:
         if tempo_atks == 0:
@@ -974,9 +1023,9 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         elif tempo_atks < tempo_sat_cnt:
             score += round(11.0 * act1_tempo_w, 1)
         elif is_tempo_filler_atk and tempo_atks > tempo_sat_cnt:
-            # Already have enough transition attacks! Penalize extra filler attacks so they don't bloat the deck.
+            # Softly penalize pure single-target filler attacks once basic tempo is covered.
             excess_tempo = tempo_atks - tempo_sat_cnt
-            score -= 12.0 * excess_tempo + (8.0 if excess_tempo >= 2 else 0.0)
+            score -= min(12.0, 6.0 * excess_tempo)
 
     if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and c_cost >= 1:
         score -= 10
@@ -1002,8 +1051,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             over_cap = cur_powers - power_soft_cap + 1
             score -= 15.0 * over_cap + (10.0 if c_cost >= 2 else 0.0)
 
-    if arch["total_cards"] >= 19:
-        score -= (arch["total_cards"] - 18) * 3.5
+    if arch["total_cards"] >= 26:
+        score -= min(12.0, (arch["total_cards"] - 25) * 1.5)
 
     # === DIMENSION 1C: DYNAMIC ENERGY CURVE SUPPLY/DEMAND & 0-COST DRAW-SLOT OPPORTUNITY COST ===
     boss_id = str(run_history.get("act_boss") or run_history.get("boss_id") or "").upper()
