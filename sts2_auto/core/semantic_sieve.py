@@ -450,7 +450,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             rem = _erase_span(rem, m.start(), m.end())
             had_hits_modifier = True
 
-        for m in re.finditer(r"\bx\s+times\b", rem, re.I):
+        for m in re.finditer(r"\bx(?:\+\d+)?\s+times\b", rem, re.I):
             atomic["x_times"] = True
             rem = _erase_span(rem, m.start(), m.end())
             had_hits_modifier = True

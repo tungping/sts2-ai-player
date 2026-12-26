@@ -479,7 +479,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         if m_obliv:
             score += int(m_obliv.group(1)) * 7.0
         # 11d. High-value X-cost cards
-        if re.search(r"\bchannel\s+x\s+(?:lightning|frost|dark|plasma)", desc):
+        if re.search(r"\bchannel\s+x(?:\+\d+)?\s+(?:lightning|frost|dark|plasma)", desc):
             score += 32.0
         if re.search(r"\bevoke\s+your\s+rightmost\s+orb\s+x(?:\+\d+)?\s+times", desc):
             score += 30.0
@@ -1241,7 +1241,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             elif "DEFECT_ORBS" in synergies:
                 _has_ns_orb = int(arch.get("non_starter_orb_cards", 0)) >= 1
                 if cid == "CAPACITOR":
-                    score += 25 if _has_ns_orb else 8
+                    # `orb_slots` already scores +16/+24 via semantic sieve; keep only a light orb-deck synergy bump.
+                    score += 8 if _has_ns_orb else 0
                 else:
                     score += 25
         elif cid in ["GLACIER", "COOLHEADED", "BALL_LIGHTNING", "CHILL", "HAILSTORM", "THUNDER", "VOLTAIC"]:

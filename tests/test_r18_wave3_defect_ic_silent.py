@@ -44,7 +44,7 @@ class TestR18Wave3DefectIcSilent(unittest.TestCase):
         d_orb = d_start + [_card("BALL_LIGHTNING", "Deal 7 damage. Channel 1 Lightning.")]
         self.assertGreater(
             de.evaluate_card(cap, d_orb, "DEFECT", []),
-            de.evaluate_card(cap, d_start, "DEFECT", []) + 15.0,
+            de.evaluate_card(cap, d_start, "DEFECT", []) + 5.0,
         )
 
         mc_base = _card("MULTI_CAST", "Evoke your rightmost Orb X times.", ctype="Skill", cost="X", rarity="Rare")
