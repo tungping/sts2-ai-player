@@ -174,7 +174,8 @@ python3 -u autoplay.py 10
 
 ## 4. 核心机制与单测门禁
 
-- **原子词条消去 + JIT 残余定量**：`semantic_sieve` 精确剥离原子伤害/格挡/多图标能量与星能/`Channel N`/`X times`/`Replay K` 并保留残余子句；未知残余效果按需挂起交由 Agent 按 `SKILL.md` 标量锚点定量后写入 `SessionCache`。
+- **原子词条消去 + JIT 残余定量**：`semantic_sieve` 精确剥离原子伤害/格挡/多图标能量与星能/`Channel N`/`X times`/`Replay K` 并拆分 `"this turn"` 临时增益（`temp_strength`/`temp_dexterity`/`temp_focus`）且在局外同步提取 `turn_cost_delta`（供 `draft_engine` 动态折算 `Borrowed Time` 等增费卡），未知残余效果按需挂起交由 Agent 按 `SKILL.md` 标量锚点定量后写入 `SessionCache`。
+- **战斗药水与单卡斩杀守卫**：`_decide_combat_potions` 限制非致死单回合最多 1 瓶、收紧弱/普通房 `is_emergency`（防低血绕过 `allow_proactive_potions=False` 与 S 级锁）、将 `POTION-ASSISTED LETHAL` 纳入房型/主动用药门控与 `SLIPPERY` 伤害截断（并修正 `BLESSING_OF_THE_FORGE`/`POWER_POTION` 评级至 `76`）；`solve_lethal_knapsack` 单卡斩杀在尚有其他活敌时优先省下星耗与 Vulnerable/Weak 牌。
 - **完整二代原生战斗与构筑支持**：区分 `Poison`（敌回合初）与 `Doom`（敌回合末与阈值处决），精准建模 `Vantom`/`Inklets` 的 `SLIPPERY`（先扣格挡再限伤 1 点/层，且覆盖 Orb/Poison/EOT 防误判斩杀）、`Bygone Effigy` 的 `SLOW`（每牌 +10% 攻伤与出牌排序/0 费技能斩杀）、延迟/反伤技能牌（`The Bomb`/`God Byrd`/`Flame Barrier` 区分 0 即时伤害与束搜索延迟/反伤效用），支持 Regent `Stars` 跨回合蓄力、Necrobinder `Osty` 护盾承伤与资产保留、`Sly` 弃牌免费触发、`Glass`/`Dark` 充能球、多包卡选、`Driftwood` 重随、`Pael's Wing` 献祭、`Tinker Time` 自定义 `Mad Science` 及各类附魔交互。
 - **只读零透视怪物意图与遭遇分布建模**：`McpMod.MonsterModel.cs` 基于 `MoveStateMachine`、`StateLog`、各幕公开遭遇池与 `MapPointHistory` 已访问历史暴露下回合招式概率分布与剩余遭遇先验，严禁偷看未揭晓房间队列；Python 侧据此提供战中跨回合击杀/防守修正与道中弱/强池及剩余精英后验画像，并在 `build_id` 变更时自动告警。
 - **离线分位数风险闸门（5 职业双轨接入，含商店全场景反事实）**：`risk_gate.py` 以纯 Python 标准库加载 Colab 离线训练的 LightGBM 扁平 JSON 树（现已覆盖 `IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER` 全部 5 职业 `v0.115.0`，单次推理 `0.18~0.22 ms`，A10 测试集致死 AUROC `0.947~0.980`、Conformal P90 违约率 `5.6%~11.9%`），并在版本、特征 Schema 漂移或未建档职业（`FOOL`）时自动软降级。主轨经 `context_compiler.safe_advisory` 向外部 Coach / `ooc_only` Agent 暴露分房型 P50/P90 战损与卡选/营火/商店买牌·买遗物·删牌反事实风险；副轨经 `STS2_RISK_GATE_ENABLED=1` 或 `risk_gate_enabled` 为本地巡航提供精英一票否决、营火反事实 Rest/Smith 门控、选牌与商店（买牌/遗物因果环匹配/提前删打击）风险修正。
