@@ -13,7 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 CONDITIONAL_PATTERNS = re.compile(
-    r"\b(?:if|when|whenever|the first time|each turn|next turn|per|for each|equal to|draw pile|discard pile|exhaust pile|hand)\b",
+    r"\b(?:if|when|whenever|the first time|each turn|next turn|per|for each|equal to|draw pile|discard pile|exhaust pile|hand)\b|(?<!for )\bevery\b",
     re.I,
 )
 
@@ -21,6 +21,7 @@ CONDITIONAL_TOKENS = (
     "if",
     "when",
     "whenever",
+    "every",
     "the first time",
     "each turn",
     "next turn",
@@ -292,10 +293,22 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     desc_has_standalone_exhaust = bool(
         re.search(r"(?:^|[.;\n,])\s*exhaust\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
     )
+    desc_mentions_ethereal_ref = bool(re.search(r"\bethereal\s+cards?\b", desc, re.IGNORECASE))
+    desc_has_standalone_ethereal = bool(
+        re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
+    )
+    desc_has_standalone_retain = bool(
+        re.search(r"(?:^|[.;\n,])\s*retain\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
+    )
+    desc_mentions_forge = bool(re.search(r"\b(?:forge|sovereign blade)\b", desc, re.IGNORECASE))
     for kw in kw_names:
         for base_kw in CARD_KEYWORDS_SET:
             if re.search(rf"\b{base_kw}\b", kw):
                 if base_kw == "exhaust" and has_ethereal_kw and desc.strip() and not desc_has_standalone_exhaust:
+                    continue
+                if base_kw == "ethereal" and desc_mentions_ethereal_ref and desc.strip() and not desc_has_standalone_ethereal:
+                    continue
+                if base_kw == "retain" and desc_mentions_forge and desc.strip() and not desc_has_standalone_retain:
                     continue
                 atomic[base_kw] = True
     atomic["replay"] = max(atomic["replay"], _extract_replay_from_keywords(kw_list))
@@ -554,17 +567,13 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             atomic["star_gain"] += len(re.findall(STAR_ICON_RE, rem, re.I))
             rem = " " * len(rem)
 
-        # 5. Necrobinder Summon & Osty Attack & Doom
+        # 5. Necrobinder Summon & Osty Attack & Doom (handled below with debuff_pat so "X Doom and Y Weak" stays intact)
         for m in re.finditer(r"\bsummon\s+(\d+)\b", rem, re.I):
             atomic["summon"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
         for m in re.finditer(r"\bosty\s+deals\s+(\d+)\s+damage\b", rem, re.I):
             atomic["osty_damage"] += int(m.group(1))
-            rem = _erase_span(rem, m.start(), m.end())
-
-        for m in re.finditer(r"\bapply\s+(\d+)\s+doom\b", rem, re.I):
-            atomic["doom"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
         # 6. Defect Channel N Orbs & Focus
@@ -627,12 +636,12 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             rem = _erase_span(rem, m.start(), m.end())
 
         debuff_pat = re.compile(
-            r"\bapply\s+(\d+\s+(?:vulnerable|weak|poison)"
-            r"(?:\s*(?:,|and)\s*\d+\s+(?:vulnerable|weak|poison))*)\b",
+            r"\bapply\s+(\d+\s+(?:doom|vulnerable|weak|poison)"
+            r"(?:\s*(?:,|and)\s*\d+\s+(?:doom|vulnerable|weak|poison))*)\b",
             re.I,
         )
         for m in debuff_pat.finditer(rem):
-            for val_s, deb_name in re.findall(r"(\d+)\s+(vulnerable|weak|poison)", m.group(1), re.I):
+            for val_s, deb_name in re.findall(r"(\d+)\s+(doom|vulnerable|weak|poison)", m.group(1), re.I):
                 atomic[deb_name.lower()] += int(val_s)
             rem = _erase_span(rem, m.start(), m.end())
 

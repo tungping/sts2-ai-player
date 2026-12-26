@@ -582,9 +582,15 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         "energy" in _desc_no_e_icon
         or "reduce" in _desc_no_e_icon
         or bool(re.search(r"gain\s+\[[^\]]*energy_icon[^\]]*\]", desc))
+        or bool(re.search(r"\bcosts?\s+(?:\d+\s+less|(?:\[[^\]]*energy_icon[^\]]*\]\s*)+less|0\b)|free to play", desc))
     )
     if str(c.get("cost", "")).strip().upper() != "X" and cost >= 3 and not _has_e_gain_or_reduce:
         score -= 8.0
+    if "skills cost 0" in desc:
+        score += 22.0
+    m_lose_str = re.search(r"(?<!enemies )(?<!enemy )\blose\s+(\d+)\s+strength\b", desc)
+    if m_lose_str:
+        score -= min(18.0, int(m_lose_str.group(1)) * 6.0)
     # Sadness ("Unplayable. Retain.") permanently clogs a hand slot unless cleaned/converted
     n_sadness = 0
     m_sad = re.search(r"\badd\s+(\d+|a|an)\s+sadness\s+(?:into|to)\s+your\s+hand", desc)
@@ -692,7 +698,10 @@ def analyze_deck_archetype(deck, character=""):
             analysis["high_cost_cards"] += 1
         elif raw_c_str == "0":
             analysis["zero_cost_cards"] += 1
-        if "ethereal" in desc or card_id in {"DEFILE", "CALL_OF_THE_VOID", "DEMESNE", "LETHALITY", "VOID_FORM", "ECHO_FORM"}:
+        if (
+            bool(re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc))
+            or card_id in {"DEFILE", "CALL_OF_THE_VOID", "DEMESNE", "LETHALITY", "VOID_FORM", "ECHO_FORM"}
+        ):
             analysis["ethereal_cards"] += 1
 
         if card_type == "Attack":
@@ -1414,7 +1423,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         and "draw" not in desc
         and not _is_strategic_atk
     )
-    if ctype == "Attack" and score >= 52:
+    if ctype == "Attack" and c_cost <= 2 and score >= 52:
         if tempo_atks == 0:
             score += round(20.0 * act1_tempo_w, 1)
         elif tempo_atks < tempo_sat_cnt:
