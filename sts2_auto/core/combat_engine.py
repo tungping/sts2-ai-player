@@ -2562,7 +2562,16 @@ def solve_lethal_knapsack(
                 single_lethals.append((c_cost, s_cost, overkill, tot_dmg, c, c_cost, c_atk_hits))
 
     if single_lethals:
-        single_lethals.sort(key=lambda x: (x[0], x[1], x[2]))
+        has_other_alive = len(alive) > 1
+
+        def _single_lethal_key(x):
+            c_cost_x, s_cost_x, overkill_x, _td, c_obj, _, _ = x
+            debuff_pen = 0.0
+            if has_other_alive and (applies_vulnerable(c_obj) or applies_weak_or_str_down(c_obj)):
+                debuff_pen = 0.25
+            return (round(c_cost_x + 0.6 * s_cost_x + debuff_pen, 3), c_cost_x, s_cost_x, overkill_x)
+
+        single_lethals.sort(key=_single_lethal_key)
         best = single_lethals[0]
         return True, best[4], best[3], best[5], best[6]
 
