@@ -5468,7 +5468,12 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     if (not _allow_unplay_non_atk) and str(_hc.get("type") or "") != "Attack":
                         continue
                     _ret_cand_cards.append(_hc)
+            has_active_sandpit_ret = any(int(en.get("sandpit") or 0) > 0 for en in surviving_fc)
             for _rc in _ret_cand_cards:
+                _rcid_pre = _norm_card_id(_rc.get("id"))
+                if _rcid_pre == "FRANTIC_ESCAPE" and has_active_sandpit_ret:
+                    _ret_vals.append(25.0)
+                    continue
                 if _is_status_or_curse_card(_rc) or _card_has_keyword(_rc, "ethereal") or _card_has_keyword(_rc, "retain"):
                     continue
                 _rct = str(_rc.get("type") or "")
@@ -6885,6 +6890,8 @@ def _expand_sim_beam_candidates(
                     # whenever The Insatiable cannot be killed before Sandpit expires.
                     if min_sp_rem <= 2 and sp_ehp > 40:
                         util += 180.0 * sp_gain
+                    elif min_sp_rem == 2 and sp_ehp > 0:
+                        util += 65.0 * sp_gain
                     elif min_sp_rem == 3 and sp_ehp > 95:
                         util += 75.0 * sp_gain
                     elif min_sp_rem == 4 and c_cost <= 1 and sp_ehp > 170:

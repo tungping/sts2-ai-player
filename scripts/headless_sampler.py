@@ -631,13 +631,16 @@ def adapt_powers(raw_powers: Optional[List[Dict[str, Any]]]) -> List[Dict[str, A
         pid = norm_id(pw.get("id") or pw.get("name") or "")
         # Strip trailing _POWER suffix while preserving exact recognition
         pid_clean = pid[:-6] if pid.endswith("_POWER") else pid
-        out.append({
+        pw_item = {
             "id": pid_clean,
             "raw_id": pid,
             "name": str(pw.get("name") or pid_clean),
             "amount": int(pw.get("amount") or 0),
             "description": str(pw.get("description") or ""),
-        })
+        }
+        if pw.get("facing"):
+            pw_item["facing"] = str(pw["facing"]).lower()
+        out.append(pw_item)
     return out
 
 
@@ -687,6 +690,14 @@ def adapt_player(
         player["discard_pile_count"] = int(raw_resp.get("discard_pile_count") or len(discard_pile))
         player["status"] = powers
         player["powers"] = powers
+        raw_facing = raw_resp.get("facing")
+        if not raw_facing:
+            for _pw_f in powers:
+                if _pw_f.get("id") == "SURROUNDED" and _pw_f.get("facing"):
+                    raw_facing = _pw_f["facing"]
+                    break
+        if raw_facing:
+            player["facing"] = str(raw_facing).lower()
         if raw_resp.get("stars") is not None:
             player["stars"] = int(raw_resp.get("stars") or 0)
         if raw_resp.get("orbs") is not None or raw_resp.get("orb_slots") is not None or char_id == "DEFECT":

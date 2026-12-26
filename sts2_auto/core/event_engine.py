@@ -1789,7 +1789,14 @@ def handle_bundle_select(state, api_post_fn=None, yield_for_agent=False, session
 def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=False, free_play=False):
     """战斗内从弃牌堆/抽牌堆/药水奖励中选牌：按本回合剩余能量能否打出、斩杀价值与实际伤害/格挡打分，且绝不触发同名卡重复惩罚！"""
     last_combat = run_history.get("last_combat_state", {}) or {}
-    player = state.get("player") or last_combat.get("player") or {}
+    lc_player = last_combat.get("player") or {}
+    if state.get("player"):
+        player = dict(state["player"])
+        for _mk in ("max_energy", "status", "powers"):
+            if not player.get(_mk) and lc_player.get(_mk) is not None:
+                player[_mk] = lc_player[_mk]
+    else:
+        player = lc_player
     battle = state.get("battle") or last_combat.get("battle") or {}
     energy = int(player.get("energy") if player.get("energy") is not None else last_combat.get("energy", 0))
     hand = player.get("hand") or last_combat.get("hand") or []
@@ -2459,8 +2466,13 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     }
                 battle_ctx = state.get("battle") or (run_history.get("last_combat_state") or {}).get("battle") or {}
                 alive_en_ctx = [e for e in (battle_ctx.get("enemies") or []) if int(e.get("hp") or 0) > 0]
+                _kd_lc_p = (run_history.get("last_combat_state") or {}).get("player") or {}
+                _kd_p = dict(player) if isinstance(player, dict) else {}
+                for _mk in ("max_energy", "status", "powers"):
+                    if not _kd_p.get(_mk) and _kd_lc_p.get(_mk) is not None:
+                        _kd_p[_mk] = _kd_lc_p[_mk]
                 kd_adv = monster_engine.evaluate_knowledge_demon_curse_choice(
-                    unselected, player=player, deck=deck, enemies=alive_en_ctx
+                    unselected, player=_kd_p, deck=deck, enemies=alive_en_ctx
                 )
                 is_discard_prompt = (
                     "discard pile" in prompt
