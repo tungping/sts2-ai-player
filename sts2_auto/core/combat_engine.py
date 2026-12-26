@@ -708,7 +708,10 @@ def _is_summon_only_card(card: Dict[str, Any]) -> bool:
     return ("summon " in desc_low) or (cid in _SUMMON_ONLY_CARD_IDS)
 
 
-_SHIV_GENERATOR_IDS = frozenset({"BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "FAN_OF_KNIVES"})
+_SHIV_GENERATOR_IDS = frozenset({
+    "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "FAN_OF_KNIVES",
+    "UP_MY_SLEEVE", "BLADE_OF_INK",
+})
 
 
 def _get_shiv_generator_spec(
@@ -724,7 +727,7 @@ def _get_shiv_generator_spec(
         return None
     is_upg = bool(card.get("is_upgraded") or card.get("upgrades", 0) > 0 or "+" in str(card.get("name") or ""))
     dlow = desc_low or str(card.get("description") or "").lower()
-    m_cnt = re.search(r"(?:add|gain)\s+(\d+)\s+shivs?", dlow)
+    m_cnt = re.search(r"(?:add|gain)\s+(\d+)\s+(?:inky\s+)?shivs?", dlow)
     rep = max(1, int(replay_mult or 1))
     if nid == "BLADE_DANCE":
         cnt = int(m_cnt.group(1)) if m_cnt else (4 if is_upg else 3)
@@ -738,6 +741,12 @@ def _get_shiv_generator_spec(
     if nid == "FAN_OF_KNIVES":
         cnt = int(m_cnt.group(1)) if m_cnt else (5 if is_upg else 4)
         return cnt * rep, False, True, 0
+    if nid == "UP_MY_SLEEVE":
+        cnt = int(m_cnt.group(1)) if m_cnt else (4 if is_upg else 3)
+        return cnt * rep, False, False, 0
+    if nid == "BLADE_OF_INK":
+        cnt = int(m_cnt.group(1)) if m_cnt else (3 if is_upg else 2)
+        return cnt * rep, False, False, 0
     return None
 
 
@@ -936,10 +945,10 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
     is_upg = card.get("is_upgraded", False)
     replay_mult = 1 + get_card_replay_count(card)
 
-    if cid in ("RAGE", "SECOND_WIND") or "whenever you play an attack" in desc_low:
+    if cid in ("RAGE", "SECOND_WIND", "SHADOWMELD") or "double your block gain" in desc_low or "whenever you play an attack" in desc_low:
         return 0
 
-    if cid == "ENTRENCH" or "double your block" in desc_low:
+    if cid == "ENTRENCH" or ("double your block" in desc_low and "block gain" not in desc_low):
         cur_blk = current_player_block if current_player_block is not None else int((player or {}).get("block", 0))
         return cur_blk * ((2 ** replay_mult) - 1)
 
@@ -6076,6 +6085,7 @@ def _simulate_shiv_generation_in_beam(
     post_play_hand_count: int,
     next_plays_cap: Optional[int],
     st: Dict[str, Any],
+    applies_weak: int = 0,
 ) -> Tuple[List[Dict[str, Any]], int, int, bool]:
     """
     Simulates spawned Shivs inside beam search: enforces 10-card hand cap,
@@ -6156,6 +6166,11 @@ def _simulate_shiv_generation_in_beam(
             if pen_double:
                 d_shiv *= 2
             st["_apply_sim_damage_to_enemy"](hen, d_shiv, hits=1, blockable=True, is_powered_attack=True)
+            if applies_weak > 0 and hen.get("hp", 0) > 0:
+                if hen.get("artifact", 0) > 0:
+                    hen["artifact"] -= 1
+                else:
+                    hen["weak"] = int(hen.get("weak") or 0) + applies_weak
             if hen.get("thorns", 0) > 0:
                 th_dmg = int(hen["thorns"])
                 st["thorns"] += th_dmg
@@ -6185,7 +6200,7 @@ def _simulate_shiv_generation_in_beam(
             st["str"] -= 1
             st["dex"] -= 1
         if st.get("afterimage", 0) > 0:
-            st["blk"] += int(st["afterimage"])
+            st["blk"] += int(st["afterimage"]) * int(st.get("sm_inc", 1))
             st["orichalcum"] = False
         if (st.get("atk3_relic_init", 0) + st["attacks_played"]) % 3 == 0:
             if player_has_relic(player, "SHURIKEN"):
@@ -6195,7 +6210,7 @@ def _simulate_shiv_generation_in_beam(
                 st["dex"] += 1
                 st["util"] += 9.0
             if player_has_relic(player, "ORNAMENTAL_FAN"):
-                st["blk"] += 4
+                st["blk"] += 4 * int(st.get("sm_inc", 1))
                 st["orichalcum"] = False
         for hen_wp in enemies:
             if hen_wp.get("hp", 0) > 0 and hen_wp.get("withering_presence", 0) > 0:
@@ -6296,6 +6311,7 @@ def _expand_sim_beam_candidates(
     violent_chord_amt_bs = ctx.get("violent_chord_amt_bs", 0)
     tender_amt_bs = get_player_status_amount(player, "TENDER") if player else 0
     init_parry_amt = get_player_status_amount(player, "PARRY") if player else 0
+    init_shadowmeld_mult = 2 ** min(4, get_player_status_amount(player, "SHADOWMELD")) if player else 1
     has_split_or_respawn = ctx.get("has_split_or_respawn", False)
     atk3_relic_init = int(ctx.get("atk3_relic_init", 0))
     wither_spawn_dmg = int(ctx.get("wither_spawn_dmg", 3))
@@ -6642,9 +6658,15 @@ def _expand_sim_beam_candidates(
                 util = sim["utility_bonus"] + float(jit.get("utility_delta", 0.0))
                 if _is_temp_mit_exh:
                     util -= 5.0 * replay_mult
+            new_shadowmeld_mult = int(sim.get("shadowmeld_mult", init_shadowmeld_mult))
+            _sm_inc = max(1, new_shadowmeld_mult // max(1, init_shadowmeld_mult))
             if int(sim.get("afterimage", 0)) > 0:
-                new_blk += int(sim["afterimage"]) * replay_mult
+                new_blk += int(sim["afterimage"]) * replay_mult * _sm_inc
                 new_orichalcum = False
+            if norm_cid == "SHADOWMELD":
+                # STS2 v0.115.0: Double your Block gain this turn (does not double existing Block).
+                new_shadowmeld_mult = min(16, new_shadowmeld_mult * (2 ** replay_mult))
+                _sm_inc = max(1, new_shadowmeld_mult // max(1, init_shadowmeld_mult))
             new_afterimage = int(sim.get("afterimage", 0))
             if norm_cid == "AFTERIMAGE" or (
                 ctype == "Power"
@@ -7346,7 +7368,7 @@ def _expand_sim_beam_candidates(
                                 blk_gain += blk_single
                                 new_vambrace_active = False
                         new_orichalcum = False
-                        new_blk += blk_gain
+                        new_blk += blk_gain * _sm_inc
             # Toric Toughness(+): temporary Dexterity permanently snapshots into the start-of-turn Block buff for the next 2 turns!
             if norm_cid == "TORIC_TOUGHNESS" or ("gain" in desc_low and "block" in desc_low and "start of the next" in desc_low and "turn" in desc_low):
                 _m_tt_t = re.search(r"next\s+(\d+)\s+turns?", desc_low)
@@ -7369,7 +7391,7 @@ def _expand_sim_beam_candidates(
                 if new_vambrace_active:
                     _parry_blk_p *= 2
                     new_vambrace_active = False
-                new_blk += _parry_blk_p * replay_mult
+                new_blk += _parry_blk_p * replay_mult * _sm_inc
                 new_orichalcum = False
             stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
             if stretch_gain_bs > 0:
@@ -8529,7 +8551,7 @@ def _expand_sim_beam_candidates(
                         util += 8.0
                     else:
                         if new_afterimage > 0:
-                            new_blk += new_afterimage
+                            new_blk += new_afterimage * _sm_inc
                             new_orichalcum = False
                         if is_block_card(sly_card):
                             sb_gain = estimate_card_block(sly_card, current_energy=rem_e, player=player, alive_enemies=alive_enemies, current_player_block=new_blk)
@@ -8538,7 +8560,7 @@ def _expand_sim_beam_candidates(
                                 _fm = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
                                 sb_gain = max(0, sb_gain + (math.floor(new_dex * _fm) if new_dex < 0 else int(new_dex * _fm)) * sb_apps)
                             if sb_gain > 0:
-                                new_blk += sb_gain
+                                new_blk += sb_gain * _sm_inc
                                 new_orichalcum = False
                         if sly_card.get("type") == "Attack" or "damage" in sly_desc_l:
                             sly_is_aoe = (sly_card.get("target_type") == "AllEnemies") or ("all enemies" in sly_desc_l)
@@ -8876,6 +8898,7 @@ def _expand_sim_beam_candidates(
                     "hp": hp,
                     "dazed_added": new_dazed_added,
                     "afterimage": new_afterimage,
+                    "sm_inc": _sm_inc,
                     "atk3_relic_init": atk3_relic_init,
                     "tender_active": tender_amt_bs > 0,
                     "withers_spawned": 0,
@@ -8893,6 +8916,7 @@ def _expand_sim_beam_candidates(
                     post_play_hand_count=post_play_hand_bs,
                     next_plays_cap=next_plays_cap_bs,
                     st=shiv_sim_st,
+                    applies_weak=(1 if norm_cid == "BLADE_OF_INK" else 0),
                 )
                 if shiv_th_pruned:
                     continue
@@ -8980,6 +9004,7 @@ def _expand_sim_beam_candidates(
                 "block": new_blk,
                 "orichalcum_active": bool(new_orichalcum and (new_blk == 0)),
                 "unmovable_ready": new_unmovable,
+                "shadowmeld_mult": new_shadowmeld_mult,
                 "colossus": new_colossus,
                 "str": new_str,
                 "dex": new_dex,
@@ -9572,6 +9597,7 @@ def _beam_search_best_turn_action_impl(
             min(sim["block"], 120),
             sim["orichalcum_active"],
             sim["unmovable_ready"],
+            int(sim.get("shadowmeld_mult", 1)),
             sim["colossus"],
             sim.get("str", 0),
             sim.get("dex", 0),
@@ -9687,6 +9713,7 @@ def _beam_search_best_turn_action_impl(
     nunchaku_init = int(nunchaku_r.get("counter", 0)) if nunchaku_r else -1
     kusa_init = _safe_kusarigama_init(player, len(alive_enemies))
     init_parry_amt = get_player_status_amount(player, "PARRY") if player else 0
+    init_shadowmeld_mult = 2 ** min(4, get_player_status_amount(player, "SHADOWMELD")) if player else 1
     track_arrows_bs, init_arrows_bs = _get_initial_arrow_state(player, hand)
     init_melodies_bs, init_melody_count_bs = _get_initial_melody_state(player, hand)
     exact_melodies_bs = _has_exact_melody_set(player)
@@ -9704,6 +9731,7 @@ def _beam_search_best_turn_action_impl(
         "block": init_raw_block,
         "orichalcum_active": init_orichalcum_active,
         "unmovable_ready": get_player_status_amount(player, "UNMOVABLE") > 0,
+        "shadowmeld_mult": 2 ** min(4, get_player_status_amount(player, "SHADOWMELD")),
         "colossus": get_player_status_amount(player, "COLOSSUS") > 0,
         "str": 0,
         "dex": 0,
