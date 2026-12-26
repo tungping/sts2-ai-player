@@ -308,18 +308,31 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         score += (eff_draw * 10.5) / max(0.85, 0.65 + 0.40 * cost + 0.25 * star_cost)
 
     if e_gain > 0:
-        score += (18.0 + max(0, e_gain - 1) * 8.0) / max(0.85, 0.75 + 0.25 * cost)
+        turn_cost_delta = int(atomic.get("turn_cost_delta") or 0)
+        if turn_cost_delta > 0:
+            # Cards like Borrowed Time (+4E, all cards +1E this turn) yield net +0 plays in a 1-cost
+            # starter deck and only turn positive with multiple 2+-cost cards in deck.
+            high_cost_cnt = int((arch or {}).get("high_cost_cards", 0))
+            bt_base = 10.0 + 4.0 * min(3, max(0, high_cost_cnt - 1))
+            if e_gain > 4:
+                bt_base += (e_gain - 4) * 5.0
+            score += bt_base / max(0.85, 0.75 + 0.25 * cost)
+        else:
+            score += (18.0 + max(0, e_gain - 1) * 8.0) / max(0.85, 0.75 + 0.25 * cost)
     if s_gain > 0:
         score += (14.0 + max(0, s_gain - 1) * 6.0) / max(0.85, 0.75 + 0.25 * cost)
 
     # Debuffs & scaling mechanics normalized by cost-efficiency denominators
-    score += int(atomic.get("vulnerable") or 0) * (5.0 / util_denom)
+    score += int(atomic.get("vulnerable") or 0) * (6.5 / util_denom)
     score += int(atomic.get("weak") or 0) * (5.0 / util_denom)
     score += int(atomic.get("poison") or 0) * (2.5 / util_denom)
     score += int(atomic.get("doom") or 0) * (1.2 / util_denom)
     score += int(atomic.get("strength") or 0) * (8.5 / scaling_denom)
+    score += int(atomic.get("temp_strength") or 0) * (2.2 / util_denom)
     score += int(atomic.get("dexterity") or 0) * (8.5 / scaling_denom)
+    score += int(atomic.get("temp_dexterity") or 0) * (2.2 / util_denom)
     score += int(atomic.get("focus") or 0) * (10.5 / scaling_denom)
+    score += int(atomic.get("temp_focus") or 0) * (2.8 / util_denom)
     score += len(atomic.get("channel") or []) * (10.0 / scaling_denom)
     score += int(atomic.get("forge") or 0) * (2.5 / util_denom)
     score += int(atomic.get("summon") or 0) * (2.5 / util_denom)
@@ -613,7 +626,7 @@ def analyze_deck_archetype(deck, character=""):
 
         if "draw" in desc:
             analysis["draw_cards"] += 1
-        if ("gain" in desc and ("energy" in desc or "energy_icon" in desc)) or card_id in {"TURBO", "ADRENALINE", "OFFERING", "BLOODLETTING", "SEEING_RED", "CHARGE_BATTERY", "DOUBLE_ENERGY", "BORROWED_TIME"}:
+        if ("gain" in desc and ("energy" in desc or "energy_icon" in desc) and "cost an additional" not in desc) or card_id in {"TURBO", "ADRENALINE", "OFFERING", "BLOODLETTING", "SEEING_RED", "CHARGE_BATTERY", "DOUBLE_ENERGY"}:
             analysis["energy_gen_cards"] += 1
         if any(w in desc for w in ["draw", "energy", "gain [star", "retain"]):
             analysis["draw_energy"] += 1

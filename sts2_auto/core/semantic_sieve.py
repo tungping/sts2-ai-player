@@ -218,7 +218,10 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         "focus": 0,
         "forge": 0,
         "strength": 0,
+        "temp_strength": 0,
         "dexterity": 0,
+        "temp_dexterity": 0,
+        "temp_focus": 0,
         "vigor": 0,
         "plating": 0,
         "stretch": 0,
@@ -356,15 +359,15 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         for op_name, pat in rule_patterns:
             for m in list(pat.finditer(rem)):
                 has_rule_operator = True
+                if op_name == "turn_cost_delta":
+                    if m.group(1):
+                        atomic[op_name] = int(m.group(1))
+                    else:
+                        atomic[op_name] = len(re.findall(ENERGY_ICON_RE, m.group(2) or m.group(0), re.I))
                 if in_combat:
                     if op_name in ("no_draw", "free_hand", "osty_dies", "bounce_return", "retain_stretch"):
                         atomic[op_name] = True
-                    elif op_name == "turn_cost_delta":
-                        if m.group(1):
-                            atomic[op_name] = int(m.group(1))
-                        else:
-                            atomic[op_name] = len(re.findall(ENERGY_ICON_RE, m.group(2) or m.group(0), re.I))
-                    else:
+                    elif op_name != "turn_cost_delta":
                         atomic[op_name] = int(m.group(1))
                     rem = _erase_span(rem, m.start(), m.end())
                 else:
@@ -574,8 +577,11 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
                 atomic["channel"].extend([orb_type.lower()] * qty)
             rem = _erase_span(rem, m.start(), m.end())
 
-        for m in re.finditer(r"\bgain\s+(\d+)\s+focus\b", rem, re.I):
-            atomic["focus"] += int(m.group(1))
+        for m in re.finditer(r"\bgain\s+(\d+)\s+focus(\s+this\s+turn)?\b", rem, re.I):
+            if m.group(2):
+                atomic["temp_focus"] += int(m.group(1))
+            else:
+                atomic["focus"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
         for m in re.finditer(r"\bgain\s+(\d+)\s+orb\s+slots?\b", rem, re.I):
@@ -587,15 +593,20 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             atomic["forge"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
-        # 8. Regular status & attributes
+        # 8. Regular status & attributes (split "this turn" temporary buffs out of permanent scaling)
         buff_pat = re.compile(
             r"(?<!enemies\s)\bgain\s+(\d+\s+(?:strength|dexterity|vigor|plating|stretch)"
-            r"(?:\s*(?:,|and)\s*\d+\s+(?:strength|dexterity|vigor|plating|stretch))*)\b",
+            r"(?:\s*(?:,|and)\s*\d+\s+(?:strength|dexterity|vigor|plating|stretch))*)\b(\s+this\s+turn\b)?",
             re.I,
         )
         for m in buff_pat.finditer(rem):
+            is_temp_turn = bool(m.group(2))
             for val_s, stat_name in re.findall(r"(\d+)\s+(strength|dexterity|vigor|plating|stretch)", m.group(1), re.I):
-                atomic[stat_name.lower()] += int(val_s)
+                sk = stat_name.lower()
+                if is_temp_turn and sk in ("strength", "dexterity"):
+                    atomic[f"temp_{sk}"] += int(val_s)
+                else:
+                    atomic[sk] += int(val_s)
             rem = _erase_span(rem, m.start(), m.end())
 
         debuff_pat = re.compile(
@@ -705,10 +716,13 @@ def diff_card_upgrade(
         "osty_damage",
         "doom",
         "focus",
+        "temp_focus",
         "orb_slots",
         "forge",
         "strength",
+        "temp_strength",
         "dexterity",
+        "temp_dexterity",
         "vigor",
         "plating",
         "stretch",
