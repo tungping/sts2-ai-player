@@ -116,7 +116,7 @@ python3 -u autoplay.py 10
 │   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
 │   ├── profiles/                            # 6 角色静态与机制档案（Ironclad/Silent/Defect/Regent/Necrobinder/Fool）
 │   ├── params/                              # 分职业宏观参数与共享经验基线
-│   ├── data/                                # STS2 原生闭合机制因果 Schema、全 5 职业机制表（含 144+ 遗物结构化解析）、分位数风险闸门、67 维战斗价值与 Set-Attention 联动上限权重包（v0.115.0）
+│   ├── data/                                # STS2 原生闭合机制因果 Schema、全 6 职业机制表（含 144+ 遗物与 `FOOL`）、6 职业分位数风险闸门、67 维战斗价值、Set-Attention 联动与 R13 人类先验选牌排序器权重包（v0.115.0）
 │   └── core/
 │       ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
 │       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
@@ -130,7 +130,8 @@ python3 -u autoplay.py 10
 │       ├── monster_engine.py                # 怪物下回合意图预测、无放回抽袋遭遇分布、12 精英/12 Boss 画像与版本漂移告警
 │       ├── feature_encoder.py               # 线上/线下统一 89 维确定性特征编码器（支持 CardBase ⊕ Enchantment 与遭遇画像对齐）
 │       ├── risk_gate.py                     # 纯标准库零依赖 P50/P90 分位数风险闸门推理器（覆盖卡选/营火/商店买牌·买遗物·删牌反事实与软降级）
-│       ├── synergy_head.py                  # 纯标准库零依赖 58 维实体 Token Set-Attention 联动与上尾潜力模型（三层解耦「战未来」层）
+│       ├── synergy_head.py                  # 纯标准库零依赖 59 维实体 Token Set-Attention 联动与上尾潜力模型（三层解耦「战未来」层）
+│       ├── draft_ranker.py                  # 纯标准库零依赖 6 职业（含 FOOL）人类先验 Listwise 选牌排序器（支持 Act/Floor 分段 alpha 调度）
 │       └── telemetry_logger.py              # 结构化 JSONL 战斗、逐回合快照与局外决策遥测采集器（单测严格隔离）
 ├── notebooks/
 │   ├── colab_train_risk_gate.ipynb          # Phase 4 Google Colab AI Pro 分位数风险闸门离线训练 Notebook（含 Drive 落盘与自动 runtime.unassign()）
@@ -141,7 +142,10 @@ python3 -u autoplay.py 10
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
 │   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主、常驻 worker 进程复用 --recycle-every 与 --risk-gate / --combat-value / --synergy-head / --record-turns）
+│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主、常驻 worker 进程复用 --recycle-every 与 --risk-gate / --combat-value / --synergy-head / --draft-ranker / --record-turns）
+│   ├── convert_spire_codex.py               # Spire Codex v0.115.0 公开单人导出流清洗转换器（严格剔除联机/弃局/自定义/Mod，99.95% 精确牌组重构）
+│   ├── build_draft_ranker_dataset.py        # 6 职业（含 FOOL）按种子分组 80/10/10 Listwise 选牌数据集打包器
+│   ├── colab_train_draft_ranker.py          # Colab GPU PyTorch 选牌排序器训练器（A10/胜局加权、纯 Python JSON 导出）
 │   ├── pack_cloud_runtime.py                # 最小私有云端运行时打包/校验器（产出 ~5 MB .local/export/sts2_cloud_runtime_*.tar.gz，含纯 IL PE 架构自动对齐与 .NET 10 Harmony 适配，绝不进 Git）
 │   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3、多职业采样并打包纯遥测 .tar.gz）
 │   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
@@ -184,6 +188,7 @@ python3 -u autoplay.py 10
 - **云端无头采样 + 本地评估微调 + Colab 训练三段式闭环（已实测 Linux x64 100% 一致）**：
   - 本地打包最小私有运行时（仅含 `sts2.dll` 等必要托管 DLL、本地化文本与 `catalog`，绝不进 Git）：`python3 scripts/pack_cloud_runtime.py`（产出 ~5.05 MB `.local/export/sts2_cloud_runtime_v0.115.0.tar.gz`）；
   - 在任意 Linux x64 云端环境（如 Gemini 云端或 Colab CPU）拉取仓库并上传该私有包后一键采样或跑配对 A/B：`./scripts/cloud_sample.sh --bundle /path/to/sts2_cloud_runtime_v0.115.0.tar.gz --characters ALL --runs 100 --ascension 10 --risk-gate --combat-value --synergy-head`（加 `--explore-rate 0.0 --no-telemetry --no-macro` 即为轻量云端 A/B 评估模式；多职业/多套件本机批跑亦支持 `scripts/headless_sampler.py --batch-json <tasks.json> --workers 7`，在单一持久 worker 池内跨职业轮询调度避免重复冷启动；自动将 Apple Silicon 纯 IL `sts2.dll` 的 PE 架构头对齐至宿主 `x64`、无 `sudo` 安装 `.NET 10 Runtime` + `Lib.Harmony 2.4.3` 规避容器 cgroup v2 段错误，并输出仅含 `.jsonl` 与汇总的纯遥测 `.tar.gz`）。已在 Colab `Linux x86_64`（2 vCPU）完成 5 职业 10 局同种子验收：**`10/10` 完成、全部 `84/84` 场 `combat_outcome` 与本机 macOS 逐场 `0` 偏差（93.0s）**。
+- **离线人类先验选牌排序器（6 职业含 `FOOL`，R13）**：`draft_ranker.py` 以纯 Python 标准库加载在 Colab T4 GPU 上基于 Spire Codex `v0.115.0` 纯单人 `32,413` 局（`427,911` 条 3 选 1 决策，牌组重构精确率 `99.95%`）训练的 Listwise 选牌排序器（`draft_ranker_v0.115.0.json`，`1.0 MB`，Held-out top-1 `52.66%` / A10 胜局 **`59.77%`**，默认关闭由 `STS2_DRAFT_RANKER_ENABLED=1` 或 `--draft-ranker` 启用）。配合 `STS2_DRAFT_RANKER_SCHEDULE`（默认 `1:0-8=0,1:9-99=3,2:0-99=8,3:0-99=8`）与 `Defect` 融合版 `Risk Gate v2`（另新增实机可用 `FOOL` `risk_gate_v0.115.0_fool.json`，A10 测试致死 AUROC `0.9318`），在 **`2,000` 局 A10（`r5+r6` 1,000 dev + `eval_r11_blind` 1,000 盲测）** 上相对 `0bf0419` 基线取得 **`20.486 → 20.646 (+0.160)`、`A1: 887 → 907 (+20)`、`A2: 8 → 16 (2.00×)`**（其中 dev `20.605 → 20.795`, `A2: 3→11`；盲测 `20.367 → 20.497`, `A1: 429→441` 4/5 职业齐涨）；`Sts2Headless` 暂未注册 `"fool"`，故 `FOOL` 权重面向实机 `autoplay.py`。
 - **离线单元测试与合规门禁运行**：
 
 ```bash

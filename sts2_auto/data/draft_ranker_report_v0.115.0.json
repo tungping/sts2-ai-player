@@ -1,0 +1,1157 @@
+{
+  "build_id": "v0.115.0",
+  "schema_hash": "d415dbb20ad4afe5",
+  "device": "cuda",
+  "n_params": 51042,
+  "best_epoch": 16,
+  "train_seconds": 86.5,
+  "bundle_size_kb": 1055.8,
+  "val": {
+    "n": 41975,
+    "nll": 1.0839,
+    "top1_acc": 0.5324,
+    "win_a10_n": 4814,
+    "win_a10_nll": 0.9546,
+    "win_a10_top1_acc": 0.591,
+    "by_char": {
+      "0": {
+        "n": 7326,
+        "nll": 1.0927,
+        "top1_acc": 0.5304
+      },
+      "1": {
+        "n": 6781,
+        "nll": 1.0176,
+        "top1_acc": 0.5689
+      },
+      "2": {
+        "n": 6139,
+        "nll": 1.0947,
+        "top1_acc": 0.5248
+      },
+      "3": {
+        "n": 4891,
+        "nll": 1.1073,
+        "top1_acc": 0.5146
+      },
+      "4": {
+        "n": 5249,
+        "nll": 1.0687,
+        "top1_acc": 0.5445
+      },
+      "5": {
+        "n": 11589,
+        "nll": 1.1082,
+        "top1_acc": 0.5184
+      }
+    }
+  },
+  "test": {
+    "n": 42411,
+    "nll": 1.0881,
+    "top1_acc": 0.5266,
+    "win_a10_n": 4859,
+    "win_a10_nll": 0.9393,
+    "win_a10_top1_acc": 0.5977,
+    "by_char": {
+      "0": {
+        "n": 7425,
+        "nll": 1.1063,
+        "top1_acc": 0.5227
+      },
+      "1": {
+        "n": 6670,
+        "nll": 1.0167,
+        "top1_acc": 0.5639
+      },
+      "2": {
+        "n": 6401,
+        "nll": 1.0932,
+        "top1_acc": 0.5234
+      },
+      "3": {
+        "n": 4720,
+        "nll": 1.1171,
+        "top1_acc": 0.5085
+      },
+      "4": {
+        "n": 5541,
+        "nll": 1.0746,
+        "top1_acc": 0.5338
+      },
+      "5": {
+        "n": 11654,
+        "nll": 1.1092,
+        "top1_acc": 0.5133
+      }
+    }
+  },
+  "parity_refs": [
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.04170000180602074,
+        1.0,
+        0.6597999930381775,
+        0.3662000000476837,
+        0.875,
+        0.6675000190734863,
+        0.0
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE"
+      ],
+      "cands": [
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ANGER",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "IRON_WAVE",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        -0.5321000218391418,
+        0.2998799979686737,
+        -0.473690003156662
+      ],
+      "skip_logit": -1.56968
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.0625,
+        1.0,
+        0.6769999861717224,
+        0.3662000000476837,
+        0.925000011920929,
+        0.6802999973297119,
+        0.0
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE"
+      ],
+      "cands": [
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SWORD_BOOMERANG",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        -0.45243000984191895,
+        -0.19200000166893005,
+        -0.7230100035667419
+      ],
+      "skip_logit": -1.2628
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.08330000191926956,
+        1.0,
+        0.6930999755859375,
+        0.3662000000476837,
+        0.987500011920929,
+        0.6930999755859375,
+        0.0
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE"
+      ],
+      "cands": [
+        {
+          "id": "PILLAGE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BODY_SLAM",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SWORD_BOOMERANG",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        -1.2334100008010864,
+        -2.197360038757324,
+        -0.649649977684021
+      ],
+      "skip_logit": -1.2898
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.14579999446868896,
+        1.0,
+        0.722599983215332,
+        0.46209999918937683,
+        0.6049000024795532,
+        0.7204999923706055,
+        0.5
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "PILLAGE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SPOILS_MAP",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE",
+        "CHOSEN_CHEESE"
+      ],
+      "cands": [
+        {
+          "id": "ARMAMENTS",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "INFERNAL_BLADE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TREMBLE",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        -0.35398000478744507,
+        -0.21995000541210175,
+        0.04623999819159508
+      ],
+      "skip_logit": -1.15879
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.22920000553131104,
+        1.0,
+        0.722599983215332,
+        0.5972999930381775,
+        0.31709998846054077,
+        0.682699978351593,
+        0.5
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "PILLAGE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SPOILS_MAP",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ARMAMENTS",
+          "upgraded": true,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE",
+        "CHOSEN_CHEESE",
+        "POTION_BELT",
+        "PETRIFIED_TOAD"
+      ],
+      "cands": [
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SPITE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "JUGGLING",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        0.07197000086307526,
+        -1.4882500171661377,
+        -1.2212200164794922
+      ],
+      "skip_logit": -0.76231
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.25,
+        1.0,
+        0.7361000180244446,
+        0.6485999822616577,
+        0.34940001368522644,
+        0.6996999979019165,
+        0.0
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "PILLAGE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SPOILS_MAP",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ARMAMENTS",
+          "upgraded": true,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE",
+        "CHOSEN_CHEESE",
+        "POTION_BELT",
+        "PETRIFIED_TOAD",
+        "GREMLIN_HORN"
+      ],
+      "cands": [
+        {
+          "id": "UPPERCUT",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "WHIRLWIND",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SWORD_BOOMERANG",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        0.9030900001525879,
+        -0.31492000818252563,
+        -0.6942099928855896
+      ],
+      "skip_logit": -0.78014
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.3125,
+        1.0,
+        0.7488999962806702,
+        0.6485999822616577,
+        0.9524000287055969,
+        0.7250000238418579,
+        0.5
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "PILLAGE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SPOILS_MAP",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ARMAMENTS",
+          "upgraded": true,
+          "enchantment": false
+        },
+        {
+          "id": "UPPERCUT",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE",
+        "CHOSEN_CHEESE",
+        "POTION_BELT",
+        "PETRIFIED_TOAD",
+        "GREMLIN_HORN"
+      ],
+      "cands": [
+        {
+          "id": "SHRUG_IT_OFF",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ANGER",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "HEADBUTT",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        0.36897000670433044,
+        -0.5319600105285645,
+        -0.3339900076389313
+      ],
+      "skip_logit": -0.81249
+    },
+    {
+      "ch": "IRONCLAD",
+      "ctx": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.35420000553131104,
+        1.0,
+        0.7610999941825867,
+        0.6930999755859375,
+        0.2117999941110611,
+        0.7799000144004822,
+        1.0
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "STRIKE_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "DEFEND_IRONCLAD",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ASCENDERS_BANE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SUCKER_PUNCH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "BEAM_CELL",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TWIN_STRIKE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "MOLTEN_FIST",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "PILLAGE",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "SPOILS_MAP",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "ARMAMENTS",
+          "upgraded": true,
+          "enchantment": false
+        },
+        {
+          "id": "UPPERCUT",
+          "upgraded": true,
+          "enchantment": false
+        },
+        {
+          "id": "SHRUG_IT_OFF",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "relics": [
+        "BURNING_BLOOD",
+        "KALEIDOSCOPE",
+        "CHOSEN_CHEESE",
+        "POTION_BELT",
+        "PETRIFIED_TOAD",
+        "GREMLIN_HORN",
+        "PLANISPHERE"
+      ],
+      "cands": [
+        {
+          "id": "IMPERVIOUS",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "THRASH",
+          "upgraded": false,
+          "enchantment": false
+        },
+        {
+          "id": "TEAR_ASUNDER",
+          "upgraded": false,
+          "enchantment": false
+        }
+      ],
+      "cand_logits": [
+        1.3264000415802002,
+        0.9133599996566772,
+        0.3402499854564667
+      ],
+      "skip_logit": -0.69352
+    }
+  ]
+}

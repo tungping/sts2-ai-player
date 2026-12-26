@@ -1744,9 +1744,16 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     use_risk_gate = bool(config.get("risk_gate", False))
     use_combat_value = bool(config.get("combat_value", False))
     use_synergy_head = bool(config.get("synergy_head", False))
+    use_draft_ranker = bool(config.get("draft_ranker", False))
+    dr_schedule = str(config.get("draft_ranker_schedule") or "")
     os.environ["STS2_RISK_GATE_ENABLED"] = "1" if use_risk_gate else "0"
     os.environ["STS2_COMBAT_VALUE_ENABLED"] = "1" if use_combat_value else "0"
     os.environ["STS2_SYNERGY_HEAD_ENABLED"] = "1" if use_synergy_head else "0"
+    os.environ["STS2_DRAFT_RANKER_ENABLED"] = "1" if use_draft_ranker else "0"
+    if use_draft_ranker and dr_schedule:
+        os.environ["STS2_DRAFT_RANKER_SCHEDULE"] = dr_schedule
+    else:
+        os.environ.pop("STS2_DRAFT_RANKER_SCHEDULE", None)
 
     hydrator = _init_worker_runtime(catalog_path)
     _reset_run_history(character, seed, ascension, build_id)
@@ -2480,10 +2487,10 @@ def write_records_atomic(records: List[Dict[str, Any]], output_path: str) -> int
     return len(records)
 
 
-def _build_policy_tag(explore_rate: float, risk_gate: bool, combat_value: bool, synergy_head: bool, explicit_tag: str = "") -> str:
+def _build_policy_tag(explore_rate: float, risk_gate: bool, combat_value: bool, synergy_head: bool, explicit_tag: str = "", draft_ranker: bool = False) -> str:
     if explicit_tag and explicit_tag.strip():
         return explicit_tag.strip()
-    rg_suffix = ("_rg" if risk_gate else "") + ("_cv" if combat_value else "") + ("_syn" if synergy_head else "")
+    rg_suffix = ("_rg" if risk_gate else "") + ("_cv" if combat_value else "") + ("_syn" if synergy_head else "") + ("_dr" if draft_ranker else "")
     return (
         f"headless_heuristic{rg_suffix}_exp{int(round(explore_rate * 100)):02d}"
         if explore_rate > 0
@@ -2515,10 +2522,12 @@ def build_batch_jobs(
         risk_gate = bool(spec.get("risk_gate", args.risk_gate))
         combat_value = bool(spec.get("combat_value", args.combat_value))
         synergy_head = bool(spec.get("synergy_head", args.synergy_head))
+        draft_ranker_on = bool(spec.get("draft_ranker", getattr(args, "draft_ranker", False)))
+        draft_ranker_sched = str(spec.get("draft_ranker_schedule") or getattr(args, "draft_ranker_schedule", "") or "")
         no_telemetry = bool(spec.get("no_telemetry", args.no_telemetry))
         no_macro = bool(spec.get("no_macro", args.no_macro))
         record_turns = bool(spec.get("record_turns", args.record_turns))
-        policy_tag = _build_policy_tag(explore_rate, risk_gate, combat_value, synergy_head, str(spec.get("policy_tag") or args.policy_tag or ""))
+        policy_tag = _build_policy_tag(explore_rate, risk_gate, combat_value, synergy_head, str(spec.get("policy_tag") or args.policy_tag or ""), draft_ranker=draft_ranker_on)
         output_path = str(spec.get("output_jsonl") or "") or (
             telemetry_logger._resolve_telemetry_path(build_id, policy_tag, telemetry_dir=args.telemetry_dir)
             if not no_telemetry
@@ -2566,6 +2575,8 @@ def build_batch_jobs(
                 "risk_gate": risk_gate,
                 "combat_value": combat_value,
                 "synergy_head": synergy_head,
+                "draft_ranker": draft_ranker_on,
+                "draft_ranker_schedule": draft_ranker_sched,
             })
         per_task_jobs.append(jobs_i)
 
@@ -2643,6 +2654,12 @@ def main() -> int:
     parser.add_argument("--risk-gate", action="store_true", help="Enable Track-2 Quantile Risk Gate in OOC cruise")
     parser.add_argument("--combat-value", action="store_true", help="Enable Refine 1B Beam Search Leaf Value Model V_theta(s)")
     parser.add_argument("--synergy-head", action="store_true", help="Enable Refine 4 Set-Attention Synergy & Upside Head")
+    parser.add_argument("--draft-ranker", action="store_true", help="Enable R13 Spire Codex Human-Prior Draft Ranker")
+    parser.add_argument(
+        "--draft-ranker-schedule",
+        default="1:0-8=0,1:9-99=3,2:0-99=8,3:0-99=8",
+        help="Act:floor_lo-floor_hi=alpha schedule for --draft-ranker",
+    )
     parser.add_argument("--summary-json", default="", help="Optional path to save run summary JSON")
     parser.add_argument(
         "--batch-json",
@@ -2684,6 +2701,8 @@ def main() -> int:
             "risk_gate": args.risk_gate,
             "combat_value": args.combat_value,
             "synergy_head": args.synergy_head,
+            "draft_ranker": args.draft_ranker,
+            "draft_ranker_schedule": args.draft_ranker_schedule,
             "summary_json": args.summary_json,
         }
         task_states, jobs = build_batch_jobs([single_spec], args, dll_path, dotnet_bin)

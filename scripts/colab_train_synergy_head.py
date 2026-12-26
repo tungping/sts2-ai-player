@@ -47,26 +47,34 @@ def set_seed(seed: int = 42) -> None:
 
 class TrajectoryDataset(Dataset):
     def __init__(self, rows: List[Dict[str, Any]], max_tokens: int, entity_dim: int):
-        self.n = len(rows)
+        self._init_from_iter(rows, len(rows), max_tokens, entity_dim)
+
+    def _init_from_iter(self, row_iter, n_alloc: int, max_tokens: int, entity_dim: int) -> None:
         self.max_tokens = max_tokens
         self.entity_dim = entity_dim
-        self.tokens = np.zeros((self.n, max_tokens, entity_dim), dtype=np.float32)
-        self.mask = np.zeros((self.n, max_tokens), dtype=np.bool_)  # True = valid token
-        self.deck_ctx = np.zeros((self.n, len(rows[0]["dc"])), dtype=np.float32)
-        self.run_ctx = np.zeros((self.n, len(rows[0]["rc"])), dtype=np.float32)
-        self.y_ff = np.zeros(self.n, dtype=np.float32)
-        self.y_ca = np.zeros(self.n, dtype=np.float32)
-        self.y_hl = np.zeros(self.n, dtype=np.float32)
-        self.ch = np.zeros(self.n, dtype=np.int64)
-        self.rg_id = np.zeros(self.n, dtype=np.int64)
+        self.tokens = np.zeros((n_alloc, max_tokens, entity_dim), dtype=np.float16)
+        self.mask = np.zeros((n_alloc, max_tokens), dtype=np.bool_)  # True = valid token
+        self.deck_ctx = None
+        self.run_ctx = None
+        self.y_ff = np.zeros(n_alloc, dtype=np.float32)
+        self.y_ca = np.zeros(n_alloc, dtype=np.float32)
+        self.y_hl = np.zeros(n_alloc, dtype=np.float32)
+        self.ch = np.zeros(n_alloc, dtype=np.int64)
+        self.rg_id = np.zeros(n_alloc, dtype=np.int64)
         self.run_to_indices: Dict[str, List[int]] = collections.defaultdict(list)
 
         rg_map: Dict[str, int] = {}
-        for i, r in enumerate(rows):
+        i = 0
+        for r in row_iter:
+            if i >= n_alloc:
+                break
+            if self.deck_ctx is None:
+                self.deck_ctx = np.zeros((n_alloc, len(r["dc"])), dtype=np.float32)
+                self.run_ctx = np.zeros((n_alloc, len(r["rc"])), dtype=np.float32)
             toks = r["tok"][:max_tokens]
             L = len(toks)
             if L > 0:
-                self.tokens[i, :L, :] = np.asarray(toks, dtype=np.float32)
+                self.tokens[i, :L, :] = np.asarray(toks, dtype=np.float16)
                 self.mask[i, :L] = True
             self.deck_ctx[i] = np.asarray(r["dc"], dtype=np.float32)
             self.run_ctx[i] = np.asarray(r["rc"], dtype=np.float32)
@@ -80,21 +88,91 @@ class TrajectoryDataset(Dataset):
             self.rg_id[i] = rg_map[rg]
             rid = str(r.get("rid") or f"row_{i}")
             self.run_to_indices[rid].append(i)
+            i += 1
+
+        self.n = i
+        if i < n_alloc:
+            self.tokens = self.tokens[:i]
+            self.mask = self.mask[:i]
+            self.deck_ctx = self.deck_ctx[:i] if self.deck_ctx is not None else np.zeros((0, 1), dtype=np.float32)
+            self.run_ctx = self.run_ctx[:i] if self.run_ctx is not None else np.zeros((0, 1), dtype=np.float32)
+            self.y_ff = self.y_ff[:i]
+            self.y_ca = self.y_ca[:i]
+            self.y_hl = self.y_hl[:i]
+            self.ch = self.ch[:i]
+            self.rg_id = self.rg_id[:i]
 
         # Balanced per-character weights (clipped to [0.55, 1.45])
         ch_cnt = collections.Counter(self.ch.tolist())
         mean_cnt = float(self.n) / max(1, len(ch_cnt))
         self.sample_w = np.ones(self.n, dtype=np.float32)
-        for i in range(self.n):
-            raw_w = mean_cnt / max(1.0, float(ch_cnt[int(self.ch[i])]))
-            self.sample_w[i] = float(np.clip(raw_w, 0.55, 1.45))
+        for j in range(self.n):
+            raw_w = mean_cnt / max(1.0, float(ch_cnt[int(self.ch[j])]))
+            self.sample_w[j] = float(np.clip(raw_w, 0.55, 1.45))
+
+    @classmethod
+    def from_jsonl(cls, path: str, max_tokens: int, entity_dim: int, max_per_run: int = 0) -> "TrajectoryDataset":
+        """Stream JSONL directly into float16 arrays without holding raw dicts in RAM."""
+        if max_per_run > 0:
+            # First quick count pass using string rid extraction (minimal memory)
+            run_counts: Dict[str, int] = collections.Counter()
+            with open(path, "r", encoding="utf-8") as fp:
+                for line in fp:
+                    if not line.strip():
+                        continue
+                    idx = line.find('"rid":"')
+                    if idx >= 0:
+                        end = line.find('"', idx + 7)
+                        rid = line[idx + 7:end]
+                    else:
+                        rid = str(len(run_counts))
+                    run_counts[rid] += 1
+            n_target = sum(min(c, max_per_run) for c in run_counts.values())
+            kept_per_run: Dict[str, int] = collections.defaultdict(int)
+            seen_per_run: Dict[str, int] = collections.defaultdict(int)
+            def _iter_sampled():
+                with open(path, "r", encoding="utf-8") as fp:
+                    for line in fp:
+                        if not line.strip():
+                            continue
+                        r = json.loads(line)
+                        rid = str(r.get("rid") or "")
+                        tot = max(1, run_counts.get(rid, 1))
+                        s = seen_per_run[rid]
+                        seen_per_run[rid] = s + 1
+                        if tot <= max_per_run:
+                            kept_per_run[rid] += 1
+                            yield r
+                        else:
+                            # Deterministic evenly-spaced sampling across the run trajectory
+                            k = kept_per_run[rid]
+                            if k < max_per_run and (s * max_per_run) // tot >= k:
+                                kept_per_run[rid] += 1
+                                yield r
+            obj = cls.__new__(cls)
+            obj._init_from_iter(_iter_sampled(), n_target, max_tokens, entity_dim)
+            return obj
+
+        n_lines = 0
+        with open(path, "r", encoding="utf-8") as fp:
+            for line in fp:
+                if line.strip():
+                    n_lines += 1
+        def _iter_all():
+            with open(path, "r", encoding="utf-8") as fp:
+                for line in fp:
+                    if line.strip():
+                        yield json.loads(line)
+        obj = cls.__new__(cls)
+        obj._init_from_iter(_iter_all(), n_lines, max_tokens, entity_dim)
+        return obj
 
     def __len__(self) -> int:
         return self.n
 
     def __getitem__(self, idx: int):
         return (
-            self.tokens[idx],
+            self.tokens[idx].astype(np.float32),
             self.mask[idx],
             self.deck_ctx[idx],
             self.run_ctx[idx],
@@ -451,19 +529,12 @@ def main(argv=None) -> int:
         meta = json.load(fp)
     print(f"[INFO] Loaded metadata: runs={meta['total_runs']}, states={meta['total_states']}, schema={meta['schema_hash']}")
 
-    def _load_jsonl(name: str) -> List[Dict[str, Any]]:
-        rows = []
-        with open(os.path.join(work_dir, name), "r", encoding="utf-8") as fp:
-            for line in fp:
-                if line.strip():
-                    rows.append(json.loads(line))
-        return rows
-
     max_tok = int(meta["max_tokens"])
     ent_dim = int(meta["entity_dim"])
-    train_ds = TrajectoryDataset(_load_jsonl("train.jsonl"), max_tok, ent_dim)
-    val_ds = TrajectoryDataset(_load_jsonl("val.jsonl"), max_tok, ent_dim)
-    test_ds = TrajectoryDataset(_load_jsonl("test.jsonl"), max_tok, ent_dim)
+    train_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "train.jsonl"), max_tok, ent_dim, max_per_run=max(args.samples_per_run, 5))
+    val_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "val.jsonl"), max_tok, ent_dim, max_per_run=0)
+    test_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "test.jsonl"), max_tok, ent_dim, max_per_run=0)
+    print(f"[INFO] Loaded streaming float16 datasets: train={train_ds.n} val={val_ds.n} test={test_ds.n}")
 
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False)
     val_loader = DataLoader(val_ds, batch_size=512, shuffle=False)

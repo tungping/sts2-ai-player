@@ -178,9 +178,11 @@ class TestRiskGate(unittest.TestCase):
         self.assertIn("card_reward_counterfactual", adv["risk_gate"])
         self.assertEqual(len(adv["risk_gate"]["card_reward_counterfactual"]["candidates"]), 2)
 
-        # Soft fallback on unsupported character (FOOL) or drifted build_id
+        # FOOL now has a v0.115.0 Risk Gate bundle; truly unmodeled chars or drifted build_id still soft-fallback
         fool_state = dict(card_state, player=dict(card_state["player"], character="FOOL"))
-        self.assertNotIn("risk_gate", cc.safe_advisory(fool_state))
+        self.assertIn("risk_gate", cc.safe_advisory(fool_state))
+        unknown_state = dict(card_state, player=dict(card_state["player"], character="UNKNOWN_CHAR"))
+        self.assertNotIn("risk_gate", cc.safe_advisory(unknown_state))
         drifted_state = dict(card_state, run=dict(card_state["run"], build_id="v0.999.0"))
         self.assertNotIn("risk_gate", cc.safe_advisory(drifted_state))
 
@@ -322,8 +324,11 @@ class TestRiskGate(unittest.TestCase):
             self.assertGreaterEqual(pred["lethal_prob"], 0.0)
             self.assertLessEqual(pred["lethal_prob"], 1.0)
             self.assertLess(dt_ms, 5.0)
-        # Unmodeled character (FOOL) cleanly soft-falls back to None
-        self.assertIsNone(rg.load_risk_gate("FOOL", "v0.115.0"))
+        # FOOL now loads cleanly; truly unmodeled characters cleanly soft-fallback to None
+        fool_model = rg.load_risk_gate("FOOL", "v0.115.0")
+        self.assertIsNotNone(fool_model)
+        self.assertIsNotNone(fool_model.mech_table)
+        self.assertIsNone(rg.load_risk_gate("UNKNOWN_CHAR", "v0.115.0"))
 
     def test_shop_removal_and_relic_counterfactuals_and_synergy_loops(self):
         model = rg.load_risk_gate("SILENT", "v0.115.0")

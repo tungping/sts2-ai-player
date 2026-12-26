@@ -201,6 +201,7 @@ def _load_split_csv(path: str, feature_names: List[str]) -> Dict[str, Any]:
     act: List[int] = []
     room: List[str] = []
     used_pot: List[int] = []
+    policy_tag: List[str] = []
 
     with open(path, "r", encoding="utf-8") as fp:
         reader = csv.DictReader(fp)
@@ -212,6 +213,7 @@ def _load_split_csv(path: str, feature_names: List[str]) -> Dict[str, Any]:
             act.append(int(float(r["act"])))
             room.append(str(r["room_type"]).lower())
             used_pot.append(int(float(r["used_any_potion"])))
+            policy_tag.append(str(r.get("policy_tag") or ""))
 
     return {
         "X": np.asarray(X_rows, dtype=np.float32),
@@ -221,6 +223,7 @@ def _load_split_csv(path: str, feature_names: List[str]) -> Dict[str, Any]:
         "act": np.asarray(act, dtype=np.int32),
         "room_type": room,
         "used_any_potion": np.asarray(used_pot, dtype=np.int32),
+        "policy_tag": policy_tag,
     }
 
 
@@ -270,6 +273,8 @@ def train_and_export(
     num_leaves: int = 31,
     min_data_in_leaf: int = 25,
     seed: int = 42,
+    onpolicy_prefix: str = "",
+    onpolicy_weight: float = 1.0,
 ) -> Dict[str, Any]:
     import lightgbm as lgb
     import numpy as np
@@ -291,10 +296,21 @@ def train_and_export(
     va = _load_split_csv(os.path.join(ds_dir, "val.csv"), feature_names)
     te = _load_split_csv(os.path.join(ds_dir, "test.csv"), feature_names)
 
-    # Focus sample weights & early stopping / calibration on target ascension (A10)
+    # Focus sample weights & early stopping / calibration on target ascension (A10),
+    # optionally upweighting on-policy headless rows and locking CQR onto them when present.
     tr_weights = np.where(tr["ascension"] == target_ascension, float(a10_sample_weight), 1.0).astype(np.float32)
     va_a10_mask = (va["ascension"] == target_ascension)
     te_a10_mask = (te["ascension"] == target_ascension)
+    if onpolicy_prefix:
+        tr_op = np.asarray([pt.startswith(onpolicy_prefix) for pt in tr["policy_tag"]], dtype=bool)
+        if onpolicy_weight != 1.0 and tr_op.any():
+            tr_weights = np.where(tr_op, tr_weights * float(onpolicy_weight), tr_weights).astype(np.float32)
+        va_op = va_a10_mask & np.asarray([pt.startswith(onpolicy_prefix) for pt in va["policy_tag"]], dtype=bool)
+        te_op = te_a10_mask & np.asarray([pt.startswith(onpolicy_prefix) for pt in te["policy_tag"]], dtype=bool)
+        if int(va_op.sum()) >= 200:
+            va_a10_mask = va_op
+        if int(te_op.sum()) >= 200:
+            te_a10_mask = te_op
     if int(va_a10_mask.sum()) < 20:
         va_a10_mask = np.ones(len(va["y_loss"]), dtype=bool)
     if int(te_a10_mask.sum()) < 20:
@@ -524,6 +540,8 @@ def main() -> int:
     parser.add_argument("--num-leaves", type=int, default=31)
     parser.add_argument("--min-leaf", type=int, default=25)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--onpolicy-prefix", default="", help="Optional policy_tag prefix to upweight and lock val/CQR calibration onto")
+    parser.add_argument("--onpolicy-weight", type=float, default=1.0, help="Additional sample weight multiplier for onpolicy_prefix rows")
     args = parser.parse_args()
 
     train_and_export(
@@ -537,6 +555,8 @@ def main() -> int:
         num_leaves=args.num_leaves,
         min_data_in_leaf=args.min_leaf,
         seed=args.seed,
+        onpolicy_prefix=args.onpolicy_prefix,
+        onpolicy_weight=args.onpolicy_weight,
     )
     return 0
 

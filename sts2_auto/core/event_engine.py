@@ -643,6 +643,33 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
     except Exception:
         syn_card_adj = {}
 
+    dr_card_adj = {}
+    dr_alpha = 0.0
+    try:
+        from . import draft_ranker
+        if draft_ranker.is_draft_ranker_enabled() and deck and cards:
+            dr_alpha = draft_ranker.get_draft_ranker_alpha(default=0.0, act=cr_act_i, floor=cr_fl_i)
+            if dr_alpha != 0.0:
+                dr_model = draft_ranker.load_draft_ranker(build_id=cr_bid)
+                if dr_model is not None:
+                    dr_card_adj = draft_ranker.score_card_reward_ranker_adjustment(
+                        dr_model,
+                        deck=deck,
+                        candidate_cards=cards,
+                        relics=relics,
+                        character=character,
+                        act=cr_act_i,
+                        floor=cr_fl_i,
+                        ascension=cr_asc_i,
+                        hp=int(player.get("hp") or 50),
+                        max_hp=max(1, int(player.get("max_hp") or 70)),
+                        gold=int(player.get("gold") or 0),
+                        room_type=str(cr_run.get("room_type") or "monster"),
+                        alpha=dr_alpha,
+                    )
+    except Exception:
+        dr_card_adj = {}
+
     best_card = None
     best_score = -999
     best_pre_syn_score = -999
@@ -662,6 +689,9 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         s_adj = syn_card_adj.get(c_idx_k)
         if isinstance(s_adj, dict):
             score += float(s_adj.get("bonus") or 0.0)
+        d_adj = dr_card_adj.get(c_idx_k)
+        if isinstance(d_adj, dict):
+            score += float(d_adj.get("bonus") or 0.0)
         if score > best_score:
             best_score = score
             best_card = c

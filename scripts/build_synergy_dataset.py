@@ -150,7 +150,10 @@ def build_synergy_dataset(
         final_floor = int(final_rec.get("floor") or 1)
         final_died = bool(final_rec.get("died"))
         final_is_boss = str(final_rec.get("room_type") or "").lower() == "boss"
-        victory = (max_act >= 3) and final_is_boss and (not final_died)
+        if any("run_won" in r for r in recs):
+            victory = any(bool(r.get("run_won")) for r in recs)
+        else:
+            victory = (max_act >= 3) and final_is_boss and (not final_died)
         eff_final_floor = final_floor + (5 if victory else 0)
 
         sk = f"{ch}::{seed}"
