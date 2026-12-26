@@ -3034,7 +3034,17 @@ def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, e
         return any(enemy_has_status(e, "POISON") for e in (alive_enemies or []))
     if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"]:
         return bool(orbs and len(orbs) > 0)
-    if cid in ["CONQUEROR", "SUMMON_FORTH"]:
+    if cid == "CONQUEROR":
+        # Only treat Conqueror as a pre-attack engine skill when we can actually play Sovereign Blade this turn!
+        if energy < 3:
+            return False
+        if hand is not None and not any(
+            _norm_card_id(c2.get("id")) in ("SOVEREIGN_BLADE", "SUMMON_FORTH")
+            for c2 in hand if isinstance(c2, dict)
+        ):
+            return False
+        return True
+    if cid == "SUMMON_FORTH":
         # Only play 1-cost Forge skills before attacks when we have >= 3 Energy to also play Sovereign Blade (2 cost) this turn!
         return energy >= 3
     if cid == "ARMAMENTS" and hand is not None:
@@ -7099,6 +7109,14 @@ def _expand_sim_beam_candidates(
                 cs_val = int(m_cs.group(1)) if m_cs else (3 if is_upg else 2)
                 new_child_of_stars += cs_val * replay_mult
             new_parry_amt = int(sim.get("parry_amt", 0))
+            new_forge_bonus = int(sim.get("forge_bonus", 0))
+            new_conqueror_targets = sim.get("conqueror_targets", frozenset())
+            if ctype != "Power" and "forge" in desc_low and "start of your turn" not in desc_low and "whenever " not in desc_low:
+                _m_fg = re.search(r"\bforge\s+(\d+)\b", desc_low)
+                if _m_fg:
+                    new_forge_bonus += int(_m_fg.group(1)) * replay_mult
+            if norm_cid == "CONQUEROR" and t_en and t_en.get("id") is not None:
+                new_conqueror_targets = new_conqueror_targets | {t_en["id"]}
             if norm_cid == "PARRY":
                 m_par = re.search(r"\bgains?\s+(\d+)\s+block\b", desc_low)
                 new_parry_amt += (int(m_par.group(1)) if m_par else (14 if is_upg else 10)) * replay_mult
@@ -7441,6 +7459,14 @@ def _expand_sim_beam_candidates(
                 _av_m = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
                 _aw_m = _player_atk_debuff_mult(player)
                 dmg_dealt += int(_arm_dmg_bonus * card_hits * _aw_m * _av_m * t_slow_m) * replay_mult
+            if norm_cid == "SOVEREIGN_BLADE" and dmg_dealt > 0:
+                _sb_fg_delta = new_forge_bonus - int(sim.get("forge_bonus", 0))
+                if new_forge_bonus > 0:
+                    _sb_v_m = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                    _sb_w_m = _player_atk_debuff_mult(player)
+                    dmg_dealt += int(new_forge_bonus * card_hits * _sb_w_m * _sb_v_m * t_slow_m) * replay_mult
+                if t_en and t_en.get("id") in new_conqueror_targets:
+                    dmg_dealt *= 2
 
             new_pen_nib = sim.get("pen_nib_cnt", -1)
             new_pen_nib_consumed = bool(sim.get("pen_nib_consumed", False))
@@ -7697,6 +7723,14 @@ def _expand_sim_beam_candidates(
                             slow_override=hen.get("slow", 0),
                             current_stars=sim["stars"],
                         )
+                        if norm_cid == "SOVEREIGN_BLADE" and eff_d > 0:
+                            if new_forge_bonus > 0:
+                                _hs_v = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                                _hs_w = _player_atk_debuff_mult(player)
+                                _hs_s = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
+                                eff_d += int(new_forge_bonus * card_hits * _hs_w * _hs_v * _hs_s) * replay_mult
+                            if hen.get("id") in new_conqueror_targets:
+                                eff_d *= 2
                         hen_slow_m = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
                         if cid == "MAUL":
                             hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
@@ -8934,6 +8968,8 @@ def _expand_sim_beam_candidates(
                 "black_hole_amt": new_black_hole,
                 "child_of_stars_amt": new_child_of_stars,
                 "parry_amt": new_parry_amt,
+                "forge_bonus": new_forge_bonus,
+                "conqueror_targets": new_conqueror_targets,
                 "vigor_used": new_vigor_used,
                 "osty_bonus": new_osty,
                 "sic_em": new_sic,
@@ -9524,6 +9560,8 @@ def _beam_search_best_turn_action_impl(
             int(sim.get("black_hole_amt", 0)),
             int(sim.get("child_of_stars_amt", 0)),
             int(sim.get("parry_amt", 0)),
+            int(sim.get("forge_bonus", 0)),
+            sim.get("conqueror_targets", frozenset()),
             sim["osty_bonus"],
             int(sim.get("osty_hp", 0)),
             sim.get("is_turn_ended", False),
@@ -9655,6 +9693,10 @@ def _beam_search_best_turn_action_impl(
         "black_hole_amt": get_player_status_amount(player, "BLACK_HOLE"),
         "child_of_stars_amt": get_player_status_amount(player, "CHILD_OF_THE_STARS"),
         "parry_amt": init_parry_amt,
+        "forge_bonus": 0,
+        "conqueror_targets": frozenset(
+            en["id"] for en in init_enemies if get_enemy_status_amount(en.get("raw_ref") or {}, "CONQUEROR") > 0
+        ),
         "vigor_used": False,
         "osty_bonus": 0,
         "osty_attacks_this_turn": 0,
@@ -10077,12 +10119,15 @@ def is_minion_enemy(e: Dict[str, Any]) -> bool:
 
 def _should_skip_begone(hand: List[Dict[str, Any]]) -> bool:
     for _c in hand:
-        if _c.get("can_play") and _c.get("id", "").upper() == "BEGONE":
-            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
+        if _c.get("can_play") and _norm_card_id(_c.get("id")) == "BEGONE":
+            # Include unplayable Status/Curse cards and unaffordable low-value cards as valid BEGONE transform targets!
+            _others = [x for x in hand if x.get("index") != _c.get("index")]
             _has_low_target = False
             for _x in _others:
-                _xid = _x.get("id", "").upper()
-                _xname = _x.get("name", "").replace("+", "").strip()
+                _xid = _norm_card_id(_x.get("id"))
+                if _xid == "SOVEREIGN_BLADE":
+                    continue
+                _xname = str(_x.get("name", "")).replace("+", "").strip()
                 _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
                 _xscore = evaluate_card(_x)
                 if _is_basic or _xscore < 60:
@@ -10416,23 +10461,7 @@ def _handle_combat_stage3_fallback(
                 if play_card_safely_fn(card, target_id):
                     return True
     # BEGONE! 安全检查：仅当手牌中有低价值可变形牌（基础 Strike/Defend、状态/诅咒牌、或 evaluate_card < 60）时才打出
-    # 若手牌里其他牌全是高价值主力牌（evaluate_card >= 65 且非基础 Strike/Defend），本回合跳过 BEGONE，绝不自毁长城
-    _begone_skip = False
-    for _c in hand:
-        if _c.get("can_play") and _c.get("id", "").upper() == "BEGONE":
-            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
-            _has_low_target = False
-            for _x in _others:
-                _xid = _x.get("id", "").upper()
-                _xname = _x.get("name", "").replace("+", "").strip()
-                _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
-                _xscore = evaluate_card(_x)
-                if _is_basic or _xscore < 60:
-                    _has_low_target = True
-                    break
-            if not _has_low_target:
-                _begone_skip = True
-            break
+    _begone_skip = _should_skip_begone(hand)
 
 
     if not has_enrage_enemy:
@@ -11265,22 +11294,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                 if play_card_safely(card, target_id):
                     return
 
-    _begone_skip = False
-    for _c in hand:
-        if _c.get("can_play") and _c.get("id", "").upper() == "BEGONE":
-            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
-            _has_low_target = False
-            for _x in _others:
-                _xid = _x.get("id", "").upper()
-                _xname = _x.get("name", "").replace("+", "").strip()
-                _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
-                _xscore = evaluate_card(_x)
-                if _is_basic or _xscore < 60:
-                    _has_low_target = True
-                    break
-            if not _has_low_target:
-                _begone_skip = True
-            break
+    _begone_skip = _should_skip_begone(hand)
 
     bs_card, bs_target, bs_score, bs_trace, bs_unblk = beam_search_best_turn_action(
         hand=hand,
@@ -11569,21 +11583,7 @@ def build_combat_advisor(
     def _advisor_is_minion(e):
         return _is_minion_enemy_default(e)
 
-    _begone_skip = False
-    for _c in hand:
-        if _c.get("can_play") and _norm_card_id(_c.get("id")) == "BEGONE":
-            _others = [x for x in hand if x.get("index") != _c.get("index") and x.get("can_play")]
-            _has_low = False
-            for _x in _others:
-                _xid = _norm_card_id(_x.get("id"))
-                _xname = str(_x.get("name", "")).replace("+", "").strip()
-                _is_basic = _xid.startswith("STRIKE_") or _xname == "Strike" or _xid.startswith("DEFEND_") or _xname == "Defend" or _x.get("type") in ["Status", "Curse"]
-                if _is_basic or evaluate_card(_x) < 60:
-                    _has_low = True
-                    break
-            if not _has_low:
-                _begone_skip = True
-            break
+    _begone_skip = _should_skip_begone(hand)
 
     end_turn_step = {"action": "end_turn", "force": False, "label": "End Turn"}
     harvest_ctx = _check_harvest_lock_context(hand, player, alive_enemies, is_minion_fn=_advisor_is_minion)

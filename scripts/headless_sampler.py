@@ -93,6 +93,10 @@ _EXHAUST_TRIGGER_CARDS = frozenset({
     "CLEANSE",
 })
 
+_TRANSFORM_TRIGGER_CARDS = frozenset({
+    "BEGONE",
+})
+
 _TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
     "SETUP",
     "HEADBUTT",
@@ -1270,6 +1274,40 @@ def choose_card_select_indices(
             )
             chosen = [int(c["index"]) for c in scored[:max_sel]]
             return ("select_cards", chosen) if chosen else ("skip_select", [])
+
+        if trig in _TRANSFORM_TRIGGER_CARDS:
+            def _tr_prio(c: Dict[str, Any]) -> float:
+                cid = c["id"]
+                ctype = str(c.get("type") or "")
+                desc = str(c.get("description") or "").lower()
+                kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
+                if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
+                    return 10000.0
+                if cid == "SOVEREIGN_BLADE":
+                    return 9000.0
+                if (
+                    cid in _SLY_OR_DISCARD_PAYOFF_IDS
+                    or "sly" in kw_names
+                    or bool(re.search(r"\bsly\b", desc))
+                ):
+                    return 8000.0
+                if (ctype == "Curse" or "ASCENDERS_BANE" in cid) and (
+                    "ASCENDERS_BANE" in cid or "ethereal" in kw_names or "ethereal" in desc
+                ):
+                    return 55.0
+                if is_status_or_curse_id(cid, ctype):
+                    return -5000.0
+                if cid.startswith("STRIKE_"):
+                    return -300.0
+                if cid.startswith("DEFEND_"):
+                    return -200.0
+                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+
+            scored = sorted(cards, key=_tr_prio)
+            if min_sel == 0:
+                chosen = [int(c["index"]) for c in scored if _tr_prio(c) < 60.0][:max_sel]
+                return ("select_cards", chosen) if chosen else ("skip_select", [])
+            return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
 
         if trig in _EXHAUST_TRIGGER_CARDS:
             def _ex_prio(c: Dict[str, Any]) -> float:
