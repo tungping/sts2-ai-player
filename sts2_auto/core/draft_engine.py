@@ -241,14 +241,16 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     cid_up = str(c.get("id") or "").upper().replace("CARD.", "").strip()
     is_x_star = str(c.get("star_cost", "")).strip().upper() == "X" or cid_up == "STARDUST"
     star_cost = 2 if is_x_star else get_card_star_cost(c)
-    # Cards that permanently reduce their own cost each draw (e.g. Melancholy, Kingly Kick)
-    # effectively cost less than printed cost over a combat.
+    # Cards that permanently reduce their own cost each draw/turn (e.g. Melancholy, Kingly Kick)
+    # effectively cost ~1 less over a combat. Single-play self-reductions (e.g. Up My Sleeve:
+    # "Reduce this card's cost by 1" after paying printed 2 cost once) still brick early Act 1 hands.
     if cost >= 2 and (
-        "reduce this card's cost" in desc
-        or "reduce its cost" in desc
+        "reduce its cost" in desc
         or cid_up in ("MELANCHOLY", "KINGLY_KICK")
     ):
         eff_cost = max(1.0, (cost - 1.0) + 0.55 * star_cost)
+    elif cost >= 2 and "reduce this card's cost" in desc:
+        eff_cost = max(1.0, (cost - 0.35) + 0.55 * star_cost)
     else:
         eff_cost = max(0.6, cost + 0.55 * star_cost)
     util_denom = max(0.75, 0.55 + 0.45 * cost + 0.28 * star_cost)
@@ -290,11 +292,14 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             tot_cnt = max(10, int((arch or {}).get("total_cards", 12)))
             zero_ratio = min(0.85, max(0.12, zero_cnt / float(tot_cnt)))
             eff_draw = draw_cnt * zero_ratio
-        # Draw-then-discard (e.g. Acrobatics) yields net (draw - discard) cards unless discard synergy is online
+        # Draw-then-discard (e.g. Acrobatics, Dagger Throw) yields net (draw - discard) cards unless discard synergy is online
         elif "discard" in desc and "discard pile" not in desc:
             has_disc_syn = bool(arch and "SILENT_DISCARD" in (arch.get("synergies") or ()))
             if not has_disc_syn:
-                eff_draw = max(1.0, draw_cnt - 0.85)
+                eff_draw = max(0.25, draw_cnt - 0.85)
+        # Draw-then-put-on-top (e.g. Glimmer: Draw 3, put 1 on top of draw pile) yields net (draw - 1) cards
+        elif "on top of your draw pile" in desc and draw_cnt >= 2:
+            eff_draw = max(0.5, draw_cnt - 1.0)
         # 2+-cost pure draw (e.g. Prophesize: 2 cost Draw 6) bricks 3-energy Act 1 hands without energy gen
         if cost >= 2 and dmg == 0 and blk == 0 and e_gain == 0:
             has_e_gen = int((arch or {}).get("energy_gen_cards", 0)) >= 2
@@ -454,6 +459,18 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             od, ob = int(m_osty_ab.group(1)), int(m_osty_ab.group(2))
             score += (((od * 1.45) * 2.2 + ob * 2.1) * 0.70) / atk_blk_eff_cost
         # 11f. Class-native scaling / conditional / payoff patterns verified against catalog v0.115.0 (solo only)
+        # Conditional enemy-count orb channeling (e.g. Chill: Channel 1 Frost for each enemy)
+        m_ch_each = re.search(r"channel\s+(\d+)\s+(frost|lightning|dark|plasma)\s+for\s+each\s+enemy", desc)
+        if m_ch_each and not atomic.get("channel"):
+            score += (int(m_ch_each.group(1)) * 18.0) / scaling_denom
+        # Multi-turn delayed orb channeling (e.g. Lightning Rod: At the start of the next 2 turns, Channel 1 Lightning)
+        m_nt_ch = re.search(r"at\s+the\s+start\s+of\s+the\s+next\s+(\d+)\s+turns?,\s+channel\s+(\d+)\s+(lightning|frost|dark|plasma)", desc)
+        if m_nt_ch:
+            _n_turns = int(m_nt_ch.group(1))
+            _n_orbs = int(m_nt_ch.group(2))
+            _already_counted = len(atomic.get("channel") or [])
+            _extra_orbs = max(0, _n_turns * _n_orbs - _already_counted)
+            score += (_extra_orbs * 9.0) / scaling_denom
         m_spend_star_blk = re.search(r"whenever\s+you\s+spend\s+\[star_icon[^\]]*\],\s+gain\s+(\d+)\s+block", desc)
         if m_spend_star_blk:
             score += (int(m_spend_star_blk.group(1)) * 12.0) / scaling_denom
@@ -497,6 +514,8 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             score += 14.0 / atk_blk_eff_cost
 
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
+        if kw == "retain" and "retain your hand this turn" in desc:
+            continue  # Already scored in section 11a above; avoid double-counting Retain!
         if kw in desc:
             score += val
 
@@ -898,10 +917,12 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     # === SCRAPE 0-Cost Synergy (Defect) ===
     if cid == "SCRAPE" and "defect" in char_low:
         zero_cnt = arch.get("zero_cost_cards", 0)
-        if zero_cnt >= 3:
+        tot_cnt = max(10, int(arch.get("total_cards", 12)))
+        zero_ratio = zero_cnt / float(tot_cnt)
+        if zero_cnt >= 4 and zero_ratio >= 0.25:
             score += 22.0
-        elif zero_cnt < 2:
-            score -= 20.0
+        elif zero_cnt < 2 or zero_ratio < 0.20:
+            score -= 18.0
 
     # === DEATH_MARCH Draw Synergy (Necrobinder) ===
     if cid == "DEATH_MARCH" and "necro" in char_low:
@@ -1076,6 +1097,9 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 oatk_cnt = int(arch.get("osty_attacks", 0))
                 if oatk_cnt >= 5 and summ_cnt < 2 and cid not in ("HIGH_FIVE", "SIC_EM", "FETCH"):
                     score += 8
+                elif cid == "SNAP" and summ_cnt < 3:
+                    # Snap (1-cost 7 Osty dmg + Add Retain) lacks High Five/Sic 'Em/Fetch payoff; avoid double-stacking full +20 on top of NecroProfile +8.
+                    score += 8
                 else:
                     score += 20
         elif cid in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "SEVERANCE"]:
@@ -1094,8 +1118,17 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             if arch.get("necro_debuffers", 0) < 2:
                 score -= 45
         if cid in {"GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "VENERATE", "THE_SEALED_THRONE"}:
+            _is_pure_delayed_star_gen = (
+                "next turn, gain" in desc
+                and int(sieve_card_text(c, in_combat=False).get("atomic", {}).get("damage") or 0) == 0
+                and int(sieve_card_text(c, in_combat=False).get("atomic", {}).get("block") or 0) == 0
+                and int(sieve_card_text(c, in_combat=False).get("atomic", {}).get("draw") or 0) == 0
+            )
             if arch.get("non_starter_star_gen", 0) == 0:
-                score += 28
+                if _is_pure_delayed_star_gen and arch.get("star_spenders", 0) <= 1 and arch.get("star_spend_total", 2) <= 2:
+                    score += 6
+                else:
+                    score += 28
             if arch.get("star_spend_total", 2) > arch.get("star_gen_total", 2):
                 score += min(35, (arch.get("star_spend_total", 2) - arch.get("star_gen_total", 2)) * 10)
         if cid == "RADIATE" and arch.get("non_starter_star_gen", 0) < 2:
@@ -1164,7 +1197,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             excess_tempo = tempo_atks - tempo_sat_cnt
             score -= min(12.0, 6.0 * excess_tempo)
 
-    if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and c_cost >= 1:
+    if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and "vulnerable" not in desc and "weak" not in desc and c_cost >= 1:
         score -= 10
 
     # === DIMENSION 2: POWER STARTUP DENSITY CAP (Unlocked by Power Relics / Synergies) ===
