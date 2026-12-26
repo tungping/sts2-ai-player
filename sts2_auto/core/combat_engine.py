@@ -5460,70 +5460,11 @@ def _decide_combat_potions(
         character = player.get("character", run_history.get("character", ""))
         max_potions = player.get("max_potion_slots", 3)
         potions_full = len(potions) >= max_potions
-
-        # 0. POTION-ASSISTED LETHAL CHECK: If hand alone is not lethal on `attack_target`, check if throwing an offensive potion + hand achieves lethal!
-        def _sync_potion_use_to_snapshot(slot_num: int, p_obj: Optional[Dict[str, Any]] = None):
-            _csnap = run_history.get("combat_entry_snapshot")
-            if isinstance(_csnap, dict):
-                _csnap["used_potion"] = True
-                _obj = p_obj or next((p for p in potions if p and p.get("slot") == slot_num), None)
-                _name = str((_obj or {}).get("name") or (_obj or {}).get("id") or "").strip()
-                _hpots = list(_csnap.get("held_potions") or [])
-                if _name and _name in _hpots:
-                    _hpots.remove(_name)
-                _csnap["held_potions"] = _hpots
-
-        if can_attack and not is_lethal_primary and not enemy_will_die_before_attack_fn(attack_target):
-            for pot in potions:
-                if not pot.get("can_use_in_combat"):
-                    continue
-                pid = str(pot.get("id") or "").upper()
-                pdesc = str(pot.get("description") or "")
-                pdesc_low = pdesc.lower()
-                sim_enemy = dict(attack_target)
-                sim_enemy["status"] = [dict(s) for s in (attack_target.get("status") or attack_target.get("statuses") or attack_target.get("powers") or [])]
-                modified = False
-                if "FOUL_POTION" in pid and (hp <= 12 or (hp - 12) <= unblocked):
-                    continue
-                m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
-                if m_pdmg:
-                    pdmg = int(m_pdmg.group(1))
-                    eblk = int(sim_enemy.get("block") or 0)
-                    if pdmg <= eblk:
-                        sim_enemy["block"] = eblk - pdmg
-                    else:
-                        sim_enemy["block"] = 0
-                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - (pdmg - eblk))
-                    modified = True
-                m_ppois = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", pdesc)
-                if m_ppois:
-                    p_add = int(m_ppois.group(1)) + (1 if player_has_relic(player, "SNECKO_SKULL") else 0)
-                    sim_enemy["status"].append({"id": "POISON_POWER", "name": "Poison", "amount": p_add})
-                    modified = True
-                if "vulnerable" in pdesc_low:
-                    sim_enemy["status"].append({"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2})
-                    modified = True
-                m_pdoom = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", pdesc)
-                if m_pdoom and unblocked == 0:
-                    sim_enemy["status"].append({"id": "DOOM_POWER", "name": "Doom", "amount": int(m_pdoom.group(1))})
-                    modified = True
-                if modified:
-                    pot_kills_alone = (int(sim_enemy.get("hp") or 0) <= 0) or enemy_will_die_before_attack_fn(sim_enemy)
-                    pot_lethal, _, _, _, _ = solve_lethal_knapsack(
-                        hand, energy, stars, sim_enemy, orbs=orbs, alive_enemy_count=len(alive_enemies),
-                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
-                    )
-                    if pot_kills_alone or pot_lethal:
-                        payload = {"action": "use_potion", "slot": pot["slot"]}
-                        if pot.get("target_type") == "AnyEnemy":
-                            payload["target"] = target_id
-                        res = api_post_fn(payload)
-                        if res.get("status") == "ok":
-                            _sync_potion_use_to_snapshot(pot["slot"], pot)
-                            log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
-                            if _should_sleep:
-                                time.sleep(0.5)
-                            return True
+        has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
+        floor_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
+        act_num = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
+        is_final_boss_combat = (act_num >= 3 or floor_num >= 45) and stype == "boss"
+        is_high_stakes = stype in ("elite", "boss")
 
         def _max_playable_hand_block(cards, avail_energy, avail_stars):
             e_cap = max(0, int(avail_energy or 0))
@@ -5566,25 +5507,131 @@ def _decide_combat_potions(
             return greedy_blk
 
         total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
-        is_elite_boss_opener = stype in ["elite", "boss"] and round_num <= 2
+        is_elite_boss_opener = is_high_stakes and round_num <= 2
         has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
         playable_hand_block = _max_playable_hand_block(hand, energy, stars)
         effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
-        is_emergency = effective_unblocked_after_hand >= (hp - 4) or (hp_pct <= 0.45 and effective_unblocked_after_hand >= 8)
+        is_strict_lethal_incoming = effective_unblocked_after_hand >= hp
+        is_near_lethal_incoming = effective_unblocked_after_hand >= max(1, hp - 4)
+        # Tight emergency gate: prevent hp<=45% in routine weak/normal hallways from bypassing
+        # allow_proactive_potions=False and S-tier potion locks.
+        is_emergency = (
+            is_near_lethal_incoming
+            or (hp_pct <= 0.30 and effective_unblocked_after_hand >= 10)
+            or (is_high_stakes and hp_pct <= 0.40 and effective_unblocked_after_hand >= 12)
+        )
+        # Per-turn cap: never dump multiple potions in one turn unless facing strict lethal right now.
+        _pot_round_map = run_history.setdefault("_potions_used_by_round", {})
+        if not isinstance(_pot_round_map, dict):
+            _pot_round_map = {}
+            run_history["_potions_used_by_round"] = _pot_round_map
+        _used_this_round = int(_pot_round_map.get(int(round_num), 0) or 0)
+        _turn_cap_hit = (_used_this_round >= 1) and (not is_strict_lethal_incoming)
         playable_attacks = [c for c in hand if c.get("can_play") and c.get("type") == "Attack" and get_card_energy_cost(c, energy) <= energy]
         playable_attack_count = len(playable_attacks)
         discard_count = len(player.get("discard_pile", [])) or player.get("discard_pile_count", 0)
+
+        # 0. POTION-ASSISTED LETHAL CHECK: If hand alone is not lethal on `attack_target`, check if throwing an offensive potion + hand achieves lethal!
+        def _sync_potion_use_to_snapshot(slot_num: int, p_obj: Optional[Dict[str, Any]] = None):
+            _pot_round_map[int(round_num)] = int(_pot_round_map.get(int(round_num), 0) or 0) + 1
+            _csnap = run_history.get("combat_entry_snapshot")
+            if isinstance(_csnap, dict):
+                _csnap["used_potion"] = True
+                _obj = p_obj or next((p for p in potions if p and p.get("slot") == slot_num), None)
+                _name = str((_obj or {}).get("name") or (_obj or {}).get("id") or "").strip()
+                _hpots = list(_csnap.get("held_potions") or [])
+                if _name and _name in _hpots:
+                    _hpots.remove(_name)
+                _csnap["held_potions"] = _hpots
+
+        if (not _turn_cap_hit) and can_attack and not is_lethal_primary and not enemy_will_die_before_attack_fn(attack_target):
+            for pot in potions:
+                if not pot.get("can_use_in_combat"):
+                    continue
+                pid = str(pot.get("id") or "").upper()
+                pdesc = str(pot.get("description") or "")
+                pdesc_low = pdesc.lower()
+                pot_q = evaluate_potion_quality(pot, character)
+                is_frond_protected = _is_delicate_frond_protected_potion(pot, player=player, character=character)
+                frond_expendable = bool(has_delicate_frond and not is_frond_protected and not is_final_boss_combat)
+                pal_allowed = is_near_lethal_incoming or (
+                    allow_proactive_potions
+                    and (
+                        frond_expendable
+                        or (
+                            is_high_stakes
+                            and (
+                                effective_unblocked_after_hand >= 6
+                                or (len(alive_enemies) == 1 and (pot_q <= 62 or potions_full))
+                            )
+                        )
+                        or (
+                            (not is_high_stakes)
+                            and (
+                                (effective_unblocked_after_hand >= 9 and pot_q <= 62)
+                                or (potions_full and effective_unblocked_after_hand >= 6 and pot_q <= 58)
+                                or (hp_pct <= 0.45 and effective_unblocked_after_hand >= 6 and pot_q <= 65)
+                            )
+                        )
+                    )
+                )
+                if not pal_allowed:
+                    continue
+                sim_enemy = dict(attack_target)
+                sim_enemy["status"] = [dict(s) for s in (attack_target.get("status") or attack_target.get("statuses") or attack_target.get("powers") or [])]
+                modified = False
+                if "FOUL_POTION" in pid and (hp <= 12 or (hp - 12) <= unblocked):
+                    continue
+                m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
+                if m_pdmg:
+                    pdmg = int(m_pdmg.group(1))
+                    if "times" not in pdesc_low and get_enemy_status_amount(sim_enemy, "SLIPPERY") > 0 and pdmg > 1:
+                        pdmg = 1
+                    eblk = int(sim_enemy.get("block") or 0)
+                    if pdmg <= eblk:
+                        sim_enemy["block"] = eblk - pdmg
+                    else:
+                        sim_enemy["block"] = 0
+                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - (pdmg - eblk))
+                    modified = True
+                m_ppois = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", pdesc)
+                if m_ppois:
+                    p_add = int(m_ppois.group(1)) + (1 if player_has_relic(player, "SNECKO_SKULL") else 0)
+                    sim_enemy["status"].append({"id": "POISON_POWER", "name": "Poison", "amount": p_add})
+                    modified = True
+                if "vulnerable" in pdesc_low:
+                    sim_enemy["status"].append({"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2})
+                    modified = True
+                m_pdoom = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", pdesc)
+                if m_pdoom and unblocked == 0:
+                    sim_enemy["status"].append({"id": "DOOM_POWER", "name": "Doom", "amount": int(m_pdoom.group(1))})
+                    modified = True
+                if modified:
+                    pot_kills_alone = (int(sim_enemy.get("hp") or 0) <= 0) or enemy_will_die_before_attack_fn(sim_enemy)
+                    pot_lethal, _, _, _, _ = solve_lethal_knapsack(
+                        hand, energy, stars, sim_enemy, orbs=orbs, alive_enemy_count=len(alive_enemies),
+                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
+                    )
+                    if pot_kills_alone or pot_lethal:
+                        payload = {"action": "use_potion", "slot": pot["slot"]}
+                        if pot.get("target_type") == "AnyEnemy":
+                            payload["target"] = target_id
+                        res = api_post_fn(payload)
+                        if res.get("status") == "ok":
+                            _sync_potion_use_to_snapshot(pot["slot"], pot)
+                            log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
+                            if _should_sleep:
+                                time.sleep(0.5)
+                            return True
 
         def potion_order(p):
             pd = (p.get("description") or "").lower()
             if any(k in pd for k in ["dexterity", "strength", "focus", "weak", "vulnerable", "energy", "draw"]):
                 return (0, evaluate_potion_quality(p, character))
             return (1, evaluate_potion_quality(p, character))
-        has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
-        floor_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
-        act_num = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
-        is_final_boss_combat = (act_num >= 3 or floor_num >= 45) and stype == "boss"
         for pot in sorted(potions, key=potion_order):
+            if _turn_cap_hit:
+                break
             if not pot.get("can_use_in_combat"):
                 continue
             if (not allow_proactive_potions) and (not is_emergency):
@@ -5761,27 +5808,27 @@ def _decide_combat_potions(
             if pot_q >= 75 and not is_emergency and not (stype in ("elite", "boss") and is_elite_boss_opener):
                 continue
 
-            # Low-tier potions (q <= 55): only use to cover real unblocked chip (>= 5 after hand block)
-            # or accelerate Round 1-2 combat when player still has enough energy (>= 2) and hasn't already full-blocked.
+            # Low-tier potions (q <= 55): preserve baseline tempo in hard hallways while still
+            # keeping the 4 verified bugs fixed (PAL gate, per-turn cap, tight is_emergency, Blessing/Power q>=76).
             proactive_low_tier = (pot_q <= 55) and (
                 effective_unblocked_after_hand >= 5
                 or (
                     round_num <= 2
                     and total_enemy_hp >= 36
                     and energy >= 2
-                    and (stype in ("elite", "boss") or potions_full or effective_unblocked_after_hand >= 4)
+                    and (is_high_stakes or potions_full or effective_unblocked_after_hand >= 4)
                 )
             )
             if ("draw " in pdesc or "draw cards" in pdesc) and get_player_status_amount(player, "NO_DRAW") > 0:
                 continue
-            # Mid-tier potions (q <= 74): use when taking >= 9 unblocked damage or against multi-enemy waves
-            # 高价值持续药水 (q >= 65, 如 Swift Potion / Strength / Dexterity)：不要在无压力 (Incoming=0) 的普通战因满药水栏白白浪费！
+            # Mid-tier potions (q <= 74): keep baseline thresholds (now protected from Blessing/Power mis-scoring,
+            # multi-potion turn dumps, and weak-hallway emergency unlocks).
             proactive_mid_tier = (
                 (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
                 or (
                     pot_q <= 74
                     and (
-                        stype in ["elite", "boss"]
+                        is_high_stakes
                         or effective_unblocked_after_hand >= 14
                         or (
                             potions_full
@@ -5805,7 +5852,7 @@ def _decide_combat_potions(
             # In normal hallway combat within 5 floors of the Act boss, lock quality >= 68 scaling/burst potions
             # (Disabled for expendable potions when Delicate Frond is active, since slots refill every combat!)
             is_near_boss = (monster_engine.compute_act_relative_floor(floor_num, act=run_history.get("act")) >= 11) or run_history.get("next_node_is_boss", False)
-            if is_near_boss and stype not in ["elite", "boss"] and not frond_expendable:
+            if is_near_boss and not is_high_stakes and not frond_expendable:
                 if hp_pct > 0.45 and unblocked < (hp - 15):
                     if pot_q >= 68 and any(k in pdesc for k in ["strength", "dexterity", "focus", "energy", "draw", "power", "burst"]):
                         continue
@@ -5816,7 +5863,12 @@ def _decide_combat_potions(
                 or proactive_low_tier
                 or proactive_mid_tier
                 or proactive_frond_expendable
-                or (is_dex_potion and effective_unblocked_after_hand >= 4 and has_block_in_hand)
+                or (is_mult_block_potion and block >= 6 and effective_unblocked_after_hand >= 12)
+                or (is_dex_potion and has_block_in_hand and (
+                    (is_high_stakes and effective_unblocked_after_hand >= 4)
+                    or (frond_expendable and effective_unblocked_after_hand >= 4)
+                    or effective_unblocked_after_hand >= 12
+                ))
                 or is_glowwater
             )
             if not should_use:
@@ -10531,10 +10583,14 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         run_history["_harvest_last_stall_round"] = 0
         run_history.pop("_potion_held_buckets", None)
         run_history.pop("_potion_held_rounds", None)
+        run_history.pop("_potions_used_by_round", None)
         if session_cache is not None and hasattr(session_cache, "clear_combat_potion_decisions"):
             session_cache.clear_combat_potion_decisions(keep_active=True)
     elif _prev_round and round_num != _prev_round:
         run_history.pop("_potion_held_rounds", None)
+        _prm = run_history.get("_potions_used_by_round")
+        if isinstance(_prm, dict):
+            _prm.pop(int(_prev_round), None)
         if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
             session_cache.consume_combat_decision("potion", str(_prev_round))
     run_history["_harvest_prev_round"] = round_num

@@ -1850,6 +1850,10 @@ def evaluate_potion_quality(pot, character=""):
         return 80
     if any(k in pname for k in ["gambler", "mazaleth", "soldier", "gigantification", "orobic", "cosmic concoction", "touch of insanity"]):
         return 78
+    if "BLESSING_OF_THE_FORGE" in pid or "blessing of the forge" in pname:
+        return 76
+    if "POWER_POTION" in pid or ("power potion" in pname):
+        return 76
     if "CRYSTALLINE_EUPHORIA" in pid or "crystalline euphoria" in pname:
         return 75
     if any(k in pname for k in ["ship in a bottle", "fortifier"]):
@@ -1858,7 +1862,7 @@ def evaluate_potion_quality(pot, character=""):
         return 70
     if any(k in pname for k in ["radiant", "clarity", "binding", "stable serum", "potion-shaped rock", "rock"]):
         return 64
-    if any(k in pname for k in ["flex", "speed", "weak", "vulnerable", "poison", "doom", "powdered demise", "cunning", "blessing of the forge"]):
+    if any(k in pname for k in ["flex", "speed", "weak", "vulnerable", "poison", "doom", "powdered demise", "cunning"]):
         return 52
     if "FOUL_POTION" in pid or "foul potion" in pname:
         return 45
