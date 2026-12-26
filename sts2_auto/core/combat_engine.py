@@ -6222,6 +6222,14 @@ def _simulate_shiv_generation_in_beam(
                         st["yah_pending"] = 0
 
         st["attacks_played"] += 1
+        st["exhausted"] = int(st.get("exhausted", 0)) + 1
+        _sh_fnp = int(st.get("fnp_total", 0))
+        if _sh_fnp > 0:
+            st["blk"] += _sh_fnp * int(st.get("sm_inc", 1))
+            st["orichalcum"] = False
+        _sh_de = int(st.get("de_total", 0))
+        if _sh_de > 0:
+            st["util"] += min(8.0, 4.5 * _sh_de)
         if st.get("tender_active", False):
             st["str"] -= 1
             st["dex"] -= 1
@@ -7048,6 +7056,12 @@ def _expand_sim_beam_candidates(
             new_skills_played = int(sim.get("skills_played_this_turn", 0)) + (1 if ctype == "Skill" else 0)
             new_osty_attacks = int(sim.get("osty_attacks_this_turn", 0))
             new_exhausted = sim["exhausted_this_turn"]
+            new_fnp_delta = int(sim.get("fnp_delta") or 0)
+            new_de_delta = int(sim.get("de_delta") or 0)
+            if norm_cid == "FEEL_NO_PAIN":
+                new_fnp_delta += (4 if is_upg else 3) * replay_mult
+            elif norm_cid == "DARK_EMBRACE":
+                new_de_delta += 1 * replay_mult
             new_howl_in_exhaust = bool(sim.get("howl_in_exhaust", False))
             # Track cards that exhaust themselves or 1+ cards during play (for Evil Eye / Dark Embrace)
             _kw_exh_self = any(
@@ -8350,10 +8364,18 @@ def _expand_sim_beam_candidates(
             _vicious_amt_bs = get_player_status_amount(player, "VICIOUS")
             if _vicious_amt_bs > 0 and vuln_applied_cnt_bs > 0:
                 sieve_draw_cnt += _vicious_amt_bs * vuln_applied_cnt_bs
-            _de_amt_bs = get_player_status_amount(player, "DARK_EMBRACE")
+            _de_amt_bs = get_player_status_amount(player, "DARK_EMBRACE") + new_de_delta
             _exh_delta_bs = max(0, new_exhausted - sim["exhausted_this_turn"])
             if _de_amt_bs > 0 and _exh_delta_bs > 0:
                 sieve_draw_cnt += _de_amt_bs * _exh_delta_bs
+            # Single-card / self exhaust triggers Feel No Pain (batch exhaust sites below handle remaining hand counts)
+            _fnp_total_bs = get_player_status_amount(player, "FEEL_NO_PAIN") + new_fnp_delta
+            _jit_handles_rem_pre = bool(jit.get("blk_per_rem_non_atk") or jit.get("dmg_per_rem_card") or jit.get("consumes_rem_hand"))
+            if _fnp_total_bs > 0 and _exh_delta_bs > 0 and norm_cid not in ("SECOND_WIND", "FIEND_FIRE") and not _jit_handles_rem_pre:
+                _single_fnp_blk = _exh_delta_bs * _fnp_total_bs * _sm_inc
+                new_blk += _single_fnp_blk
+                if _single_fnp_blk > 0:
+                    new_orichalcum = False
             card_own_draw_cnt = sieve_draw_cnt
             motif_draw_cnt = (
                 len(_gained_mels_bs) * int(sim.get("motif_amt") or 0)
@@ -8440,13 +8462,28 @@ def _expand_sim_beam_candidates(
                         else:
                             util -= 4.0
 
+                elif rem_e >= 1 or c_cost == 0 or card_grants_retain_hand_bs:
+                    # Diminishing marginal draw EV for chaining 2nd+ draw cards (e.g. Offering -> Pommel Strike, Adrenaline -> Acrobatics)
+                    if has_pile_telemetry:
+                        _m_draw_ev = evaluate_draw_action_expected_value(
+                            dr_cnt,
+                            sim_for_ev,
+                            player,
+                            alive_enemies,
+                            retain_hand_drawn=card_grants_retain_hand_bs,
+                        )
+                        if _m_draw_ev > 0:
+                            util += min(5.0, 0.50 * _m_draw_ev) - (0.5 * disc_pen)
+                    elif rem_e >= 1 or card_grants_retain_hand_bs:
+                        util += min(5.0, dr_cnt * (2.5 if rem_e >= 2 else 1.5)) - (0.5 * disc_pen)
+
                 # Positive-yield thin-deck cycle / infinite-engine recognition (strictly gated against zero-progress spin loops)
                 if has_pile_telemetry and next_plays_cap_bs is None and new_thorns == sim["thorns_taken"]:
                     _dp_lp = list(player.get("draw_pile") or [])
                     _dc_lp = list(player.get("discard_pile") or [])
                     _cycle_len_lp = len(_dp_lp) + len(_dc_lp)
                     _played_cnt_lp = int(player.get("cards_played_this_turn") or 0) + len(sim["trace"])
-                    if 0 < _cycle_len_lp <= 6 and rem_e >= sim["energy"] and _played_cnt_lp < 40:
+                    if 0 < _cycle_len_lp <= 8 and rem_e >= sim["energy"] and _played_cnt_lp < 35:
                         _lp_haz, _, _ = _compute_draw_hazard_risk(
                             dr_cnt, _dp_lp, _dc_lp, hand_size_after=int(sim.get("hand_count", len(hand))) + dr_cnt
                         )
@@ -8471,7 +8508,7 @@ def _expand_sim_beam_candidates(
                                 or new_plating_delta > sim.get("plating_delta", 0)
                             )
                             if _lp_dmg or _lp_blk or _lp_scale:
-                                util += 22.0
+                                util += 60.0
 
             # Deck-thinning cycle bonus for targeted/hand exhaust cards (Burning Pact / True Grit / Purity) in multi-turn fights
             if norm_cid in ("BURNING_PACT", "TRUE_GRIT", "PURITY"):
@@ -8724,7 +8761,7 @@ def _expand_sim_beam_candidates(
             cons_mode = jit.get("consumes_rem_hand", False)
             jit_handled_rem = bool(jit_blk_slope or jit_dmg_slope or cons_mode)
             if jit_handled_rem:
-                fnp_amt = get_player_status_amount(player, "FEEL_NO_PAIN")
+                fnp_amt = get_player_status_amount(player, "FEEL_NO_PAIN") + new_fnp_delta
                 has_ashes = player_has_relic(player, "CHARONS_ASHES")
                 if isinstance(cons_mode, str) and "non" in cons_mode:
                     cons_indices = [idx2 for idx2 in new_rem if playable_cards[idx2].get("type") != "Attack"]
@@ -8775,7 +8812,7 @@ def _expand_sim_beam_candidates(
 
             # Hand batch exhaust handling (Second Wind, Fiend Fire) when not overridden by JIT
             if (not jit_handled_rem) and (re.search(r"exhaust (?:all .* in )?your hand", desc_low) or cid in ["SECOND_WIND", "FIEND_FIRE"]):
-                fnp_amt = get_player_status_amount(player, "FEEL_NO_PAIN")
+                fnp_amt = get_player_status_amount(player, "FEEL_NO_PAIN") + new_fnp_delta
                 has_ashes = player_has_relic(player, "CHARONS_ASHES")
                 if cid == "SECOND_WIND":
                     exh_indices = [idx2 for idx2 in new_rem if playable_cards[idx2].get("type") != "Attack"]
@@ -8929,6 +8966,9 @@ def _expand_sim_beam_candidates(
                     "hp": hp,
                     "dazed_added": new_dazed_added,
                     "afterimage": new_afterimage,
+                    "fnp_total": get_player_status_amount(player, "FEEL_NO_PAIN") + new_fnp_delta,
+                    "de_total": get_player_status_amount(player, "DARK_EMBRACE") + new_de_delta,
+                    "exhausted": new_exhausted,
                     "sm_inc": _sm_inc,
                     "atk3_relic_init": atk3_relic_init,
                     "tender_active": tender_amt_bs > 0,
@@ -8960,6 +9000,7 @@ def _expand_sim_beam_candidates(
                 new_pen_nib_consumed = shiv_sim_st["pen_nib_consumed"]
                 new_kusa_cnt = shiv_sim_st["kusa_cnt"]
                 new_attacks_played = shiv_sim_st["attacks_played"]
+                new_exhausted = int(shiv_sim_st.get("exhausted", new_exhausted))
                 rem_e = shiv_sim_st["rem_e"]
                 new_thorns = shiv_sim_st["thorns"]
                 new_self_dmg_unblk = shiv_sim_st["self_dmg_unblk"]
@@ -9087,6 +9128,8 @@ def _expand_sim_beam_candidates(
                 "no_draw": new_no_draw,
                 "stars_gained_this_turn": new_stars_gained,
                 "exhausted_this_turn": new_exhausted,
+                "fnp_delta": new_fnp_delta,
+                "de_delta": new_de_delta,
                 "howl_in_exhaust": new_howl_in_exhaust,
                 "attacks_played_this_turn": new_attacks_played,
                 "skills_played_this_turn": new_skills_played,
@@ -9649,6 +9692,8 @@ def _beam_search_best_turn_action_impl(
             sim.get("turn_cost_delta", 0),
             sim.get("atk_cost_delta", 0),
             sim.get("exhausted_this_turn", 0) > 0,
+            int(sim.get("fnp_delta") or 0),
+            int(sim.get("de_delta") or 0),
             bool(sim.get("howl_in_exhaust", False)),
             sim.get("bad_statuses", ()),
             sim.get("danse_macabre", 0) > 0,
@@ -9817,6 +9862,8 @@ def _beam_search_best_turn_action_impl(
         "no_draw": False,
         "stars_gained_this_turn": 0,
         "exhausted_this_turn": max(0, int(player.get("exhausted_this_turn") or 0)) if player else 0,
+        "fnp_delta": 0,
+        "de_delta": 0,
         "howl_in_exhaust": any(_is_exhaust_pile_replay_card_ce(c) for c in (player.get("exhaust_pile") or [])) if player else False,
         "attacks_played_this_turn": max(0, int(player.get("attacks_played_this_turn") or 0)) if player else 0,
         "skills_played_this_turn": 0,

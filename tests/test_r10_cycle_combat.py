@@ -202,7 +202,7 @@ class TestR10CycleCombat(unittest.TestCase):
         # Without loop bonus, sc_cap stays at baseline draw_ev (~16.55) + first_move_bonus (3.5) = ~20.0
         self.assertLess(sc_cap, 25.0)
         # Guard: loop bonus (+22.0) activates strictly when progress is real & under play cap
-        self.assertAlmostEqual(sc_loop - sc_atk_cap, 22.0, delta=0.5)
+        self.assertAlmostEqual(sc_loop - sc_atk_cap, 60.0, delta=0.5)
 
     def test_convergence_retains_unplayable_high_cost_power(self):
         # CONVERGENCE does not draw cards; verify retain_hand still triggers and values unplayable 3-cost WRAITH_FORM.
