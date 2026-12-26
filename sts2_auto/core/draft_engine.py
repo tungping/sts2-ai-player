@@ -328,7 +328,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     score += int(atomic.get("poison") or 0) * (2.5 / util_denom)
     score += int(atomic.get("doom") or 0) * (1.2 / util_denom)
     score += int(atomic.get("strength") or 0) * (8.5 / scaling_denom)
-    score += int(atomic.get("temp_strength") or 0) * (2.2 / util_denom)
+    score += int(atomic.get("temp_strength") or 0) * (4.5 / util_denom)
     score += int(atomic.get("dexterity") or 0) * (8.5 / scaling_denom)
     score += int(atomic.get("temp_dexterity") or 0) * (2.2 / util_denom)
     score += int(atomic.get("focus") or 0) * (10.5 / scaling_denom)
