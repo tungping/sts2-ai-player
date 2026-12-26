@@ -386,7 +386,7 @@ def init_tracked_deck(character):
             {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
             {"id": "DEFEND_DEFECT", "name": "Defend", "type": "Skill", "description": "Gain 5 block."},
             {"id": "ZAP", "name": "Zap", "type": "Skill", "description": "Channel 1 Lightning."},
-            {"id": "DUALCAST", "name": "Dualcast", "type": "Skill", "description": "Evoke your next Orb twice."},
+            {"id": "DUALCAST", "name": "Dualcast", "type": "Skill", "description": "Evoke your rightmost Orb twice."},
         ]
     elif "regent" in c:
         run_history["tracked_deck"] = [
@@ -416,6 +416,7 @@ def init_tracked_deck(character):
         ]
     elif "fool" in c:
         run_history["tracked_deck"] = [
+            {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
             {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
             {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},
             {"id": "STRIKE_FOOL", "name": "Strike", "type": "Attack"},

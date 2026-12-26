@@ -211,7 +211,15 @@ class TestStage2DraftFixes(unittest.TestCase):
         self.assertGreaterEqual(ef_score, 60.0)
         self.assertGreaterEqual(wn_score, 65.0)
 
-        ic_deck = [{"id": "STRIKE_IRONCLAD"}] * 5 + [{"id": "DEFEND_IRONCLAD"}] * 4 + [{"id": "BASH"}, {"id": "POMMEL_STRIKE"}, {"id": "ANGER"}]
+        ic_deck = (
+            [{"id": "STRIKE_IRONCLAD", "type": "Attack"}] * 5
+            + [{"id": "DEFEND_IRONCLAD", "type": "Skill"}] * 4
+            + [
+                {"id": "BASH", "type": "Attack"},
+                {"id": "POMMEL_STRIKE", "type": "Attack"},
+                {"id": "ANGER", "type": "Attack"},
+            ]
+        )
         sa_score = de.evaluate_card(
             {"id": "STONE_ARMOR", "name": "Stone Armor", "type": "Power", "rarity": "Uncommon", "cost": 1, "description": "Gain 4 Plating."},
             deck=ic_deck, relics=[], character="IRONCLAD",

@@ -351,7 +351,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             ("osty_dies", re.compile(r"(?<!\bif\s)(?<!\bwhen\s)(?<!\bwhenever\s)\b(?:osty\s+dies|he\s+dies)\b", re.I)),
             ("strangle", re.compile(r"whenever\s+you\s+play\s+a\s+card\s+this\s+turn[,\s]+the\s+enemy\s+loses\s+(\d+)\s+hp", re.I)),
             ("rage", re.compile(r"whenever\s+you\s+play\s+an\s+attack\s+this\s+turn[,\s]+gain\s+(\d+)\s+block", re.I)),
-            ("bounce_return", re.compile(r"next\s+turn[,\s]+return\s+this\s+card\s+to\s+your\s+hand", re.I)),
+            ("bounce_return", re.compile(r"(?:at\s+the\s+start\s+of\s+your\s+)?next\s+turn[,\s]+return\s+this(?:\s+card)?\s+to\s+your\s+hand", re.I)),
             ("retain_stretch", re.compile(r"stretch\s+is\s+not\s+consumed\s+by\s+this\s+card", re.I)),
         ]
 
@@ -455,13 +455,15 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             rem = _erase_span(rem, m.start(), m.end())
             had_hits_modifier = True
 
-        # Evoke (consume before 'twice' so 'Evoke your next Orb twice' doesn't mis-set damage hits)
-        for m in re.finditer(r"\bevoke\s+all\s+orbs\b", rem, re.I):
+        # Evoke (consume before 'twice' so 'Evoke your next/rightmost Orb twice' or 'Evoke all of your Orbs twice' doesn't mis-set damage hits)
+        for m in re.finditer(r"\bevoke\s+all(?:\s+of\s+your)?\s+orbs(?:\s+(\d+)\s+times?|\s+twice)?\b", rem, re.I):
             atomic["evoke"] = True
             atomic["evoke_all"] = True
+            cnt = int(m.group(1)) if m.group(1) else (2 if "twice" in m.group(0).lower() else 1)
+            atomic["evoke_count"] = max(atomic["evoke_count"], cnt)
             rem = _erase_span(rem, m.start(), m.end())
 
-        for m in re.finditer(r"\bevoke(?:\s+(?:your\s+(?:next\s+)?orb|an\s+orb))?(?:\s+(\d+)\s+times?|\s+twice)?\b", rem, re.I):
+        for m in re.finditer(r"\bevoke(?:\s+(?:your\s+(?:(?:next|rightmost|leftmost)\s+)?orb|an\s+orb))?(?:\s+(\d+)\s+times?|\s+twice)?\b", rem, re.I):
             atomic["evoke"] = True
             cnt = int(m.group(1)) if m.group(1) else (2 if "twice" in m.group(0).lower() else 1)
             atomic["evoke_count"] = max(atomic["evoke_count"], cnt)
@@ -514,6 +516,11 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         if bracket_blk is not None:
             for m in re.finditer(r"[\(\[]\s*(?:gain\s+)?\d+\s+block\s*[\)\]]", rem, re.I):
                 rem = _erase_span(rem, m.start(), m.end())
+        if matched_blk and not had_damage_in_clause:
+            m_bt = re.search(r"\btwice\b", rem, re.I)
+            if m_bt:
+                atomic["block"] *= 2
+                rem = _erase_span(rem, m_bt.start(), m_bt.end())
 
         # 3. Draw
         for m in re.finditer(r"\bdraw\s+(\d+|a|an)\s+cards?\b", rem, re.I):
@@ -607,6 +614,16 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
                     atomic[f"temp_{sk}"] += int(val_s)
                 else:
                     atomic[sk] += int(val_s)
+            rem = _erase_span(rem, m.start(), m.end())
+
+        debuff_shared_pat = re.compile(
+            r"\bapply\s+(\d+)\s+(vulnerable|weak|poison)\s+and\s+(vulnerable|weak|poison)\b",
+            re.I,
+        )
+        for m in debuff_shared_pat.finditer(rem):
+            qty = int(m.group(1))
+            atomic[m.group(2).lower()] += qty
+            atomic[m.group(3).lower()] += qty
             rem = _erase_span(rem, m.start(), m.end())
 
         debuff_pat = re.compile(

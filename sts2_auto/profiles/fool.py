@@ -25,7 +25,9 @@ class FoolProfile(CharacterProfile):
         desc = (card.get("description") or "").lower()
         bonus = 0.0
 
-        if "impaled" in desc or "arrow" in desc or "aim" in desc:
+        if "impaled" in desc or "aim" in desc:
+            bonus += 5.0
+        elif "arrow" in desc and int((deck_arch or {}).get("fool_shots", 0)) <= 1:
             bonus += 5.0
         if any(k in cid for k in ("WAH_", "CHO_", "KI_")):
             bonus += 3.0

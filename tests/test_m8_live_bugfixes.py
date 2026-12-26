@@ -594,7 +594,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(prof.name, "FOOL")
         reset_run_history()
         init_tracked_deck("The Fool")
-        self.assertEqual(len(run_history["tracked_deck"]), 9)
+        self.assertEqual(len(run_history["tracked_deck"]), 10)
         self.assertIn("FOOLISH_SHOT", [c["id"] for c in run_history["tracked_deck"]])
 
         # 2. CLI parser accepts --character FOOL

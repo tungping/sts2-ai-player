@@ -336,6 +336,17 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     score += len(atomic.get("channel") or []) * (10.0 / scaling_denom)
     score += int(atomic.get("forge") or 0) * (2.5 / util_denom)
     score += int(atomic.get("summon") or 0) * (2.5 / util_denom)
+    score += int(atomic.get("stretch") or 0) * (2.4 / util_denom)
+    score += int(atomic.get("orb_slots") or 0) * (8.0 / scaling_denom)
+    m_lose_orb = re.search(r"\blose\s+(\d+)\s+orb\s+slots?\b", desc)
+    if m_lose_orb:
+        score -= int(m_lose_orb.group(1)) * (10.0 / scaling_denom)
+    if "at the end of your turn" not in desc and not atomic.get("x_times"):
+        _ev_cnt = max(0, int(atomic.get("evoke_count") or 0))
+        if atomic.get("evoke_all"):
+            score += (7.0 * max(1, _ev_cnt)) / util_denom
+        elif _ev_cnt >= 1:
+            score += min(30.0, _ev_cnt * 7.5) / util_denom
 
     # High-impact STS2 native mechanics not captured by basic atomic counts:
     # 1. Temporary enemy Strength reduction (Piercing Wail AoE vs single-target Enfeebling Touch/Dark Shackles)
@@ -419,6 +430,15 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         m_st_vig = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+(\d+)\s+vigor", desc)
         if m_st_vig:
             score += (int(m_st_vig.group(1)) * 4.5) / scaling_denom
+        m_st_strch = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+(\d+)\s+stretch", desc)
+        if m_st_strch:
+            score += (int(m_st_strch.group(1)) * 5.0) / scaling_denom
+        m_st_aim = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+(\d+)\s+aim", desc)
+        if m_st_aim:
+            score += (int(m_st_aim.group(1)) * 3.0) / scaling_denom
+        m_st_poison = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+apply\s+(\d+)\s+poison\s+to\s+all\s+enemies", desc)
+        if m_st_poison:
+            score += (int(m_st_poison.group(1)) * 10.0) / scaling_denom
         if re.search(r"gain\s+\[[^\]]*energy_icon[^\]]*\]\s+at\s+the\s+start\s+of\s+each\s+turn", desc):
             score += 38.0 / scaling_denom
         # 11c. Iconic survival / multiplicative / trigger Powers & Skills
@@ -450,6 +470,8 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             score += 22.0 / util_denom
         if "double your block gain" in desc:
             score += 22.0 / util_denom
+        if "return this card to your hand" in desc and "next turn" not in desc:
+            score += 16.0 / atk_blk_eff_cost
         m_vig = re.search(r"(?<!turn, )gain\s+(\d+)\s+vigor", desc)
         if m_vig:
             score += (int(m_vig.group(1)) * 1.2) / util_denom
@@ -459,7 +481,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         # 11d. High-value X-cost cards
         if re.search(r"\bchannel\s+x\s+(?:lightning|frost|dark|plasma)", desc):
             score += 32.0
-        if re.search(r"\bevoke\s+your\s+rightmost\s+orb\s+x\s+times", desc):
+        if re.search(r"\bevoke\s+your\s+rightmost\s+orb\s+x(?:\+\d+)?\s+times", desc):
             score += 30.0
         if re.search(r"enemy\s+loses\s+x\s+strength", desc) or re.search(r"\bapply\s+x\s+weak\b", desc):
             score += 36.0
@@ -525,6 +547,19 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             score += ((int(m_atk_blk.group(1)) * 2.0) / atk_blk_eff_cost) * 2.1
         if "deal damage equal to your block" in desc:
             score += 14.0 / atk_blk_eff_cost
+        # Fool v0.115.0 native mechanics (Blossom Shot, Wrest, Rhythm Strike)
+        m_blossom = re.search(r"deal\s+(\d+)\s+damage\s+and\s+gain\s+stretch\s+equal\s+to\s+(?:the\s+)?damage\s+dealt", desc)
+        if m_blossom and dmg == 0:
+            _bd = int(m_blossom.group(1))
+            score += (_bd / atk_blk_eff_cost) * 2.2 + (_bd * 2.0) / util_denom
+        m_wrest = re.search(r"if\s+the\s+enemy\s+is\s+impaled,\s+dislodge\s+and\s+draw\s+(\d+)\s+cards?", desc)
+        if m_wrest and (int((arch or {}).get("fool_shots", 0)) >= 1 or "fool" in str(character or "").lower()):
+            score += (int(m_wrest.group(1)) * 7.5) / util_denom
+        if "hits an additional time for each melody you have" in desc and dmg > 0:
+            _mel_cnt = int((arch or {}).get("fool_melody_total", 0))
+            if _mel_cnt >= 1:
+                _extra_h = min(2.5, 0.75 * _mel_cnt)
+                score += ((dmg * _extra_h) / atk_blk_eff_cost) * 2.2
 
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw == "retain" and "retain your hand this turn" in desc:
@@ -542,8 +577,24 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             score -= hp_n * 2.5
         else:
             score -= 6.0 + (hp_n - 2) * 3.0
-    if cost >= 3 and "energy" not in desc and "reduce" not in desc:
+    _desc_no_e_icon = re.sub(r"\[[^\]]*energy_icon[^\]]*\]", "", desc)
+    _has_e_gain_or_reduce = (
+        "energy" in _desc_no_e_icon
+        or "reduce" in _desc_no_e_icon
+        or bool(re.search(r"gain\s+\[[^\]]*energy_icon[^\]]*\]", desc))
+    )
+    if str(c.get("cost", "")).strip().upper() != "X" and cost >= 3 and not _has_e_gain_or_reduce:
         score -= 8.0
+    # Sadness ("Unplayable. Retain.") permanently clogs a hand slot unless cleaned/converted
+    n_sadness = 0
+    m_sad = re.search(r"\badd\s+(\d+|a|an)\s+sadness\s+(?:into|to)\s+your\s+hand", desc)
+    if m_sad:
+        _sv = m_sad.group(1)
+        n_sadness += 1 if _sv in ("a", "an") else int(_sv)
+    if "transform this into sadness" in desc:
+        n_sadness += 1
+    if n_sadness > 0 and int((arch or {}).get("fool_sadness_payoffs", 0)) == 0:
+        score -= min(12.0, n_sadness * 5.0)
     return round(max(15.0, min(115.0, score)), 1)
 
 
@@ -586,6 +637,8 @@ def analyze_deck_archetype(deck, character=""):
         "discard_enablers": 0,
         "create_enablers": 0,
         "status_creators": 0,
+        "status_payoffs": 0,
+        "non_starter_orb_cards": 0,
         "necro_debuffers": 0,
         "osty_summoners": 0,
         "osty_attacks": 0,
@@ -607,6 +660,14 @@ def analyze_deck_archetype(deck, character=""):
         "star_spenders": 0,
         "star_spend_total": 0,
         "forge_cards": 0,
+        "fool_shots": 0,
+        "fool_quivers": 0,
+        "fool_dislodgers": 0,
+        "fool_melody_wah": 0,
+        "fool_melody_cho": 0,
+        "fool_melody_ki": 0,
+        "fool_melody_total": 0,
+        "fool_sadness_payoffs": 0,
         "synergies": set(),
         "card_counts": {},
     }
@@ -688,18 +749,41 @@ def analyze_deck_archetype(deck, character=""):
 
         if any(w in card_id for w in ["OVERCLOCK", "TURBO", "GUNK_UP", "BOOST_AWAY", "FIGHT_THROUGH"]):
             analysis["status_creators"] += 1
+        if card_id in {"SMOKESTACK", "TRASH_TO_TREASURE", "ROCKET_PUNCH", "ITERATION", "COMPACT"}:
+            analysis["status_payoffs"] += 1
         if any(w in card_id for w in ["DEBILITATE", "ENFEEBLING_TOUCH", "PUTREFY", "SCOURGE", "BLIGHT_STRIKE", "FEAR"]) or any(w in desc for w in ["weak", "vulnerable", "doom", "scourge", "putrefy", "debilitate", "enfeebling", "fear"]):
             analysis["necro_debuffers"] += 1
 
         if any(w in card_id for w in ["BLADE_DANCE", "SHIV", "ACCURACY", "CLOAK_AND_DAGGER", "AFTERIMAGE", "INFINITE_BLADES", "FAN_OF_KNIVES", "PHANTOM_BLADES", "HIDDEN_DAGGERS"]) or "shiv" in desc:
             analysis["synergies"].add("SILENT_SHIV")
 
-        TRUE_STAR_GEN_IDS = {"VENERATE", "GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "SHINING_STRIKE", "THE_SEALED_THRONE", "KNOCKOUT_BLOW"}
+        TRUE_STAR_GEN_IDS = {"VENERATE", "GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "SHINING_STRIKE", "THE_SEALED_THRONE", "KNOCKOUT_BLOW", "GENESIS"}
         if ("gain" in desc and ("[star" in desc or ("star" in desc and bool(re.search(r"\bstars?\b", desc)))) and card_id != "ROYAL_GAMBLE") or (not desc and card_id in TRUE_STAR_GEN_IDS):
             analysis["star_generators"] += 1
             if card_id != "VENERATE":
                 analysis["non_starter_star_gen"] += 1
-            gen_amt = 4 if card_id == "HIDDEN_CACHE" else (3 if card_id == "THE_SEALED_THRONE" else (2 if card_id == "VENERATE" else 1))
+            _c_upg = bool(card.get("is_upgraded")) or "+" in str(card.get("name") or "")
+            _parsed_sg = int(sieve_card_text(card, in_combat=False).get("atomic", {}).get("star_gain") or 0) if desc else 0
+            if "next turn, gain" in desc:
+                _nt_part = desc.split("next turn, gain", 1)[1]
+                _nt_sg = len(re.findall(r"\[[^\]]*star[^\]]*\]", _nt_part))
+                _parsed_sg += _nt_sg
+            if _parsed_sg > 0 and card_id not in ("THE_SEALED_THRONE", "GENESIS"):
+                gen_amt = _parsed_sg
+            elif card_id == "KNOCKOUT_BLOW":
+                gen_amt = 5
+            elif card_id == "HIDDEN_CACHE":
+                gen_amt = 5 if _c_upg else 4
+            elif card_id in ("THE_SEALED_THRONE", "GENESIS"):
+                gen_amt = 3 if (card_id == "THE_SEALED_THRONE" or _c_upg) else 2
+            elif card_id == "VENERATE":
+                gen_amt = 3 if _c_upg else 2
+            elif card_id == "SHINING_STRIKE":
+                gen_amt = 2
+            elif card_id in ("SOLAR_STRIKE", "GLOW", "CONVERGENCE"):
+                gen_amt = 2 if _c_upg else 1
+            else:
+                gen_amt = 1
             analysis["star_gen_total"] += gen_amt
 
         if analysis["non_starter_star_gen"] >= 1 or analysis["star_gen_total"] >= 4:
@@ -710,7 +794,7 @@ def analyze_deck_archetype(deck, character=""):
             sc_val = 2
         if sc_val == 0 and not desc and card_id in {"FALLING_STAR", "ALIGNMENT", "QUASAR", "PARTICLE_WALL"}:
             sc_val = 2
-        if sc_val == 0 and not desc and card_id in {"ASTRAL_PULSE", "GAMMA_BLAST", "REFLECT"}:
+        if sc_val == 0 and not desc and card_id in {"ASTRAL_PULSE", "GAMMA_BLAST", "REFLECT", "THE_SEALED_THRONE"}:
             sc_val = 3
         if sc_val == 0 and not desc and card_id in {"GUIDING_STAR", "CLOAK_OF_STARS", "CRESCENT_SPEAR"}:
             sc_val = 1
@@ -729,6 +813,8 @@ def analyze_deck_archetype(deck, character=""):
             analysis["synergies"].add("DEFECT_FOCUS")
         if card_id in {"BALL_LIGHTNING", "GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "STORM", "DARKNESS", "TEMPEST", "THUNDER", "CHAOS", "VOLTAIC", "HAILSTORM"} or "channel" in desc:
             analysis["synergies"].add("DEFECT_ORBS")
+            if card_id not in ("ZAP", "DUALCAST"):
+                analysis["non_starter_orb_cards"] += 1
         if card_id in {"TURBO", "COMPILE_DRIVER", "HOLOGRAM", "SKIM", "OVERCLOCK", "DOUBLE_ENERGY", "ECHO_FORM"}:
             analysis["synergies"].add("DEFECT_TURBO")
 
@@ -747,6 +833,30 @@ def analyze_deck_archetype(deck, character=""):
             analysis["synergies"].add("IRONCLAD_EXHAUST")
         if card_id in {"INFLAME", "DEMON_FORM", "RUPTURE", "DOMINATE", "BRAND"} or bool(re.search(r"\bgain\s+\d+\s+strength\b(?!\s+this\s+turn)", desc)):
             analysis["synergies"].add("IRONCLAD_STRENGTH")
+
+        # Fool v0.115.0 native archetype tracking (Arrow/Shot saturation, Melody types, Sadness payoffs)
+        if "shoot an arrow" in desc or (not desc and card_id in {
+            "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT", "RAIN_SHOT",
+            "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT", "MELODIC_SHOT",
+            "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
+        }):
+            analysis["fool_shots"] += 1
+        if card_id == "QUIVER" or "additional arrow" in desc:
+            analysis["fool_quivers"] += 1
+        if card_id == "WREST" or "dislodge" in desc:
+            analysis["fool_dislodgers"] += 1
+        if card_id.startswith("WAH_") or card_id == "WAH":
+            analysis["fool_melody_wah"] += 1
+        if card_id.startswith("CHO_") or "_CHO" in card_id:
+            analysis["fool_melody_cho"] += 1
+        if card_id.startswith("KI_") or "_KI" in card_id:
+            analysis["fool_melody_ki"] += 1
+        if card_id in {"ALL_IS_WELL", "ANGUISH", "ECSTASY", "OPTIMISM", "GROWTH", "PUNCH_OF_JOY"}:
+            analysis["fool_sadness_payoffs"] += 1
+
+    analysis["fool_melody_total"] = analysis["fool_melody_wah"] + analysis["fool_melody_cho"] + analysis["fool_melody_ki"]
+    if analysis["fool_melody_total"] >= 2:
+        analysis["synergies"].add("FOOL_MELODY")
 
     if analysis["numeric_cost_cnt"] > 0:
         analysis["avg_cost"] = round(analysis["numeric_cost_sum"] / analysis["numeric_cost_cnt"], 2)
@@ -1075,10 +1185,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             score += 16
 
     if not is_reworked and cid == "EXPECT_A_FIGHT":
-        if "IRONCLAD_STRENGTH" in synergies or arch.get("attacks", 0) >= 6:
+        if "IRONCLAD_STRENGTH" in synergies or arch.get("attacks", 0) >= 7:
             score += 18
-        else:
-            score += 6
 
     # === 摄政王产星/耗星供需比与铸剑动态评分 ===
     if cand_star_cost > 0:
@@ -1127,25 +1235,38 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             if "SILENT_DISCARD" in synergies:
                 score += 15
         elif cid in ["DEFRAGMENT", "BIASED_COGNITION", "CAPACITOR", "SIGNAL_BOOST", "SYNCHRONIZE", "LOOP"]:
-            if "DEFECT_ORBS" in synergies:
-                score += 25
+            if cid == "SIGNAL_BOOST":
+                if arch.get("powers", 0) >= 2:
+                    score += 20
+            elif "DEFECT_ORBS" in synergies:
+                _has_ns_orb = int(arch.get("non_starter_orb_cards", 0)) >= 1
+                if cid == "CAPACITOR":
+                    score += 25 if _has_ns_orb else 8
+                else:
+                    score += 25
         elif cid in ["GLACIER", "COOLHEADED", "BALL_LIGHTNING", "CHILL", "HAILSTORM", "THUNDER", "VOLTAIC"]:
             if "DEFECT_FOCUS" in synergies:
                 score += 20
         elif cid in ["DIRGE", "BODYGUARD", "CALCIFY", "NECRO_MASTERY", "REANIMATE", "SPUR", "AFTERLIFE", "PULL_AGGRO", "INVOKE"]:
             if "NECRO_MINION" in synergies:
-                score += 20
+                if cid == "SPUR":
+                    summ_cnt = int(arch.get("osty_summoners", 0))
+                    oatk_cnt = int(arch.get("osty_attacks", 0))
+                    score += 10 if (summ_cnt >= 2 or oatk_cnt >= 2) else 4
+                else:
+                    score += 20
         elif cid in ["FETCH", "HIGH_FIVE", "SQUEEZE", "SNAP", "SIC_EM", "POKE", "FLATTEN", "RATTLE"]:
-            # Bound Phylactery guarantees Summon 1 at turn start, so Osty attacks remain live every turn.
-            # Keep full synergy bonus for early/core Osty attacks and only gently taper once heavily stacked without summoners.
+            # Bound Phylactery guarantees Summon 1 at turn start, so core Osty attacks remain live every turn.
+            # Keep full +20 on core attacks, taper once heavily stacked without summoners, and curb SIC_EM (low A1 Boss WR).
             if "NECRO_MINION" in synergies:
                 summ_cnt = int(arch.get("osty_summoners", 0))
                 oatk_cnt = int(arch.get("osty_attacks", 0))
                 if oatk_cnt >= 5 and summ_cnt < 2 and cid not in ("HIGH_FIVE", "SIC_EM", "FETCH"):
                     score += 8
                 elif cid == "SNAP" and summ_cnt < 3:
-                    # Snap (1-cost 7 Osty dmg + Add Retain) lacks High Five/Sic 'Em/Fetch payoff; avoid double-stacking full +20 on top of NecroProfile +8.
                     score += 8
+                elif cid == "SIC_EM":
+                    score += 10 if (summ_cnt >= 2 and oatk_cnt >= 2) else 4
                 else:
                     score += 20
         elif cid in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "SEVERANCE"]:
@@ -1170,7 +1291,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 _skip_slow_scaling_pen = True
             elif nd_cnt >= 3:
                 score += 14
-        if cid in {"GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "VENERATE", "THE_SEALED_THRONE"}:
+        if cid in {"GLOW", "SOLAR_STRIKE", "SHINING_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "VENERATE", "THE_SEALED_THRONE"}:
             _is_pure_delayed_star_gen = (
                 "next turn, gain" in desc
                 and int(sieve_card_text(c, in_combat=False).get("atomic", {}).get("damage") or 0) == 0
@@ -1178,8 +1299,9 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 and int(sieve_card_text(c, in_combat=False).get("atomic", {}).get("draw") or 0) == 0
             )
             if arch.get("non_starter_star_gen", 0) == 0:
-                if _is_pure_delayed_star_gen and arch.get("star_spenders", 0) <= 1 and arch.get("star_spend_total", 2) <= 2:
-                    score += 6
+                if arch.get("star_spenders", 0) <= 1 and arch.get("star_spend_total", 2) <= 2:
+                    # Starter FALLING_STAR + VENERATE already balances; avoid +28 over-stacking Common generators like SOLAR_STRIKE.
+                    score += 6 if _is_pure_delayed_star_gen else 8
                 else:
                     score += 28
             if arch.get("star_spend_total", 2) > arch.get("star_gen_total", 2):
@@ -1192,6 +1314,50 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         elif cid in ["REFINE_BLADE", "BULWARK", "FURNACE", "SPOILS_OF_BATTLE", "WROUGHT_IN_WAR"]:
             if arch.get("forge_cards", 0) >= 1:
                 score += 18
+        # Fool Arrow/Shot saturation & Melody payoff synergies (v0.115.0)
+        _is_fool_shot = "shoot an arrow" in desc or (not desc and cid in {
+            "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT", "RAIN_SHOT",
+            "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT", "MELODIC_SHOT",
+            "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
+        })
+        if _is_fool_shot:
+            _shot_cnt = int(arch.get("fool_shots", 0))
+            _ammo_off = int(arch.get("fool_quivers", 0)) + int(arch.get("fool_dislodgers", 0))
+            _eff_shots = max(0, _shot_cnt - _ammo_off)
+            _is_util_shot = cid in {"TRICK_SHOT", "HOBBLING_SHOT", "BLOSSOM_SHOT", "SKY_SHOT", "MELODIC_SHOT", "DIVINE_SHOT"}
+            if _eff_shots == 2:
+                score -= 5.0 if _is_util_shot else 14.0
+            elif _eff_shots >= 3:
+                score -= (12.0 + 5.0 * (_eff_shots - 3)) if _is_util_shot else (24.0 + 8.0 * (_eff_shots - 3))
+        if cid == "QUIVER" or "additional arrow" in desc:
+            score += 18.0 if int(arch.get("fool_shots", 0)) >= 2 else 8.0
+        if cid == "HARMONIC_SHIELD":
+            _mel_tot = int(arch.get("fool_melody_total", 0))
+            if _mel_tot == 0:
+                score -= 10.0
+            elif _mel_tot >= 2:
+                score += min(24.0, 6.0 * _mel_tot)
+        elif cid == "CODA":
+            _mel_tot = int(arch.get("fool_melody_total", 0))
+            if _mel_tot >= 2:
+                score += min(24.0, 8.0 * _mel_tot)
+            elif _mel_tot == 0:
+                score -= 18.0
+        elif cid == "STEADY_CADENCE":
+            _mel_tot = int(arch.get("fool_melody_total", 0))
+            score += min(20.0, 7.0 * _mel_tot) if _mel_tot >= 2 else -8.0
+        elif cid == "VIOLENT_CHORD":
+            _w = int(arch.get("fool_melody_wah", 0))
+            score += min(24.0, 9.0 * _w) if _w >= 1 else -4.0
+        elif cid == "SONG_PATH":
+            _c = int(arch.get("fool_melody_cho", 0))
+            score += min(20.0, 7.0 * _c) if _c >= 1 else -4.0
+        elif cid == "TUNE":
+            _k = int(arch.get("fool_melody_ki", 0))
+            score += min(18.0, 6.0 * _k) if _k >= 1 else -4.0
+        if ("sadness" in desc and ("add " in desc or "transform this into sadness" in desc)) and relics:
+            if any("FERTILIZER" in str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in relics):
+                score += 6.0
 
     # === DIMENSION 1: TEMPO (TRANSITION) VS. SCALING (CEILING) & SATURATION CURVE ===
     cur_floor = int(run_history.get("floor", 1) or 1)
@@ -1257,7 +1423,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             excess_tempo = tempo_atks - tempo_sat_cnt
             score -= min(12.0, 6.0 * excess_tempo)
 
-    if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and "vulnerable" not in desc and "weak" not in desc and c_cost >= 1:
+    if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and "vulnerable" not in desc and "weak" not in desc and "vigor" not in desc and "star_icon" not in desc and c_cost >= 1:
         score -= 10
 
     # === DIMENSION 2: POWER STARTUP DENSITY CAP (Unlocked by Power Relics / Synergies) ===
@@ -1467,8 +1633,6 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     arch = analyze_deck_archetype(deck or [], character)
     if cid == "PREPARED" and "SILENT_DISCARD" not in arch["synergies"]:
         delta_score -= 28
-    if cid == "EXPECT_A_FIGHT" and "IRONCLAD_STRENGTH" not in arch["synergies"]:
-        delta_score -= 55
     if cid in ["SUBROUTINE", "STORM"] and arch.get("powers", 0) < 2:
         delta_score -= 45
     if arch.get("non_starter_attacks", 0) <= 3 and ctype == "Attack":
@@ -1569,7 +1733,10 @@ def evaluate_card_upgrade(c, deck=None, character=""):
         for sk in ("block", "poison", "doom", "forge", "summon", "vulnerable", "weak"):
             dv = int(adiffs.get(sk) or 0)
             if dv > 0:
-                delta_score += dv * (10 if sk not in ("block",) else 6)
+                if sk == "poison" and "at the start of your turn" in u_desc and "all enemies" in u_desc:
+                    delta_score += dv * 24
+                else:
+                    delta_score += dv * (10 if sk not in ("block",) else 6)
     elif is_infinite_upgrade_card(c):
         delta_score += 24.0
 

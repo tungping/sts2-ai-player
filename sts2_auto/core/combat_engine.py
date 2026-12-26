@@ -1918,7 +1918,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                         eff_arrows = None
                 if eff_arrows is not None and eff_arrows <= 0:
                     return 0
-                aim_mult = 2 if cid == "HEAVY_SHOT" else 1
+                aim_mult = _card_aim_multiplier(card)
                 if aim_consumed and player:
                     init_aim = get_player_status_amount(player, "AIM")
                     if init_aim > 0:
@@ -1936,7 +1936,8 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             elif "thrice" in desc_low or "three times" in desc_low:
                 hits = 3
             else:
-                m_times = re.search(r"(\d+)\s+times", desc_low)
+                desc_for_hits = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc_low)
+                m_times = re.search(r"(\d+)\s+times", desc_for_hits)
                 if m_times and "evoke" not in desc_low:
                     hits = int(m_times.group(1))
                 elif _is_x_star_card(card) and "x times" in desc_low and "evoke" not in desc_low:
@@ -2059,7 +2060,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         if _card_shoots_arrow(card) and player:
             init_aim = get_player_status_amount(player, "AIM")
             if init_aim > 0:
-                aim_mult = 2 if cid == "HEAVY_SHOT" else 1
+                aim_mult = _card_aim_multiplier(card)
                 is_vuln = force_vulnerable or (enemy_has_status(enemy, "VULNERABLE") if enemy else False)
                 v_mult = (1.5 + (get_player_status_amount(player, "CRUELTY") / 100.0)) if is_vuln else 1.0
                 eff_flut = max(0, int(flutter_override)) if flutter_override is not None else (get_enemy_status_amount(enemy, "FLUTTER") if enemy else 0)
@@ -2375,11 +2376,16 @@ def _solve_lethal_knapsack_impl(
             return cur_e * ((2 ** replay_m) - 1)
         if e_ic > 0:
             return e_ic * replay_m
+        _c_upg = bool(c.get("is_upgraded")) or "+" in str(c.get("name") or "")
         if cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
-            return 3 * replay_m
-        if cid in ["TURBO", "OFFERING", "BLOODLETTING", "ALIGNMENT"]:
-            return (3 if (cid == "BLOODLETTING" and c.get("is_upgraded")) else 2) * replay_m
-        if cid in ["ADRENALINE", "BIG_BANG", "WISP"]:
+            return (4 if _c_upg else 3) * replay_m
+        if cid in ["TURBO", "BLOODLETTING", "ALIGNMENT"]:
+            return (3 if _c_upg else 2) * replay_m
+        if cid == "OFFERING":
+            return 2 * replay_m
+        if cid == "ADRENALINE":
+            return (2 if _c_upg else 1) * replay_m
+        if cid in ["BIG_BANG", "WISP"]:
             return 1 * replay_m
         return 0
     def _card_star_gain_now(c):
@@ -3089,19 +3095,25 @@ def is_scaling_or_engine_skill(card, alive_enemies=None, orbs=None, hand=None, e
         return any(enemy_has_status(e, "POISON") for e in (alive_enemies or []))
     if cid in ["DUALCAST", "MULTI_CAST", "QUADCAST", "SYNCHRONIZE"]:
         return bool(orbs and len(orbs) > 0)
-    if cid == "CONQUEROR":
-        # Only treat Conqueror as a pre-attack engine skill when we can actually play Sovereign Blade this turn!
-        if energy < 3:
-            return False
-        if hand is not None and not any(
-            _norm_card_id(c2.get("id")) in ("SOVEREIGN_BLADE", "SUMMON_FORTH")
-            for c2 in hand if isinstance(c2, dict)
-        ):
-            return False
-        return True
-    if cid == "SUMMON_FORTH":
-        # Only play 1-cost Forge skills before attacks when we have >= 3 Energy to also play Sovereign Blade (2 cost) this turn!
-        return energy >= 3
+    if cid in ("CONQUEROR", "SUMMON_FORTH"):
+        # Use actual Sovereign Blade cost in hand (v0.115.0: base=2, upgraded=1) instead of hardcoded >= 3E.
+        sb_costs = [
+            get_card_energy_cost(c2, energy)
+            for c2 in (hand or [])
+            if isinstance(c2, dict) and _norm_card_id(c2.get("id")) == "SOVEREIGN_BLADE"
+        ]
+        min_sb_cost = min(sb_costs) if sb_costs else 2
+        if cid == "CONQUEROR":
+            has_sb = bool(sb_costs)
+            has_sf = bool(hand) and any(
+                _norm_card_id(c2.get("id")) == "SUMMON_FORTH"
+                for c2 in hand if isinstance(c2, dict)
+            )
+            if not has_sb and not has_sf:
+                return False
+            req_e = (1 + min_sb_cost) if has_sb else (2 + min_sb_cost)
+            return energy >= req_e
+        return energy >= (1 + min_sb_cost)
     if cid == "ARMAMENTS" and hand is not None:
         has_unupg_other = any(
             (c2.get("id") != card.get("id") or c2.get("index") != card.get("index"))
@@ -3283,7 +3295,8 @@ def _check_random_multihit_guaranteed_lethal(
             continue
         if "exhaust" in desc_low and "random" in desc_low:
             continue
-        m_times = _RE_TIMES.search(desc_low) if "times" in desc_low else None
+        desc_for_hits = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc_low)
+        m_times = _RE_TIMES.search(desc_for_hits) if "times" in desc_for_hits else None
         if not m_times:
             continue
         hits = int(m_times.group(1))
@@ -3449,9 +3462,22 @@ def _extract_card_enchantment(card: Dict[str, Any]) -> str:
 
 _ARROW_SHOT_CARD_IDS = {
     "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT",
-    "RAIN_SHOT", "RAPID_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT",
+    "RAIN_SHOT", "RAPID_SHOT", "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT",
     "MELODIC_SHOT", "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
 }
+
+
+def _card_aim_multiplier(card: Dict[str, Any]) -> int:
+    """Returns how many times Aim applies to `card` (v0.115.0 HEAVY_SHOT=3, HEAVY_SHOT+=4)."""
+    if not isinstance(card, dict):
+        return 1
+    desc_low = str(card.get("description") or "").lower()
+    m_aim = re.search(r"aim\s+affects\s+this\s+card\s+(\d+)\s+times?", desc_low)
+    if m_aim:
+        return max(1, int(m_aim.group(1)))
+    if _norm_card_id(card.get("id")) == "HEAVY_SHOT":
+        return 4 if bool(card.get("is_upgraded", False)) else 3
+    return 1
 
 
 def _estimate_card_instant_star_gain(card: Dict[str, Any]) -> int:
@@ -3481,7 +3507,9 @@ def _estimate_card_instant_star_gain(card: Dict[str, Any]) -> int:
         return 2 * replay_m
     if norm_cid == "GLOW":
         return (2 if is_upg else 1) * replay_m
-    if norm_cid in ("SOLAR_STRIKE", "GATHER_LIGHT", "BIG_BANG", "HIDDEN_CACHE"):
+    if norm_cid == "SOLAR_STRIKE":
+        return (2 if is_upg else 1) * replay_m
+    if norm_cid in ("GATHER_LIGHT", "BIG_BANG", "HIDDEN_CACHE"):
         return 1 * replay_m
     return 0
 
@@ -3718,8 +3746,11 @@ def _estimate_stretch_gain(card: Dict[str, Any], dmg_dealt: Optional[int] = None
         return int(m_st.group(1))
     is_upg = bool(card.get("is_upgraded", False))
     if cid == "BOUNCE":
-        return 13 if is_upg else 10
+        return 11 if is_upg else 8
     if cid == "CHO_KI":
+        # v0.115.0 CHO_KI says "Regain any spent Stretch." (no fixed flat Stretch grant)
+        if "regain any spent stretch" in desc_low:
+            return 0
         return 11 if is_upg else 8
     return 0
 
@@ -6985,10 +7016,14 @@ def _expand_sim_beam_candidates(
                 elif e_icons > 0:
                     _gain_e_amt = e_icons * replay_mult
                 elif cid in ["FORGOTTEN_RITUAL", "NEUROSURGE"]:
-                    _gain_e_amt = 3 * replay_mult
-                elif cid in ["TURBO", "OFFERING", "BLOODLETTING", "ALIGNMENT"]:
-                    _gain_e_amt = (3 if (cid == "BLOODLETTING" and card.get("is_upgraded")) else 2) * replay_mult
-                elif cid in ["ADRENALINE", "BIG_BANG", "WISP"]:
+                    _gain_e_amt = (4 if is_upg else 3) * replay_mult
+                elif cid in ["TURBO", "BLOODLETTING", "ALIGNMENT"]:
+                    _gain_e_amt = (3 if is_upg else 2) * replay_mult
+                elif cid == "OFFERING":
+                    _gain_e_amt = 2 * replay_mult
+                elif cid == "ADRENALINE":
+                    _gain_e_amt = (2 if is_upg else 1) * replay_mult
+                elif cid in ["BIG_BANG", "WISP"]:
                     _gain_e_amt = 1 * replay_mult
                 rem_e += _gain_e_amt
                 # Avoid wasting self-HP-loss energy cards (e.g. Bloodletting+) when remaining energy already covers hand & no draw left
@@ -7484,7 +7519,8 @@ def _expand_sim_beam_candidates(
             elif str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
                 card_hits = _effective_x_value(sim["energy"], player)
             else:
-                m_times = _RE_TIMES.search(desc_low) if "times" in desc_low else None
+                desc_for_hits = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc_low)
+                m_times = _RE_TIMES.search(desc_for_hits) if "times" in desc_for_hits else None
                 if m_times and "evoke" not in desc_low:
                     card_hits = int(m_times.group(1))
 

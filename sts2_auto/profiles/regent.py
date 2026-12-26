@@ -33,10 +33,12 @@ class RegentProfile(CharacterProfile):
         elif cid in ["PANACHE", "THE_BOMB"]:
             bonus += 10.0
 
-        # Star bank / Sovereign blade synergies
-        if "[star" in desc or bool(re.search(r"\bstars?\b", desc)):
-            bonus += 10.0
+        # Star bank / Sovereign blade synergies (avoid double-stacking star-gen +28 and credit star-cost-only cards)
+        _has_star_text = "[star" in desc or bool(re.search(r"\bstars?\b", desc))
+        _has_star_cost = bool(card.get("star_cost")) and str(card.get("star_cost")).strip() not in ("", "0", "None", "null")
+        if _has_star_text or _has_star_cost:
+            bonus += 4.0
         if "forge" in desc or "sovereign blade" in desc:
-            bonus += 8.0
+            bonus += 8.0 if int((deck_arch or {}).get("forge_cards", 0)) >= 1 else 3.0
 
         return bonus

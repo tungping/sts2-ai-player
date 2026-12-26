@@ -46,10 +46,10 @@ def set_seed(seed: int = 42) -> None:
 
 
 class TrajectoryDataset(Dataset):
-    def __init__(self, rows: List[Dict[str, Any]], max_tokens: int, entity_dim: int):
-        self._init_from_iter(rows, len(rows), max_tokens, entity_dim)
+    def __init__(self, rows: List[Dict[str, Any]], max_tokens: int, entity_dim: int, ch_asc_balance_power: float = 0.0):
+        self._init_from_iter(rows, len(rows), max_tokens, entity_dim, ch_asc_balance_power=ch_asc_balance_power)
 
-    def _init_from_iter(self, row_iter, n_alloc: int, max_tokens: int, entity_dim: int) -> None:
+    def _init_from_iter(self, row_iter, n_alloc: int, max_tokens: int, entity_dim: int, ch_asc_balance_power: float = 0.0) -> None:
         self.max_tokens = max_tokens
         self.entity_dim = entity_dim
         self.tokens = np.zeros((n_alloc, max_tokens, entity_dim), dtype=np.float16)
@@ -60,6 +60,7 @@ class TrajectoryDataset(Dataset):
         self.y_ca = np.zeros(n_alloc, dtype=np.float32)
         self.y_hl = np.zeros(n_alloc, dtype=np.float32)
         self.ch = np.zeros(n_alloc, dtype=np.int64)
+        self.asc = np.zeros(n_alloc, dtype=np.int64)
         self.rg_id = np.zeros(n_alloc, dtype=np.int64)
         self.run_to_indices: Dict[str, List[int]] = collections.defaultdict(list)
 
@@ -82,6 +83,7 @@ class TrajectoryDataset(Dataset):
             self.y_ca[i] = float(r["y_ca"])
             self.y_hl[i] = float(r["y_hl"])
             self.ch[i] = int(r["ch"])
+            self.asc[i] = int(r.get("asc", 0))
             rg = r["rg"]
             if rg not in rg_map:
                 rg_map[rg] = len(rg_map)
@@ -100,18 +102,28 @@ class TrajectoryDataset(Dataset):
             self.y_ca = self.y_ca[:i]
             self.y_hl = self.y_hl[:i]
             self.ch = self.ch[:i]
+            self.asc = self.asc[:i]
             self.rg_id = self.rg_id[:i]
 
-        # Balanced per-character weights (clipped to [0.55, 1.45])
-        ch_cnt = collections.Counter(self.ch.tolist())
-        mean_cnt = float(self.n) / max(1, len(ch_cnt))
+        # Balanced sample weights: legacy per-char OR tempered (char, asc) balance
         self.sample_w = np.ones(self.n, dtype=np.float32)
-        for j in range(self.n):
-            raw_w = mean_cnt / max(1.0, float(ch_cnt[int(self.ch[j])]))
-            self.sample_w[j] = float(np.clip(raw_w, 0.55, 1.45))
+        if ch_asc_balance_power > 0.0 and self.n > 0:
+            ca_cnt = collections.Counter(zip(self.ch.tolist(), self.asc.tolist()))
+            mean_cell = float(self.n) / max(1, len(ca_cnt))
+            for j in range(self.n):
+                cnt = float(ca_cnt[(int(self.ch[j]), int(self.asc[j]))])
+                raw_w = (mean_cell / max(1.0, cnt)) ** float(ch_asc_balance_power)
+                self.sample_w[j] = float(np.clip(raw_w, 0.45, 2.20))
+            self.sample_w *= float(self.n) / max(1.0, float(self.sample_w.sum()))
+        else:
+            ch_cnt = collections.Counter(self.ch.tolist())
+            mean_cnt = float(self.n) / max(1, len(ch_cnt))
+            for j in range(self.n):
+                raw_w = mean_cnt / max(1.0, float(ch_cnt[int(self.ch[j])]))
+                self.sample_w[j] = float(np.clip(raw_w, 0.55, 1.45))
 
     @classmethod
-    def from_jsonl(cls, path: str, max_tokens: int, entity_dim: int, max_per_run: int = 0) -> "TrajectoryDataset":
+    def from_jsonl(cls, path: str, max_tokens: int, entity_dim: int, max_per_run: int = 0, ch_asc_balance_power: float = 0.0) -> "TrajectoryDataset":
         """Stream JSONL directly into float16 arrays without holding raw dicts in RAM."""
         if max_per_run > 0:
             # First quick count pass using string rid extraction (minimal memory)
@@ -150,7 +162,7 @@ class TrajectoryDataset(Dataset):
                                 kept_per_run[rid] += 1
                                 yield r
             obj = cls.__new__(cls)
-            obj._init_from_iter(_iter_sampled(), n_target, max_tokens, entity_dim)
+            obj._init_from_iter(_iter_sampled(), n_target, max_tokens, entity_dim, ch_asc_balance_power=ch_asc_balance_power)
             return obj
 
         n_lines = 0
@@ -164,7 +176,7 @@ class TrajectoryDataset(Dataset):
                     if line.strip():
                         yield json.loads(line)
         obj = cls.__new__(cls)
-        obj._init_from_iter(_iter_all(), n_lines, max_tokens, entity_dim)
+        obj._init_from_iter(_iter_all(), n_lines, max_tokens, entity_dim, ch_asc_balance_power=ch_asc_balance_power)
         return obj
 
     def __len__(self) -> int:
@@ -412,7 +424,7 @@ def evaluate_split(
 ) -> Dict[str, Any]:
     model.eval()
     p50_all, p80_all, act_prob_all, hl_all = [], [], [], []
-    syn_up_all, y_ff_all, y_ca_all, y_hl_all, rg_all, ch_all = [], [], [], [], [], []
+    syn_up_all, syn1_all, y_ff_all, y_ca_all, y_hl_all, rg_all, ch_all = [], [], [], [], [], [], []
     with torch.no_grad():
         for tok, msk, dc, rc, y_ff, y_ca, y_hl, sw, rg, ch in loader:
             tok = tok.to(device)
@@ -431,6 +443,7 @@ def evaluate_split(
             act_prob_all.append(act_p.cpu().numpy())
             hl_all.append(hl.cpu().numpy())
             syn_up_all.append(syn_up.cpu().numpy())
+            syn1_all.append(syn[:, 1].cpu().numpy())
             y_ff_all.append(y_ff.numpy())
             y_ca_all.append(y_ca.numpy())
             y_hl_all.append(y_hl.numpy())
@@ -442,6 +455,7 @@ def evaluate_split(
     act_p_v = np.concatenate(act_prob_all)
     hl_v = np.concatenate(hl_all)
     syn_v = np.concatenate(syn_up_all)
+    syn1_v = np.concatenate(syn1_all)
     y_ff_v = np.concatenate(y_ff_all)
     y_ca_v = np.concatenate(y_ca_all)
     y_hl_v = np.concatenate(y_hl_all)
@@ -499,6 +513,8 @@ def evaluate_split(
         "future_hp_loss_mae": round(hl_mae, 4),
         "within_stratum_concordance": round(pair_conc, 4),
         "concordance_pairs": conc_den,
+        "syn_up_std": round(float(np.std(syn_v)), 4),
+        "mean_abs_syn1": round(float(np.mean(np.abs(syn1_v))), 4),
         "per_char": per_char,
     }
 
@@ -516,6 +532,10 @@ def main(argv=None) -> int:
     parser.add_argument("--upside-scale", type=float, default=1.0, help="Output scale stored in bundle config for delta_upside calibration")
     parser.add_argument("--target-syn-std", type=float, default=0.0, help="If >0, auto-compute config.upside_scale = target / val_syn_std")
     parser.add_argument("--max-val-per-run", type=int, default=0)
+    parser.add_argument("--stage1-max-per-run", type=int, default=0, help="Max train states/run kept in memory (0 = keep ALL states for Stage 1 & Stage 2)")
+    parser.add_argument("--ch-asc-balance-power", type=float, default=0.0, help="Tempered (char, asc) inverse-frequency weight power (0 = char-only legacy, 0.5 = sqrt)")
+    parser.add_argument("--calib-p80-bias", action="store_true", help="Post-calibrate frozen ctx_out.bias[1] on val split to hit cov80 ~= 0.80")
+    parser.add_argument("--syn-l2", type=float, default=0.008, help="L2 regularization strength on residual syn outputs in Stage 2")
     args = parser.parse_args(argv)
 
     t0 = time.time()
@@ -534,10 +554,16 @@ def main(argv=None) -> int:
 
     max_tok = int(meta["max_tokens"])
     ent_dim = int(meta["entity_dim"])
-    train_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "train.jsonl"), max_tok, ent_dim, max_per_run=max(args.samples_per_run, 5))
+    train_ds = TrajectoryDataset.from_jsonl(
+        os.path.join(work_dir, "train.jsonl"),
+        max_tok,
+        ent_dim,
+        max_per_run=max(0, int(args.stage1_max_per_run)),
+        ch_asc_balance_power=float(args.ch_asc_balance_power),
+    )
     val_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "val.jsonl"), max_tok, ent_dim, max_per_run=args.max_val_per_run)
     test_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "test.jsonl"), max_tok, ent_dim, max_per_run=args.max_val_per_run)
-    print(f"[INFO] Loaded streaming float16 datasets: train={train_ds.n} val={val_ds.n} test={test_ds.n}")
+    print(f"[INFO] Loaded streaming float16 datasets: train={train_ds.n} val={val_ds.n} test={test_ds.n} (stage1_max_per_run={args.stage1_max_per_run}, bal_pow={args.ch_asc_balance_power})")
 
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False)
     val_loader = DataLoader(val_ds, batch_size=512, shuffle=False)
@@ -621,14 +647,38 @@ def main(argv=None) -> int:
                 "base_p80_mean": round(float(np.mean(p80_a[m])), 2),
                 "p80_cov": round(float(np.mean(yt_a[m] <= p80_a[m])), 3),
             }
+        if hasattr(loader.dataset, "asc"):
+            asc_a = loader.dataset.asc
+            for asc_val in sorted(set(asc_a.tolist())):
+                ma = asc_a == asc_val
+                out_b[f"ASC{asc_val}"] = {
+                    "n": int(ma.sum()),
+                    "true_mean": round(float(np.mean(yt_a[ma])), 2),
+                    "base_p80_mean": round(float(np.mean(p80_a[ma])), 2),
+                    "p80_cov": round(float(np.mean(yt_a[ma] <= p80_a[ma])), 3),
+                }
         return out_b
+
+    if args.calib_p80_bias:
+        model.eval()
+        res80_list = []
+        with torch.no_grad():
+            for tok, msk, dc, rc, y_ff, y_ca, y_hl, sw, rg, ch in val_loader:
+                base = model.forward_baseline(rc.to(device)).cpu().numpy()
+                p50 = np.clip(base[:, 0], 0.0, None)
+                p80 = np.maximum(p50, base[:, 1])
+                res80_list.append(y_ff.numpy() - p80)
+        p80_shift = float(np.quantile(np.concatenate(res80_list), 0.80))
+        with torch.no_grad():
+            model.ctx_out.bias[1].add_(p80_shift)
+        print(f"[STAGE 1 POST-CALIB] Applied val P80 bias shift: {p80_shift:+.4f}")
 
     val_base = evaluate_split(model, val_loader, device, baseline_only=True)
     test_base = evaluate_split(model, test_loader, device, baseline_only=True)
     test_base_calib = _baseline_floor_calibration(test_loader)
-    print(f"[STAGE 1 DONE] Val Baseline:  P80_pb={val_base['pinball_p80']} P50_mae={val_base['mae_p50']} AUROC={val_base['auroc_next_act']} HL={val_base['future_hp_loss_mae']}")
-    print(f"[STAGE 1 DONE] Test Baseline: P80_pb={test_base['pinball_p80']} P50_mae={test_base['mae_p50']} AUROC={test_base['auroc_next_act']} HL={test_base['future_hp_loss_mae']}")
-    print(f"[STAGE 1 CALIB] Test floor buckets: {json.dumps(test_base_calib)}")
+    print(f"[STAGE 1 DONE] Val Baseline:  P80_pb={val_base['pinball_p80']} cov80={val_base['p80_coverage']} P50_mae={val_base['mae_p50']} bce={val_base['bce_next_act']} AUROC={val_base['auroc_next_act']} HL={val_base['future_hp_loss_mae']}")
+    print(f"[STAGE 1 DONE] Test Baseline: P80_pb={test_base['pinball_p80']} cov80={test_base['p80_coverage']} P50_mae={test_base['mae_p50']} bce={test_base['bce_next_act']} AUROC={test_base['auroc_next_act']} HL={test_base['future_hp_loss_mae']}")
+    print(f"[STAGE 1 CALIB] Test floor/asc buckets: {json.dumps(test_base_calib)}")
 
     # Freeze ContextBaseline completely so 100% of deck & relic lift flows through Set-Attention
     for p in base_params:
@@ -679,7 +729,7 @@ def main(argv=None) -> int:
             loss_hl = (F.smooth_l1_loss(pred[:, 3], y_hl, reduction="none") * sw).mean()
             syn_up = 0.65 * syn[:, 1] + 0.35 * syn[:, 0] + 3.0 * syn[:, 2] - 0.15 * syn[:, 3]
             loss_rank = within_stratum_ranking_loss(syn_up, y_ff, rg, min_gap=5.0)
-            loss_reg = 0.008 * (syn ** 2).mean()
+            loss_reg = float(args.syn_l2) * (syn ** 2).mean()
             loss = loss_p50 + 1.25 * loss_p80 + loss_mono + 2.5 * loss_act + 0.40 * loss_hl + 0.45 * loss_rank + loss_reg
             opt2.zero_grad()
             loss.backward()
@@ -706,8 +756,8 @@ def main(argv=None) -> int:
     test_full = evaluate_split(model, test_loader, device, baseline_only=False)
 
     print("\n=== FINAL HELD-OUT TEST COMPARISON ===")
-    print(f"Baseline ONLY : P80_pb={test_base['pinball_p80']} | P50_mae={test_base['mae_p50']} | AUROC={test_base['auroc_next_act']} | HL_mae={test_base['future_hp_loss_mae']}")
-    print(f"Set-Attention : P80_pb={test_full['pinball_p80']} | P50_mae={test_full['mae_p50']} | AUROC={test_full['auroc_next_act']} | HL_mae={test_full['future_hp_loss_mae']} | PairConc={test_full['within_stratum_concordance']}")
+    print(f"Baseline ONLY : P80_pb={test_base['pinball_p80']} | cov80={test_base['p80_coverage']} | P50_mae={test_base['mae_p50']} | bce={test_base['bce_next_act']} | AUROC={test_base['auroc_next_act']} | HL_mae={test_base['future_hp_loss_mae']}")
+    print(f"Set-Attention : P80_pb={test_full['pinball_p80']} | cov80={test_full['p80_coverage']} | P50_mae={test_full['mae_p50']} | bce={test_full['bce_next_act']} | AUROC={test_full['auroc_next_act']} | HL_mae={test_full['future_hp_loss_mae']} | PairConc={test_full['within_stratum_concordance']} | mean|syn1|={test_full['mean_abs_syn1']} | syn_std={test_full['syn_up_std']}")
 
     # Export bundle JSON + parity reference vectors
     model.eval()
@@ -762,6 +812,10 @@ def main(argv=None) -> int:
             "n_params": n_params,
             "upside_scale": eff_upside_scale,
             "val_syn_up_std": round(syn_up_std, 4),
+            "syn_l2": float(args.syn_l2),
+            "stage1_max_per_run": int(args.stage1_max_per_run),
+            "ch_asc_balance_power": float(args.ch_asc_balance_power),
+            "calib_p80_bias": bool(args.calib_p80_bias),
         },
         "weights": model.export_weights_dict(),
     }
@@ -790,8 +844,17 @@ def main(argv=None) -> int:
         "test_baseline": test_base,
         "test_baseline_floor_calib": test_base_calib,
         "test_set_attention": test_full,
+        "gate_check": {
+            "base_cov80_in_0.785_0.815": 0.785 <= test_base["p80_coverage"] <= 0.815,
+            "base_auroc_ge_0.84": test_base["auroc_next_act"] >= 0.84,
+            "base_bce_le_0.46": test_base["bce_next_act"] <= 0.46,
+            "val_syn_up_std_le_1.2": syn_up_std <= 1.2,
+            "test_conc_ge_0.63": test_full["within_stratum_concordance"] >= 0.63,
+            "test_mean_abs_syn1": test_full["mean_abs_syn1"],
+        },
         "parity_refs": ref_samples[:8],
     }
+    print(f"[GATE CHECK] {json.dumps(report['gate_check'])}")
     report_path = os.path.join(args.out_dir, f"synergy_head_report_{build_id}.json")
     with open(report_path, "w", encoding="utf-8") as fp:
         json.dump(report, fp, indent=2)
