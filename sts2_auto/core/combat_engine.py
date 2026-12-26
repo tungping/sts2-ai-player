@@ -1755,7 +1755,9 @@ def estimate_card_orb_damage(card, current_energy=3, enemy=None, orbs=None, orb_
 
 def _is_finisher_card(cid: str, desc_low: str) -> bool:
     """Identifies Finisher-style Attacks whose hit count scales with Attacks already played this turn."""
-    return cid == "FINISHER" or ("for each attack" in desc_low and "played this turn" in desc_low)
+    if cid == "STOMP" or "costs 1 less" in desc_low or "cost 1 less" in desc_low:
+        return False
+    return cid == "FINISHER" or ("damage for each attack" in desc_low and "played this turn" in desc_low)
 
 
 def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_this_turn=0, attacks_played_this_turn=0, bonus_melodies=0, player=None, current_stars=None):
