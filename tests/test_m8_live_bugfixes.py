@@ -3423,8 +3423,8 @@ class TestM8LiveBugfixes(unittest.TestCase):
         from sts2_auto.core.semantic_sieve import sieve_card_text
 
         yah_plus = _make_card(
-            "YAH", "Yah!+", ctype="Power", cost=1,
-            desc="The first time you Dislodge an Arrow each turn, gain [fool_energy_icon.png][fool_energy_icon.png].",
+            "YAH", "Yah!+", ctype="Power", cost=0,
+            desc="Whenever you Dislodge an Arrow, gain [fool_energy_icon.png].",
             idx=0, target_type="Self", is_upgraded=True,
         )
         self.assertEqual(sieve_card_text(yah_plus, in_combat=True)["atomic"]["energy_gain"], 0)
@@ -3450,7 +3450,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         played = [s for s in adv["recommended_sequence"] if s["action"] == "play_card"]
         self.assertLessEqual(sum(s.get("current_cost", 1) for s in played), 3, adv["recommended_sequence"])
 
-        # Playing Yah!+ before Recall+ on an Impaled enemy triggers +2 energy on Dislodge, enabling a 2-cost follow-up
+        # Playing Yah!+ (0E, v0.115.0) before Recall+ (1E) on an Impaled enemy triggers +1 energy on Dislodge, enabling a 2-cost follow-up
         impaled_enemy = _make_enemy("SCULPTOR_1", "Devoted Sculptor", hp=60, max_hp=120, dmg=0)
         impaled_enemy["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 3}]
         recall_plus = _make_card(
