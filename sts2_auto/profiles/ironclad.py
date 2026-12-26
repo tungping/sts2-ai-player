@@ -3,6 +3,7 @@ Ironclad Character Profile for STS2.
 80 Base HP, Burning Blood (+6 HP sustain), Exhaust, Self-Harm, Strength + Cruelty.
 """
 
+import re
 from typing import Dict, Any
 from .base_profile import CharacterProfile
 
@@ -31,8 +32,8 @@ class IroncladProfile(CharacterProfile):
         elif cid in ["PANACHE", "FISTICUFFS"]:
             bonus += 4.0
 
-        # Strength / multi-attack / self-harm scaling
-        if "strength" in desc and "lose" not in desc:
+        # Permanent Strength / multi-attack / self-harm scaling (exclude "this turn" temp Strength)
+        if "strength" in desc and "lose" not in desc and not re.search(r"strength\s+this\s+turn", desc):
             bonus += 6.0
         if "exhaust" in desc and deck_arch.get("synergies") and "IRONCLAD_EXHAUST" in deck_arch["synergies"]:
             bonus += 8.0

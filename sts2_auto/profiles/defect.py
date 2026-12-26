@@ -3,6 +3,7 @@ Defect Character Profile for STS2.
 75 Base HP, Orb queues & Focus, high power soft cap (4), Claw/0-cost cycles.
 """
 
+import re
 from typing import Dict, Any
 from .base_profile import CharacterProfile
 
@@ -32,7 +33,13 @@ class DefectProfile(CharacterProfile):
         elif cid == "THE_BOMB":
             bonus += 8.0
 
-        if "focus" in desc or "channel" in desc:
+        # Permanent Focus / orb channel synergy (exclude "Lose X Focus" and "Focus this turn")
+        has_perm_focus = (
+            bool(re.search(r"\bfocus\b", desc))
+            and not bool(re.search(r"\blose\s+\d+\s+focus\b", desc))
+            and not bool(re.search(r"focus\s+this\s+turn", desc))
+        )
+        if has_perm_focus or "channel" in desc:
             bonus += 8.0
 
         return bonus

@@ -700,27 +700,27 @@ def analyze_deck_archetype(deck, character=""):
             analysis["forge_cards"] += 1
             analysis["synergies"].add("REGENT_FORGE")
 
-        if any(w in card_id for w in ["DEFRAGMENT", "BIASED_COGNITION", "CAPACITOR", "SIGNAL_BOOST", "SYNCHRONIZE", "LOOP"]) or "focus" in desc:
+        if card_id in {"DEFRAGMENT", "BIASED_COGNITION", "CAPACITOR", "SIGNAL_BOOST", "LOOP"} or bool(re.search(r"\bgain\s+\d+\s+focus\b(?!\s+this\s+turn)", desc)):
             analysis["synergies"].add("DEFECT_FOCUS")
-        if any(w in card_id for w in ["BALL_LIGHTNING", "GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "STORM", "DARKNESS", "TEMPEST", "THUNDER", "CHAOS", "VOLTAIC", "HAILSTORM"]) or "channel" in desc:
+        if card_id in {"BALL_LIGHTNING", "GLACIER", "COOLHEADED", "COLD_SNAP", "CHILL", "STORM", "DARKNESS", "TEMPEST", "THUNDER", "CHAOS", "VOLTAIC", "HAILSTORM"} or "channel" in desc:
             analysis["synergies"].add("DEFECT_ORBS")
-        if any(w in card_id for w in ["TURBO", "COMPILE_DRIVER", "HOLOGRAM", "SKIM", "OVERCLOCK", "DOUBLE_ENERGY", "ECHO_FORM"]):
+        if card_id in {"TURBO", "COMPILE_DRIVER", "HOLOGRAM", "SKIM", "OVERCLOCK", "DOUBLE_ENERGY", "ECHO_FORM"}:
             analysis["synergies"].add("DEFECT_TURBO")
 
-        if any(w in card_id for w in ["INVOKE", "SNAP", "DIRGE", "BODYGUARD", "FETCH", "SIC_EM", "HIGH_FIVE", "POKE", "UNLEASH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY", "REANIMATE", "AFTERLIFE", "CLEANSE", "PULL_AGGRO", "NECRO_MASTERY"]) or "osty" in desc or "summon" in desc:
+        if card_id in {"INVOKE", "SNAP", "DIRGE", "BODYGUARD", "FETCH", "SIC_EM", "HIGH_FIVE", "POKE", "UNLEASH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY", "REANIMATE", "AFTERLIFE", "CLEANSE", "PULL_AGGRO", "NECRO_MASTERY"} or "osty" in desc or "summon" in desc:
             analysis["synergies"].add("NECRO_MINION")
         if "summon " in desc or card_id in {"BODYGUARD", "DIRGE", "SPUR", "INVOKE", "SIC_EM", "PULL_AGGRO", "AFTERLIFE", "REANIMATE", "LEGION_OF_BONE", "NECRO_MASTERY", "CLEANSE"}:
             analysis["osty_summoners"] += 1
         if is_osty_attack(card) or card_id in {"UNLEASH", "FETCH", "HIGH_FIVE", "SIC_EM", "SNAP", "POKE", "FLATTEN", "RATTLE", "SQUEEZE"}:
             analysis["osty_attacks"] += 1
-        if any(w in card_id for w in ["SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE"]) or "soul" in desc:
+        if card_id in {"SOUL_STORM", "SEANCE", "CAPTURE_SPIRIT", "HAUNT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE"} or "soul" in desc:
             analysis["synergies"].add("NECRO_SOUL")
-        if any(w in card_id for w in ["NEGATIVE_PULSE", "SCOURGE", "BLIGHT_STRIKE", "DEATHBRINGER", "END_OF_DAYS", "COUNTDOWN", "OBLIVION", "REAPER_FORM", "SHROUD", "TIMES_UP"]) or ("doom" in desc and card_id != "NEUROSURGE"):
+        if card_id in {"NEGATIVE_PULSE", "SCOURGE", "BLIGHT_STRIKE", "DEATHBRINGER", "END_OF_DAYS", "COUNTDOWN", "OBLIVION", "REAPER_FORM", "SHROUD", "TIMES_UP"} or ("doom" in desc and card_id != "NEUROSURGE"):
             analysis["synergies"].add("NECRO_DOOM")
 
-        if any(w in card_id for w in ["FEEL_NO_PAIN", "DARK_EMBRACE", "TRUE_GRIT", "BURNING_PACT", "SECOND_WIND", "STOKE", "ASHEN_STRIKE", "FORGOTTEN_RITUAL", "PYRE", "CORRUPTION", "FIEND_FIRE", "EVIL_EYE"]):
+        if card_id in {"FEEL_NO_PAIN", "DARK_EMBRACE", "TRUE_GRIT", "BURNING_PACT", "SECOND_WIND", "STOKE", "ASHEN_STRIKE", "FORGOTTEN_RITUAL", "PYRE", "CORRUPTION", "FIEND_FIRE", "EVIL_EYE"}:
             analysis["synergies"].add("IRONCLAD_EXHAUST")
-        if any(w in card_id for w in ["INFLAME", "DEMON_FORM", "RUPTURE", "MONOLOGUE", "DOMINATE", "BRAND", "SETUP_STRIKE"]) or ("gain" in desc and "strength" in desc):
+        if card_id in {"INFLAME", "DEMON_FORM", "RUPTURE", "DOMINATE", "BRAND"} or bool(re.search(r"\bgain\s+\d+\s+strength\b(?!\s+this\s+turn)", desc)):
             analysis["synergies"].add("IRONCLAD_STRENGTH")
 
     if analysis["numeric_cost_cnt"] > 0:
@@ -1285,7 +1285,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                     cong_pen *= 0.5
                 score -= cong_pen
 
-        if cand_e_gain > 0 and (high_cost_cnt >= 3 or avg_cost >= 1.25):
+        if cand_e_gain > 0 and int(cand_atomic.get("turn_cost_delta") or 0) == 0 and (high_cost_cnt >= 3 or avg_cost >= 1.25):
             score += min(14.0, 6.0 + max(0, high_cost_cnt - 2) * 2.5)
 
         if c_cost == 0 and cand_star_cost == 0:
