@@ -710,7 +710,7 @@ def _is_summon_only_card(card: Dict[str, Any]) -> bool:
 
 _SHIV_GENERATOR_IDS = frozenset({
     "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "FAN_OF_KNIVES",
-    "UP_MY_SLEEVE", "BLADE_OF_INK",
+    "UP_MY_SLEEVE", "BLADE_OF_INK", "LEADING_STRIKE", "STORM_OF_STEEL",
 })
 
 
@@ -718,6 +718,7 @@ def _get_shiv_generator_spec(
     card: Dict[str, Any],
     desc_low: str = "",
     replay_mult: int = 1,
+    discard_hand_count: int = 0,
 ) -> Optional[Tuple[int, bool, bool, int]]:
     """Returns (spawn_count, shiv_upgraded, activates_fan_of_knives, hand_discard_slots) or None."""
     if not isinstance(card, dict):
@@ -747,6 +748,13 @@ def _get_shiv_generator_spec(
     if nid == "BLADE_OF_INK":
         cnt = int(m_cnt.group(1)) if m_cnt else (3 if is_upg else 2)
         return cnt * rep, False, False, 0
+    if nid == "LEADING_STRIKE":
+        cnt = int(m_cnt.group(1)) if m_cnt else 2
+        return cnt * rep, False, False, 0
+    if nid == "STORM_OF_STEEL":
+        cnt = max(0, int(discard_hand_count))
+        # Hand is already discarded once by batch_hand_reset, so Replay spawns 0 extra Shivs.
+        return cnt, is_upg, False, 0
     return None
 
 
@@ -7466,9 +7474,14 @@ def _expand_sim_beam_candidates(
 
             # Attack & Skill Damage (includes dynamic Strength, Vulnerable, Osty bonus, and Rage block!)
             pre_vigor_used = bool(new_vigor_used)
-            shiv_spec = _get_shiv_generator_spec(card, desc_low=desc_low, replay_mult=replay_mult)
+            shiv_spec = _get_shiv_generator_spec(
+                card,
+                desc_low=desc_low,
+                replay_mult=replay_mult,
+                discard_hand_count=max(0, int(sim.get("hand_count", len(hand))) - 1),
+            )
             new_fan_of_knives = bool(sim.get("fan_of_knives", False)) or bool(shiv_spec and shiv_spec[2])
-            dmg_dealt = 0 if shiv_spec is not None else estimate_card_damage(
+            dmg_dealt = 0 if (shiv_spec is not None and ctype != "Attack") else estimate_card_damage(
                 card,
                 current_energy=sim["energy"],
                 enemy=t_en["raw_ref"],
