@@ -750,6 +750,13 @@ def _get_shiv_generator_spec(
     return None
 
 
+_INSTANT_ENERGY_CARD_IDS = frozenset({
+    "BORROWED_TIME", "DOUBLE_ENERGY", "FORGOTTEN_RITUAL", "NEUROSURGE",
+    "TURBO", "OFFERING", "BLOODLETTING", "ALIGNMENT",
+    "ADRENALINE", "BIG_BANG", "WISP",
+})
+
+
 def _is_unconditional_instant_energy_card(card: Dict[str, Any], desc_low: str) -> bool:
     if not isinstance(card, dict):
         return False
@@ -762,7 +769,16 @@ def _is_unconditional_instant_energy_card(card: Dict[str, Any], desc_low: str) -
         for tok in ("if ", "whenever ", "when ", "the first time", "each turn", "every ")
     ):
         return False
-    return True
+    nid = _norm_card_id(card.get("id"))
+    if nid in _INSTANT_ENERGY_CARD_IDS or "DOUBLE_ENERGY" in nid:
+        return True
+    return bool(
+        "gain" in desc_low
+        and (
+            ("energy" in desc_low and _RE_GAIN_ENERGY.search(desc_low))
+            or ("[" in desc_low and _RE_GAIN_ENERGY_ICONS.search(desc_low))
+        )
+    )
 
 def _parse_attack_intent_label(label: Any) -> Tuple[int, int, int]:
     """
