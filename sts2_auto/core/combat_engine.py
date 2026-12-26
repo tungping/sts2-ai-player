@@ -1587,7 +1587,7 @@ def estimate_card_poison(card, enemy=None, player=None, alive_enemy_count=1, ene
     return val, 0, triggers_now
 
 
-def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0):
+def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0, enemy_doom_override=None):
     """
     Returns (doom_added, executes_immediately) for a card on `enemy`.
     Note: Doom normally kills at the END of the enemy's turn (AFTER the enemy attacks!),
@@ -1595,7 +1595,7 @@ def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0):
     """
     if card.get("type") == "Power":
         return 0, False
-    cid = card.get("id", "").upper()
+    cid = _norm_card_id(card.get("id"))
     desc = card.get("description", "")
     desc_low = desc.lower()
     replay_mult = 1 + get_card_replay_count(card)
@@ -1608,6 +1608,26 @@ def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0):
         doom_added += attack_dmg_dealt * reaper_mult
     if cid == "BLIGHT_STRIKE":
         doom_added += max(0, attack_dmg_dealt) + (melancholy * replay_mult if attack_dmg_dealt > 0 else 0)
+        return doom_added, False
+    if cid == "NO_ESCAPE":
+        # STS2 v0.115.0: Apply 10(15) Doom, plus an additional 5 Doom for every 10 Doom already on this enemy.
+        is_upg = bool(card.get("is_upgraded") or "+" in str(card.get("name") or ""))
+        m_d_ne = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", desc)
+        base_ne = int(m_d_ne.group(1)) if m_d_ne else (15 if is_upg else 10)
+        cur_d = (
+            max(0, int(enemy_doom_override))
+            if enemy_doom_override is not None
+            else (get_enemy_status_amount(enemy, "DOOM") if enemy else 0)
+        )
+        # If tooltip already baked "(Apply X Doom)" and no live override was given, preserve tooltip for first hit.
+        m_calc_ne = re.search(r"\([Aa]pply\s+(\d+)\s+[Dd]oom\)", desc) if enemy_doom_override is None else None
+        for _ri in range(replay_mult):
+            if _ri == 0 and m_calc_ne:
+                step_d = int(m_calc_ne.group(1)) + melancholy
+            else:
+                step_d = base_ne + 5 * (cur_d // 10) + melancholy
+            doom_added += step_d
+            cur_d += step_d
         return doom_added, False
     m_calc_doom = re.search(r"\([Aa]pply\s+(\d+)\s+[Dd]oom\)", desc)
     if m_calc_doom:
@@ -2527,7 +2547,7 @@ def _solve_lethal_knapsack_impl(
             if (not enemy_is_intangible) and next_slip > 0:
                 p_imm, _, next_slip = _apply_slippery_cap_to_hits(p_imm, 1, 0, next_slip)
             trig_hp += p_imm
-        d_add, imm_doom = estimate_card_doom(c, enemy=enemy, player=player, attack_dmg_dealt=dmg)
+        d_add, imm_doom = estimate_card_doom(c, enemy=enemy, player=player, attack_dmg_dealt=dmg, enemy_doom_override=cur_doom)
         new_doom = cur_doom + d_add + oblivion_per_card
         return dmg + trig_blk, trig_hp, new_poison, new_accel, new_doom, imm_doom, next_pen, next_pen_cons, next_kusa, next_slip, rem_b_loc
 
@@ -5013,6 +5033,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                         direct_hp_lost = max(0, en["init_hp"] - max(0, en["hp"]))
                         dot_hp_lost = max(0, eff_hp_lost - direct_hp_lost)
                         dmg_score += direct_hp_lost * 3.1 + dot_hp_lost * 0.9 + blk_broken * 1.1
+                        if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
+                            vuln_setup_bonus += 12.0
                     else:
                         minion_dmg_w = 0.25 if (avoid_pen > 0 and other_non_minion_alive) else 0.9
                         dmg_score += eff_hp_lost * minion_dmg_w
@@ -7986,7 +8008,8 @@ def _expand_sim_beam_candidates(
                 new_accel += acc_add
 
             d_add, imm_doom = estimate_card_doom(
-                card, enemy=t_en["raw_ref"], player=player, attack_dmg_dealt=dmg_dealt
+                card, enemy=t_en["raw_ref"], player=player, attack_dmg_dealt=dmg_dealt,
+                enemy_doom_override=t_en.get("doom", 0),
             )
             if d_add > 0:
                 for hen in hit_targets:
