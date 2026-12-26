@@ -353,9 +353,9 @@ class TestCombatValueModel(unittest.TestCase):
         import time
         from scripts import headless_sampler as hs
 
-        # 1. All 5 characters load cleanly on universal 67-dim schema with sub-ms latency
+        # 1. All 6 characters (including FOOL) load cleanly on universal 67-dim schema with sub-ms latency
         self.assertEqual(len(cv.COMBAT_VALUE_FEATURE_NAMES), 67)
-        for ch in ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER"):
+        for ch in ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL"):
             model = cv.load_combat_value_model(ch, "v0.115.0")
             self.assertIsNotNone(model, f"67-dim Combat Value bundle missing for {ch}")
             self.assertEqual(model.feature_schema_hash, cv.compute_combat_value_schema_hash())
@@ -376,7 +376,6 @@ class TestCombatValueModel(unittest.TestCase):
             self.assertGreaterEqual(pred["pred_lethal_prob"], 0.0)
             self.assertLessEqual(pred["pred_lethal_prob"], 1.0)
             self.assertLess(dt_ms, 5.0)
-        self.assertIsNone(cv.load_combat_value_model("FOOL", "v0.115.0"))
 
         # 2. Headless adapter regressions: Regent X-star-cost, Defect orb keys/empty slots, Necrobinder Osty ID
         hyd = hs.CatalogHydrator({

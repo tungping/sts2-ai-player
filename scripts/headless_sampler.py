@@ -726,6 +726,16 @@ def adapt_player(
             }
             player["pets"] = [osty_norm]
             player["osty_hp"] = o_hp
+        if raw_resp.get("arrows") is not None or raw_resp.get("total_arrows") is not None or char_id == "FOOL":
+            player["arrows"] = int(raw_resp.get("arrows") or 0)
+            player["total_arrows"] = int(raw_resp.get("total_arrows") or 0)
+        if (
+            raw_resp.get("melodies_this_turn") is not None
+            or raw_resp.get("melodies_played_this_turn") is not None
+            or char_id == "FOOL"
+        ):
+            player["melodies_this_turn"] = int(raw_resp.get("melodies_this_turn") or 0)
+            player["melodies_played_this_turn"] = list(raw_resp.get("melodies_played_this_turn") or [])
     return player
 
 
@@ -2665,7 +2675,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run local parallel headless STS2 self-play sampling using sts2_auto engines."
     )
-    parser.add_argument("--character", default="Silent", choices=["Ironclad", "Silent", "Defect", "Regent", "Necrobinder"])
+    parser.add_argument("--character", default="Silent", choices=["Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool"])
     parser.add_argument("--ascension", type=int, default=10)
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--start-index", type=int, default=0)

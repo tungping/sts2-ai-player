@@ -507,7 +507,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Train Refine 4 Set-Attention Synergy Head on Colab GPU")
     parser.add_argument("--data-tar", required=True, help="Path to sts2_synergy_v0115_all5.tar.gz")
     parser.add_argument("--out-dir", required=True, help="Directory to write synergy_head JSON + report")
-    parser.add_argument("--stage1-epochs", type=int, default=12)
+    parser.add_argument("--stage1-epochs", type=int, default=25)
     parser.add_argument("--stage2-epochs", type=int, default=55)
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--lr", type=float, default=6e-4)
@@ -561,8 +561,9 @@ def main(argv=None) -> int:
     base_params = [p for n, p in model.named_parameters() if n.startswith("ctx_")]
     syn_params = [p for n, p in model.named_parameters() if not n.startswith("ctx_")]
     opt1 = torch.optim.AdamW(base_params, lr=3e-3, weight_decay=5e-4)
+    sched1 = torch.optim.lr_scheduler.CosineAnnealingLR(opt1, T_max=max(1, args.stage1_epochs), eta_min=1e-4)
 
-    print(f"\n[STAGE 1] Training ContextBaseline ({args.stage1_epochs} epochs)...")
+    print(f"\n[STAGE 1] Training ContextBaseline ({args.stage1_epochs} epochs, cosine decay)...")
     for ep in range(1, args.stage1_epochs + 1):
         model.train()
         for tok, msk, dc, rc, y_ff, y_ca, y_hl, sw, rg, ch in train_loader:
@@ -579,11 +580,55 @@ def main(argv=None) -> int:
             loss.backward()
             torch.nn.utils.clip_grad_norm_(base_params, 2.0)
             opt1.step()
+        sched1.step()
+
+    def _baseline_floor_calibration(loader: DataLoader) -> Dict[str, Any]:
+        model.eval()
+        buckets = [
+            ("F00-04", 0.0, 4.5),
+            ("F05-09", 4.5, 9.5),
+            ("F10-14", 9.5, 14.5),
+            ("F15-19", 14.5, 19.5),
+            ("F20-29", 19.5, 29.5),
+            ("F30+", 29.5, 999.0),
+        ]
+        # Floor is encoded in run_ctx at index len(characters) + 1 as floor / 48.0
+        fl_idx = len(meta["characters"]) + 1
+        fls, yts, p50s, p80s = [], [], [], []
+        with torch.no_grad():
+            for tok, msk, dc, rc, y_ff, y_ca, y_hl, sw, rg, ch in loader:
+                base = model.forward_baseline(rc.to(device)).cpu().numpy()
+                p50 = np.clip(base[:, 0], 0.0, None)
+                p80 = np.maximum(p50, base[:, 1])
+                fls.append(rc.numpy()[:, fl_idx] * 48.0)
+                yts.append(y_ff.numpy())
+                p50s.append(p50)
+                p80s.append(p80)
+        fl_a = np.concatenate(fls)
+        yt_a = np.concatenate(yts)
+        p50_a = np.concatenate(p50s)
+        p80_a = np.concatenate(p80s)
+        out_b: Dict[str, Any] = {}
+        for label, lo, hi in buckets:
+            m = (fl_a >= lo) & (fl_a < hi)
+            if int(m.sum()) == 0:
+                continue
+            out_b[label] = {
+                "n": int(m.sum()),
+                "true_mean": round(float(np.mean(yt_a[m])), 2),
+                "true_med": round(float(np.median(yt_a[m])), 2),
+                "base_p50_mean": round(float(np.mean(p50_a[m])), 2),
+                "base_p80_mean": round(float(np.mean(p80_a[m])), 2),
+                "p80_cov": round(float(np.mean(yt_a[m] <= p80_a[m])), 3),
+            }
+        return out_b
 
     val_base = evaluate_split(model, val_loader, device, baseline_only=True)
     test_base = evaluate_split(model, test_loader, device, baseline_only=True)
+    test_base_calib = _baseline_floor_calibration(test_loader)
     print(f"[STAGE 1 DONE] Val Baseline:  P80_pb={val_base['pinball_p80']} P50_mae={val_base['mae_p50']} AUROC={val_base['auroc_next_act']} HL={val_base['future_hp_loss_mae']}")
     print(f"[STAGE 1 DONE] Test Baseline: P80_pb={test_base['pinball_p80']} P50_mae={test_base['mae_p50']} AUROC={test_base['auroc_next_act']} HL={test_base['future_hp_loss_mae']}")
+    print(f"[STAGE 1 CALIB] Test floor buckets: {json.dumps(test_base_calib)}")
 
     # Freeze ContextBaseline completely so 100% of deck & relic lift flows through Set-Attention
     for p in base_params:
@@ -743,6 +788,7 @@ def main(argv=None) -> int:
         "val_baseline": val_base,
         "val_set_attention": val_full,
         "test_baseline": test_base,
+        "test_baseline_floor_calib": test_base_calib,
         "test_set_attention": test_full,
         "parity_refs": ref_samples[:8],
     }
