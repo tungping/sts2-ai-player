@@ -1368,7 +1368,24 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         dup_scale = 0.0
         card_count = 0
     if card_count >= 1:
-        if ctype == "Power":
+        if cur_act >= 2 and card_count == 1:
+            # Act 2+ keeps Act 1 tempo consistency intact while allowing 2nd copies of core scaling/engine cards
+            if ctype == "Power":
+                if cid in ["DEFRAGMENT", "FOOTWORK", "CAPACITOR", "LOOP", "INFLAME", "ACCURACY", "DARK_EMBRACE", "FEEL_NO_PAIN", "AFTERIMAGE", "WELL_LAID_PLANS"]:
+                    score -= 6 * dup_scale
+                else:
+                    score -= 22 * dup_scale
+            elif ctype == "Attack":
+                if cid in ["BLADE_DANCE", "POMMEL_STRIKE", "BALL_LIGHTNING", "SWORD_BOOMERANG", "LEADING_STRIKE"]:
+                    score -= 5 * dup_scale
+                else:
+                    score -= 16 * dup_scale
+            else:
+                if cid in ["ADRENALINE", "OFFERING", "PREPARED", "ACROBATICS", "BACKFLIP", "COOLHEADED", "SCRAWL", "CALCULATED_GAMBLE", "GLACIER", "CLOAK_AND_DAGGER", "BURNING_PACT", "LEG_SWEEP"]:
+                    score -= 4 * dup_scale
+                else:
+                    score -= 14 * dup_scale
+        elif ctype == "Power":
             if cid in ["DEFRAGMENT", "FOOTWORK", "CAPACITOR", "LOOP", "INFLAME", "ACCURACY"]:
                 score -= (18 if card_count == 1 else 45 * card_count) * dup_scale
             else:
