@@ -372,7 +372,7 @@ class RiskGateModel:
 
         candidates_out: List[Dict[str, Any]] = []
         for c in candidate_cards:
-            hyp_deck = list(base_deck) + [copy.deepcopy(c)]
+            hyp_deck = list(base_deck) + [c]
             c_eval = self.evaluate_upcoming_pool(
                 deck=hyp_deck,
                 relics=relics,

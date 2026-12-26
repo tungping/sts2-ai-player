@@ -425,25 +425,22 @@ def get_macro_param(key, default=None, character=None):
             character = None
     ck = normalize_char_key(character)
     if ck != "DEFAULT":
-        if ck in _CACHED_CHAR_PARAMS:
-            macro = _CACHED_CHAR_PARAMS[ck].get("macro_params", {})
+        if ck not in _CACHED_CHAR_PARAMS:
+            load_char_params(ck)
+        char_data = _CACHED_CHAR_PARAMS.get(ck)
+        if char_data is not None:
+            macro = char_data.get("macro_params", {})
             if key in macro:
                 return macro[key]
-        char_data = load_char_params(ck)
-        macro = char_data.get("macro_params", {})
-        if key in macro:
-            return macro[key]
         prof = get_profile(ck)
         if key in prof.default_macro_params:
             return prof.default_macro_params[key]
+    if _CACHED_PARAMS is None:
+        load_strategy_params()
     if _CACHED_PARAMS is not None:
         macro = _CACHED_PARAMS.get("macro_params", {})
         if key in macro:
             return macro[key]
-    params = load_strategy_params()
-    macro = params.get("macro_params", {})
-    if key in macro:
-        return macro[key]
     return DEFAULT_STRATEGY_PARAMS["macro_params"].get(key, default)
 
 
