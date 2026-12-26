@@ -3259,6 +3259,36 @@ def _is_malignant_status_or_curse(card: Dict[str, Any]) -> bool:
     return False
 
 
+def _card_has_keyword(card: Dict[str, Any], kw_lower: str) -> bool:
+    if not isinstance(card, dict):
+        return False
+    for k in (card.get("keywords") or ()):
+        kn = (str(k.get("name") or k.get("id") or "") if isinstance(k, dict) else str(k)).lower()
+        if kw_lower in kn:
+            return True
+    desc_low = str(card.get("description") or "").lower()
+    if kw_lower == "retain":
+        return bool(re.search(r"(?:^|[.\n]\s*)retain\b", desc_low))
+    if kw_lower == "ethereal":
+        return "ethereal" in desc_low
+    return kw_lower in desc_low
+
+
+def _is_basic_starter_card(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    cid = _norm_card_id(card.get("id"))
+    return cid in ("STRIKE", "DEFEND") or cid.startswith("STRIKE_") or cid.startswith("DEFEND_")
+
+
+def _card_grants_retain_hand(norm_cid: str, desc_low: str, melodies: Any = ()) -> bool:
+    if norm_cid in ("EXPERTISE", "CONVERGENCE", "EQUILIBRIUM", "SALVO"):
+        return True
+    if norm_cid == "KI_REST":
+        return ("WAH" in melodies) or ("CHO" in melodies)
+    return "retain your hand this turn" in desc_low
+
+
 def _card_has_goopy_enchant(card: Dict[str, Any]) -> bool:
     enc = card.get("enchantment")
     if isinstance(enc, dict):
@@ -3956,6 +3986,7 @@ def evaluate_draw_action_expected_value(
     player: Dict[str, Any],
     alive_enemies: list,
     extra_block_from_card: int = 0,
+    retain_hand_drawn: bool = False,
 ) -> float:
     """
     Live Hypergeometric & Reshuffle-Boundary Draw EV:
@@ -3963,6 +3994,8 @@ def evaluate_draw_action_expected_value(
     - Case B (N > |draw_pile|, K = |draw_pile|): deterministic top K utility plus
       discard_pile mean for remaining (N - K) minus Status/Curse reshuffle penalty.
     - Incorporates EOT hand-hazard draw risk (e.g. Wither+2 concentration at low HP).
+    - When `retain_hand_drawn=True` (e.g. Expertise), unplayable cards drawn at low/0
+      remaining energy carry over into Turn t+1 at full max_energy (discounted by 0.55).
     """
     n = max(0, int(draw_count or 0))
     if n == 0:
@@ -3971,7 +4004,11 @@ def evaluate_draw_action_expected_value(
     rem_e = int(sim.get("energy", 0))
     rem_s = int(sim.get("stars", 0))
     if "draw_pile" not in player and "discard_pile" not in player:
-        return float(n) * (9.5 if rem_e >= 2 else 6.0)
+        base_ev = float(n) * (9.5 if rem_e >= 2 else (6.0 if rem_e >= 1 else 0.0))
+        if retain_hand_drawn:
+            max_e_fb = max(rem_e, int(player.get("max_energy") or 3))
+            base_ev = max(base_ev, float(n) * (9.5 if max_e_fb >= 2 else 6.0) * 0.55)
+        return round(base_ev, 3)
 
     draw_pile = list(player.get("draw_pile") or [])
     discard_pile = list(player.get("discard_pile") or [])
@@ -3985,31 +4022,35 @@ def evaluate_draw_action_expected_value(
         total_t = sum(int(e.get("threat") or 0) for e in (alive_enemies or []))
         def_deficit = max(0, total_t - int(sim.get("block", player.get("block") or 0)))
 
-    draw_scores = [
-        _score_live_pile_card(c, rem_e, rem_s, def_deficit, player, alive_enemies, orbs=orbs)
-        for c in draw_pile
-    ]
-
-    if n <= len(draw_pile):
-        mean_ev = sum(draw_scores) / len(draw_pile)
-        total_ev = mean_ev * n
-    else:
-        # Case B: Draw depletes draw_pile (K cards deterministic) and reshuffles discard_pile
-        det_ev = sum(draw_scores)
+    def _pile_draw_ev(e_avail: int, s_avail: int, def_def: int) -> float:
+        d_scores = [
+            _score_live_pile_card(c, e_avail, s_avail, def_def, player, alive_enemies, orbs=orbs)
+            for c in draw_pile
+        ]
+        if n <= len(draw_pile):
+            return (sum(d_scores) / len(draw_pile)) * n
+        det_ev = sum(d_scores)
         rem_need = n - len(draw_pile)
         if not discard_pile or rem_need <= 0:
-            total_ev = det_ev
-        else:
-            drawn_from_reshuffle = min(rem_need, len(discard_pile))
-            discard_scores = [
-                _score_live_pile_card(c, rem_e, rem_s, def_deficit, player, alive_enemies, orbs=orbs)
-                for c in discard_pile
-            ]
-            discard_mean = sum(discard_scores) / len(discard_pile)
-            bad_cnt = sum(1 for c in discard_pile if _is_status_or_curse_card(c))
-            bad_ratio = bad_cnt / len(discard_pile)
-            contam_penalty = drawn_from_reshuffle * bad_ratio * 12.0
-            total_ev = det_ev + drawn_from_reshuffle * discard_mean - contam_penalty
+            return det_ev
+        drawn_from_reshuffle = min(rem_need, len(discard_pile))
+        dc_scores = [
+            _score_live_pile_card(c, e_avail, s_avail, def_def, player, alive_enemies, orbs=orbs)
+            for c in discard_pile
+        ]
+        dc_mean = sum(dc_scores) / len(discard_pile)
+        bad_cnt = sum(1 for c in discard_pile if _is_status_or_curse_card(c))
+        bad_ratio = bad_cnt / len(discard_pile)
+        contam_penalty = drawn_from_reshuffle * bad_ratio * 12.0
+        return det_ev + drawn_from_reshuffle * dc_mean - contam_penalty
+
+    total_ev = _pile_draw_ev(rem_e, rem_s, def_deficit)
+    if retain_hand_drawn:
+        next_e = max(rem_e, int(player.get("max_energy") or 3))
+        if next_e > rem_e:
+            retained_ev = _pile_draw_ev(next_e, rem_s, 0) * 0.55
+            if retained_ev > total_ev:
+                total_ev = retained_ev
 
     # EOT hand-hazard risk (Wither / Wither+2, Burn, Decay, Beckon, Bad Luck, etc.)
     hp = int(player.get("hp") or 50)
@@ -5138,6 +5179,51 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         for _se in sim["enemies"]:
             if int(_se.get("weak") or 0) > int(_se.get("init_weak") or 0) and int(_se.get("threat") or 0) > 0 and not is_enemy_dead_pre_attack(_se, cur_accel, sim_node=sim):
                 preservation_bonus += min(10.0, float(_se["threat"]) * 0.35)
+
+        # Retain your Hand this turn (Expertise / Convergence / Equilibrium / Salvo / Ki Rest)
+        if sim.get("retain_hand"):
+            _ret_vals: List[float] = []
+            _ret_cand_cards: List[Dict[str, Any]] = [
+                playable_cards[_ri] for _ri in sim.get("remaining", ()) if _ri < len(playable_cards)
+            ]
+            if int(sim.get("unplayable_all_cnt", 0)) > 0:
+                _allow_unplay_non_atk = int(sim.get("unplayable_non_atk_cnt", 0)) > 0
+                for _hc in hand:
+                    if _hc.get("can_play"):
+                        continue
+                    if (not _allow_unplay_non_atk) and str(_hc.get("type") or "") != "Attack":
+                        continue
+                    _ret_cand_cards.append(_hc)
+            for _rc in _ret_cand_cards:
+                if _is_status_or_curse_card(_rc) or _card_has_keyword(_rc, "ethereal") or _card_has_keyword(_rc, "retain"):
+                    continue
+                _rct = str(_rc.get("type") or "")
+                _rcid = _norm_card_id(_rc.get("id"))
+                _rcost = get_card_energy_cost(_rc, int(player.get("max_energy") or 3))
+                if _rct == "Power":
+                    _ret_vals.append(9.0 if _rcost >= 1 else 2.0)
+                elif not _is_basic_starter_card(_rc):
+                    _rdesc = str(_rc.get("description") or "").lower()
+                    if _rcost == 0:
+                        _ret_vals.append(3.0 if (is_block_card(_rc) and surviving_next_exp >= 10.0) else 1.5)
+                    elif _rcost >= 2 or is_block_card(_rc) or "draw" in _rdesc or get_card_star_cost(_rc) >= 2:
+                        _ret_vals.append(6.5)
+                    else:
+                        _ret_vals.append(4.5)
+                elif _rcid.startswith("DEFEND"):
+                    _ret_vals.append(2.5 if surviving_next_exp >= 10.0 else 1.2)
+                else:
+                    _ret_vals.append(1.0)
+            _wlp_cov = max(0, int(get_player_status_amount(player, "WELL_LAID_PLANS")))
+            _ret_vals.sort(reverse=True)
+            # Credit only marginal retained cards beyond Well-Laid Plans, capped at 4 total slots to avoid hand clog
+            _ret_marginal = _ret_vals[_wlp_cov:4] if _wlp_cov < 4 else []
+            _ret_bonus = min(24.0, sum(_ret_marginal))
+            # Penalize trapping non-Ethereal EOT hand hazards (Burn/Wither/Regret/Decay/Beckon/etc.) into next turn
+            _ret_haz_cnt = len(sim.get("bad_statuses") or ())
+            if _ret_haz_cnt > 0:
+                _ret_bonus -= 7.0 * _ret_haz_cnt
+            preservation_bonus += _ret_bonus
     else:
         surviving_next_exp = 0.0
     # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
@@ -7988,13 +8074,21 @@ def _expand_sim_beam_candidates(
                 sim_for_ev["bonus_accel"] = new_accel
                 sim_for_ev["osty_hp"] = new_osty_hp
                 sim_for_ev["osty_alive"] = new_osty_alive
+            card_grants_retain_hand_bs = _card_grants_retain_hand(norm_cid, desc_low, new_melodies_bs)
+            new_retain_hand = bool(sim.get("retain_hand", False)) or card_grants_retain_hand_bs
             if can_draw_now_bs and card_own_draw_cnt > 0:
                 dr_cnt = card_own_draw_cnt * replay_mult
                 disc_pen = 4.0 if "discard" in desc_low else 0.0
                 is_steady_cadence_draw = (norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low)
                 if not new_has_drawn:
                     if has_pile_telemetry:
-                        draw_ev = evaluate_draw_action_expected_value(dr_cnt, sim_for_ev, player, alive_enemies)
+                        draw_ev = evaluate_draw_action_expected_value(
+                            dr_cnt,
+                            sim_for_ev,
+                            player,
+                            alive_enemies,
+                            retain_hand_drawn=card_grants_retain_hand_bs,
+                        )
                         # Non-hazard pure block+draw card (e.g. Backflip) at 0 rem_e still cycles the deck safely
                         if draw_ev < 0 and rem_e == 0 and is_block_card(card) and ("discard" not in desc_low) and not player_has_relic(player, "ICE_CREAM"):
                             _dp_c = list(player.get("draw_pile") or [])
@@ -8003,31 +8097,95 @@ def _expand_sim_beam_candidates(
                             if _exp_h == 0 and not any(_is_status_or_curse_card(c_p) for c_p in _dp_c):
                                 draw_ev = 1.5
                         first_move_bonus = (
-                            1.5
+                            (3.5 if (rem_e >= 1 or c_cost == 0 or card_grants_retain_hand_bs) else 1.5)
                             if (
                                 draw_ev > 0
                                 and len(sim["trace"]) == 0
-                                and (init_unblk <= acceptable_chip or init_unblk == 0 or c_cost == 0)
+                                and (init_unblk <= acceptable_chip or init_unblk == 0 or c_cost == 0 or rem_e >= 1)
                             )
                             else 0.0
                         )
                         util += draw_ev - disc_pen + first_move_bonus
                         new_has_drawn = True
                     else:
-                        if rem_e >= 1 or (c_cost == 0 and len(sim["trace"]) == 0):
+                        if rem_e >= 1 or (c_cost == 0 and len(sim["trace"]) == 0) or card_grants_retain_hand_bs:
                             first_move_bonus = (
-                                1.5
+                                3.5
                                 if len(sim["trace"]) == 0
-                                and (init_unblk <= acceptable_chip or init_unblk == 0 or c_cost == 0)
+                                and (init_unblk <= acceptable_chip or init_unblk == 0 or c_cost == 0 or rem_e >= 1)
                                 else 0.0
                             )
-                            util += dr_cnt * (9.5 if rem_e >= 2 else 6.0) - disc_pen + first_move_bonus
+                            _no_pile_ev = (
+                                dr_cnt * (9.5 if rem_e >= 2 else (6.0 if rem_e >= 1 else 4.5))
+                                if card_grants_retain_hand_bs
+                                else dr_cnt * (9.5 if rem_e >= 2 else 6.0)
+                            )
+                            util += _no_pile_ev - disc_pen + first_move_bonus
                             new_has_drawn = True
                         elif is_steady_cadence_draw:
                             util += dr_cnt * 2.5 - disc_pen
                             new_has_drawn = True
                         else:
                             util -= 4.0
+
+                # Positive-yield thin-deck cycle / infinite-engine recognition (strictly gated against zero-progress spin loops)
+                if has_pile_telemetry and next_plays_cap_bs is None and new_thorns == sim["thorns_taken"]:
+                    _dp_lp = list(player.get("draw_pile") or [])
+                    _dc_lp = list(player.get("discard_pile") or [])
+                    _cycle_len_lp = len(_dp_lp) + len(_dc_lp)
+                    _played_cnt_lp = int(player.get("cards_played_this_turn") or 0) + len(sim["trace"])
+                    if 0 < _cycle_len_lp <= 6 and rem_e >= sim["energy"] and _played_cnt_lp < 40:
+                        _lp_haz, _, _ = _compute_draw_hazard_risk(
+                            dr_cnt, _dp_lp, _dc_lp, hand_size_after=int(sim.get("hand_count", len(hand))) + dr_cnt
+                        )
+                        if _lp_haz == 0:
+                            _lp_dmg = any(
+                                (ne.get("hp", 0) < oe.get("hp", 0))
+                                or (ne.get("block", 0) < oe.get("block", 0))
+                                or (ne.get("poison", 0) > oe.get("poison", 0))
+                                or (ne.get("doom", 0) > oe.get("doom", 0))
+                                for oe, ne in zip(sim["enemies"], new_enemies)
+                            )
+                            _lp_blk = (new_blk > sim["block"]) and (
+                                init_unblk > 0
+                                or new_afterimage > 0
+                                or get_player_status_amount(player, "BARRICADE") > 0
+                                or get_player_status_amount(player, "JUGGERNAUT") > 0
+                            )
+                            _lp_scale = (
+                                new_str > sim["str"]
+                                or new_dex > sim["dex"]
+                                or new_focus > sim["focus"]
+                                or new_plating_delta > sim.get("plating_delta", 0)
+                            )
+                            if _lp_dmg or _lp_blk or _lp_scale:
+                                util += 22.0
+
+            # Deck-thinning cycle bonus for targeted/hand exhaust cards (Burning Pact / True Grit / Purity) in multi-turn fights
+            if norm_cid in ("BURNING_PACT", "TRUE_GRIT", "PURITY"):
+                _surv_hp_thin = sum(
+                    max(0, int(en.get("hp") or 0))
+                    for en in new_enemies
+                    if en.get("hp", 0) > 0 and not en.get("is_minion")
+                )
+                if _surv_hp_thin >= 50:
+                    _sc_unplay = sum(
+                        1 for _hc in hand if (not _hc.get("can_play")) and _is_status_or_curse_card(_hc)
+                    )
+                    _sc_play = sum(
+                        1 for idx2 in sim["remaining"]
+                        if idx2 != c_idx and _is_status_or_curse_card(playable_cards[idx2])
+                    )
+                    _junk_sc = min(int(sim.get("unplayable_all_cnt", init_unplayable_all)), _sc_unplay) + _sc_play
+                    _basic_rem = sum(
+                        1 for idx2 in sim["remaining"]
+                        if idx2 != c_idx and _is_basic_starter_card(playable_cards[idx2])
+                    )
+                    _slots_thin = min(2, purge_cnt if purge_cnt > 0 else 1)
+                    if _junk_sc > 0:
+                        util += min(10.0, 5.5 * min(_slots_thin, _junk_sc))
+                    elif _basic_rem > 0:
+                        util += min(8.0, 3.0 * min(_slots_thin, _basic_rem))
             if can_draw_now_bs and motif_draw_cnt > 0:
                 if has_pile_telemetry:
                     motif_ev = evaluate_draw_action_expected_value(motif_draw_cnt, sim_for_ev, player, alive_enemies)
@@ -8598,6 +8756,7 @@ def _expand_sim_beam_candidates(
                 "utility_bonus": util,
                 "is_turn_ended": is_turn_ended,
                 "has_drawn": new_has_drawn,
+                "retain_hand": new_retain_hand,
                 "osty_hp": new_osty_hp,
                 "osty_max_hp": new_osty_max_hp,
                 "osty_alive": new_osty_alive,
@@ -9218,6 +9377,7 @@ def _beam_search_best_turn_action_impl(
             bool(sim.get("fan_of_knives", False)),
             int(sim.get("burst_charges", 0)),
             bool(sim.get("armaments_upg", False)),
+            bool(sim.get("retain_hand", False)),
             int(sim.get("hand_count", 0)) if (has_shiv_gen_in_hand or ctx.get("has_precise_cut_in_hand", False)) else 0,
             orb_sig,
             sim["played_ids_tuple"],
@@ -9316,6 +9476,7 @@ def _beam_search_best_turn_action_impl(
         "utility_bonus": 0.0,
         "is_turn_ended": False,
         "has_drawn": False,
+        "retain_hand": False,
         "osty_hp": osty_hp,
         "osty_max_hp": osty_max_hp,
         "osty_alive": osty_alive,
@@ -9824,7 +9985,13 @@ def _handle_combat_stage1_accelerators(
                         "block": effective_block,
                         "orbs": orbs,
                     }
-                    if evaluate_draw_action_expected_value(_s1_draw_cnt, _s1_sim_ctx, player, alive_enemies) <= 0.0:
+                    if evaluate_draw_action_expected_value(
+                        _s1_draw_cnt,
+                        _s1_sim_ctx,
+                        player,
+                        alive_enemies,
+                        retain_hand_drawn=_card_grants_retain_hand(_norm_card_id(cid), desc),
+                    ) <= 0.0:
                         continue
             if (
                 any(w in desc for w in ["strength", "focus", "forge", "draw", "energy", "star", "channel", "upgrade all"])
