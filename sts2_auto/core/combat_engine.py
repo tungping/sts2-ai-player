@@ -4535,10 +4535,40 @@ def _init_turn_action_state(
                 playable_ids.add(id(c))
     else:
         playable_ids = {id(c) for c in playable_cards}
+    # Include unplayable/unaffordable Sly cards as discard-only candidates when hand has a discard-hand card,
+    # so Beam Search values discarding Untouchable (2E), Reflex (3E), Tactician (3E) for free!
+    sly_discard_only_indices = set()
+    has_discard_hand_in_playable = any(
+        _norm_card_id(c.get("id")) in (
+            "SURVIVOR", "DAGGER_THROW", "CONCENTRATE", "PREPARED", "ACROBATICS",
+            "CALCULATED_GAMBLE", "ALL_OUT_ATTACK", "UNLOAD",
+        )
+        or (
+            "discard" in str(c.get("description") or "").lower()
+            and "discard pile" not in str(c.get("description") or "").lower()
+            and "end of your turn" not in str(c.get("description") or "").lower()
+        )
+        for c in playable_cards
+    )
+    if has_discard_hand_in_playable:
+        for c in hand:
+            if id(c) in playable_ids or c.get("can_play"):
+                continue
+            ctype_c = str(c.get("type") or "").strip().lower()
+            if ctype_c in ("status", "curse"):
+                continue
+            if _is_sly_card(c):
+                sly_discard_only_indices.add(len(playable_cards))
+                playable_cards.append(c)
+                playable_ids.add(id(c))
+    sly_discard_only_froz = frozenset(sly_discard_only_indices)
     free_chain_cnt = sum(
-        1 for c in playable_cards
-        if get_card_energy_cost(c, energy) == 0
-        or any(k in (c.get("id") or "").upper() for k in ("TURBO", "BLOODLETTING", "OFFERING", "ADRENALINE", "DOUBLE_ENERGY", "BORROWED_TIME"))
+        1 for ci, c in enumerate(playable_cards)
+        if ci not in sly_discard_only_froz
+        and (
+            get_card_energy_cost(c, energy) == 0
+            or any(k in (c.get("id") or "").upper() for k in ("TURBO", "BLOODLETTING", "OFFERING", "ADRENALINE", "DOUBLE_ENERGY", "BORROWED_TIME"))
+        )
     )
     if free_chain_cnt > 0 and len(playable_cards) > max_depth:
         max_depth = min(9, max_depth + min(3, free_chain_cnt), len(playable_cards))
@@ -4782,6 +4812,7 @@ def _init_turn_action_state(
         "max_depth": max_depth,
         "has_enrage_active": has_enrage_active,
         "playable_cards": playable_cards,
+        "sly_discard_only_indices": sly_discard_only_froz,
         "init_enemies": init_enemies,
         "cand_target_indices": cand_target_indices,
         "can_zero_dmg_stall": can_zero_dmg_stall,
@@ -5284,14 +5315,31 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     _ret_vals.append(1.0)
             _wlp_cov = max(0, int(get_player_status_amount(player, "WELL_LAID_PLANS")))
             _ret_vals.sort(reverse=True)
-            # Credit only marginal retained cards beyond Well-Laid Plans, capped at 4 total slots to avoid hand clog
-            _ret_marginal = _ret_vals[_wlp_cov:4] if _wlp_cov < 4 else []
+            # In STS2 v0.115.0, Well-Laid Plans retains the entire Hand (no discard at EOT),
+            # so extra Retain-Hand effects (Expertise/Convergence/Equilibrium) add 0 marginal value.
+            _ret_marginal = [] if _wlp_cov > 0 else _ret_vals[:4]
             _ret_bonus = min(24.0, sum(_ret_marginal))
             # Penalize trapping non-Ethereal EOT hand hazards (Burn/Wither/Regret/Decay/Beckon/etc.) into next turn
             _ret_haz_cnt = len(sim.get("bad_statuses") or ())
             if _ret_haz_cnt > 0:
                 _ret_bonus -= 7.0 * _ret_haz_cnt
             preservation_bonus += _ret_bonus
+        # Under Well-Laid Plans / Runic Pyramid, ending turn with >5 non-Ethereal cards burns next-turn draws (10-card cap).
+        if (
+            int(get_player_status_amount(player, "WELL_LAID_PLANS")) > 0
+            or player_has_relic(player, "RUNIC_PYRAMID")
+        ):
+            _eot_rem_cnt = sum(
+                1 for _ri in (sim.get("remaining") or ())
+                if _ri < len(playable_cards) and not _card_has_keyword(playable_cards[_ri], "ethereal")
+            )
+            _unplay_eth_cnt = sum(
+                1 for _hc in hand if (not _hc.get("can_play")) and _card_has_keyword(_hc, "ethereal")
+            )
+            _eot_unplay_cnt = max(0, int(sim.get("unplayable_all_cnt", 0)) - _unplay_eth_cnt)
+            _eot_hand_sz = min(10, _eot_rem_cnt + _eot_unplay_cnt)
+            if _eot_hand_sz > 5:
+                preservation_bonus -= 3.5 * min(5, _eot_hand_sz - 5)
     else:
         surviving_next_exp = 0.0
     # Non-linear HP loss penalty (card self-HP loss is intentional resource conversion and weighted softer when safe)
@@ -6227,8 +6275,11 @@ def _expand_sim_beam_candidates(
     is_enemy_dead_pre_attack = helpers["is_enemy_dead_pre_attack"]
     is_enemy_doomed_post_attack = helpers["is_enemy_doomed_post_attack"]
     card_fast_meta = ctx.get("card_fast_meta")
+    sly_discard_only_indices = ctx.get("sly_discard_only_indices") or frozenset()
     seen_sigs_in_node = set()
     for r_pos, c_idx in enumerate(sim["remaining"]):
+        if c_idx in sly_discard_only_indices:
+            continue
         if card_fast_meta and c_idx < len(card_fast_meta):
             cm = card_fast_meta[c_idx]
             c_sig = cm.get("sig")
@@ -6857,12 +6908,12 @@ def _expand_sim_beam_candidates(
                     _rem_others_e = [
                         (0 if new_free_hand else max(0, get_card_energy_cost(playable_cards[idx2], _pre_gain_rem_e) + new_turn_cost_delta + (new_atk_cost_delta if playable_cards[idx2].get("type") == "Attack" else 0)))
                         for idx2 in sim["remaining"]
-                        if idx2 != c_idx
+                        if idx2 != c_idx and idx2 not in sly_discard_only_indices
                     ]
                     _rem_has_draw_e = (not new_no_draw) and any(
                         "draw" in str(playable_cards[idx2].get("description") or "").lower()
                         for idx2 in sim["remaining"]
-                        if idx2 != c_idx
+                        if idx2 != c_idx and idx2 not in sly_discard_only_indices
                     )
                     if not _rem_has_draw_e and _pre_gain_rem_e >= sum(_rem_others_e):
                         util -= 12.0
@@ -7089,8 +7140,10 @@ def _expand_sim_beam_candidates(
                     _bd_hits = min(3, len(_disc_dmgs))
                     _bd_conf = 1.0 if len(_disc_dmgs) <= 3 else 0.85
                     util += min(180.0, _avg_bd * _bd_hits * _bd_conf * 1.9) * replay_mult
-            # Runic Pyramid + Crash Landing: Debris permanently clogs hand unless purgeable or lethal
-            if (norm_cid == "CRASH_LANDING" or "fill your hand with debris" in desc_low) and player_has_relic(player, "RUNIC_PYRAMID"):
+            # Runic Pyramid / Well-Laid Plans + Crash Landing: Debris permanently clogs hand unless purgeable or lethal
+            if (norm_cid == "CRASH_LANDING" or "fill your hand with debris" in desc_low) and (
+                player_has_relic(player, "RUNIC_PYRAMID") or get_player_status_amount(player, "WELL_LAID_PLANS") > 0
+            ):
                 _debris_add = max(0, 10 - max(0, int(sim.get("hand_count", len(hand))) - 1))
                 _has_purge_rem = any(
                     idx2 != c_idx and _norm_card_id(playable_cards[idx2].get("id")) in ("PURITY", "SECOND_WIND", "FIEND_FIRE")
@@ -9407,6 +9460,7 @@ def _beam_search_best_turn_action_impl(
         "hand": hand,
         "track_arrows_bs": ("fool" in str(player.get("character", "")).lower() or any(_card_shoots_arrow(c) for c in hand)),
         "playable_cards": playable_cards,
+        "sly_discard_only_indices": ctx.get("sly_discard_only_indices", frozenset()),
         "init_enemies": init_enemies,
         "is_enemy_dead_pre_attack_fn": is_enemy_dead_pre_attack,
         "is_enemy_doomed_post_attack_fn": is_enemy_doomed_post_attack,
@@ -9883,7 +9937,10 @@ def _beam_search_best_turn_action_impl(
                         rem_needed_e = 0
                     else:
                         rem_card_costs = []
+                        sly_do_bs = ctx.get("sly_discard_only_indices") or frozenset()
                         for idx2 in new_rem:
+                            if idx2 in sly_do_bs:
+                                continue
                             if card_fast_meta and idx2 < len(card_fast_meta):
                                 m2 = card_fast_meta[idx2]
                                 if m2["is_x"]:
