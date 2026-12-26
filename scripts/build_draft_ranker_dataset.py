@@ -19,7 +19,7 @@ import os
 import sys
 import tarfile
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_DIR not in sys.path:
@@ -81,8 +81,10 @@ def build_dataset(
     max_per_char_runs: int = 0,
     max_old_per_char_runs: int = 0,
     colorless_boost: float = 1.25,
+    exclude_sources: Optional[set] = None,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
+    excl = {s.strip() for s in (exclude_sources or set()) if s.strip()}
     with open(catalog_path, "r", encoding="utf-8") as fp:
         cat = json.load(fp)
     card_meta: Dict[str, Dict[str, Any]] = {}
@@ -185,6 +187,8 @@ def build_dataset(
                         if picked >= len(cands_raw) or picked < -1:
                             continue
                         src_name = str(r.get("choice_source") or "combat")
+                        if src_name in excl:
+                            continue
                         src_id = SRC_TO_ID.get(src_name, 0)
                         mask_skip = 1 if (r.get("mask_skip") or src_id == 2) else 0
                         if mask_skip and picked < 0:
@@ -320,7 +324,9 @@ def main() -> None:
     ap.add_argument("--max-per-char-runs", type=int, default=0)
     ap.add_argument("--max-old-per-char-runs", type=int, default=0)
     ap.add_argument("--colorless-boost", type=float, default=1.25)
+    ap.add_argument("--exclude-sources", default="", help="Comma-separated choice_source values to skip (e.g. shop_buy)")
     args = ap.parse_args()
+    excl = {s.strip() for s in args.exclude_sources.split(",") if s.strip()}
     sources = [_parse_source(s) for s in args.source] if args.source else [(args.converted_dir or ".local/external_data/converted", 1.0, True)]
     build_dataset(
         sources=sources,
@@ -330,6 +336,7 @@ def main() -> None:
         max_per_char_runs=args.max_per_char_runs,
         max_old_per_char_runs=args.max_old_per_char_runs,
         colorless_boost=args.colorless_boost,
+        exclude_sources=excl,
     )
 
 

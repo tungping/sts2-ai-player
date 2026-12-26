@@ -1,0 +1,922 @@
+{
+  "build_id": "v0.115.0",
+  "schema_hash": "9782561f342fee90",
+  "device": "cuda",
+  "n_params": 32001,
+  "best_epoch": 12,
+  "train_seconds": 19.07,
+  "bundle_size_kb": 643.7,
+  "val": {
+    "n": 6555,
+    "nll": 0.8391,
+    "top1_acc": 0.5951,
+    "win_a10_n": 722,
+    "win_a10_nll": 0.8302,
+    "win_a10_top1_acc": 0.6122,
+    "by_ancient": {
+      "0": {
+        "n": 3242,
+        "nll": 0.7023,
+        "top1_acc": 0.6542
+      },
+      "1": {
+        "n": 673,
+        "nll": 0.9913,
+        "top1_acc": 0.5409
+      },
+      "2": {
+        "n": 480,
+        "nll": 0.928,
+        "top1_acc": 0.5792
+      },
+      "3": {
+        "n": 632,
+        "nll": 1.0078,
+        "top1_acc": 0.4937
+      },
+      "4": {
+        "n": 418,
+        "nll": 0.8844,
+        "top1_acc": 0.5622
+      },
+      "5": {
+        "n": 387,
+        "nll": 1.0159,
+        "top1_acc": 0.5323
+      },
+      "6": {
+        "n": 399,
+        "nll": 0.9484,
+        "top1_acc": 0.5464
+      },
+      "7": {
+        "n": 324,
+        "nll": 1.0266,
+        "top1_acc": 0.5154
+      }
+    }
+  },
+  "test": {
+    "n": 6593,
+    "nll": 0.8346,
+    "top1_acc": 0.5927,
+    "win_a10_n": 725,
+    "win_a10_nll": 0.8388,
+    "win_a10_top1_acc": 0.5834,
+    "by_ancient": {
+      "0": {
+        "n": 3239,
+        "nll": 0.6851,
+        "top1_acc": 0.6622
+      },
+      "1": {
+        "n": 641,
+        "nll": 1.0056,
+        "top1_acc": 0.5179
+      },
+      "2": {
+        "n": 488,
+        "nll": 0.9311,
+        "top1_acc": 0.5594
+      },
+      "3": {
+        "n": 657,
+        "nll": 0.9695,
+        "top1_acc": 0.5205
+      },
+      "4": {
+        "n": 402,
+        "nll": 0.9052,
+        "top1_acc": 0.5299
+      },
+      "5": {
+        "n": 424,
+        "nll": 1.0681,
+        "top1_acc": 0.5142
+      },
+      "6": {
+        "n": 388,
+        "nll": 0.994,
+        "top1_acc": 0.5052
+      },
+      "7": {
+        "n": 354,
+        "nll": 0.9744,
+        "top1_acc": 0.5339
+      }
+    }
+  },
+  "parity_refs": [
+    {
+      "ch": "SILENT",
+      "ak": "NEOW",
+      "ctx": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.020800000056624413,
+        0.0,
+        0.6412000060081482,
+        0.23100000619888306,
+        1.0,
+        0.6578999757766724
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "NEUTRALIZE"
+        },
+        {
+          "id": "SURVIVOR"
+        }
+      ],
+      "relics": [
+        "RING_OF_THE_SNAKE"
+      ],
+      "cands": [
+        "LEAD_PAPERWEIGHT",
+        "FISHING_ROD",
+        "CURSED_PEARL"
+      ],
+      "logits": [
+        -1.248810052871704,
+        -0.6819499731063843,
+        -6.622910022735596
+      ]
+    },
+    {
+      "ch": "SILENT",
+      "ak": "OROBAS",
+      "ctx": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.666700005531311,
+        0.375,
+        0.0,
+        0.7839000225067139,
+        0.46209999918937683,
+        1.0,
+        0.8199999928474426
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "STRIKE_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "DEFEND_SILENT"
+        },
+        {
+          "id": "NEUTRALIZE"
+        },
+        {
+          "id": "SURVIVOR"
+        },
+        {
+          "id": "BACKSTAB"
+        },
+        {
+          "id": "DINGY_DAGGER"
+        },
+        {
+          "id": "DEFLECT"
+        },
+        {
+          "id": "DAGGER_SPRAY"
+        },
+        {
+          "id": "AFTERIMAGE"
+        },
+        {
+          "id": "HIDDEN_DAGGERS"
+        },
+        {
+          "id": "SPOILS_MAP"
+        },
+        {
+          "id": "LEADING_STRIKE"
+        },
+        {
+          "id": "BOUNCING_FLASK"
+        },
+        {
+          "id": "THE_HUNT"
+        }
+      ],
+      "relics": [
+        "RING_OF_THE_SNAKE",
+        "FISHING_ROD",
+        "FESTIVE_POPPER"
+      ],
+      "cands": [
+        "ELECTRIC_SHRYMP",
+        "RADIANT_PEARL",
+        "ARCHAIC_TOOTH"
+      ],
+      "logits": [
+        -7.000000186963007e-05,
+        -1.5695600509643555,
+        -0.21931999921798706
+      ]
+    },
+    {
+      "ch": "FOOL",
+      "ak": "NEOW",
+      "ctx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.020800000056624413,
+        0.4000000059604645,
+        0.5995000004768372,
+        0.23100000619888306,
+        0.7922000288963318,
+        0.6578999757766724
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "FOOLISH_SHOT"
+        }
+      ],
+      "relics": [
+        "SONG_BOW"
+      ],
+      "cands": [
+        "NUTRITIOUS_OYSTER",
+        "NEOWS_TORMENT",
+        "NEOWS_SACRIFICE"
+      ],
+      "logits": [
+        -1.346369981765747,
+        -1.5306199789047241,
+        -2.010809898376465
+      ]
+    },
+    {
+      "ch": "FOOL",
+      "ak": "DARV",
+      "ctx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.666700005531311,
+        0.375,
+        0.4000000059604645,
+        0.7610999941825867,
+        0.7674999833106995,
+        0.8181999921798706,
+        0.751800000667572
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "FOOLISH_SHOT"
+        },
+        {
+          "id": "VITRIOL"
+        },
+        {
+          "id": "REBOUND"
+        },
+        {
+          "id": "ARROW_STAB"
+        },
+        {
+          "id": "PUNCH_OF_JOY"
+        },
+        {
+          "id": "MOURNING_BLOW"
+        },
+        {
+          "id": "KI_CHANT"
+        },
+        {
+          "id": "RUMMAGE"
+        },
+        {
+          "id": "CHO_FIRM"
+        },
+        {
+          "id": "JEST"
+        },
+        {
+          "id": "TWIN_SHOT"
+        },
+        {
+          "id": "HIDDEN_GEM"
+        }
+      ],
+      "relics": [
+        "SONG_BOW",
+        "NEOWS_SACRIFICE",
+        "HAPPY_FLOWER",
+        "BOOK_OF_FIVE_RINGS",
+        "BAG_OF_MARBLES",
+        "LIZARD_TAIL",
+        "DINGY_RUG",
+        "SHOVEL",
+        "ETERNAL_FEATHER"
+      ],
+      "cands": [
+        "EMPTY_CAGE",
+        "BLACK_STAR",
+        "VELVET_CHOKER"
+      ],
+      "logits": [
+        -1.790310025215149,
+        -0.5173199772834778,
+        -0.8665000200271606
+      ]
+    },
+    {
+      "ch": "FOOL",
+      "ak": "TANX",
+      "ctx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.708299994468689,
+        0.4000000059604645,
+        0.8240000009536743,
+        1.014799952507019,
+        0.9221000075340271,
+        0.8715000152587891
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "FOOLISH_SHOT"
+        },
+        {
+          "id": "VITRIOL"
+        },
+        {
+          "id": "REBOUND"
+        },
+        {
+          "id": "ARROW_STAB"
+        },
+        {
+          "id": "PUNCH_OF_JOY"
+        },
+        {
+          "id": "MOURNING_BLOW"
+        },
+        {
+          "id": "KI_CHANT"
+        },
+        {
+          "id": "RUMMAGE"
+        },
+        {
+          "id": "CHO_FIRM"
+        },
+        {
+          "id": "JEST"
+        },
+        {
+          "id": "TWIN_SHOT"
+        },
+        {
+          "id": "HIDDEN_GEM"
+        },
+        {
+          "id": "SORROWFUL_STRIKE"
+        },
+        {
+          "id": "EXTERMINATE"
+        },
+        {
+          "id": "CHO_READY"
+        },
+        {
+          "id": "ANGUISH"
+        },
+        {
+          "id": "DARK_SHACKLES"
+        },
+        {
+          "id": "DEBT"
+        }
+      ],
+      "relics": [
+        "SONG_BOW",
+        "NEOWS_SACRIFICE",
+        "HAPPY_FLOWER",
+        "BOOK_OF_FIVE_RINGS",
+        "BAG_OF_MARBLES",
+        "LIZARD_TAIL",
+        "DINGY_RUG",
+        "SHOVEL",
+        "ETERNAL_FEATHER",
+        "BLACK_STAR",
+        "BAG_OF_PREPARATION",
+        "BLOOD_VIAL",
+        "PENDULUM",
+        "LUCKY_FYSH",
+        "WAR_PAINT",
+        "LETTER_OPENER",
+        "POTION_BELT",
+        "REGAL_PILLOW",
+        "TINY_MAILBOX",
+        "VAJRA"
+      ],
+      "cands": [
+        "SAI",
+        "WAR_HAMMER",
+        "THROWING_AXE"
+      ],
+      "logits": [
+        -0.2731800079345703,
+        -1.143839955329895,
+        -0.8795599937438965
+      ]
+    },
+    {
+      "ch": "FOOL",
+      "ak": "NEOW",
+      "ctx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.33329999446868896,
+        0.020800000056624413,
+        0.8999999761581421,
+        0.6212000250816345,
+        0.23100000619888306,
+        0.7922000288963318,
+        0.6578999757766724
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "FOOLISH_SHOT"
+        },
+        {
+          "id": "ASCENDERS_BANE"
+        }
+      ],
+      "relics": [
+        "SONG_BOW"
+      ],
+      "cands": [
+        "BOOMING_CONCH",
+        "STONE_HUMIDIFIER",
+        "HEFTY_TABLET"
+      ],
+      "logits": [
+        -1.0409300327301025,
+        -1.1964000463485718,
+        -0.4713500142097473
+      ]
+    },
+    {
+      "ch": "FOOL",
+      "ak": "TEZCATARA",
+      "ctx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.666700005531311,
+        0.375,
+        0.8999999761581421,
+        0.722599983215332,
+        0.7674999833106995,
+        0.8823999762535095,
+        0.8050000071525574
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "FOOLISH_SHOT"
+        },
+        {
+          "id": "ASCENDERS_BANE"
+        },
+        {
+          "id": "WAH_TOUCH"
+        },
+        {
+          "id": "HOBBLING_SHOT"
+        },
+        {
+          "id": "UPROOT"
+        },
+        {
+          "id": "KI_HOP"
+        },
+        {
+          "id": "WAH_KI"
+        },
+        {
+          "id": "CHO_FIRM"
+        },
+        {
+          "id": "MELODIC_SHOT"
+        }
+      ],
+      "relics": [
+        "SONG_BOW",
+        "STONE_HUMIDIFIER",
+        "SWORD_OF_STONE",
+        "MEAT_ON_THE_BONE",
+        "HAPPY_FLOWER",
+        "BAG_OF_PREPARATION",
+        "LANTERN",
+        "CENTENNIAL_PUZZLE",
+        "BLOOD_VIAL"
+      ],
+      "cands": [
+        "NUTRITIOUS_SOUP",
+        "STORYBOOK",
+        "GOLDEN_COMPASS"
+      ],
+      "logits": [
+        -0.10389000177383423,
+        -1.0474900007247925,
+        -2.096400022506714
+      ]
+    },
+    {
+      "ch": "FOOL",
+      "ak": "TANX",
+      "ctx": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.75,
+        0.8999999761581421,
+        0.7944999933242798,
+        0.9444000124931335,
+        0.9158999919891357,
+        0.7354000210762024
+      ],
+      "deck": [
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "STRIKE_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "DEFEND_FOOL"
+        },
+        {
+          "id": "FOOLISH_SHOT"
+        },
+        {
+          "id": "ASCENDERS_BANE"
+        },
+        {
+          "id": "WAH_TOUCH"
+        },
+        {
+          "id": "HOBBLING_SHOT"
+        },
+        {
+          "id": "UPROOT"
+        },
+        {
+          "id": "KI_HOP"
+        },
+        {
+          "id": "WAH_KI"
+        },
+        {
+          "id": "CHO_FIRM"
+        },
+        {
+          "id": "MELODIC_SHOT"
+        },
+        {
+          "id": "CHO_KI"
+        },
+        {
+          "id": "KI_WHIP"
+        },
+        {
+          "id": "WAH_SYMPHONY"
+        },
+        {
+          "id": "WAH_CHO"
+        },
+        {
+          "id": "ALL_IS_WELL"
+        },
+        {
+          "id": "HONING"
+        }
+      ],
+      "relics": [
+        "SONG_BOW",
+        "STONE_HUMIDIFIER",
+        "MEAT_ON_THE_BONE",
+        "HAPPY_FLOWER",
+        "BAG_OF_PREPARATION",
+        "LANTERN",
+        "CENTENNIAL_PUZZLE",
+        "BLOOD_VIAL",
+        "GOLDEN_COMPASS",
+        "POLLINOUS_CORE",
+        "STONE_CRACKER",
+        "FESTIVE_POPPER",
+        "TWINE",
+        "SWORD_OF_JADE",
+        "PEN_NIB",
+        "WAR_PAINT"
+      ],
+      "cands": [
+        "CROSSBOW",
+        "THROWING_AXE",
+        "IRON_CLUB"
+      ],
+      "logits": [
+        0.2583099901676178,
+        -1.0650999546051025,
+        -0.7934499979019165
+      ]
+    }
+  ]
+}

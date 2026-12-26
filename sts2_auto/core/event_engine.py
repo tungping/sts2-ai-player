@@ -1038,6 +1038,54 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
     return score
 
 
+def _pick_best_ancient_option(options, event_id, act, character, player, state=None):
+    if not options:
+        return None
+    if len(options) == 1:
+        return options[0]
+    base_scores = [evaluate_ancient_option(o, event_id, act, character, player) for o in options]
+    try:
+        from . import ancient_ranker as ar
+        if ar.is_ancient_ranker_enabled():
+            run = (state or {}).get("run") or {}
+            bid = str(run.get("build_id") or "v0.115.0")
+            model = ar.load_ancient_ranker(build_id=bid)
+            if model is not None:
+                cands = [str(o.get("relic_name") or o.get("id") or o.get("title") or "") for o in options]
+                res = model.score_options(
+                    candidate_relics=cands,
+                    deck=get_current_deck(state) if state else get_current_deck({"player": player}),
+                    relics=(player or {}).get("relics") or [],
+                    character=character,
+                    ancient_id=event_id,
+                    act=int(act or 1),
+                    floor=int(run.get("floor") or 1),
+                    ascension=int(run.get("ascension") if run.get("ascension") is not None else 10),
+                    hp=int((player or {}).get("hp") or 50),
+                    max_hp=max(1, int((player or {}).get("max_hp") or 70)),
+                    gold=int((player or {}).get("gold") or 0),
+                )
+                if res.get("available") and all(res.get("known_mask") or []):
+                    logits = res["logits"]
+                    mean_l = sum(logits) / len(logits)
+                    alpha = ar.get_ancient_ranker_alpha(default=25.0)
+                    blended = []
+                    for bs, lg in zip(base_scores, logits):
+                        # Keep hard safety/special overrides intact (MINIATURE_TENT, lethal HP/brick guards)
+                        if bs >= 900 or bs <= -20:
+                            blended.append(bs)
+                        elif alpha >= 100.0:
+                            blended.append(lg)
+                        else:
+                            blended.append(bs + alpha * (lg - mean_l))
+                    best_i = max(range(len(options)), key=lambda i: blended[i])
+                    return options[best_i]
+    except Exception:
+        pass
+    best_i = max(range(len(options)), key=lambda i: base_scores[i])
+    return options[best_i]
+
+
 def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -1198,7 +1246,7 @@ def handle_event(state, api_post_fn=None, yield_for_agent=False, session_cache=N
         return yield_ev
 
     if is_ancient_ev:
-        best_opt = max(unlocked_options, key=lambda o: evaluate_ancient_option(o, event_id, act, character, player))
+        best_opt = _pick_best_ancient_option(unlocked_options, event_id, act, character, player, state=state)
         choice_name = best_opt.get("relic_name") or best_opt.get("title") or "Unknown"
         run_history["ancient_choice"] = choice_name
         log(f"Ancient Choice ({event_id} Act {act}): Picked '{best_opt.get('title')}' (Relic: {best_opt.get('relic_name')})")
@@ -2991,16 +3039,12 @@ def handle_relic_select(state, api_post_fn=None, yield_for_agent=False, session_
             "deck_profile": compile_deck_profile(get_current_deck(state), relics=player.get("relics"), character=character),
             "actuarial_advisory": safe_advisory(state),
         }
-    best_relic = max(
-        relics,
-        key=lambda r: evaluate_ancient_option(
-            {"relic_name": r.get("id") or r.get("name", ""), "title": r.get("name", ""), "description": r.get("description", "")},
-            "DARV",
-            act,
-            character,
-            player,
-        ),
-    )
+    wrapped_relics = [
+        {"relic_name": r.get("id") or r.get("name", ""), "title": r.get("name", ""), "description": r.get("description", ""), "_orig": r}
+        for r in relics
+    ]
+    best_wrapped = _pick_best_ancient_option(wrapped_relics, "DARV", act, character, player, state=state)
+    best_relic = best_wrapped["_orig"] if best_wrapped is not None else relics[0]
     idx = best_relic.get("index", 0)
     res = api_post({"action": "select_relic", "index": idx})
     log(f"Selected Boss relic: {best_relic.get('name')} (idx {idx}) -> {res.get('status')}")
