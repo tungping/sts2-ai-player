@@ -5475,7 +5475,9 @@ def _decide_combat_potions(
         is_final_boss_combat = (act_num >= 3 or floor_num >= 45) and stype == "boss"
         is_high_stakes = stype in ("elite", "boss")
 
-        def _max_playable_hand_block(cards, avail_energy, avail_stars):
+        def _max_playable_hand_block(cards, avail_energy, avail_stars, max_plays=None):
+            if max_plays is not None and max_plays <= 0:
+                return 0
             e_cap = max(0, int(avail_energy or 0))
             s_cap = max(0, int(avail_stars or 0))
             free_blk = 0
@@ -5490,12 +5492,38 @@ def _decide_combat_potions(
                 blk = max(0, int(estimate_card_block(c, current_energy=e_cap, player=player) or 0))
                 if blk <= 0:
                     continue
-                if c_e == 0 and c_s == 0:
+                if max_plays is None and c_e == 0 and c_s == 0:
                     free_blk += blk
                 else:
                     items.append((c_e, c_s, blk))
             if not items:
                 return free_blk
+            if max_plays is not None:
+                p_cap = min(int(max_plays), len(items))
+                if e_cap <= 20 and s_cap <= 10 and p_cap <= 10:
+                    dp3 = [[[0] * (s_cap + 1) for _ in range(e_cap + 1)] for _ in range(p_cap + 1)]
+                    for c_e, c_s, blk in items:
+                        for p in range(p_cap, 0, -1):
+                            cur_p = dp3[p]
+                            prev_p = dp3[p - 1]
+                            for e in range(e_cap, c_e - 1, -1):
+                                row_e = cur_p[e]
+                                prev_e = prev_p[e - c_e]
+                                for s in range(s_cap, c_s - 1, -1):
+                                    cand = prev_e[s - c_s] + blk
+                                    if cand > row_e[s]:
+                                        row_e[s] = cand
+                    return max(dp3[p][e_cap][s_cap] for p in range(p_cap + 1))
+                rem_e, rem_s, rem_p, greedy_blk = e_cap, s_cap, p_cap, 0
+                for c_e, c_s, blk in sorted(items, key=lambda x: x[2], reverse=True):
+                    if rem_p <= 0:
+                        break
+                    if c_e <= rem_e and c_s <= rem_s:
+                        rem_e -= c_e
+                        rem_s -= c_s
+                        rem_p -= 1
+                        greedy_blk += blk
+                return greedy_blk
             if e_cap <= 20 and s_cap <= 10:
                 dp = [[0] * (s_cap + 1) for _ in range(e_cap + 1)]
                 for c_e, c_s, blk in items:
@@ -5518,7 +5546,8 @@ def _decide_combat_potions(
         total_enemy_hp = sum(e.get("hp", 0) + e.get("block", 0) for e in alive_enemies)
         is_elite_boss_opener = is_high_stakes and round_num <= 2
         has_block_in_hand = any(c.get("can_play") and is_block_card(c) for c in hand)
-        playable_hand_block = _max_playable_hand_block(hand, energy, stars)
+        rem_card_plays_pot, _ = get_remaining_card_play_limit(player, hand=hand, battle=state.get("battle"))
+        playable_hand_block = _max_playable_hand_block(hand, energy, stars, max_plays=rem_card_plays_pot)
         effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
         is_strict_lethal_incoming = effective_unblocked_after_hand >= hp
         is_near_lethal_incoming = effective_unblocked_after_hand >= max(1, hp - 4)
