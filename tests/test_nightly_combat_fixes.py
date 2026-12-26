@@ -211,6 +211,62 @@ class TestNightlyCombatFixes(unittest.TestCase):
         self.assertEqual(rem, 1)
         self.assertTrue(any("Sloth" in r for r in reasons))
 
+    def test_flatten_costs_zero_after_osty_attack_in_beam_search(self):
+        hand = [
+            {"index": 0, "id": "FLATTEN", "name": "Flatten", "type": "Attack", "cost": "2", "can_play": True, "target_type": "AnyEnemy", "description": "Osty deals 12 damage. This card costs 0 energy if Osty has attacked this turn."},
+            {"index": 1, "id": "POKE", "name": "Poke", "type": "Attack", "cost": "0", "can_play": True, "target_type": "AnyEnemy", "description": "Osty deals 6 damage."},
+            {"index": 2, "id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "cost": "1", "can_play": True, "target_type": "Self", "description": "Gain 5 Block."},
+            {"index": 3, "id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "cost": "1", "can_play": True, "target_type": "Self", "description": "Gain 5 Block."},
+        ]
+        enemy = {"id": "FOGMOG", "entity_id": "ENEMY_0", "name": "Fogmog", "hp": 30, "max_hp": 30, "block": 0, "statuses": [], "intents": [{"type": "Attack", "label": "10"}]}
+        player = {"character": "NECROBINDER", "hp": 50, "max_hp": 66, "block": 0, "energy": 2, "stars": 0, "relics": [], "status": [], "pets": [{"id": "OSTY", "name": "Osty", "hp": 5, "max_hp": 5, "block": 0, "alive": True}], "hand": hand}
+        details = {}
+        ce.beam_search_best_turn_action(
+            hand=hand,
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"ENEMY_0": 10},
+            enemy_priority_fn=lambda e: 100.0,
+            is_minion_fn=lambda e: False,
+            effective_block=5,
+            hand_status_dmg=0,
+            _out_details=details,
+        )
+        steps = [s.get("card_id") for s in details.get("best_plan_steps", [])]
+        self.assertIn("POKE", steps)
+        self.assertIn("FLATTEN", steps)
+        self.assertLess(steps.index("POKE"), steps.index("FLATTEN"))
+        self.assertEqual(steps.count("DEFEND_NECROBINDER"), 2)
+
+    def test_rattle_sequenced_after_osty_attacks_for_extra_hits(self):
+        hand = [
+            {"index": 0, "id": "RATTLE", "name": "Rattle", "type": "Attack", "cost": "1", "can_play": True, "target_type": "AnyEnemy", "description": "Osty deals 7 damage. Hits an additional time for each other time he has attacked this turn."},
+            {"index": 1, "id": "POKE", "name": "Poke", "type": "Attack", "cost": "0", "can_play": True, "target_type": "AnyEnemy", "description": "Osty deals 6 damage."},
+            {"index": 2, "id": "SNAP", "name": "Snap", "type": "Attack", "cost": "1", "can_play": True, "target_type": "AnyEnemy", "description": "Osty deals 7 damage. Add Retain to a card in your Hand."},
+        ]
+        enemy = {"id": "VANTOM", "entity_id": "VANTOM_0", "name": "Vantom", "hp": 34, "max_hp": 183, "block": 0, "statuses": [], "intents": [{"type": "Attack", "label": "20"}]}
+        player = {"character": "NECROBINDER", "hp": 40, "max_hp": 66, "block": 0, "energy": 2, "stars": 0, "relics": [], "status": [], "pets": [{"id": "OSTY", "name": "Osty", "hp": 5, "max_hp": 5, "block": 0, "alive": True}], "hand": hand}
+        details = {}
+        ce.beam_search_best_turn_action(
+            hand=hand,
+            energy=2,
+            stars=0,
+            player=player,
+            alive_enemies=[enemy],
+            enemy_threats={"VANTOM_0": 20},
+            enemy_priority_fn=lambda e: 100.0,
+            is_minion_fn=lambda e: False,
+            effective_block=5,
+            hand_status_dmg=0,
+            _out_details=details,
+        )
+        # 6 (Poke) + 7 (Snap) + 7*3 (Rattle after 2 Osty attacks) = 34 exact lethal!
+        steps = [s.get("card_id") for s in details.get("best_plan_steps", [])]
+        self.assertEqual(steps, ["POKE", "SNAP", "RATTLE"])
+        self.assertTrue(details.get("has_guaranteed_lethal"))
+
 
 if __name__ == "__main__":
     unittest.main()

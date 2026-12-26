@@ -6046,6 +6046,8 @@ def _expand_sim_beam_candidates(
             c_cost = max(0, c_cost - 2)
         elif norm_cid_pre == "PINPOINT" or ("costs 1 less" in desc_low and "for each skill played this turn" in desc_low):
             c_cost = max(0, c_cost - int(sim.get("skills_played_this_turn") or 0))
+        elif norm_cid_pre == "FLATTEN" and int(sim.get("osty_attacks_this_turn") or 0) > 0:
+            c_cost = 0
         if str(card.get("cost", "")).upper() != "X":
             _atk_disc_c = int(sim.get("atk_cost_delta") or 0) if ctype == "Attack" else 0
             c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"] + _atk_disc_c)
@@ -6678,6 +6680,7 @@ def _expand_sim_beam_candidates(
 
             new_attacks_played = sim["attacks_played_this_turn"]
             new_skills_played = int(sim.get("skills_played_this_turn", 0)) + (1 if ctype == "Skill" else 0)
+            new_osty_attacks = int(sim.get("osty_attacks_this_turn", 0))
             new_exhausted = sim["exhausted_this_turn"]
             new_howl_in_exhaust = bool(sim.get("howl_in_exhaust", False))
             # Track cards that exhaust themselves or 1+ cards during play (for Evil Eye / Dark Embrace)
@@ -7059,6 +7062,8 @@ def _expand_sim_beam_candidates(
 
             # Pre-calculate card_hits early for multi-hit and X-cost scaling
             card_hits = 1
+            rattle_extra_hits = 0
+            rattle_base_hits = 1
             m_dyn_hits = _RE_DYN_HITS.search(desc_low) if "(hits" in desc_low else None
             if "BLADE_DANCE" in cid:
                 card_hits = 4 if is_upg else 3
@@ -7072,6 +7077,10 @@ def _expand_sim_beam_candidates(
                 card_hits = max(1, len(sim["orbs"]))
             elif _is_finisher_card(cid, desc_low):
                 card_hits = max(1, (int(m_dyn_hits.group(1)) if m_dyn_hits else 0) + sim["attacks_played_this_turn"])
+            elif _norm_card_id(cid) == "RATTLE" or "additional time for each other time he has attacked" in desc_low:
+                rattle_base_hits = max(1, int(m_dyn_hits.group(1)) if m_dyn_hits else 1)
+                rattle_extra_hits = int(sim.get("osty_attacks_this_turn") or 0)
+                card_hits = rattle_base_hits + rattle_extra_hits
             elif _norm_card_id(cid) in ("RHYTHM_STRIKE", "MELODIC_SHOT") or "additional time for each melody" in desc_low:
                 card_hits = (int(m_dyn_hits.group(1)) if m_dyn_hits else 1) + int(sim.get("new_melodies_cnt") or 0)
             elif m_dyn_hits:
@@ -7121,6 +7130,8 @@ def _expand_sim_beam_candidates(
                 slow_override=t_en.get("slow", 0),
                 current_stars=sim["stars"],
             )
+            if rattle_extra_hits > 0 and dmg_dealt > 0:
+                dmg_dealt = int(round(dmg_dealt * (card_hits / float(rattle_base_hits))))
             t_slow_m = (1.0 + 0.10 * int(t_en.get("slow") or 0)) if (t_en and t_en.get("has_slow")) else 1.0
             if cid == "FIEND_FIRE":
                 dmg_dealt = 0
@@ -7675,6 +7686,8 @@ def _expand_sim_beam_candidates(
                 t_en["strangle"] = t_en.get("strangle", 0) + int(m_strangle.group(1)) * replay_mult
 
             # Osty sequencing updates
+            if is_osty_attack(card) and sim.get("osty_alive", False) and (dmg_dealt > 0 or is_aoe):
+                new_osty_attacks += replay_mult
             if cid == "SIC_EM":
                 new_sic = True
                 new_osty += (5 if card.get("is_upgraded") else 3) * replay_mult
@@ -8601,6 +8614,7 @@ def _expand_sim_beam_candidates(
                 "howl_in_exhaust": new_howl_in_exhaust,
                 "attacks_played_this_turn": new_attacks_played,
                 "skills_played_this_turn": new_skills_played,
+                "osty_attacks_this_turn": new_osty_attacks,
                 "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]) + (new_self_dmg_unblk - int(sim.get("self_dmg_unblk", 0))),
                 "gambit_played": new_gambit_played,
                 "accuracy_delta": new_accuracy_delta,
@@ -9168,6 +9182,11 @@ def _beam_search_best_turn_action_impl(
                 or "for each skill played this turn" in (playable_cards[i].get("description") or "").lower()
                 for i in sim.get("remaining", ())
             ) else 0,
+            int(sim.get("osty_attacks_this_turn", 0)) if any(
+                _norm_card_id(playable_cards[i].get("id")) in ("FLATTEN", "RATTLE")
+                or "additional time for each other time he has attacked" in (playable_cards[i].get("description") or "").lower()
+                for i in sim.get("remaining", ())
+            ) else 0,
             ((sim.get("nunchaku_init", -1) + sim.get("attacks_played_this_turn", 0)) % 10) if sim.get("nunchaku_init", -1) >= 0 else -1,
             sim.get("maul_bonus", 0),
             round(sim.get("post_card_dmg_proc", 0.0), 2),
@@ -9275,6 +9294,7 @@ def _beam_search_best_turn_action_impl(
         "parry_amt": init_parry_amt,
         "vigor_used": False,
         "osty_bonus": 0,
+        "osty_attacks_this_turn": 0,
         "sic_em": False,
         "bonus_accel": 0,
         "self_hp_loss": 0,
