@@ -677,6 +677,7 @@ class SynergyHeadModel:
         self.d_model = int(cfg.get("d_model") or 40)
         self.n_heads = int(cfg.get("n_heads") or 4)
         self.n_pma_seeds = int(cfg.get("n_pma_seeds") or 4)
+        self.upside_scale = float(cfg.get("upside_scale") or 1.0)
         self.weights = bundle["weights"]
         self._token_caches: Dict[str, Dict[str, Tuple[float, ...]]] = {}
 
@@ -1021,6 +1022,16 @@ def is_synergy_head_cruise_enabled() -> bool:
         return False
 
 
+def _resolve_upside_scale(model: SynergyHeadModel) -> float:
+    env_v = os.environ.get("STS2_SYNERGY_SCALE")
+    if env_v is not None and env_v.strip() != "":
+        try:
+            return max(0.0, min(2.0, float(env_v.strip())))
+        except ValueError:
+            pass
+    return max(0.0, min(2.0, float(getattr(model, "upside_scale", 1.0) or 1.0)))
+
+
 def score_card_reward_upside_adjustment(
     model: SynergyHeadModel,
     *,
@@ -1050,12 +1061,13 @@ def score_card_reward_upside_adjustment(
         return {}
     out: Dict[Any, Dict[str, Any]] = {}
     rg_map = rg_adjustments or {}
+    u_scale = _resolve_upside_scale(model)
     for pos, (card, cand) in enumerate(zip(candidate_cards, cf["candidates"])):
         c_idx = int(card.get("index", pos))
         cid = fe._norm_id(card.get("id") or card.get("card_id"))
         if is_status_or_curse_id(cid, str(card.get("type") or "")):
             continue
-        du = float(cand["delta_upside_score"])
+        du = float(cand["delta_upside_score"]) * u_scale
         eff_du = du if abs(du) >= 0.12 else 0.0
         bonus = max(-7.0, min(10.0, 5.5 * eff_du))
         # Layer-1 hard safety gate: never let upside rescue a P90-vetoed risky pick
@@ -1094,6 +1106,7 @@ def score_shop_upside_adjustments(
     relic_out: Dict[Any, Dict[str, Any]] = {}
     rg_c = rg_card_adj or {}
     rg_r = rg_relic_adj or {}
+    u_scale = _resolve_upside_scale(model)
 
     if card_items:
         cf = model.evaluate_card_candidates_upside(
@@ -1106,7 +1119,7 @@ def score_shop_upside_adjustments(
                 cid = fe._norm_id(card.get("id") or card.get("card_id"))
                 if is_status_or_curse_id(cid, str(card.get("type") or "")):
                     continue
-                du = float(cand["delta_upside_score"])
+                du = float(cand["delta_upside_score"]) * u_scale
                 eff_du = du if abs(du) >= 0.12 else 0.0
                 bonus = max(-6.0, min(9.0, 5.0 * eff_du))
                 rg_info = rg_c.get(idx)
@@ -1126,7 +1139,7 @@ def score_shop_upside_adjustments(
         )
         if rcf.get("available"):
             for (idx, _), cand in zip(relic_items, rcf["candidates"]):
-                du = float(cand["delta_upside_score"])
+                du = float(cand["delta_upside_score"]) * u_scale
                 eff_du = du if abs(du) >= 0.12 else 0.0
                 bonus = max(-6.0, min(12.0, 7.0 * eff_du))
                 rg_info = rg_r.get(idx)

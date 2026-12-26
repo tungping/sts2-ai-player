@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Convert official Spire Codex v0.115.0 bulk JSONL.gz run exports into clean,
+Convert official Spire Codex bulk JSONL.gz run exports into clean,
 vanilla-only, solo `standard` training streams matching `sts2_auto` schemas:
-  - `combats_<char>.jsonl`       (`combat_outcome`, for Risk Gate + Synergy Head v3)
-  - `card_choices_<char>.jsonl`  (3-choose-1 + skip, for Human Pairwise Draft Ranker)
+  - `combats_<char>.jsonl`       (`combat_outcome`, for Risk Gate + Synergy Head)
+  - `card_choices_<char>.jsonl`  (combat + event/ancient + shop_buy w/ colorless, for Draft Ranker)
   - `manifest.json`              (exact filtering & deck reconstruction audit)
 
 Strict hygiene filters:
   - `len(players) == 1`, `game_mode == "standard"`, `not is_custom_game`,
     `not was_abandoned`, `build_id == target_build_id`, no `modifiers`.
-  - Official 6 characters only (`IRONCLAD`, `SILENT`, `DEFECT`, `REGENT`, `NECROBINDER`, `FOOL`).
+  - Allowed official characters only (use `--allowed-chars IRONCLAD,SILENT,DEFECT,REGENT`
+    for `v0.113.x–v0.114.0` so changed `FOOL`/`NECROBINDER` are strictly excluded).
   - Zero modded cards/relics/keys (rejects `save_dict_`, `BaseLib`, `-` mod prefixes,
-    or any card/relic ID missing from `catalog_<build_id>.json`).
+    or any card/relic ID missing from `catalog_v0.115.0.json`).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import collections
 import gzip
+import hashlib
 import json
 import os
 import time
@@ -116,11 +118,6 @@ def _enchant_one_card(deck: List[Dict[str, Any]], cid: str, ench_id: str, amt: i
 
 
 def _estimate_post_combat_heal(relics: List[str], room_type: str, hp_before: int, max_hp: int, hp_after: int, hp_healed_field: int) -> int:
-    """
-    Estimate post-combat heal included in `hp_healed` so `combat_hp_loss` reflects
-    actual damage taken (matching `headless_sampler.py`). Note Spire Codex directly
-    provides `damage_taken` per combat, which is already pre-heal!
-    """
     if hp_healed_field > 0:
         return int(hp_healed_field)
     est = 0
@@ -133,17 +130,33 @@ def _estimate_post_combat_heal(relics: List[str], room_type: str, hp_before: int
     return est
 
 
-def _load_catalog_sets(catalog_path: str) -> Tuple[Set[str], Set[str]]:
+def _load_catalog_sets(catalog_path: str) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
     with open(catalog_path, "r", encoding="utf-8") as fp:
         cat = json.load(fp)
-    valid_cards = {str(c.get("id") or "").upper() for c in (cat.get("cards") or []) if isinstance(c, dict)}
+    valid_cards: Set[str] = set()
+    colorless_cards: Set[str] = set()
+    bad_shop_cards: Set[str] = set()
+    for c in (cat.get("cards") or []):
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").upper()
+        if not cid:
+            continue
+        valid_cards.add(cid)
+        rar = str(c.get("rarity") or "")
+        ctype = str(c.get("type") or "")
+        if rar in ("Token", "Status", "Curse", "Quest") or ctype in ("Status", "Curse", "Quest"):
+            bad_shop_cards.add(cid)
+        elif c.get("is_colorless"):
+            colorless_cards.add(cid)
     valid_relics = {str(r.get("id") or "").upper() for r in (cat.get("relics") or []) if isinstance(r, dict)}
-    return valid_cards, valid_relics
+    return valid_cards, valid_relics, colorless_cards, bad_shop_cards
 
 
 def _is_clean_vanilla_run(
     run: Dict[str, Any],
     build_id: str,
+    allowed_chars: Set[str],
     valid_cards: Set[str],
     valid_relics: Set[str],
     drops: collections.Counter,
@@ -166,10 +179,9 @@ def _is_clean_vanilla_run(
         return None
     p = players[0]
     ch = _strip_prefix(p.get("character"), "CHARACTER.")
-    if ch not in OFFICIAL_CHARS:
-        drops["unofficial_char"] += 1
+    if ch not in allowed_chars:
+        drops["disallowed_char"] += 1
         return None
-    # Check player deck/relics for modded artifacts
     raw_p = json.dumps(p)
     if "save_dict_" in raw_p or "BaseLib" in raw_p:
         drops["modded_marker"] += 1
@@ -195,26 +207,40 @@ def _deck_snapshot(deck: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [dict(c) for c in deck]
 
 
+def _det_int(key: str) -> int:
+    return int.from_bytes(hashlib.blake2b(key.encode("utf-8"), digest_size=8).digest(), "big")
+
+
 def convert_export(
     input_gz: str,
     catalog_path: str,
     out_dir: str,
     build_id: str = "v0.115.0",
+    allowed_chars: Optional[List[str]] = None,
+    sample_weight: float = 1.0,
     max_runs: int = 0,
-    policy_tag: str = "spire_codex_human_v0115",
+    write_combats: bool = True,
+    policy_tag: str = "",
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
-    valid_cards, valid_relics = _load_catalog_sets(catalog_path)
+    chars = [c.upper().strip() for c in (allowed_chars or list(OFFICIAL_CHARS)) if c.upper().strip() in OFFICIAL_CHARS]
+    allowed_set = set(chars)
+    if not policy_tag:
+        policy_tag = f"spire_codex_human_{build_id.replace('.', '')}"
+
+    valid_cards, valid_relics, colorless_cards, bad_shop_cards = _load_catalog_sets(catalog_path)
     os.makedirs(out_dir, exist_ok=True)
 
-    combat_fps = {ch: open(os.path.join(out_dir, f"combats_{ch.lower()}.jsonl"), "w", encoding="utf-8") for ch in OFFICIAL_CHARS}
-    choice_fps = {ch: open(os.path.join(out_dir, f"card_choices_{ch.lower()}.jsonl"), "w", encoding="utf-8") for ch in OFFICIAL_CHARS}
+    combat_fps = {ch: open(os.path.join(out_dir, f"combats_{ch.lower()}.jsonl"), "w", encoding="utf-8") for ch in chars} if write_combats else {}
+    choice_fps = {ch: open(os.path.join(out_dir, f"card_choices_{ch.lower()}.jsonl"), "w", encoding="utf-8") for ch in chars}
 
     drops: collections.Counter = collections.Counter()
     kept_runs: collections.Counter = collections.Counter()
     kept_wins: collections.Counter = collections.Counter()
     combat_counts: collections.Counter = collections.Counter()
     choice_counts: collections.Counter = collections.Counter()
+    choice_src_counts: collections.Counter = collections.Counter()
+    colorless_choice_counts: collections.Counter = collections.Counter()
     deck_exact_matches = 0
     deck_total_checked = 0
     deck_size_diff_sum = 0
@@ -225,8 +251,11 @@ def convert_export(
         with gzip.open(input_gz, "rt", encoding="utf-8") as fp:
             for line in fp:
                 total_lines += 1
+                if "save_dict_" in line or "BaseLib" in line:
+                    drops["modded_raw"] += 1
+                    continue
                 run = json.loads(line)
-                ch = _is_clean_vanilla_run(run, build_id, valid_cards, valid_relics, drops)
+                ch = _is_clean_vanilla_run(run, build_id, allowed_set, valid_cards, valid_relics, drops)
                 if ch is None:
                     continue
                 rhash = str(run.get("run_hash") or run.get("seed") or total_lines)
@@ -235,25 +264,17 @@ def convert_export(
                     continue
                 seen_hashes.add(rhash)
 
-                # Guard against modded entries inside map_point_history
                 mph = run["map_point_history"]
-                raw_mph = json.dumps(mph)
-                if "save_dict_" in raw_mph or "BaseLib" in raw_mph:
-                    drops["modded_mph"] += 1
-                    continue
-
                 p = run["players"][0]
                 asc = int(run.get("ascension") or 0)
                 win = bool(run.get("win"))
-                acts_list = run.get("acts") or []
                 acts_reached = len(mph)
                 run_floors_reached = sum(len(a) for a in mph if isinstance(a, list))
                 run_acts_cleared = 3 if win else max(0, acts_reached - 1)
-                seed_id = f"sc_{str(run.get('seed') or rhash)}_{rhash[:8]}"
+                seed_id = f"sc_{build_id}_{str(run.get('seed') or rhash)}_{rhash[:8]}"
 
                 deck: List[Dict[str, Any]] = [{"id": cid, "upgraded": False} for cid in STARTER_DECKS[ch]]
                 if asc >= 5:
-                    # STS2 v0.115.0 adds Ascender's Bane starting at Ascension 5 (verified 0/45 at A4, 30/30 at A5).
                     deck.append({"id": "ASCENDERS_BANE", "upgraded": False})
                 relics: List[str] = [STARTER_RELICS[ch]]
 
@@ -274,9 +295,10 @@ def convert_export(
                         if not pss or not isinstance(pss[0], dict):
                             continue
                         ps = pss[0]
+                        mpt = str(node.get("map_point_type") or "").lower()
                         rooms = node.get("rooms") or []
                         rm0 = rooms[0] if (rooms and isinstance(rooms[0], dict)) else {}
-                        rm_type = str(rm0.get("room_type") or node.get("map_point_type") or "").lower()
+                        rm_type = str(rm0.get("room_type") or mpt or "").lower()
 
                         hp_after = int(ps.get("current_hp") or 0)
                         max_hp = max(1, int(ps.get("max_hp") or 70))
@@ -287,17 +309,17 @@ def convert_export(
                         pots_used_raw = ps.get("potion_used") or []
                         pots_used = [_strip_prefix(x, "POTION.") for x in pots_used_raw if isinstance(x, str)]
 
-                        # Record combat BEFORE applying post-combat deck/relic rewards!
-                        if rm_type in ("monster", "elite", "boss"):
+                        if write_combats and rm_type in ("monster", "elite", "boss"):
                             enc_id = _strip_prefix(rm0.get("model_id"), "ENCOUNTER.")
                             turns = max(1, int(rm0.get("turns_taken") or 1))
                             died = hp_after <= 0
-                            # Ensure combat_hp_loss is faithful pre-heal damage taken
                             hp_loss = min(hp_before, dmg_taken) if died else dmg_taken
                             run_combats.append({
                                 "record_type": "combat_outcome",
                                 "schema_ver": "1.0.0",
                                 "build_id": build_id,
+                                "source_patch": build_id,
+                                "sample_weight": sample_weight,
                                 "seed": seed_id,
                                 "character": ch,
                                 "ascension": asc,
@@ -326,49 +348,136 @@ def convert_export(
                                 "run_floors_reached": run_floors_reached,
                             })
 
-                        # Record card_choices on combat rewards BEFORE mutating deck
                         cchoices = ps.get("card_choices")
-                        if rm_type in ("monster", "elite", "boss") and isinstance(cchoices, list) and len(cchoices) >= 2:
-                            cands: List[Dict[str, Any]] = []
-                            picked_idx = -1
-                            bad_cc = False
-                            for ci, item in enumerate(cchoices):
-                                if not isinstance(item, dict):
-                                    bad_cc = True
+                        cg_raw = ps.get("cards_gained") or []
+                        bc_set = {_strip_prefix(x, "CARD.") for x in (ps.get("bought_colorless") or []) if isinstance(x, str)}
+
+                        # 1) Free reward screens: combat, event_reward, ancient_reward
+                        if isinstance(cchoices, list) and 2 <= len(cchoices) <= 5 and rm_type != "shop" and hp_after > 0:
+                            is_combat = rm_type in ("monster", "elite", "boss")
+                            is_event = (not is_combat) and mpt in ("unknown", "ancient")
+                            if is_combat or is_event:
+                                cands: List[Dict[str, Any]] = []
+                                picks: List[int] = []
+                                bad_cc = False
+                                for ci, item in enumerate(cchoices):
+                                    if not isinstance(item, dict):
+                                        bad_cc = True
+                                        break
+                                    cobj = _norm_card_obj(item.get("card"))
+                                    if cobj is None or cobj["id"] not in valid_cards:
+                                        bad_cc = True
+                                        break
+                                    cands.append(cobj)
+                                    if item.get("was_picked"):
+                                        picks.append(ci)
+                                if bad_cc:
+                                    modded_in_node = True
                                     break
+                                # On event/ancient screens, skip ambiguous multi-pick or skip+gained states
+                                if len(picks) <= 1 and (is_combat or len(picks) == 1 or not cg_raw):
+                                    picked_idx = picks[0] if picks else -1
+                                    src = "combat" if is_combat else ("ancient_reward" if mpt == "ancient" else "event_reward")
+                                    has_cl = any(c["id"] in colorless_cards for c in cands)
+                                    run_choices.append({
+                                        "seed": seed_id,
+                                        "source_patch": build_id,
+                                        "sample_weight": sample_weight,
+                                        "choice_source": src,
+                                        "mask_skip": False,
+                                        "has_colorless": has_cl,
+                                        "character": ch,
+                                        "ascension": asc,
+                                        "act": act_num,
+                                        "floor": floor_idx,
+                                        "room_type": rm_type,
+                                        "hp": hp_after,
+                                        "max_hp": max_hp,
+                                        "gold": gold,
+                                        "deck": _deck_snapshot(deck),
+                                        "relics": list(relics),
+                                        "candidates": cands,
+                                        "picked_idx": picked_idx,
+                                        "run_won": win,
+                                        "run_acts_cleared": run_acts_cleared,
+                                        "run_floors_reached": run_floors_reached,
+                                    })
+                                    choice_src_counts[src] += 1
+                                    if has_cl:
+                                        colorless_choice_counts[src] += 1
+
+                        # 2) Shop purchases (conditional choice over bought vs unbought shelf cards, SKIP masked!)
+                        elif rm_type == "shop" and isinstance(cchoices, list) and cchoices and cg_raw and hp_after > 0:
+                            unbought: List[Dict[str, Any]] = []
+                            bad_sh = False
+                            for item in cchoices:
+                                if not isinstance(item, dict) or item.get("was_picked"):
+                                    continue
                                 cobj = _norm_card_obj(item.get("card"))
                                 if cobj is None or cobj["id"] not in valid_cards:
-                                    bad_cc = True
+                                    bad_sh = True
                                     break
-                                cands.append(cobj)
-                                if item.get("was_picked"):
-                                    picked_idx = ci
-                            if bad_cc:
+                                if cobj["id"] not in bad_shop_cards:
+                                    unbought.append(cobj)
+                            if bad_sh:
                                 modded_in_node = True
                                 break
-                            # Keep valid single-pick or skip (-1) reward screens
-                            if len(cands) >= 2 and hp_after > 0:
-                                run_choices.append({
-                                    "seed": seed_id,
-                                    "character": ch,
-                                    "ascension": asc,
-                                    "act": act_num,
-                                    "floor": floor_idx,
-                                    "room_type": rm_type,
-                                    "hp": hp_after,
-                                    "max_hp": max_hp,
-                                    "gold": gold,
-                                    "deck": _deck_snapshot(deck),
-                                    "relics": list(relics),
-                                    "candidates": cands,
-                                    "picked_idx": picked_idx,
-                                    "run_won": win,
-                                    "run_acts_cleared": run_acts_cleared,
-                                    "run_floors_reached": run_floors_reached,
-                                })
+                            if unbought:
+                                unb_ids = {c["id"] for c in unbought}
+                                unb_cl = [c for c in unbought if c["id"] in colorless_cards]
+                                unb_cls = [c for c in unbought if c["id"] not in colorless_cards]
+                                for bi, cg in enumerate(cg_raw):
+                                    bobj = _norm_card_obj(cg)
+                                    if bobj is None or bobj["id"] not in valid_cards:
+                                        modded_in_node = True
+                                        break
+                                    bid = bobj["id"]
+                                    if bid in bad_shop_cards or bid in unb_ids:
+                                        continue
+                                    is_b_cl = (bid in colorless_cards) or (bid in bc_set)
+                                    # Select up to 4 unbought shelf cards (colorless first for colorless buys; mix >=1 colorless for class buys)
+                                    pool_a = list(unb_cl) if is_b_cl else (list(unb_cl[:1]) + list(unb_cls))
+                                    pool_b = list(unb_cls) if is_b_cl else list(unb_cl[1:])
+                                    pool_a.sort(key=lambda x: _det_int(f"{seed_id}:{floor_idx}:{bi}:a:{x['id']}"))
+                                    pool_b.sort(key=lambda x: _det_int(f"{seed_id}:{floor_idx}:{bi}:b:{x['id']}"))
+                                    negs = (pool_a + pool_b)[:4]
+                                    if not negs:
+                                        continue
+                                    k_tot = len(negs) + 1
+                                    pos = _det_int(f"{seed_id}:{floor_idx}:{bi}:p:{bid}") % k_tot
+                                    cands = negs[:pos] + [bobj] + negs[pos:]
+                                    has_cl = any(c["id"] in colorless_cards for c in cands)
+                                    run_choices.append({
+                                        "seed": seed_id,
+                                        "source_patch": build_id,
+                                        "sample_weight": sample_weight,
+                                        "choice_source": "shop_buy",
+                                        "mask_skip": True,
+                                        "has_colorless": has_cl,
+                                        "character": ch,
+                                        "ascension": asc,
+                                        "act": act_num,
+                                        "floor": floor_idx,
+                                        "room_type": "shop",
+                                        "hp": hp_after,
+                                        "max_hp": max_hp,
+                                        "gold": gold,
+                                        "deck": _deck_snapshot(deck),
+                                        "relics": list(relics),
+                                        "candidates": cands,
+                                        "picked_idx": pos,
+                                        "run_won": win,
+                                        "run_acts_cleared": run_acts_cleared,
+                                        "run_floors_reached": run_floors_reached,
+                                    })
+                                    choice_src_counts["shop_buy"] += 1
+                                    if has_cl:
+                                        colorless_choice_counts["shop_buy"] += 1
+                                if modded_in_node:
+                                    break
 
                         # Apply post-node deck & relic mutations
-                        for cg in (ps.get("cards_gained") or []):
+                        for cg in cg_raw:
                             if not isinstance(cg, dict):
                                 continue
                             cobj = _norm_card_obj(cg)
@@ -380,8 +489,7 @@ def convert_export(
                             break
                         for cr in (ps.get("cards_removed") or []):
                             if isinstance(cr, dict):
-                                cid = _strip_prefix(cr.get("id"), "CARD.")
-                                _remove_one_card(deck, cid)
+                                _remove_one_card(deck, _strip_prefix(cr.get("id"), "CARD."))
                         for ct in (ps.get("cards_transformed") or []):
                             if not isinstance(ct, dict):
                                 continue
@@ -429,7 +537,6 @@ def convert_export(
                     drops["modded_node"] += 1
                     continue
 
-                # Deck reconstruction fidelity check against final `players[0]["deck"]`
                 actual_cnt = collections.Counter(_strip_prefix(c.get("id"), "CARD.") for c in (p.get("deck") or []))
                 recon_cnt = collections.Counter(c["id"] for c in deck)
                 deck_total_checked += 1
@@ -437,9 +544,10 @@ def convert_export(
                     deck_exact_matches += 1
                 deck_size_diff_sum += abs(sum(actual_cnt.values()) - sum(recon_cnt.values()))
 
-                cfp = combat_fps[ch]
-                for rec in run_combats:
-                    cfp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                if write_combats:
+                    cfp = combat_fps[ch]
+                    for rec in run_combats:
+                        cfp.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 rfp = choice_fps[ch]
                 for rec in run_choices:
                     rfp.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -461,6 +569,8 @@ def convert_export(
     elapsed = round(time.monotonic() - t0, 2)
     manifest = {
         "build_id": build_id,
+        "allowed_chars": chars,
+        "sample_weight": sample_weight,
         "policy_tag": policy_tag,
         "input_gz": os.path.abspath(input_gz),
         "elapsed_sec": elapsed,
@@ -471,6 +581,8 @@ def convert_export(
         "kept_wins_by_char": dict(kept_wins),
         "combats_by_char": dict(combat_counts),
         "card_choices_by_char": dict(choice_counts),
+        "choices_by_source": dict(choice_src_counts),
+        "colorless_choices_by_source": dict(colorless_choice_counts),
         "drops": dict(drops),
         "deck_exact_match_rate": round(deck_exact_matches / max(1, deck_total_checked), 4),
         "deck_avg_abs_size_diff": round(deck_size_diff_sum / max(1, deck_total_checked), 3),
@@ -483,19 +595,26 @@ def convert_export(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Convert Spire Codex v0.115.0 bulk JSONL.gz into sts2_auto datasets")
+    ap = argparse.ArgumentParser(description="Convert Spire Codex bulk JSONL.gz into sts2_auto datasets")
     ap.add_argument("--input", default=".local/external_data/runs-v0.115.0.jsonl.gz")
     ap.add_argument("--catalog", default=".local/catalog_v0.115.0.json")
     ap.add_argument("--out-dir", default=".local/external_data/converted")
     ap.add_argument("--build-id", default="v0.115.0")
+    ap.add_argument("--allowed-chars", default=",".join(OFFICIAL_CHARS))
+    ap.add_argument("--sample-weight", type=float, default=1.0)
     ap.add_argument("--max-runs", type=int, default=0)
+    ap.add_argument("--no-combats", action="store_true")
     args = ap.parse_args()
+    allowed = [c.strip().upper() for c in args.allowed_chars.split(",") if c.strip()]
     convert_export(
         input_gz=args.input,
         catalog_path=args.catalog,
         out_dir=args.out_dir,
         build_id=args.build_id,
+        allowed_chars=allowed,
+        sample_weight=args.sample_weight,
         max_runs=args.max_runs,
+        write_combats=not args.no_combats,
     )
 
 

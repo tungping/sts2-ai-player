@@ -68,86 +68,100 @@ class RankerDataset:
         ctx_dim: int,
         max_deck: int = 44,
         max_relics: int = 24,
-        max_cands: int = 4,
+        max_cands: int = 5,
         a10_weight: float = 2.0,
         win_weight: float = 2.2,
         act2_weight: float = 1.35,
     ):
-        rows = []
+        n = 0
         with open(jsonl_path, "r", encoding="utf-8") as fp:
             for line in fp:
                 if line.strip():
-                    rows.append(json.loads(line))
-        n = len(rows)
+                    n += 1
         self.n = n
-        self.d_ids = np.zeros((n, max_deck), dtype=np.int64)
-        self.d_ext = np.zeros((n, max_deck, 8), dtype=np.float32)
-        self.d_msk = np.zeros((n, max_deck), dtype=np.float32)
-        self.r_ids = np.zeros((n, max_relics), dtype=np.int64)
-        self.r_msk = np.zeros((n, max_relics), dtype=np.float32)
-        self.c_ids = np.zeros((n, max_cands), dtype=np.int64)
-        self.c_ext = np.zeros((n, max_cands, 8), dtype=np.float32)
+        # Compact dtypes so 1.5M+ cross-patch rows fit comfortably in Colab 12 GiB RAM
+        self.d_ids = np.zeros((n, max_deck), dtype=np.int16)
+        self.d_ext = np.zeros((n, max_deck, 8), dtype=np.float16)
+        self.d_msk = np.zeros((n, max_deck), dtype=np.bool_)
+        self.r_ids = np.zeros((n, max_relics), dtype=np.int16)
+        self.r_msk = np.zeros((n, max_relics), dtype=np.bool_)
+        self.c_ids = np.zeros((n, max_cands), dtype=np.int16)
+        self.c_ext = np.zeros((n, max_cands, 8), dtype=np.float16)
         self.c_msk = np.zeros((n, max_cands), dtype=np.bool_)
+        self.mask_skip = np.zeros(n, dtype=np.bool_)
+        self.src = np.zeros(n, dtype=np.uint8)
+        self.has_cl = np.zeros(n, dtype=np.bool_)
         self.ctx = np.zeros((n, ctx_dim), dtype=np.float32)
         self.y = np.zeros(n, dtype=np.int64)  # 0..k-1 or max_cands for SKIP
         self.w = np.ones(n, dtype=np.float32)
-        self.ch = np.zeros(n, dtype=np.int64)
+        self.ch = np.zeros(n, dtype=np.uint8)
         self.is_win_a10 = np.zeros(n, dtype=np.bool_)
         self.max_cands = max_cands
 
         ch_cnt = collections.Counter()
-        for i, r in enumerate(rows):
-            ch_i = int(r["ch"])
-            self.ch[i] = ch_i
-            ch_cnt[ch_i] += 1
-            self.ctx[i] = np.asarray(r["ctx"], dtype=np.float32)
+        with open(jsonl_path, "r", encoding="utf-8") as fp:
+            i = 0
+            for line in fp:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                ch_i = int(r["ch"])
+                self.ch[i] = ch_i
+                ch_cnt[ch_i] += 1
+                self.ctx[i] = np.asarray(r["ctx"], dtype=np.float32)
+                self.mask_skip[i] = bool(r.get("ms"))
+                self.src[i] = int(r.get("src") or 0)
+                self.has_cl[i] = bool(r.get("cl"))
 
-            dtoks = r["d"][:max_deck]
-            for j, (cid, upg, ench, mult) in enumerate(dtoks):
-                self.d_ids[i, j] = cid
-                self.d_ext[i, j, 0] = float(upg)
-                self.d_ext[i, j, 1] = float(ench)
-                self.d_ext[i, j, 2] = round(math.log1p(float(max(0, mult))) / 2.0, 4)
-                self.d_ext[i, j, 3] = 1.0 if mult > 0 else 0.0
-                self.d_ext[i, j, 4:8] = static_tbl[cid]
-                self.d_msk[i, j] = 1.0
+                dtoks = r["d"][:max_deck]
+                for j, (cid, upg, ench, mult) in enumerate(dtoks):
+                    self.d_ids[i, j] = cid
+                    self.d_ext[i, j, 0] = float(upg)
+                    self.d_ext[i, j, 1] = float(ench)
+                    self.d_ext[i, j, 2] = round(math.log1p(float(max(0, mult))) / 2.0, 4)
+                    self.d_ext[i, j, 3] = 1.0 if mult > 0 else 0.0
+                    self.d_ext[i, j, 4:8] = static_tbl[cid]
+                    self.d_msk[i, j] = True
 
-            rids = r["r"][:max_relics]
-            for j, rid in enumerate(rids):
-                self.r_ids[i, j] = rid
-                self.r_msk[i, j] = 1.0
+                rids = r["r"][:max_relics]
+                for j, rid in enumerate(rids):
+                    self.r_ids[i, j] = rid
+                    self.r_msk[i, j] = True
 
-            cands = r["c"][:max_cands]
-            for j, (cid, upg, ench, copy_cnt) in enumerate(cands):
-                self.c_ids[i, j] = cid
-                self.c_ext[i, j, 0] = float(upg)
-                self.c_ext[i, j, 1] = float(ench)
-                self.c_ext[i, j, 2] = round(math.log1p(float(max(0, copy_cnt))) / 2.0, 4)
-                self.c_ext[i, j, 3] = 1.0 if copy_cnt > 0 else 0.0
-                self.c_ext[i, j, 4:8] = static_tbl[cid]
-                self.c_msk[i, j] = True
+                cands = r["c"][:max_cands]
+                for j, (cid, upg, ench, copy_cnt) in enumerate(cands):
+                    self.c_ids[i, j] = cid
+                    self.c_ext[i, j, 0] = float(upg)
+                    self.c_ext[i, j, 1] = float(ench)
+                    self.c_ext[i, j, 2] = round(math.log1p(float(max(0, copy_cnt))) / 2.0, 4)
+                    self.c_ext[i, j, 3] = 1.0 if copy_cnt > 0 else 0.0
+                    self.c_ext[i, j, 4:8] = static_tbl[cid]
+                    self.c_msk[i, j] = True
 
-            y_raw = int(r["y"])
-            self.y[i] = max_cands if y_raw < 0 else min(y_raw, len(cands) - 1)
-            asc = int(r["asc"])
-            win = int(r["win"])
-            aclr = int(r["aclr"])
-            sw = 1.0
-            if asc == 10:
-                sw *= a10_weight
-            if win == 1:
-                sw *= win_weight
-            elif aclr >= 2:
-                sw *= act2_weight
-            self.w[i] = sw
-            if asc == 10 and win == 1:
-                self.is_win_a10[i] = True
+                y_raw = int(r["y"])
+                self.y[i] = max_cands if y_raw < 0 else min(y_raw, len(cands) - 1)
+                asc = int(r["asc"])
+                win = int(r["win"])
+                aclr = int(r["aclr"])
+                sw = float(r.get("sw", 1.0))
+                if asc == 10:
+                    sw *= a10_weight
+                if win == 1:
+                    sw *= win_weight
+                elif aclr >= 2:
+                    sw *= act2_weight
+                self.w[i] = sw
+                if asc == 10 and win == 1:
+                    self.is_win_a10[i] = True
+                i += 1
 
-        # Gentle character balance so high-volume FOOL doesn't drown Regent
+        # Gentle character balance so high-volume FOOL / 4-char old patches don't drown Necrobinder/Regent
         mean_c = float(n) / max(1, len(ch_cnt))
-        for i in range(n):
-            bal = float(np.clip(mean_c / max(1.0, float(ch_cnt[int(self.ch[i])])), 0.65, 1.45))
-            self.w[i] *= bal
+        bal_tbl = np.array(
+            [float(np.clip(mean_c / max(1.0, float(ch_cnt[k])), 0.55, 1.85)) for k in range(max(ch_cnt.keys(), default=0) + 1)],
+            dtype=np.float32,
+        )
+        self.w *= bal_tbl[self.ch]
 
 
 class DraftRankerNet(nn.Module):
@@ -178,6 +192,7 @@ class DraftRankerNet(nn.Module):
         r_ids: torch.Tensor, r_msk: torch.Tensor,
         c_ids: torch.Tensor, c_ext: torch.Tensor, c_msk: torch.Tensor,
         ctx: torch.Tensor,
+        skip_mask: torch.Tensor = None,
     ) -> torch.Tensor:
         # Deck mean + max pool
         dh = self._encode_cards(d_ids, d_ext)  # [B, Md, H]
@@ -196,6 +211,8 @@ class DraftRankerNet(nn.Module):
         state_h = self.drop(self.state_ln(F.gelu(self.state_fc(state_in))))
 
         skip_logit = self.skip_out(state_h)  # [B, 1]
+        if skip_mask is not None:
+            skip_logit = skip_logit.masked_fill(skip_mask.unsqueeze(-1), -1e4)
 
         cv = self._encode_cards(c_ids, c_ext)  # [B, K, H]
         sh_exp = state_h.unsqueeze(1).expand_as(cv)
@@ -222,27 +239,40 @@ def evaluate_ds(model: DraftRankerNet, ds: RankerDataset, device: torch.device, 
     wa10_n = 0
     wa10_loss = 0.0
     wa10_hit = 0
+    cb_n = 0
+    cb_loss = 0.0
+    cb_hit = 0
+    cb_wa_n = 0
+    cb_wa_loss = 0.0
+    cb_wa_hit = 0
+    cl_n = 0
+    cl_loss = 0.0
+    cl_hit = 0
     by_ch: Dict[int, List[float]] = collections.defaultdict(lambda: [0.0, 0.0, 0.0])  # n, loss, hit
 
     for s in range(0, ds.n, batch_size):
         e = min(ds.n, s + batch_size)
-        d_ids = torch.from_numpy(ds.d_ids[s:e]).to(device)
-        d_ext = torch.from_numpy(ds.d_ext[s:e]).to(device)
-        d_msk = torch.from_numpy(ds.d_msk[s:e]).to(device)
-        r_ids = torch.from_numpy(ds.r_ids[s:e]).to(device)
-        r_msk = torch.from_numpy(ds.r_msk[s:e]).to(device)
-        c_ids = torch.from_numpy(ds.c_ids[s:e]).to(device)
-        c_ext = torch.from_numpy(ds.c_ext[s:e]).to(device)
+        d_ids = torch.from_numpy(ds.d_ids[s:e]).long().to(device)
+        d_ext = torch.from_numpy(ds.d_ext[s:e]).float().to(device)
+        d_msk = torch.from_numpy(ds.d_msk[s:e]).float().to(device)
+        r_ids = torch.from_numpy(ds.r_ids[s:e]).long().to(device)
+        r_msk = torch.from_numpy(ds.r_msk[s:e]).float().to(device)
+        c_ids = torch.from_numpy(ds.c_ids[s:e]).long().to(device)
+        c_ext = torch.from_numpy(ds.c_ext[s:e]).float().to(device)
         c_msk = torch.from_numpy(ds.c_msk[s:e]).to(device)
         ctx = torch.from_numpy(ds.ctx[s:e]).to(device)
+        ms = torch.from_numpy(ds.mask_skip[s:e]).to(device)
         y = torch.from_numpy(ds.y[s:e]).to(device)
 
-        logits = model(d_ids, d_ext, d_msk, r_ids, r_msk, c_ids, c_ext, c_msk, ctx)
+        logits = model(d_ids, d_ext, d_msk, r_ids, r_msk, c_ids, c_ext, c_msk, ctx, skip_mask=ms)
         losses = F.cross_entropy(logits, y, reduction="none").cpu().numpy()
         preds = logits.argmax(dim=-1).cpu().numpy()
         ys = y.cpu().numpy()
         chs = ds.ch[s:e]
         wa = ds.is_win_a10[s:e]
+        cb = ds.src[s:e] == 0
+        cb_wa = cb & wa
+        cl = ds.has_cl[s:e]
         hits = (preds == ys).astype(np.float32)
 
         tot_n += (e - s)
@@ -252,6 +282,18 @@ def evaluate_ds(model: DraftRankerNet, ds: RankerDataset, device: torch.device, 
             wa10_n += int(wa.sum())
             wa10_loss += float(losses[wa].sum())
             wa10_hit += float(hits[wa].sum())
+        if cb.any():
+            cb_n += int(cb.sum())
+            cb_loss += float(losses[cb].sum())
+            cb_hit += float(hits[cb].sum())
+        if cb_wa.any():
+            cb_wa_n += int(cb_wa.sum())
+            cb_wa_loss += float(losses[cb_wa].sum())
+            cb_wa_hit += float(hits[cb_wa].sum())
+        if cl.any():
+            cl_n += int(cl.sum())
+            cl_loss += float(losses[cl].sum())
+            cl_hit += float(hits[cl].sum())
         for i in range(e - s):
             bc = by_ch[int(chs[i])]
             bc[0] += 1.0
@@ -265,6 +307,15 @@ def evaluate_ds(model: DraftRankerNet, ds: RankerDataset, device: torch.device, 
         "win_a10_n": wa10_n,
         "win_a10_nll": round(wa10_loss / max(1, wa10_n), 4),
         "win_a10_top1_acc": round(wa10_hit / max(1, wa10_n), 4),
+        "combat_n": cb_n,
+        "combat_nll": round(cb_loss / max(1, cb_n), 4),
+        "combat_top1_acc": round(cb_hit / max(1, cb_n), 4),
+        "combat_win_a10_n": cb_wa_n,
+        "combat_win_a10_nll": round(cb_wa_loss / max(1, cb_wa_n), 4),
+        "combat_win_a10_top1_acc": round(cb_wa_hit / max(1, cb_wa_n), 4),
+        "colorless_n": cl_n,
+        "colorless_nll": round(cl_loss / max(1, cl_n), 4),
+        "colorless_top1_acc": round(cl_hit / max(1, cl_n), 4),
         "by_char": {
             str(k): {"n": int(v[0]), "nll": round(v[1] / max(1.0, v[0]), 4), "top1_acc": round(v[2] / max(1.0, v[0]), 4)}
             for k, v in sorted(by_ch.items())
@@ -326,19 +377,20 @@ def main() -> int:
         np.random.shuffle(idxs)
         for s in range(0, train_ds.n, args.batch_size):
             b = idxs[s:s + args.batch_size]
-            d_ids = torch.from_numpy(train_ds.d_ids[b]).to(device)
-            d_ext = torch.from_numpy(train_ds.d_ext[b]).to(device)
-            d_msk = torch.from_numpy(train_ds.d_msk[b]).to(device)
-            r_ids = torch.from_numpy(train_ds.r_ids[b]).to(device)
-            r_msk = torch.from_numpy(train_ds.r_msk[b]).to(device)
-            c_ids = torch.from_numpy(train_ds.c_ids[b]).to(device)
-            c_ext = torch.from_numpy(train_ds.c_ext[b]).to(device)
+            d_ids = torch.from_numpy(train_ds.d_ids[b]).long().to(device)
+            d_ext = torch.from_numpy(train_ds.d_ext[b]).float().to(device)
+            d_msk = torch.from_numpy(train_ds.d_msk[b]).float().to(device)
+            r_ids = torch.from_numpy(train_ds.r_ids[b]).long().to(device)
+            r_msk = torch.from_numpy(train_ds.r_msk[b]).float().to(device)
+            c_ids = torch.from_numpy(train_ds.c_ids[b]).long().to(device)
+            c_ext = torch.from_numpy(train_ds.c_ext[b]).float().to(device)
             c_msk = torch.from_numpy(train_ds.c_msk[b]).to(device)
             ctx = torch.from_numpy(train_ds.ctx[b]).to(device)
+            ms = torch.from_numpy(train_ds.mask_skip[b]).to(device)
             y = torch.from_numpy(train_ds.y[b]).to(device)
             w = torch.from_numpy(train_ds.w[b]).to(device)
 
-            logits = model(d_ids, d_ext, d_msk, r_ids, r_msk, c_ids, c_ext, c_msk, ctx)
+            logits = model(d_ids, d_ext, d_msk, r_ids, r_msk, c_ids, c_ext, c_msk, ctx, skip_mask=ms)
             loss = (F.cross_entropy(logits, y, reduction="none") * w).mean()
             opt.zero_grad()
             loss.backward()
@@ -347,35 +399,48 @@ def main() -> int:
         sched.step()
 
         vm = evaluate_ds(model, val_ds, device)
-        sel = vm["win_a10_nll"] if vm["win_a10_n"] >= 500 else vm["nll"]
+        sel = vm["combat_win_a10_nll"] if vm["combat_win_a10_n"] >= 500 else vm["nll"]
         if sel < best_nll:
             best_nll = sel
             best_ep = ep
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         if ep % 2 == 0 or ep == args.epochs:
-            print(f"  ep {ep:2d}/{args.epochs}: val nll={vm['nll']:.4f} acc={vm['top1_acc']:.4f} | winA10 nll={vm['win_a10_nll']:.4f} acc={vm['win_a10_top1_acc']:.4f} (best={best_ep})")
+            print(
+                f"  ep {ep:2d}/{args.epochs}: val combat_nll={vm['combat_nll']:.4f} cb_acc={vm['combat_top1_acc']:.4f} "
+                f"| cb_winA10 nll={vm['combat_win_a10_nll']:.4f} acc={vm['combat_win_a10_top1_acc']:.4f} "
+                f"| cl_acc={vm['colorless_top1_acc']:.4f} (best={best_ep})"
+            )
 
     if best_state is not None:
         model.load_state_dict(best_state)
     val_m = evaluate_ds(model, val_ds, device)
     test_m = evaluate_ds(model, test_ds, device)
-    print(f"\n=== HELD-OUT TEST === nll={test_m['nll']} acc={test_m['top1_acc']} | winA10 nll={test_m['win_a10_nll']} acc={test_m['win_a10_top1_acc']}")
+    print(
+        f"\n=== HELD-OUT TEST === all nll={test_m['nll']} acc={test_m['top1_acc']} "
+        f"| combat nll={test_m['combat_nll']} acc={test_m['combat_top1_acc']} "
+        f"| cb_winA10 nll={test_m['combat_win_a10_nll']} acc={test_m['combat_win_a10_top1_acc']} "
+        f"| cl n={test_m['colorless_n']} acc={test_m['colorless_top1_acc']}"
+    )
 
-    # Export parity refs
+    # Export parity refs (strictly non-masked combat rows so skip_logit matches runtime)
     inv_card = {v: k for k, v in meta["card_vocab"].items()}
     inv_relic = {v: k for k, v in meta["relic_vocab"].items()}
     model.eval()
     parity_refs = []
     with torch.no_grad():
-        for i in range(min(8, test_ds.n)):
+        for i in range(test_ds.n):
+            if len(parity_refs) >= 8:
+                break
+            if test_ds.mask_skip[i]:
+                continue
             logits = model(
-                torch.from_numpy(test_ds.d_ids[i:i+1]).to(device),
-                torch.from_numpy(test_ds.d_ext[i:i+1]).to(device),
-                torch.from_numpy(test_ds.d_msk[i:i+1]).to(device),
-                torch.from_numpy(test_ds.r_ids[i:i+1]).to(device),
-                torch.from_numpy(test_ds.r_msk[i:i+1]).to(device),
-                torch.from_numpy(test_ds.c_ids[i:i+1]).to(device),
-                torch.from_numpy(test_ds.c_ext[i:i+1]).to(device),
+                torch.from_numpy(test_ds.d_ids[i:i+1]).long().to(device),
+                torch.from_numpy(test_ds.d_ext[i:i+1]).float().to(device),
+                torch.from_numpy(test_ds.d_msk[i:i+1]).float().to(device),
+                torch.from_numpy(test_ds.r_ids[i:i+1]).long().to(device),
+                torch.from_numpy(test_ds.r_msk[i:i+1]).float().to(device),
+                torch.from_numpy(test_ds.c_ids[i:i+1]).long().to(device),
+                torch.from_numpy(test_ds.c_ext[i:i+1]).float().to(device),
                 torch.from_numpy(test_ds.c_msk[i:i+1]).to(device),
                 torch.from_numpy(test_ds.ctx[i:i+1]).to(device),
             )[0].cpu().numpy()

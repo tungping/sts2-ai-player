@@ -291,7 +291,10 @@ def main(argv=None) -> int:
         tmap = {}
         for ch in sh.CHARACTER_VOCAB:
             sub = os.path.join(root, ch.lower())
-            if os.path.isdir(sub):
+            flat_ch = os.path.join(root, f"combats_{ch.lower()}.jsonl")
+            if os.path.isfile(flat_ch):
+                tmap[ch] = [flat_ch]
+            elif os.path.isdir(sub):
                 tmap[ch] = [os.path.join(sub, "*.jsonl")]
             else:
                 tmap[ch] = [os.path.join(root, "*.jsonl")]

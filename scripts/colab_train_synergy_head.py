@@ -513,6 +513,9 @@ def main(argv=None) -> int:
     parser.add_argument("--lr", type=float, default=6e-4)
     parser.add_argument("--samples-per-run", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--upside-scale", type=float, default=1.0, help="Output scale stored in bundle config for delta_upside calibration")
+    parser.add_argument("--target-syn-std", type=float, default=0.0, help="If >0, auto-compute config.upside_scale = target / val_syn_std")
+    parser.add_argument("--max-val-per-run", type=int, default=0)
     args = parser.parse_args(argv)
 
     t0 = time.time()
@@ -532,8 +535,8 @@ def main(argv=None) -> int:
     max_tok = int(meta["max_tokens"])
     ent_dim = int(meta["entity_dim"])
     train_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "train.jsonl"), max_tok, ent_dim, max_per_run=max(args.samples_per_run, 5))
-    val_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "val.jsonl"), max_tok, ent_dim, max_per_run=0)
-    test_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "test.jsonl"), max_tok, ent_dim, max_per_run=0)
+    val_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "val.jsonl"), max_tok, ent_dim, max_per_run=args.max_val_per_run)
+    test_ds = TrajectoryDataset.from_jsonl(os.path.join(work_dir, "test.jsonl"), max_tok, ent_dim, max_per_run=args.max_val_per_run)
     print(f"[INFO] Loaded streaming float16 datasets: train={train_ds.n} val={val_ds.n} test={test_ds.n}")
 
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False)
@@ -681,6 +684,20 @@ def main(argv=None) -> int:
                 "syn": np.round(syn[0].cpu().numpy(), 6).tolist(),
             })
 
+    # Measure validation pure-synergy score std for calibration across human vs bot domains
+    model.eval()
+    syn_up_vals = []
+    with torch.no_grad():
+        for tok, msk, dc, rc, y_ff, y_ca, y_hl, sw, rg, ch in val_loader:
+            _, _, syn = model(tok.to(device), msk.to(device), dc.to(device), rc.to(device), baseline_only=False)
+            sup = 0.65 * syn[:, 1] + 0.35 * syn[:, 0] + 3.0 * syn[:, 2] - 0.15 * syn[:, 3]
+            syn_up_vals.append(sup.cpu().numpy())
+    syn_up_std = float(np.std(np.concatenate(syn_up_vals))) if syn_up_vals else 1.0
+    eff_upside_scale = float(args.upside_scale)
+    if args.target_syn_std > 0.0 and syn_up_std > 1e-4:
+        eff_upside_scale = round(min(1.0, args.target_syn_std / syn_up_std), 4)
+    print(f"[CALIB] val syn_up_std={syn_up_std:.4f}, stored config.upside_scale={eff_upside_scale}")
+
     build_id = str(meta["build_id"])
     bundle = {
         "bundle_version": "1.0.0",
@@ -698,6 +715,8 @@ def main(argv=None) -> int:
             "n_pma_seeds": 4,
             "d_pma_out": 16,
             "n_params": n_params,
+            "upside_scale": eff_upside_scale,
+            "val_syn_up_std": round(syn_up_std, 4),
         },
         "weights": model.export_weights_dict(),
     }
