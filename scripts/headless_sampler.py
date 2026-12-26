@@ -1959,9 +1959,9 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         "hp_before": int(p_snap["hp"]),
                         "max_hp": int(p_snap["max_hp"]),
                         "gold": int(p_snap["gold"]),
-                        "deck": copy.deepcopy(p_snap["deck"]),
-                        "relics": copy.deepcopy(p_snap["relics"]),
-                        "potions_before": copy.deepcopy(p_snap["potions"]),
+                        "deck": list(p_snap["deck"]),
+                        "relics": list(p_snap["relics"]),
+                        "potions_before": list(p_snap["potions"]),
                         "potions_used": [],
                         "turns": rnd,
                         "deck_summary": combat_value.summarize_deck_for_combat_value(p_snap["deck"]),
@@ -2480,6 +2480,138 @@ def write_records_atomic(records: List[Dict[str, Any]], output_path: str) -> int
     return len(records)
 
 
+def _build_policy_tag(explore_rate: float, risk_gate: bool, combat_value: bool, synergy_head: bool, explicit_tag: str = "") -> str:
+    if explicit_tag and explicit_tag.strip():
+        return explicit_tag.strip()
+    rg_suffix = ("_rg" if risk_gate else "") + ("_cv" if combat_value else "") + ("_syn" if synergy_head else "")
+    return (
+        f"headless_heuristic{rg_suffix}_exp{int(round(explore_rate * 100)):02d}"
+        if explore_rate > 0
+        else f"headless_heuristic{rg_suffix}"
+    )
+
+
+def build_batch_jobs(
+    batch_specs: List[Dict[str, Any]],
+    args: argparse.Namespace,
+    dll_path: str,
+    dotnet_bin: str,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Expands a list of task specs into `(task_states, interleaved_jobs)` so a single
+    persistent worker pool can execute multiple characters/suites with one cold boot
+    and balanced round-robin tail drain.
+    """
+    task_states: List[Dict[str, Any]] = []
+    per_task_jobs: List[List[Dict[str, Any]]] = []
+    for t_idx, spec in enumerate(batch_specs):
+        char = str(spec["character"])
+        asc = int(spec.get("ascension", args.ascension))
+        runs = int(spec.get("runs", args.runs))
+        start_idx = int(spec.get("start_index", args.start_index))
+        seed_prefix = str(spec["seed_prefix"])
+        explore_rate = float(spec.get("explore_rate", args.explore_rate))
+        build_id = str(spec.get("build_id", args.build_id))
+        risk_gate = bool(spec.get("risk_gate", args.risk_gate))
+        combat_value = bool(spec.get("combat_value", args.combat_value))
+        synergy_head = bool(spec.get("synergy_head", args.synergy_head))
+        no_telemetry = bool(spec.get("no_telemetry", args.no_telemetry))
+        no_macro = bool(spec.get("no_macro", args.no_macro))
+        record_turns = bool(spec.get("record_turns", args.record_turns))
+        policy_tag = _build_policy_tag(explore_rate, risk_gate, combat_value, synergy_head, str(spec.get("policy_tag") or args.policy_tag or ""))
+        output_path = str(spec.get("output_jsonl") or "") or (
+            telemetry_logger._resolve_telemetry_path(build_id, policy_tag, telemetry_dir=args.telemetry_dir)
+            if not no_telemetry
+            else ""
+        )
+        summary_json = str(spec.get("summary_json") or "")
+        name = str(spec.get("name") or f"{char}_a{asc}")
+
+        t_state = {
+            "task_idx": t_idx,
+            "name": name,
+            "character": char,
+            "ascension": asc,
+            "runs_requested": runs,
+            "policy_tag": policy_tag,
+            "no_telemetry": no_telemetry,
+            "output_path": output_path,
+            "summary_json": summary_json,
+            "results": [],
+            "total_combats": 0,
+            "total_macros": 0,
+            "wins": 0,
+            "completed": 0,
+            "errors": 0,
+        }
+        task_states.append(t_state)
+
+        jobs_i: List[Dict[str, Any]] = []
+        for i in range(start_idx, start_idx + runs):
+            jobs_i.append({
+                "_task_idx": t_idx,
+                "seed": f"{seed_prefix}_{i:04d}",
+                "character": char,
+                "ascension": asc,
+                "explore_rate": explore_rate,
+                "policy_tag": policy_tag,
+                "build_id": build_id,
+                "dll_path": dll_path,
+                "dotnet_bin": dotnet_bin,
+                "catalog_path": str(spec.get("catalog") or args.catalog),
+                "timeout_sec": float(spec.get("timeout", args.timeout)),
+                "recycle_every": max(1, int(spec.get("recycle_every", args.recycle_every))),
+                "record_macro": not no_macro,
+                "record_turns": record_turns,
+                "risk_gate": risk_gate,
+                "combat_value": combat_value,
+                "synergy_head": synergy_head,
+            })
+        per_task_jobs.append(jobs_i)
+
+    # Interleave jobs round-robin across tasks so slower chars don't bunch at the tail.
+    interleaved: List[Dict[str, Any]] = []
+    max_len = max((len(lst) for lst in per_task_jobs), default=0)
+    for k in range(max_len):
+        for lst in per_task_jobs:
+            if k < len(lst):
+                interleaved.append(lst[k])
+    return task_states, interleaved
+
+
+def _finalize_task_summary(t_state: Dict[str, Any], wall_sec: float) -> Dict[str, Any]:
+    results = t_state["results"]
+    completed = t_state["completed"]
+    runs_req = t_state["runs_requested"]
+    wins = t_state["wins"]
+    floors = [int(r.get("floor") or 0) for r in results if r.get("completed")]
+    avg_floor = round(sum(floors) / max(1, len(floors)), 2) if floors else 0.0
+    max_floor = max(floors) if floors else 0
+    summary = {
+        "character": t_state["character"],
+        "ascension": t_state["ascension"],
+        "runs_requested": runs_req,
+        "completed": completed,
+        "errors": t_state["errors"],
+        "wins": wins,
+        "win_rate": round(wins / max(1, completed), 4),
+        "avg_floor": avg_floor,
+        "max_floor": max_floor,
+        "total_combat_outcomes": t_state["total_combats"],
+        "total_macro_decisions": t_state["total_macros"],
+        "wall_sec": round(wall_sec, 2),
+        "sec_per_run_wall": round(wall_sec / max(1, runs_req), 3),
+        "policy_tag": t_state["policy_tag"],
+        "output_jsonl": None if t_state["no_telemetry"] else t_state["output_path"],
+        "runs": sorted(results, key=lambda r: r["seed"]),
+    }
+    if t_state["summary_json"]:
+        os.makedirs(os.path.dirname(os.path.abspath(t_state["summary_json"])), exist_ok=True)
+        with open(t_state["summary_json"], "w", encoding="utf-8") as fp:
+            json.dump(summary, fp, indent=2, ensure_ascii=False)
+    return summary
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run local parallel headless STS2 self-play sampling using sts2_auto engines."
@@ -2512,147 +2644,134 @@ def main() -> int:
     parser.add_argument("--combat-value", action="store_true", help="Enable Refine 1B Beam Search Leaf Value Model V_theta(s)")
     parser.add_argument("--synergy-head", action="store_true", help="Enable Refine 4 Set-Attention Synergy & Upside Head")
     parser.add_argument("--summary-json", default="", help="Optional path to save run summary JSON")
+    parser.add_argument(
+        "--batch-json",
+        default="",
+        help="Optional JSON file listing multiple character/suite task dicts to run in one persistent worker pool",
+    )
     args = parser.parse_args()
 
     dll_path = resolve_headless_dll(args.dll or None)
     dotnet_bin = find_dotnet(args.dotnet or None)
-    rg_suffix = ("_rg" if args.risk_gate else "") + ("_cv" if args.combat_value else "") + ("_syn" if args.synergy_head else "")
-    policy_tag = args.policy_tag.strip() or (
-        f"headless_heuristic{rg_suffix}_exp{int(round(args.explore_rate * 100)):02d}"
-        if args.explore_rate > 0
-        else f"headless_heuristic{rg_suffix}"
-    )
-    output_path = args.output_jsonl or telemetry_logger._resolve_telemetry_path(
-        args.build_id, policy_tag, telemetry_dir=args.telemetry_dir
-    )
 
-    jobs = []
-    for i in range(args.start_index, args.start_index + args.runs):
-        jobs.append({
-            "seed": f"{args.seed_prefix}_{i:04d}",
+    if args.batch_json:
+        with open(args.batch_json, "r", encoding="utf-8") as fp:
+            raw_batch = json.load(fp)
+        batch_specs = raw_batch.get("tasks") if isinstance(raw_batch, dict) else raw_batch
+        if not isinstance(batch_specs, list) or not batch_specs:
+            raise ValueError("--batch-json must contain a non-empty list of task dicts")
+        task_states, jobs = build_batch_jobs(batch_specs, args, dll_path, dotnet_bin)
+        print(
+            f"[headless_sampler] batch tasks={len(task_states)} total_runs={len(jobs)} "
+            f"workers={args.workers} recycle_every={max(1, int(args.recycle_every))}"
+        )
+        print(f"[headless_sampler] dll={dll_path}")
+    else:
+        single_spec = {
+            "name": f"{args.character}_a{args.ascension}",
             "character": args.character,
             "ascension": args.ascension,
+            "runs": args.runs,
+            "start_index": args.start_index,
+            "seed_prefix": args.seed_prefix,
             "explore_rate": args.explore_rate,
-            "policy_tag": policy_tag,
+            "policy_tag": args.policy_tag,
             "build_id": args.build_id,
-            "dll_path": dll_path,
-            "dotnet_bin": dotnet_bin,
-            "catalog_path": args.catalog,
-            "timeout_sec": args.timeout,
-            "recycle_every": max(1, int(args.recycle_every)),
-            "record_macro": not args.no_macro,
-            "record_turns": bool(args.record_turns),
-            "risk_gate": bool(args.risk_gate),
-            "combat_value": bool(args.combat_value),
-            "synergy_head": bool(args.synergy_head),
-        })
+            "output_jsonl": args.output_jsonl,
+            "no_telemetry": args.no_telemetry,
+            "no_macro": args.no_macro,
+            "record_turns": args.record_turns,
+            "risk_gate": args.risk_gate,
+            "combat_value": args.combat_value,
+            "synergy_head": args.synergy_head,
+            "summary_json": args.summary_json,
+        }
+        task_states, jobs = build_batch_jobs([single_spec], args, dll_path, dotnet_bin)
+        t0_info = task_states[0]
+        print(
+            f"[headless_sampler] character={args.character} A{args.ascension} runs={args.runs} "
+            f"workers={args.workers} explore={args.explore_rate:.2f} policy_tag={t0_info['policy_tag']}"
+        )
+        print(f"[headless_sampler] dll={dll_path}")
+        if not args.no_telemetry:
+            print(f"[headless_sampler] output={t0_info['output_path']}")
 
-    print(
-        f"[headless_sampler] character={args.character} A{args.ascension} runs={args.runs} "
-        f"workers={args.workers} explore={args.explore_rate:.2f} policy_tag={policy_tag}"
-    )
-    print(f"[headless_sampler] dll={dll_path}")
-    if not args.no_telemetry:
-        print(f"[headless_sampler] output={output_path}")
+    if not jobs:
+        for t_state in task_states:
+            _finalize_task_summary(t_state, 0.0)
+        return 0
 
     t_wall = time.monotonic()
-    results: List[Dict[str, Any]] = []
-    total_combats = 0
-    total_macros = 0
-    wins = 0
-    completed = 0
-    errors = 0
+
+    def _record_result(t_idx: int, res: Dict[str, Any], done_cnt: int) -> None:
+        t_state = task_states[t_idx]
+        recs = res.pop("records", [])
+        if not t_state["no_telemetry"] and t_state["output_path"]:
+            write_records_atomic(recs, t_state["output_path"])
+        t_state["results"].append(res)
+        t_state["total_combats"] += int(res.get("combats") or 0)
+        t_state["total_macros"] += int(res.get("macros") or 0)
+        if res.get("completed"):
+            t_state["completed"] += 1
+        else:
+            t_state["errors"] += 1
+        if res.get("victory"):
+            t_state["wins"] += 1
+        status = "WIN" if res.get("victory") else ("LOSS" if res.get("completed") else f"ERR({res.get('error')})")
+        print(
+            f"  [{done_cnt:3d}/{len(jobs)}] {res['seed']}: {status} | "
+            f"A{res.get('act', '?')} F{res.get('floor', '?')} | "
+            f"combats={res.get('combats', 0)} steps={res.get('steps', 0)} ({res.get('elapsed_sec', 0):.1f}s)",
+            flush=True,
+        )
 
     max_workers = max(1, min(args.workers, len(jobs)))
     if max_workers == 1:
         try:
-            for idx, job in enumerate(jobs, 1):
+            for done_cnt, job in enumerate(jobs, 1):
+                t_idx = int(job["_task_idx"])
                 res = run_single_episode(job)
-                recs = res.pop("records", [])
-                if not args.no_telemetry:
-                    write_records_atomic(recs, output_path)
-                results.append(res)
-                total_combats += int(res.get("combats") or 0)
-                total_macros += int(res.get("macros") or 0)
-                if res.get("completed"):
-                    completed += 1
-                else:
-                    errors += 1
-                if res.get("victory"):
-                    wins += 1
-                status = "WIN" if res.get("victory") else ("LOSS" if res.get("completed") else f"ERR({res.get('error')})")
-                print(
-                    f"  [{idx:3d}/{len(jobs)}] {res['seed']}: {status} | "
-                    f"A{res.get('act', '?')} F{res.get('floor', '?')} | "
-                    f"combats={res.get('combats', 0)} steps={res.get('steps', 0)} ({res.get('elapsed_sec', 0):.1f}s)",
-                    flush=True,
-                )
+                _record_result(t_idx, res, done_cnt)
         finally:
             _close_worker_sim()
     else:
         with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as pool:
-            fut_map = {pool.submit(run_single_episode, job): job["seed"] for job in jobs}
+            fut_map = {pool.submit(run_single_episode, job): int(job["_task_idx"]) for job in jobs}
             done_cnt = 0
             for fut in concurrent.futures.as_completed(fut_map):
                 done_cnt += 1
-                res = fut.result()
-                recs = res.pop("records", [])
-                if not args.no_telemetry:
-                    write_records_atomic(recs, output_path)
-                results.append(res)
-                total_combats += int(res.get("combats") or 0)
-                total_macros += int(res.get("macros") or 0)
-                if res.get("completed"):
-                    completed += 1
-                else:
-                    errors += 1
-                if res.get("victory"):
-                    wins += 1
-                status = "WIN" if res.get("victory") else ("LOSS" if res.get("completed") else f"ERR({res.get('error')})")
-                print(
-                    f"  [{done_cnt:3d}/{len(jobs)}] {res['seed']}: {status} | "
-                    f"A{res.get('act', '?')} F{res.get('floor', '?')} | "
-                    f"combats={res.get('combats', 0)} steps={res.get('steps', 0)} ({res.get('elapsed_sec', 0):.1f}s)",
-                    flush=True,
-                )
+                t_idx = fut_map[fut]
+                _record_result(t_idx, fut.result(), done_cnt)
 
     wall_sec = round(time.monotonic() - t_wall, 2)
-    floors = [int(r.get("floor") or 0) for r in results if r.get("completed")]
-    avg_floor = round(sum(floors) / max(1, len(floors)), 2) if floors else 0.0
-    max_floor = max(floors) if floors else 0
+    total_completed = sum(t["completed"] for t in task_states)
+    total_req = sum(t["runs_requested"] for t in task_states)
+    total_errors = sum(t["errors"] for t in task_states)
+    total_wins = sum(t["wins"] for t in task_states)
+    total_combats = sum(t["total_combats"] for t in task_states)
+    total_macros = sum(t["total_macros"] for t in task_states)
+    all_floors = [int(r.get("floor") or 0) for t in task_states for r in t["results"] if r.get("completed")]
+    avg_floor = round(sum(all_floors) / max(1, len(all_floors)), 2) if all_floors else 0.0
+    max_floor = max(all_floors) if all_floors else 0
 
-    summary = {
-        "character": args.character,
-        "ascension": args.ascension,
-        "runs_requested": args.runs,
-        "completed": completed,
-        "errors": errors,
-        "wins": wins,
-        "win_rate": round(wins / max(1, completed), 4),
-        "avg_floor": avg_floor,
-        "max_floor": max_floor,
-        "total_combat_outcomes": total_combats,
-        "total_macro_decisions": total_macros,
-        "wall_sec": wall_sec,
-        "sec_per_run_wall": round(wall_sec / max(1, args.runs), 3),
-        "policy_tag": policy_tag,
-        "output_jsonl": None if args.no_telemetry else output_path,
-        "runs": sorted(results, key=lambda r: r["seed"]),
-    }
+    for t_state in task_states:
+        share_wall = wall_sec * (t_state["runs_requested"] / max(1, total_req))
+        s_obj = _finalize_task_summary(t_state, share_wall)
+        if len(task_states) > 1:
+            print(
+                f"  [TASK] {t_state['name']} ({t_state['character']} A{t_state['ascension']}): "
+                f"completed={s_obj['completed']}/{s_obj['runs_requested']} errors={s_obj['errors']} "
+                f"avg_floor={s_obj['avg_floor']} max_floor={s_obj['max_floor']}"
+            )
 
     print("=" * 72)
     print(
-        f"[SUMMARY] completed={completed}/{args.runs} errors={errors} wins={wins} "
-        f"({summary['win_rate']*100:.1f}%) avg_floor={avg_floor} max_floor={max_floor} "
-        f"combats={total_combats} macros={total_macros} wall={wall_sec}s ({summary['sec_per_run_wall']}s/run)"
+        f"[SUMMARY] completed={total_completed}/{total_req} errors={total_errors} wins={total_wins} "
+        f"({(total_wins / max(1, total_completed))*100:.1f}%) avg_floor={avg_floor} max_floor={max_floor} "
+        f"combats={total_combats} macros={total_macros} wall={wall_sec}s ({wall_sec / max(1, total_req):.3f}s/run)"
     )
 
-    if args.summary_json:
-        os.makedirs(os.path.dirname(os.path.abspath(args.summary_json)), exist_ok=True)
-        with open(args.summary_json, "w", encoding="utf-8") as fp:
-            json.dump(summary, fp, indent=2, ensure_ascii=False)
-
-    return 0 if completed == args.runs else 1
+    return 0 if total_completed == total_req else 1
 
 
 if __name__ == "__main__":

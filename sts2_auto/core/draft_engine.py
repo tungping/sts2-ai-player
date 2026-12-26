@@ -547,7 +547,32 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     return round(max(15.0, min(115.0, score)), 1)
 
 
+_ARCHETYPE_CACHE = {}
+
+
 def analyze_deck_archetype(deck, character=""):
+    ckey = None
+    if deck:
+        ckey = (
+            str(character or "").upper().strip(),
+            tuple(
+                (
+                    card.get("id", ""),
+                    card.get("name", ""),
+                    card.get("type", ""),
+                    str(card.get("cost", "1")),
+                    str(card.get("star_cost", "")),
+                    card.get("description", ""),
+                )
+                for card in deck
+            ),
+        )
+        cached = _ARCHETYPE_CACHE.get(ckey)
+        if cached is not None:
+            res = dict(cached)
+            res["synergies"] = set(cached["synergies"])
+            res["card_counts"] = dict(cached["card_counts"])
+            return res
     analysis = {
         "total_cards": len(deck),
         "attacks": 0,
@@ -725,6 +750,13 @@ def analyze_deck_archetype(deck, character=""):
 
     if analysis["numeric_cost_cnt"] > 0:
         analysis["avg_cost"] = round(analysis["numeric_cost_sum"] / analysis["numeric_cost_cnt"], 2)
+    if ckey is not None:
+        if len(_ARCHETYPE_CACHE) >= 512:
+            _ARCHETYPE_CACHE.clear()
+        stored = dict(analysis)
+        stored["synergies"] = frozenset(analysis["synergies"])
+        stored["card_counts"] = dict(analysis["card_counts"])
+        _ARCHETYPE_CACHE[ckey] = stored
     return analysis
 
 

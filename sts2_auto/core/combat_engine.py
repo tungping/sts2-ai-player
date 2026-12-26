@@ -109,26 +109,45 @@ def _exit_lookup_cache() -> None:
         _SCOPED_ESTATUS_CACHE.clear()
 
 
+_STATUS_MATCH_CACHE: Dict[Tuple[str, str, str], bool] = {}
+_NORM_CARD_ID_CACHE: Dict[str, str] = {}
+
+
 def _status_matches_keyword(sid: str, sname: str, kw: str) -> bool:
-    sid = sid.strip().upper() if isinstance(sid, str) else str(sid or "").strip().upper()
-    sname = sname.strip().upper() if isinstance(sname, str) else str(sname or "").strip().upper()
-    kw = kw.strip().upper() if isinstance(kw, str) else str(kw or "").strip().upper()
-    if sid == kw or sname == kw:
-        return True
-    if kw in _SIGNED_STATUS_IDS:
-        if "LOSE_" in sid or "TEMPORARY_" in sid or "TEMP_" in sid:
-            return False
-        if (
-            sid == f"{kw}_POWER"
-            or sid.endswith("." + kw)
-            or sid.endswith("." + f"{kw}_POWER")
-            or (sname and sname == f"{kw}_POWER")
+    if isinstance(sid, str) and isinstance(sname, str) and isinstance(kw, str):
+        ck = (sid, sname, kw)
+        hit = _STATUS_MATCH_CACHE.get(ck)
+        if hit is not None:
+            return hit
+        sid_n = sid.strip().upper()
+        sname_n = sname.strip().upper()
+        kw_n = kw.strip().upper()
+    else:
+        ck = None
+        sid_n = sid.strip().upper() if isinstance(sid, str) else str(sid or "").strip().upper()
+        sname_n = sname.strip().upper() if isinstance(sname, str) else str(sname or "").strip().upper()
+        kw_n = kw.strip().upper() if isinstance(kw, str) else str(kw or "").strip().upper()
+    if sid_n == kw_n or sname_n == kw_n:
+        res = True
+    elif kw_n in _SIGNED_STATUS_IDS:
+        if "LOSE_" in sid_n or "TEMPORARY_" in sid_n or "TEMP_" in sid_n:
+            res = False
+        elif (
+            sid_n == f"{kw_n}_POWER"
+            or sid_n.endswith("." + kw_n)
+            or sid_n.endswith("." + f"{kw_n}_POWER")
+            or (sname_n and sname_n == f"{kw_n}_POWER")
         ):
-            return True
-        return False
-    if sid.endswith("." + kw) or sid.endswith("_" + kw):
-        return True
-    return (kw in sid) or (kw in sname)
+            res = True
+        else:
+            res = False
+    elif sid_n.endswith("." + kw_n) or sid_n.endswith("_" + kw_n):
+        res = True
+    else:
+        res = (kw_n in sid_n) or (kw_n in sname_n)
+    if ck is not None and len(_STATUS_MATCH_CACHE) < 8192:
+        _STATUS_MATCH_CACHE[ck] = res
+    return res
 
 
 def get_enemy_status_amount(enemy, keyword):
@@ -2139,6 +2158,38 @@ def solve_lethal_knapsack(
     allow_post_attack_doom=False,
     max_cards_to_play=None,
 ):
+    _enter_lookup_cache()
+    try:
+        return _solve_lethal_knapsack_impl(
+            hand=hand,
+            energy=energy,
+            stars=stars,
+            enemy=enemy,
+            orbs=orbs,
+            alive_enemy_count=alive_enemy_count,
+            alive_enemies=alive_enemies,
+            player=player,
+            round_num=round_num,
+            allow_post_attack_doom=allow_post_attack_doom,
+            max_cards_to_play=max_cards_to_play,
+        )
+    finally:
+        _exit_lookup_cache()
+
+
+def _solve_lethal_knapsack_impl(
+    hand,
+    energy,
+    stars,
+    enemy,
+    orbs=None,
+    alive_enemy_count=1,
+    alive_enemies=None,
+    player=None,
+    round_num=1,
+    allow_post_attack_doom=False,
+    max_cards_to_play=None,
+):
     """
     Energy & Star-constrained Knapsack Lethal Solver.
     Accounts for:
@@ -3246,6 +3297,14 @@ def _clamp_float(val: Any, lo: float, hi: float, default: float = 0.0) -> float:
 
 
 def _norm_card_id(cid: Any) -> str:
+    if isinstance(cid, str):
+        hit = _NORM_CARD_ID_CACHE.get(cid)
+        if hit is not None:
+            return hit
+        res = cid.upper().replace("CARD.", "").strip()
+        if len(_NORM_CARD_ID_CACHE) < 2048:
+            _NORM_CARD_ID_CACHE[cid] = res
+        return res
     return str(cid or "").upper().replace("CARD.", "").strip()
 
 

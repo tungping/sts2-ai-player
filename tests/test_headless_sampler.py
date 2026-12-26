@@ -427,6 +427,38 @@ class TestHeadlessSamplerAdapter(unittest.TestCase):
         self.assertEqual(act2, "select_cards")
         self.assertEqual(idxs2, [1])  # Picks 2-cost Master Planner!
 
+    def test_build_batch_jobs_interleaves_tasks_and_preserves_overrides(self):
+        import argparse
+        args = argparse.Namespace(
+            ascension=10,
+            runs=2,
+            start_index=0,
+            explore_rate=0.0,
+            policy_tag="",
+            build_id="v0.115.0",
+            catalog="cat.json",
+            telemetry_dir="/tmp/tel",
+            no_telemetry=True,
+            no_macro=False,
+            record_turns=False,
+            timeout=25.0,
+            recycle_every=50,
+            risk_gate=True,
+            combat_value=True,
+            synergy_head=True,
+        )
+        specs = [
+            {"name": "s1_ic", "character": "Ironclad", "seed_prefix": "p_ic", "runs": 2},
+            {"name": "s1_df", "character": "Defect", "seed_prefix": "p_df", "runs": 2, "explore_rate": 0.2},
+        ]
+        t_states, jobs = hs.build_batch_jobs(specs, args, "sim.dll", "dotnet")
+        self.assertEqual(len(t_states), 2)
+        self.assertEqual([j["seed"] for j in jobs], ["p_ic_0000", "p_df_0000", "p_ic_0001", "p_df_0001"])
+        self.assertEqual(jobs[0]["explore_rate"], 0.0)
+        self.assertEqual(jobs[1]["explore_rate"], 0.2)
+        self.assertEqual(t_states[0]["policy_tag"], "headless_heuristic_rg_cv_syn")
+        self.assertEqual(t_states[1]["policy_tag"], "headless_heuristic_rg_cv_syn_exp20")
+
 
 if __name__ == "__main__":
     unittest.main()

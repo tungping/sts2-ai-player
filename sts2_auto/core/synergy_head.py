@@ -861,15 +861,25 @@ class SynergyHeadModel:
         if skip_eval.get("available") == 0.0:
             return {"available": False}
         cands: List[Dict[str, Any]] = []
+        eval_cache: Dict[Tuple[str, bool, str], Dict[str, float]] = {}
         for c in candidate_cards:
-            hyp_deck = list(base_deck) + [copy.deepcopy(c)]
-            c_eval = self.evaluate_state(
-                deck=hyp_deck, relics=relics, potions=potions,
-                character=character, act=act, floor=floor, ascension=ascension,
-                hp=hp, max_hp=max_hp, gold=gold,
-            )
+            cid = fe._norm_id(c.get("id") or c.get("card_id") or c.get("name"))
+            cname = str(c.get("name") or cid)
+            is_upg = bool(c.get("is_upgraded") or c.get("upgraded") or "+" in cname)
+            raw_enc = c.get("enchantment")
+            enc_id = fe._norm_id(raw_enc.get("id") if isinstance(raw_enc, dict) else raw_enc)
+            ck = (cid, is_upg, enc_id)
+            c_eval = eval_cache.get(ck)
+            if c_eval is None:
+                hyp_deck = list(base_deck) + [c]
+                c_eval = self.evaluate_state(
+                    deck=hyp_deck, relics=relics, potions=potions,
+                    character=character, act=act, floor=floor, ascension=ascension,
+                    hp=hp, max_hp=max_hp, gold=gold,
+                )
+                eval_cache[ck] = c_eval
             cands.append({
-                "id": fe._norm_id(c.get("id") or c.get("card_id") or c.get("name")),
+                "id": cid,
                 "name": str(c.get("name") or c.get("id") or ""),
                 "delta_upside_p80": round(c_eval["synergy_p80_floors"] - skip_eval["synergy_p80_floors"], 3),
                 "delta_upside_p50": round(c_eval["synergy_p50_floors"] - skip_eval["synergy_p50_floors"], 3),
