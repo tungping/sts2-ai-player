@@ -205,6 +205,42 @@ class TestDraftWave1Fixes(unittest.TestCase):
         self.assertGreaterEqual(de.evaluate_card_dynamic_semantics(malaise), 82.0)
         self.assertLessEqual(de.evaluate_card_dynamic_semantics(mp_card), 50.0)
 
+    def test_wave2_slow_scaling_tiered_and_no_sleight_double_penalty(self):
+        necro_0_debuff = (
+            [{"id": "STRIKE_NECROBINDER", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage."}] * 4
+            + [{"id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."}] * 4
+            + [{"id": "BODYGUARD", "name": "Bodyguard", "type": "Skill", "cost": "1", "description": "Summon 5."}]
+            + [{"id": "UNLEASH", "name": "Unleash", "type": "Attack", "cost": "1", "description": "Osty deals 6 damage."}]
+        )
+        sleight = {
+            "id": "SLEIGHT_OF_FLESH",
+            "name": "Sleight of Flesh",
+            "type": "Power",
+            "rarity": "Uncommon",
+            "cost": "2",
+            "description": "Whenever you apply a debuff to an enemy, they take 9 damage.",
+        }
+        demesne = {
+            "id": "DEMESNE",
+            "name": "Demesne",
+            "type": "Power",
+            "rarity": "Rare",
+            "cost": "3",
+            "description": "Ethereal. At the start of your turn, gain [necrobinder_energy_icon.png] and draw 1 additional card.",
+        }
+        # Previously: -45 - 52.5 = -97.5 on Sleight (<= 10) and -52.5 on Demesne (<= 20).
+        # Now: Sleight takes only its single -45 synergy deficit (no extra slow-scaling stack), and 3-cost Demesne takes -30 (not -52.5).
+        self.assertGreaterEqual(de.evaluate_card(sleight, deck=necro_0_debuff, character="NECROBINDER"), 20.0)
+        self.assertGreaterEqual(de.evaluate_card(demesne, deck=necro_0_debuff, character="NECROBINDER"), 35.0)
+        self.assertGreaterEqual(
+            de.evaluate_card(
+                {"id": "WELL_LAID_PLANS", "name": "Well-Laid Plans", "type": "Power", "rarity": "Rare", "cost": "2", "description": "At the end of your turn, you no longer discard your Hand."},
+                deck=self._silent_early_deck(),
+                character="SILENT",
+            ),
+            40.0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

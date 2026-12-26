@@ -1110,6 +1110,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 score -= 18 * (star_deficit - 1)
 
     # === SYNERGY ADJUSTMENTS ===
+    _skip_slow_scaling_pen = False
     if not is_reworked:
         if cid == "ACCURACY":
             score += 35 if "SILENT_SHIV" in synergies else -45
@@ -1160,8 +1161,15 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             if "IRONCLAD_EXHAUST" in synergies:
                 score += 20
         elif cid == "SLEIGHT_OF_FLESH":
-            if arch.get("necro_debuffers", 0) < 2:
+            nd_cnt = arch.get("necro_debuffers", 0)
+            if nd_cnt == 0:
                 score -= 45
+                _skip_slow_scaling_pen = True
+            elif nd_cnt == 1:
+                score -= 20
+                _skip_slow_scaling_pen = True
+            elif nd_cnt >= 3:
+                score += 14
         if cid in {"GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "VENERATE", "THE_SEALED_THRONE"}:
             _is_pure_delayed_star_gen = (
                 "next turn, gain" in desc
@@ -1196,16 +1204,23 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     non_starter_atks = arch.get("non_starter_attacks", 0)
     tempo_atks = arch.get("tempo_attacks", 0)
 
-    # 1A. Early Act 1 Slow/High-Cost Scaling Penalty: keep Act 2/3 ceiling high without bricking F1-F10 hands.
+    # 1A. Early Act 1 Slow/High-Cost Scaling Penalty: keep Act 2/3 ceiling viable without bricking F1-F10 hands.
+    # Tier penalty by card cost (3-cost vs 2-cost Power) and avoid double-stacking when a card already took a synergy deficit penalty.
     is_slow_scaling = (
         (c_cost >= 3 and (ctype == "Power" or cid in {"REAPER_FORM", "ECHO_FORM", "SERPENT_FORM", "DEMESNE", "VOID_FORM", "END_OF_DAYS", "VOLTAIC", "OUTBREAK", "HOWL_FROM_BEYOND", "REANIMATE", "BARRICADE", "CREATIVE_AI", "NIGHTMARE", "BULLET_TIME", "DEMON_FORM"}))
         or (c_cost == 2 and ctype == "Power" and cid not in {"BUFFER", "NECRO_MASTERY", "PYRE", "FAN_OF_KNIVES"})
     )
-    if is_slow_scaling and cur_act == 1:
-        if cur_floor <= 5 and tempo_atks < tempo_sat_cnt:
-            score -= round(42.0 * act1_tempo_w, 1)
-        elif cur_floor < scaling_pivot or tempo_atks < tempo_sat_cnt:
-            score -= round(26.0 * act1_tempo_w, 1)
+    if is_slow_scaling and cur_act == 1 and not _skip_slow_scaling_pen:
+        if c_cost >= 3:
+            if cur_floor <= 5 and tempo_atks < tempo_sat_cnt:
+                score -= round(24.0 * act1_tempo_w, 1)
+            elif cur_floor < scaling_pivot or tempo_atks < tempo_sat_cnt:
+                score -= round(14.0 * act1_tempo_w, 1)
+        else:
+            if cur_floor <= 5 and tempo_atks < tempo_sat_cnt:
+                score -= round(14.0 * act1_tempo_w, 1)
+            elif cur_floor < scaling_pivot or tempo_atks < tempo_sat_cnt:
+                score -= round(8.0 * act1_tempo_w, 1)
 
     # 1B. Tempo Attack Boost (0..1 cards) & Soft Saturation (never penalize AoE/debuff/multi-hit/scaling attacks)
     _atk_atomic = sieve_card_text(c, in_combat=False).get("atomic", {}) if ctype == "Attack" else {}
