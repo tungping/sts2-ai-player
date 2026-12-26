@@ -670,6 +670,35 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
     except Exception:
         dr_card_adj = {}
 
+    adv_card_adj = {}
+    try:
+        from . import advantage_head
+        _syn_fool_fallback = (
+            (not syn_card_adj)
+            and str(character or "").upper().strip() == "FOOL"
+            and synergy_head.is_synergy_head_cruise_enabled()
+        )
+        if (advantage_head.is_advantage_head_enabled() or _syn_fool_fallback) and deck and cards:
+            adv_model = advantage_head.load_advantage_head(build_id=cr_bid)
+            if adv_model is not None:
+                adv_card_adj = advantage_head.score_card_reward_advantage_adjustment(
+                    adv_model,
+                    base_deck=deck,
+                    candidate_cards=cards,
+                    relics=relics,
+                    potions=player.get("potions"),
+                    character=character,
+                    act=cr_act_i,
+                    floor=cr_fl_i,
+                    ascension=cr_asc_i,
+                    hp=int(player.get("hp") or 50),
+                    max_hp=max(1, int(player.get("max_hp") or 70)),
+                    gold=int(player.get("gold") or 0),
+                    rg_adjustments=rg_card_adj,
+                )
+    except Exception:
+        adv_card_adj = {}
+
     best_card = None
     best_score = -999
     best_pre_syn_score = -999
@@ -689,6 +718,9 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         s_adj = syn_card_adj.get(c_idx_k)
         if isinstance(s_adj, dict):
             score += float(s_adj.get("bonus") or 0.0)
+        a_adj = adv_card_adj.get(c_idx_k)
+        if isinstance(a_adj, dict):
+            score += float(a_adj.get("bonus") or 0.0)
         d_adj = dr_card_adj.get(c_idx_k)
         if isinstance(d_adj, dict):
             score += float(d_adj.get("bonus") or 0.0)
