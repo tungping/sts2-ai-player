@@ -835,7 +835,7 @@ def analyze_deck_archetype(deck, character=""):
             analysis["synergies"].add("IRONCLAD_STRENGTH")
 
         # Fool v0.115.0 native archetype tracking (Arrow/Shot saturation, Melody types, Sadness payoffs)
-        if "shoot an arrow" in desc or (not desc and card_id in {
+        if ("shoot an arrow" in desc and "whenever you shoot an arrow" not in desc) or (not desc and card_id in {
             "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT", "RAIN_SHOT",
             "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT", "MELODIC_SHOT",
             "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
@@ -1316,7 +1316,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             if arch.get("forge_cards", 0) >= 1:
                 score += 18
         # Fool Arrow/Shot saturation & Melody payoff synergies (v0.115.0)
-        _is_fool_shot = "shoot an arrow" in desc or (not desc and cid in {
+        _is_fool_shot = ("shoot an arrow" in desc and "whenever you shoot an arrow" not in desc) or (not desc and cid in {
             "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT", "RAIN_SHOT",
             "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT", "MELODIC_SHOT",
             "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",

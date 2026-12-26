@@ -356,6 +356,13 @@ def score_card_reward_advantage_adjustment(
         allow_set = {x.strip().upper() for x in allow_raw.split(",") if x.strip()}
         if char_u not in allow_set:
             return {}
+    min_floor_raw = os.environ.get("STS2_ADV_MIN_FLOOR", "").strip()
+    if min_floor_raw:
+        try:
+            if int(floor) < int(min_floor_raw):
+                return {}
+        except ValueError:
+            pass
     res = model.evaluate_card_candidates_advantage(
         base_deck=base_deck,
         candidate_cards=candidate_cards,

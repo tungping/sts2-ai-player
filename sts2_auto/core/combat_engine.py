@@ -861,6 +861,8 @@ def _detect_draw_pile_tutor_mode(card: Dict[str, Any]) -> Optional[str]:
         return "Skill"
     if cid == "SECRET_WEAPON" or ("put an attack from your draw pile into your hand" in desc_low):
         return "Attack"
+    if cid == "LOCKED_IN" or ("put a card that can shoot from your draw pile into your hand" in desc_low):
+        return "Shoot"
     if cid == "WISH" or ("put a card from your draw pile into your hand" in desc_low):
         return "Any"
     return None
@@ -892,6 +894,8 @@ def _evaluate_tutor_candidates(
         if tutor_mode == "Skill" and dtype != "skill":
             continue
         if tutor_mode == "Attack" and dtype != "attack":
+            continue
+        if tutor_mode == "Shoot" and not _card_shoots_arrow(dc):
             continue
         if tutor_mode == "Any" and (_is_status_or_curse_card(dc) or "unplayable" in str(dc.get("description") or "").lower()):
             continue
@@ -3613,7 +3617,10 @@ def _card_shoots_arrow(card: Dict[str, Any]) -> bool:
     cid = str(card.get("id") or "").upper().replace("CARD.", "").strip()
     if cid in _ARROW_SHOT_CARD_IDS:
         return True
-    return "shoot an arrow" in str(card.get("description") or "").lower()
+    desc_low = str(card.get("description") or "").lower()
+    if "whenever you shoot an arrow" in desc_low:
+        return False
+    return "shoot an arrow" in desc_low
 
 
 def _card_dislodges_arrow(card: Dict[str, Any]) -> bool:
@@ -3817,6 +3824,8 @@ def _estimate_stretch_gain(card: Dict[str, Any], dmg_dealt: Optional[int] = None
         return 0
     if cid == "BLOSSOM_SHOT" or ("gain stretch equal to" in desc_low and "damage dealt" in desc_low):
         return max(0, int(dmg_dealt)) if dmg_dealt is not None else 0
+    if re.search(r"start of your (?:next )?turn,?\s*gain\s+\d+\s+stretch", desc_low):
+        return 0
     m_st = re.search(r"gain\s+(\d+)\s+stretch", desc_low)
     if m_st:
         return int(m_st.group(1))
@@ -7926,6 +7935,7 @@ def _expand_sim_beam_candidates(
                 continue
             hit_targets = new_enemies if is_aoe else [t_en]
             _pre_t_hp_rain = t_en["hp"] if (norm_cid == "RAIN_SHOT" and t_en) else 0
+            _pre_t_hp_timber = t_en["hp"] if (norm_cid == "TIMBER" and t_en) else 0
             _pre_t_hp_fist = t_en["hp"] if (deferred_post_dmg_blk > 0 and t_en) else 0
             is_blossom_stretch = (norm_cid == "BLOSSOM_SHOT") or ("gain stretch equal to" in desc_low and "damage dealt" in desc_low)
             _pre_t_hp_blossom = t_en["hp"] if (is_blossom_stretch and t_en) else 0
@@ -8147,6 +8157,12 @@ def _expand_sim_beam_candidates(
                         for hen in new_enemies:
                             if hen["id"] != t_en["id"] and not is_enemy_dead_pre_attack(hen, cur_accel, sim_node=sim):
                                 _apply_sim_damage_to_enemy(hen, rain_splash, hits=1, blockable=True, count_hit=False)
+                if norm_cid == "TIMBER" and t_en and t_en["hp"] <= 0 and _pre_t_hp_timber > 0:
+                    _m_tmb = re.search(r"kills?\s+an\s+enemy,\s*deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", desc_low)
+                    timber_splash = int(_m_tmb.group(1)) if _m_tmb else (35 if is_upg else 30)
+                    for hen in new_enemies:
+                        if hen["id"] != t_en["id"] and not is_enemy_dead_pre_attack(hen, cur_accel, sim_node=sim):
+                            _apply_sim_damage_to_enemy(hen, timber_splash, hits=1, blockable=True, count_hit=False)
                 if is_blossom_stretch and t_en:
                     blossom_hp_dmg = max(0, _pre_t_hp_blossom - t_en["hp"])
                     if blossom_hp_dmg > 0:

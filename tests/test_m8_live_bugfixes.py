@@ -2205,7 +2205,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         fshot_21 = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 21 damage.", idx=0)
         strike_6 = _make_card("STRIKE_FOOL", "Strike", cost=1, desc="Deal 6 damage.", idx=1)
         defend_5 = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self")
-        honing = _make_card("HONING", "Honing", ctype="Power", cost=3, desc="Arrows deal 50% additional damage.", idx=3, target_type="Self")
+        honing = _make_card("HONING", "Honing", ctype="Power", cost=3, desc="Arrows deal double damage.", idx=3, target_type="Self")
         adv_laga = build_combat_advisor({
             "state_type": "boss",
             "battle": {"round": 1, "is_play_phase": True, "enemies": [lagavulin_matriarch]},
