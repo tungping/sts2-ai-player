@@ -75,6 +75,8 @@ def summarize_rollouts(outcomes: Sequence[RolloutOutcome]) -> Dict[str, Any]:
     if n == 0:
         return {"n": 0, "win_rate": 0.0, "win_se": 0.0, "mean_hp_loss": 0.0, "hp_loss_se": 0.0, "mean_rounds": 0.0, "errors": 0}
     wins = sum(1 for o in outcomes if o.outcome == "won")
+    wiped = sum(1 for o in outcomes if o.outcome == "wiped")
+    aborted = sum(1 for o in outcomes if o.outcome == "aborted")
     errs = sum(1 for o in outcomes if o.outcome in ("error", "truncated"))
     losses = [float(o.hp_loss) for o in outcomes]
     rounds = [float(o.rounds) for o in outcomes]
@@ -90,6 +92,8 @@ def summarize_rollouts(outcomes: Sequence[RolloutOutcome]) -> Dict[str, Any]:
     return {
         "n": n,
         "wins": wins,
+        "wiped": wiped,
+        "aborted": aborted,
         "errors": errs,
         "win_rate": round(p, 4),
         "win_se": round(win_se, 4),
@@ -143,7 +147,7 @@ def _default_simple_policy(state: Dict[str, Any]) -> Dict[str, Any]:
     enemies = [e for e in (state.get("enemies") or []) if int(e.get("hp", 0)) > 0]
     for i, card in enumerate(hand):
         cost = int(card.get("cost", 99))
-        if card.get("playable") is False:
+        if card.get("can_play") is False or card.get("playable") is False:
             continue
         if cost <= energy:
             args: Dict[str, Any] = {"card_index": i}
@@ -505,24 +509,33 @@ def run_selftest(*, n_forks: int = 8, dotnet_bin: str = "dotnet") -> int:
             print("[selftest] non-Linux fork_serve guard: PASS (run --selftest on Linux VM to test OS fork(2))")
             return 0
 
-        # 5. Linux OS fork(2) end-to-end test
+        # 5. Linux OS fork(2) end-to-end test (separate one-time fork_init JIT warm-up!)
+        t_init0 = time.perf_counter()
+        init_res = cli.send({"cmd": "fork_init"})
+        fork_init_ms = (time.perf_counter() - t_init0) * 1000.0
+        assert init_res.get("type") == "fork_init_result" and init_res.get("ok"), f"fork_init failed: {init_res}"
+        print(f"[selftest] fork_init_ms={fork_init_ms:.2f}")
+
         seeds = [1000 + i for i in range(n_forks)]
         outs, timing = cli.run_fork_rollouts(seeds, _default_simple_policy)
         summ = summarize_rollouts(outs)
         print(f"[selftest] fork_serve summary: {summ}")
         print(f"[selftest] fork_serve timing: {timing}")
-        assert summ["errors"] == 0, f"fork rollouts had errors: {outs}"
+        assert summ["errors"] == 0, f"fork rollouts had errors: {[o for o in outs if o.outcome in ('error', 'truncated')]}"
+        assert summ["aborted"] == 0, f"fork rollouts aborted prematurely: {[o for o in outs if o.outcome == 'aborted'][:3]}"
+        assert summ["wins"] + summ["wiped"] == n_forks, f"incomplete fights: {summ}"
         assert timing["fork_meta"]["abnormal_exits"] == 0, f"abnormal exits: {timing['fork_meta']}"
 
         # Repeat with same seeds after shuffling parent's draw pile -> identical outcomes!
         dp_ids = [c["id"].replace("CARD.", "") for c in (r_pin["state"].get("draw_pile") or [])]
         cli.send({"cmd": "set_draw_order", "cards": list(reversed(dp_ids))})
-        outs2, _ = cli.run_fork_rollouts(seeds, _default_simple_policy, tag=2)
+        outs2, timing2 = cli.run_fork_rollouts(seeds, _default_simple_policy, tag=2)
+        print(f"[selftest] fork_serve repeat timing: {timing2}")
         for o1, o2 in zip(outs, outs2):
             assert o1.resample.get("draw_order_ids") == o2.resample.get("draw_order_ids"), (
                 f"fork permutation leak for seed {o1.seed}: {o1.resample} vs {o2.resample}"
             )
-            assert o1.outcome == o2.outcome and o1.hp_end == o2.hp_end, (
+            assert o1.outcome == o2.outcome and o1.hp_end == o2.hp_end and o1.rounds == o2.rounds, (
                 f"fork determinism mismatch for seed {o1.seed}: {o1} vs {o2}"
             )
         print("[selftest] Linux fork(2) canonical invariance & determinism: PASS")

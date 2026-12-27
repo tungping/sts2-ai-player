@@ -26,6 +26,8 @@ class TestForkRolloutHelpers(unittest.TestCase):
         s = summarize_rollouts(outs)
         self.assertEqual(s["n"], 4)
         self.assertEqual(s["wins"], 2)
+        self.assertEqual(s["wiped"], 1)
+        self.assertEqual(s["aborted"], 0)
         self.assertEqual(s["errors"], 1)
         self.assertAlmostEqual(s["win_rate"], 0.5, places=4)
         self.assertAlmostEqual(s["mean_hp_loss"], 20.0, places=3)
@@ -61,6 +63,18 @@ class TestForkRolloutHelpers(unittest.TestCase):
         self.assertEqual(p_play["action"], "play_card")
         self.assertEqual(p_play["args"]["card_index"], 0)
         self.assertEqual(p_play["args"]["target_index"], 0)
+        p_skip = _default_simple_policy({
+            "decision": "combat_play",
+            "energy": 2,
+            "hand": [
+                {"id": "CARD.ASCENDERS_BANE", "cost": 0, "type": "Curse", "can_play": False},
+                {"id": "CARD.STRIKE_IRONCLAD", "cost": 1, "type": "Attack", "can_play": True},
+            ],
+            "enemies": [{"hp": 10}, {"hp": 12}],
+        })
+        self.assertEqual(p_skip["action"], "play_card")
+        self.assertEqual(p_skip["args"]["card_index"], 1)
+        self.assertEqual(p_skip["args"]["target_index"], 0)
         p_end = _default_simple_policy({
             "decision": "combat_play",
             "energy": 0,
