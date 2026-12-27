@@ -1662,7 +1662,6 @@ def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0, enemy_
     desc = card.get("description", "")
     desc_low = desc.lower()
     replay_mult = 1 + get_card_replay_count(card)
-    melancholy = get_player_status_amount(player, "MELANCHOLY")
     reaper_mult = get_player_status_amount(player, "REAPER_FORM")
     if "doom" not in desc_low and reaper_mult == 0 and cid != "BLIGHT_STRIKE":
         return 0, False
@@ -1670,7 +1669,7 @@ def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0, enemy_
     if reaper_mult > 0 and card.get("type") == "Attack" and attack_dmg_dealt > 0:
         doom_added += attack_dmg_dealt * reaper_mult
     if cid == "BLIGHT_STRIKE":
-        doom_added += max(0, attack_dmg_dealt) + (melancholy * replay_mult if attack_dmg_dealt > 0 else 0)
+        doom_added += max(0, attack_dmg_dealt)
         return doom_added, False
     if cid == "NO_ESCAPE":
         # STS2 v0.115.0: Apply 10(15) Doom, plus an additional 5 Doom for every 10 Doom already on this enemy.
@@ -1686,19 +1685,19 @@ def estimate_card_doom(card, enemy=None, player=None, attack_dmg_dealt=0, enemy_
         m_calc_ne = re.search(r"\([Aa]pply\s+(\d+)\s+[Dd]oom\)", desc) if enemy_doom_override is None else None
         for _ri in range(replay_mult):
             if _ri == 0 and m_calc_ne:
-                step_d = int(m_calc_ne.group(1)) + melancholy
+                step_d = int(m_calc_ne.group(1))
             else:
-                step_d = base_ne + 5 * (cur_d // 10) + melancholy
+                step_d = base_ne + 5 * (cur_d // 10)
             doom_added += step_d
             cur_d += step_d
         return doom_added, False
     m_calc_doom = re.search(r"\([Aa]pply\s+(\d+)\s+[Dd]oom\)", desc)
     if m_calc_doom:
-        doom_added += (int(m_calc_doom.group(1)) + melancholy) * replay_mult
+        doom_added += int(m_calc_doom.group(1)) * replay_mult
     else:
         m_d = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", desc)
         if m_d and "random enemy" not in desc_low and "yourself" not in desc_low:
-            doom_added += (int(m_d.group(1)) + melancholy) * replay_mult
+            doom_added += int(m_d.group(1)) * replay_mult
     return doom_added, (cid == "END_OF_DAYS" or "kill enemies with at least as much doom" in desc_low)
 
 def estimate_card_orb_damage(card, current_energy=3, enemy=None, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None):
@@ -2951,7 +2950,10 @@ def _solve_lethal_knapsack_impl(
             s_gain = _card_star_gain_now(c)
             next_s = rem_s - s_cost + s_gain
             next_stars_gained = stars_gained_this_turn + s_gain
-            next_sic = sic_em_played or cid == "SIC_EM"
+            next_sic = sic_em_played
+            if cid == "SIC_EM":
+                # v0.115.0 catalog: "Whenever Osty hits this enemy this turn, Summon 3(4)."
+                next_sic = max(int(sic_em_played or 0), 4 if c.get("is_upgraded") else 3)
             next_osty_alive = cur_osty_alive
             if "osty dies" in desc_l or "he dies" in desc_l or cid in ["BONE_SHARDS", "SACRIFICE"]:
                 next_osty_alive = False
@@ -2965,9 +2967,9 @@ def _solve_lethal_knapsack_impl(
                     bonus_add += sum_add_l * (1 + get_card_replay_count(c))
                     next_osty_alive = True
             if cid == "SIC_EM":
-                bonus_add += 5 if c.get("is_upgraded") else 3
-            elif sic_em_played and is_osty_attack(c) and b_dmg > 0:
-                bonus_add += (5 if c.get("is_upgraded") else 3) * (1 + get_card_replay_count(c))
+                bonus_add += (4 if c.get("is_upgraded") else 3) * (1 + get_card_replay_count(c))
+            elif int(sic_em_played or 0) > 0 and is_osty_attack(c) and b_dmg > 0:
+                bonus_add += int(sic_em_played) * (1 + get_card_replay_count(c))
             next_bonus = osty_hp_bonus + bonus_add
             m_cost_add = re.search(r"cards cost an additional (?:(\d+)|(\[(?:[a-z_]*_)?energy[^\]]*\](?:\s*\[(?:[a-z_]*_)?energy[^\]]*\])*)).*this turn", desc_l)
             cost_add_delta = 0
@@ -4936,6 +4938,7 @@ def _init_turn_action_state(
             ),
             "impaled": get_enemy_status_amount(e, "IMPALED"),
             "dislike_you": get_enemy_status_amount(e, "DISLIKE_YOU"),
+            "sic_em": get_enemy_status_amount(e, "SIC_EM"),
             "hp_hits_taken": 0,
             "strangle": 0,
             "skill_enrage_dmg": en_skill_enrage,
@@ -7646,6 +7649,8 @@ def _expand_sim_beam_candidates(
             new_honing_pct = pre_honing_pct
             pre_serrated_pct = (get_player_status_amount(player, "SERRATED_ARROWS") if player else 0) + int(sim.get("serrated_bonus_pct") or 0)
             new_serrated_bonus_pct = int(sim.get("serrated_bonus_pct") or 0)
+            pre_explosive_arrows = int(sim.get("explosive_arrows_amt") or 0)
+            new_explosive_arrows = pre_explosive_arrows
             _is_arrow_shot_card = _card_shoots_arrow(card)
             dmg_dealt = 0 if (shiv_spec is not None and ctype != "Attack") else estimate_card_damage(
                 card,
@@ -7691,6 +7696,9 @@ def _expand_sim_beam_candidates(
                 new_honing_pct += 100 * replay_mult
             elif norm_cid == "SERRATED_ARROWS":
                 new_serrated_bonus_pct += (75 if is_upg else 50) * replay_mult
+            elif norm_cid == "EXPLOSIVE_ARROWS":
+                # v0.115.0 catalog: "Whenever you Impale an enemy, deal 8(11) damage to ALL enemies."
+                new_explosive_arrows += (11 if is_upg else 8) * replay_mult
             if rattle_extra_hits > 0 and dmg_dealt > 0:
                 dmg_dealt = int(round(dmg_dealt * (card_hits / float(rattle_base_hits))))
             t_slow_m = (1.0 + 0.10 * int(t_en.get("slow") or 0)) if (t_en and t_en.get("has_slow")) else 1.0
@@ -8296,10 +8304,26 @@ def _expand_sim_beam_candidates(
             if is_osty_attack(card) and sim.get("osty_alive", False) and (dmg_dealt > 0 or is_aoe):
                 new_osty_attacks += replay_mult
             if cid == "SIC_EM":
-                new_sic = True
-                new_osty += (5 if card.get("is_upgraded") else 3) * replay_mult
-            elif new_sic and is_osty_attack(card) and dmg_dealt > 0:
-                new_osty += (5 if card.get("is_upgraded") else 3) * replay_mult
+                # v0.115.0 catalog: "Osty deals 5(6) damage. Whenever Osty hits this enemy this turn, Summon 3(4)."
+                sic_amt = 4 if is_upg else 3
+                if t_en:
+                    t_en["sic_em"] = int(t_en.get("sic_em") or 0) + sic_amt * replay_mult
+                if dmg_dealt > 0:
+                    _s_add = sic_amt * replay_mult
+                    new_osty_alive = True
+                    new_osty_hp += _s_add
+                    new_osty_max_hp += _s_add
+                    new_osty += _s_add
+            elif is_osty_attack(card) and dmg_dealt > 0:
+                sic_gain = 0
+                for _sen in hit_targets:
+                    if _sen and int(_sen.get("sic_em") or 0) > 0:
+                        sic_gain += int(_sen["sic_em"]) * replay_mult
+                if sic_gain > 0:
+                    new_osty_alive = True
+                    new_osty_hp += sic_gain
+                    new_osty_max_hp += sic_gain
+                    new_osty += sic_gain
 
             # Fool Arrow / Impaled / Aim / Bound tracking
             pre_target_impaled = t_en.get("impaled", 0) if t_en else 0
@@ -8315,6 +8339,13 @@ def _expand_sim_beam_candidates(
                     t_en["impaled"] = t_en.get("impaled", 0) + 3 * replay_mult
                     if pre_target_intangible and t_en["hp"] > 0:
                         util -= 8.0
+                # sts2.dll IL verified: ExplosiveArrowsPower.AfterArrowImpaled fires unconditionally
+                # even when target was already Impaled (ValueProp.Unpowered AoE, blockable).
+                if pre_explosive_arrows > 0:
+                    _exp_aoe_dmg = pre_explosive_arrows * replay_mult
+                    for _een in new_enemies:
+                        if not is_enemy_dead_pre_attack(_een, cur_accel, sim_node=sim):
+                            _apply_sim_damage_to_enemy(_een, _exp_aoe_dmg, hits=1, blockable=True, count_hit=False)
                 new_aim_used_bs = True
                 new_aim_bonus_bs = 0
             elif _card_dislodges_arrow(card) and t_en:
@@ -9365,6 +9396,7 @@ def _expand_sim_beam_candidates(
                 "quietus_bonus_mult": new_quietus_mult,
                 "honing_bonus_pct": new_honing_pct,
                 "serrated_bonus_pct": new_serrated_bonus_pct,
+                "explosive_arrows_amt": new_explosive_arrows,
                 "vambrace_active": new_vambrace_active,
                 "facing": new_facing,
                 "violent_chord_ready": new_violent_chord_ready,
@@ -9842,6 +9874,7 @@ def _beam_search_best_turn_action_impl(
                 round(en.get("extra_threat", 0.0), 1),
                 en.get("impaled", 0),
                 en.get("dislike_you", 0),
+                en.get("sic_em", 0),
                 en.get("hardened_shell_rem", 0) if en.get("has_hardened_shell") else 0,
                 en.get("flutter", 0),
                 en.get("shriek_threshold", 0),
@@ -9936,6 +9969,7 @@ def _beam_search_best_turn_action_impl(
             int(sim.get("quietus_bonus_mult", 1)),
             int(sim.get("honing_bonus_pct", 0)),
             int(sim.get("serrated_bonus_pct", 0)),
+            int(sim.get("explosive_arrows_amt", 0)),
             bool(sim.get("vambrace_active", False)),
             sim.get("facing"),
             bool(sim.get("violent_chord_ready", False)),
@@ -10111,6 +10145,7 @@ def _beam_search_best_turn_action_impl(
         "quietus_bonus_mult": 1,
         "honing_bonus_pct": 0,
         "serrated_bonus_pct": 0,
+        "explosive_arrows_amt": get_player_status_amount(player, "EXPLOSIVE_ARROWS") if player else 0,
         "vambrace_active": init_vambrace,
         "facing": init_facing,
         "violent_chord_ready": init_violent_chord_ready_bs,

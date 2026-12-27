@@ -81,14 +81,20 @@ def get_card_replay_count(card):
         if "SPIRAL" in enc_up or "GLAM" in enc_up or "REPLAY" in enc_up:
             return 1
 
-    for kw in (card.get("keywords") or []):
-        kname = str(kw.get("name", "") if isinstance(kw, dict) else kw).lower()
-        if "replay" in kname or "spiral" in kname:
-            m_k = re.search(r"(\d+)", kname)
-            return int(m_k.group(1)) if m_k else 1
-
     desc = str(card.get("description") or "").lower()
-    if "replay" in desc and "add replay" not in desc:
+    _grants_replay_to_other = (
+        "add replay" in desc
+        or "gains replay" in desc
+        or "without replay" in desc
+    )
+    if not _grants_replay_to_other:
+        for kw in (card.get("keywords") or []):
+            kname = str(kw.get("name", "") if isinstance(kw, dict) else kw).lower()
+            if "replay" in kname or "spiral" in kname:
+                m_k = re.search(r"(\d+)", kname)
+                return int(m_k.group(1)) if m_k else 1
+
+    if "replay" in desc and not _grants_replay_to_other:
         m_r = re.search(r"replay\s+(\d+)", desc)
         return int(m_r.group(1)) if m_r else 1
     return 0
@@ -447,7 +453,7 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         if "block is not removed at the start of your turn" in desc:
             score += 32.0
         if re.search(r"first\s+2\s+cards\s+you\s+play\s+each\s+turn\s+are\s+free", desc):
-            score += 48.0
+            score += 22.0 if "end your turn" in desc else 48.0
         m_play_dmg = re.search(r"whenever\s+you\s+play\s+a\s+card,\s+deal\s+(\d+)\s+damage", desc)
         if m_play_dmg:
             score += int(m_play_dmg.group(1)) * 8.0
@@ -564,6 +570,8 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     for kw, val in [("retain", 6.0), ("innate", 4.0), ("replay", 18.0)]:
         if kw == "retain" and "retain your hand this turn" in desc:
             continue  # Already scored in section 11a above; avoid double-counting Retain!
+        if kw == "replay" and ("add replay" in desc or "gains replay" in desc or "without replay" in desc):
+            continue  # Grants Replay to another card (TRANSFIGURE / SWORD_SAGE / HIDDEN_GEM), not self!
         if kw in desc:
             score += val
 
@@ -1318,7 +1326,7 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
                 score += min(35, (arch.get("star_spend_total", 2) - arch.get("star_gen_total", 2)) * 10)
         if cid == "RADIATE" and arch.get("non_starter_star_gen", 0) < 2:
             score -= 45
-        if cid in ["CONQUEROR", "SUMMON_FORTH", "PARRY"]:
+        if cid in ["CONQUEROR", "SUMMON_FORTH", "PARRY", "SWORD_SAGE"]:
             if arch.get("forge_cards", 0) == 0:
                 score -= 60
         elif cid in ["REFINE_BLADE", "BULWARK", "FURNACE", "SPOILS_OF_BATTLE", "WROUGHT_IN_WAR"]:

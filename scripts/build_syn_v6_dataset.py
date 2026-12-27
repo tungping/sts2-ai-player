@@ -28,7 +28,7 @@ from sts2_auto.core import advantage_head as ah  # noqa: E402
 from sts2_auto.core import feature_encoder as fe  # noqa: E402
 from sts2_auto.core import synergy_head as sh  # noqa: E402
 
-FORBIDDEN_PREFIXES = ("eval_r5", "eval_unseen", "eval_r11", "eval_r17_fool", "diag_a0", "ab_")
+FORBIDDEN_PREFIXES = ("eval_r5", "eval_unseen", "eval_r11", "eval_r17_fool", "eval_r19_fool", "eval_r20_regent", "diag_a0", "ab_")
 
 
 def _seed_bucket(seed_key: str, salt: str = "sts2_syn_v6_adv") -> float:
@@ -62,7 +62,7 @@ def _rarity_from_card(card: Dict[str, Any], mt: Dict[str, Any]) -> float:
     return sh._rarity_to_score(meta.get("rarity") or card.get("rarity"))
 
 
-def build_dataset(output_tar_gz: str, build_id: str = "v0.115.0", max_tokens: int = 44, min_vocab_count: int = 20) -> Dict[str, Any]:
+def build_dataset(output_tar_gz: str, build_id: str = "v0.115.0", max_tokens: int = 44, min_vocab_count: int = 20, include_r20: bool = False) -> Dict[str, Any]:
     t0 = time.time()
     sources = [
         (0, sorted(glob.glob(os.path.join(PROJECT_DIR, ".local", "telemetry", "r17_pool", "*.jsonl")))),
@@ -71,6 +71,8 @@ def build_dataset(output_tar_gz: str, build_id: str = "v0.115.0", max_tokens: in
             + glob.glob(os.path.join(PROJECT_DIR, ".local", "telemetry", "r13_pool", "local_part2", "*.jsonl"))
         )),
     ]
+    if include_r20:
+        sources.append((2, sorted(glob.glob(os.path.join(PROJECT_DIR, ".local", "telemetry", "r20_pool", "*.jsonl")))))
 
     mech_tables: Dict[str, Dict[str, Any]] = {}
     token_caches: Dict[str, Dict[str, Tuple[float, ...]]] = {}
@@ -322,8 +324,9 @@ def main() -> int:
     ap.add_argument("--build-id", default="v0.115.0")
     ap.add_argument("--max-tokens", type=int, default=44)
     ap.add_argument("--min-vocab-count", type=int, default=20)
+    ap.add_argument("--include-r20", action="store_true", help="Include Post-R20 .local/telemetry/r20_pool/*.jsonl (pol=2)")
     args = ap.parse_args()
-    meta = build_dataset(args.output, build_id=args.build_id, max_tokens=args.max_tokens, min_vocab_count=args.min_vocab_count)
+    meta = build_dataset(args.output, build_id=args.build_id, max_tokens=args.max_tokens, min_vocab_count=args.min_vocab_count, include_r20=args.include_r20)
     print(json.dumps(meta, indent=2))
     return 0
 
