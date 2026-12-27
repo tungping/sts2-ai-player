@@ -78,7 +78,7 @@ class TestR26UserConfirmedFixes(unittest.TestCase):
         self.assertEqual(ce.estimate_card_damage(poke, enemy=e_vuln, player=p, include_orb_damage=False), 9)
         self.assertEqual(ce.estimate_card_damage(poke, enemy=e_deb, player=p, include_orb_damage=False), 12)
 
-    def test_p1_11_beam_search_does_not_apply_player_str_vigor_or_lethality_to_osty(self):
+    def test_p1_11_beam_search_skips_player_str_and_vigor_but_applies_lethality_to_osty(self):
         # 1) Mid-turn Strength (+3 from Inflame) must NOT boost Osty attack POKE (6 dmg):
         #    total = 6, so a 9 HP enemy must NOT be guaranteed lethal with just Inflame + Poke.
         inflame = _card("INFLAME", "Inflame", ctype="Power", cost=1, desc="Gain 3 Strength.", idx=0, target_type="Self")
@@ -92,18 +92,34 @@ class TestR26UserConfirmedFixes(unittest.TestCase):
         })
         self.assertFalse(adv["has_guaranteed_lethal"])
 
-        # 2) Lethality (+50% on first Attack) must NOT be consumed by Osty attack FETCH before REAP (33 -> 49).
+        # 2) Lethality (+50% on first Attack) IS applied to and consumed by Osty attacks:
+        #    POKE (6 * 1.5 = 9) is lethal vs 9 HP, and consumes Lethality.
+        p_leth_solo = _player([_card("POKE", "Poke", cost=0, desc="Osty deals 6 damage.", idx=0)], energy=0, osty_hp=5, statuses=[{"id": "LETHALITY_POWER", "amount": 50}])
+        adv_leth_9 = ce.build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_enemy(hp=9)]},
+            "player": p_leth_solo,
+        })
+        self.assertTrue(adv_leth_9["has_guaranteed_lethal"])
+        adv_leth_10 = ce.build_combat_advisor({
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_enemy(hp=10)]},
+            "player": p_leth_solo,
+        })
+        self.assertFalse(adv_leth_10["has_guaranteed_lethal"])
+
+        #    And REAP (33 * 1.5 = 49) + FETCH (3) = 52 lethal must open with REAP (since FETCH consumes Lethality).
         fetch = _card("FETCH", "Fetch", cost=0, desc="Osty deals 3 damage. If this is the first time this card has been played this turn, draw 1 card.", idx=0)
         reap = _card("REAP", "Reap+", cost=3, desc="Retain. Deal 33 damage.", idx=1, upgraded=True)
         p_leth = _player([fetch, reap], energy=3, osty_hp=5, statuses=[{"id": "LETHALITY_POWER", "amount": 50}])
-        e_52 = _enemy(hp=52)
         adv_leth = ce.build_combat_advisor({
             "state_type": "monster",
-            "battle": {"round": 1, "is_play_phase": True, "enemies": [e_52]},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_enemy(hp=52)]},
             "player": p_leth,
         })
-        # FETCH (3) + REAP (int(33 * 1.5) = 49) = 52 exact lethal ONLY if FETCH leaves Lethality for REAP!
         self.assertTrue(adv_leth["has_guaranteed_lethal"])
+        seq_ids = [s.get("card_id") for s in adv_leth["lethal_sequence"] if s.get("action") == "play_card"]
+        self.assertEqual(seq_ids[0], "REAP")
 
     def test_p1_15_fiend_fire_vigor_consumed_and_pen_nib_baked_in(self):
         # FIEND_FIRE desc already bakes init_vigor=5 (7 + 5 = 12).

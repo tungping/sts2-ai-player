@@ -7911,7 +7911,7 @@ def _expand_sim_beam_candidates(
                         if pen_nib_active_on_this_card:
                             str_add *= 2
                         dmg_dealt = max(0, dmg_dealt + str_add)
-                    if new_lethality_amt > 0 and not _is_osty_atk_bs:
+                    if new_lethality_amt > 0:
                         dmg_dealt = int(dmg_dealt * (1.0 + new_lethality_amt / 100.0))
                         new_lethality_amt = 0
 
