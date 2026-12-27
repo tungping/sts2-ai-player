@@ -436,8 +436,8 @@ def get_current_deck(state=None):
             run_history["tracked_relics"] = player.get("relics", [])
         deck = player.get("deck", []) or state.get("deck", [])
         if deck:
-            run_history["tracked_deck"] = deck
-            return deck
+            run_history["tracked_deck"] = list(deck)
+            return run_history["tracked_deck"]
         draw = player.get("draw_pile", [])
         discard = player.get("discard_pile", [])
         exhaust = player.get("exhaust_pile", [])

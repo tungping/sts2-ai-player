@@ -1982,6 +1982,9 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
             # ── 1. GAME OVER ────────────────────────────────────────────────
             if decision == "game_over":
                 victory = bool(state.get("victory"))
+                for _rec in records:
+                    if isinstance(_rec, dict) and _rec.get("record_type") == "combat_outcome":
+                        _rec["run_won"] = victory
                 keep_sim = (recycle_every > 1)
                 return {
                     "seed": seed,
@@ -2221,6 +2224,8 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
 
                 chosen_action: Tuple[str, Optional[int]] = ("skip_card_reward", None)
                 decision_src = "heuristic"
+                pre_pick_player = dict(adapted_cr["player"])
+                pre_pick_player["deck"] = [dict(c) if isinstance(c, dict) else c for c in (adapted_cr["player"].get("deck") or [])]
                 if cards and explore_rate > 0.0 and rng.random() < explore_rate:
                     # Controlled exploration: cover greedy takes, random drafts, and skips
                     r_roll = rng.random()
@@ -2256,7 +2261,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         chosen_rec = {"id": picked_c["id"], "upgraded": bool(picked_c.get("is_upgraded"))} if picked_c else {"id": "SKIP"}
                     else:
                         chosen_rec = {"id": "SKIP"}
-                    records.append(build_macro_decision_dict(
+                    _cr_rec = build_macro_decision_dict(
                         build_id=build_id,
                         seed=seed,
                         character=character,
@@ -2265,11 +2270,13 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         act=cur_act,
                         floor=cur_floor,
                         screen_type="card_reward",
-                        player=adapted_cr["player"],
+                        player=pre_pick_player,
                         candidates=cands,
                         chosen=chosen_rec,
                         decision_source=decision_src,
-                    ))
+                    )
+                    _cr_rec["deck_is_pre_pick"] = True
+                    records.append(_cr_rec)
                     macro_count += 1
 
                 if chosen_action[0] == "select_card_reward" and chosen_action[1] is not None:

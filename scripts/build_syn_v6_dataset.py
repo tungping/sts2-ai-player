@@ -213,6 +213,18 @@ def build_dataset(output_tar_gz: str, build_id: str = "v0.115.0", max_tokens: in
             dropped_no_chosen += 1
             continue
 
+        dsrc = str(rec.get("decision_source") or "heuristic")
+        _ch_id_pre = fe._norm_id((rec.get("chosen") or {}).get("id"))
+        if (
+            not rec.get("deck_is_pre_pick")
+            and dsrc == "heuristic"
+            and _ch_id_pre not in ("", "SKIP")
+            and deck
+            and isinstance(deck[-1], dict)
+            and fe._norm_id(deck[-1].get("id") or deck[-1].get("card_id")) == _ch_id_pre
+        ):
+            deck = deck[:-1]
+
         copy_counts: Dict[str, int] = {}
         for dc in deck:
             if isinstance(dc, dict):
