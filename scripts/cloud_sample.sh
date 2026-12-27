@@ -41,7 +41,7 @@ Usage: scripts/cloud_sample.sh [options]
 Options:
   --bundle <tar.gz>       Private sts2_cloud_runtime_<build>.tar.gz to verify & extract into .local/
   --characters <csv|ALL>  Comma-separated characters or ALL (default: Silent)
-                          Valid: Ironclad,Silent,Defect,Regent,Necrobinder
+                          Valid: Ironclad,Silent,Defect,Regent,Necrobinder,Fool
   --runs <N>              Number of runs per character (default: 50)
   --start-index <N>       Starting seed index (default: 0)
   --ascension <N>         Ascension level (default: 10)
@@ -60,6 +60,9 @@ Options:
   --risk-gate             Enable Track-2 Quantile Risk Gate during sampling
   --combat-value          Enable Refine 1B Combat Value leaf model during sampling
   --synergy-head          Enable Refine 4 Set-Attention Synergy Head during sampling
+  --draft-ranker          Enable R13 Spire Codex Human-Prior Draft Ranker during sampling
+  --draft-ranker-schedule <spec>  Act:floor_lo-floor_hi=alpha schedule for --draft-ranker
+  --recycle-every <N>     Reuse one persistent Sts2Headless worker for N consecutive runs
   --dotnet-channel <ver>  .NET Runtime channel to install/prefer (default: 10.0 on Linux, 9.0 on macOS)
   --skip-dotnet-install   Fail instead of auto-installing user-space .NET Runtime / Harmony update
   -h, --help              Show this help message
@@ -88,6 +91,9 @@ while [[ $# -gt 0 ]]; do
     --risk-gate) EXTRA_FLAGS+=(--risk-gate); shift ;;
     --combat-value) EXTRA_FLAGS+=(--combat-value); shift ;;
     --synergy-head) EXTRA_FLAGS+=(--synergy-head); shift ;;
+    --draft-ranker) EXTRA_FLAGS+=(--draft-ranker); shift ;;
+    --draft-ranker-schedule) EXTRA_FLAGS+=(--draft-ranker-schedule "$2"); shift 2 ;;
+    --recycle-every) EXTRA_FLAGS+=(--recycle-every "$2"); shift 2 ;;
     --dotnet-channel) DOTNET_CHANNEL="$2"; shift 2 ;;
     --skip-dotnet-install) SKIP_DOTNET_INSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -238,7 +244,7 @@ echo "[cloud_sample] dotnet=${DOTNET_BIN} workers=${WORKERS} runs/char=${RUNS} A
 
 # 3. Resolve character list
 if [[ "${CHARACTERS}" == "ALL" ]] || [[ "${CHARACTERS}" == "all" ]]; then
-  CHAR_LIST=(Ironclad Silent Defect Regent Necrobinder)
+  CHAR_LIST=(Ironclad Silent Defect Regent Necrobinder Fool)
 else
   IFS=',' read -r -a CHAR_LIST <<< "${CHARACTERS}"
 fi
@@ -257,6 +263,7 @@ for raw_char in "${CHAR_LIST[@]}"; do
     defect) char_norm="Defect" ;;
     regent) char_norm="Regent" ;;
     necrobinder) char_norm="Necrobinder" ;;
+    fool) char_norm="Fool" ;;
     *)
       echo "[cloud_sample] ERROR: Unsupported character '${char_trimmed}'" >&2
       exit 2

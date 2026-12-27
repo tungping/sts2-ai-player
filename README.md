@@ -147,7 +147,7 @@ python3 -u autoplay.py 10
 │   ├── build_draft_ranker_dataset.py        # 6 职业（含 FOOL）按种子分组 80/10/10 Listwise 选牌数据集打包器
 │   ├── colab_train_draft_ranker.py          # Colab GPU PyTorch 选牌排序器训练器（A10/胜局加权、纯 Python JSON 导出）
 │   ├── pack_cloud_runtime.py                # 最小私有云端运行时打包/校验器（产出 ~5 MB .local/export/sts2_cloud_runtime_*.tar.gz，含纯 IL PE 架构自动对齐与 .NET 10 Harmony 适配，绝不进 Git）
-│   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3、多职业采样并打包纯遥测 .tar.gz）
+│   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（6 职业含 Fool、透传 --draft-ranker/--recycle-every、解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3 并打包纯遥测 .tar.gz）
 │   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
 │   ├── build_synergy_dataset.py             # 5 职业长程轨迹与 59 维去重实体 Token 数据集构建与打包器
