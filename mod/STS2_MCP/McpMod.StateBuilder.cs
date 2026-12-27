@@ -1479,16 +1479,21 @@ public static partial class McpMod
                 if (combatHistory != null && liveCombatState != null)
                 {
                     int attacksPlayedThisTurn = 0;
+                    int cardsPlayedThisTurn = 0;
                     foreach (var entry in combatHistory.CardPlaysStarted)
                     {
                         if (entry.HappenedThisTurn(liveCombatState)
-                            && entry.CardPlay?.Card?.Owner == player
-                            && entry.CardPlay.Card.Type == CardType.Attack)
+                            && entry.CardPlay?.Card?.Owner == player)
                         {
-                            attacksPlayedThisTurn++;
+                            cardsPlayedThisTurn++;
+                            if (entry.CardPlay.Card.Type == CardType.Attack)
+                            {
+                                attacksPlayedThisTurn++;
+                            }
                         }
                     }
                     state["attacks_played_this_turn"] = attacksPlayedThisTurn;
+                    state["cards_played_this_turn"] = cardsPlayedThisTurn;
 
                     int exhaustedThisTurn = 0;
                     foreach (var entry in combatHistory.Entries)

@@ -667,7 +667,7 @@ _X_COST_CARD_IDS = frozenset({
 _X_PLUS_ONE_ON_UPGRADE_IDS = frozenset({"CASCADE", "MALAISE", "MULTI_CAST", "TEMPEST"})
 _SUMMON_ONLY_CARD_IDS = frozenset({
     "AFTERLIFE", "BODYGUARD", "CLEANSE", "DIRGE",
-    "LEGION_OF_BONE", "NECRO_MASTERY", "REANIMATE", "SPUR",
+    "NECRO_MASTERY", "REANIMATE", "SPUR",
 })
 
 
@@ -1954,7 +1954,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         m_calc_dmg = re.search(r"\([Dd]eals?\s+(\d+)\s+damage\)", desc)
         if match or m_calc_dmg:
             hit_dmg = int(m_calc_dmg.group(1)) if m_calc_dmg else int(match.group(1))
-            if vigor_consumed and card.get("type") == "Attack" and player:
+            if vigor_consumed and card.get("type") == "Attack" and player and not is_osty_attack(card):
                 vigor = get_player_status_amount(player, "VIGOR")
                 if vigor > 0:
                     hit_dmg = max(1, hit_dmg - int(vigor * player_atk_debuff_mult))
@@ -2617,7 +2617,7 @@ def _solve_lethal_knapsack_impl(
                 next_pen_cons = True
             elif cur_pen_nib >= 0:
                 next_pen += 1
-            if dmg > 0 and str_delta != 0:
+            if dmg > 0 and str_delta != 0 and not is_osty_attack(c):
                 v_mult_k = (1.5 + (cruelty_pct_knap / 100.0)) if cur_vuln else 1.0
                 w_mult_k = 0.75 if player_weak_knap else 1.0
                 slow_mult_k = (1.0 + 0.10 * max(0, int(cur_slow))) if cur_slow > 0 else 1.0
@@ -2980,7 +2980,7 @@ def _solve_lethal_knapsack_impl(
                     next_artifact -= 1
                     n_doom = cur_doom + oblivion_per_card
                     imm_d = False
-            next_atk_played = atk_played or (c.get("type") == "Attack" and b_dmg > 0)
+            next_atk_played = atk_played or (c.get("type") == "Attack" and b_dmg > 0 and not is_osty_attack(c))
             base_next_e = 0 if str(c.get("cost", "")).upper() == "X" else (rem_e - c_cost)
             next_e = base_next_e + _card_energy_gain_now(c, base_next_e) + tot_orb_e
             s_gain = _card_star_gain_now(c)
@@ -7876,6 +7876,7 @@ def _expand_sim_beam_candidates(
                 if t_en and t_en.get("id") in new_conqueror_targets:
                     dmg_dealt *= 2
 
+            _is_osty_atk_bs = is_osty_attack(card)
             new_pen_nib = sim.get("pen_nib_cnt", -1)
             new_pen_nib_consumed = bool(sim.get("pen_nib_consumed", False))
             pre_pen_nib_cnt = new_pen_nib
@@ -7895,11 +7896,12 @@ def _expand_sim_beam_candidates(
                     new_pen_nib += 1
 
                 if dmg_dealt > 0:
-                    new_vigor_used = True
+                    if not _is_osty_atk_bs:
+                        new_vigor_used = True
                     if new_rage > 0:
                         new_blk += new_rage
                         new_orichalcum = False
-                    if pre_card_str != 0:
+                    if pre_card_str != 0 and not _is_osty_atk_bs:
                         v_mult = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                         w_mult = _player_atk_debuff_mult(player)
                         if pre_card_str > 0:
@@ -7909,7 +7911,7 @@ def _expand_sim_beam_candidates(
                         if pen_nib_active_on_this_card:
                             str_add *= 2
                         dmg_dealt = max(0, dmg_dealt + str_add)
-                    if new_lethality_amt > 0:
+                    if new_lethality_amt > 0 and not _is_osty_atk_bs:
                         dmg_dealt = int(dmg_dealt * (1.0 + new_lethality_amt / 100.0))
                         new_lethality_amt = 0
 
@@ -7996,7 +7998,7 @@ def _expand_sim_beam_candidates(
                             _tot_oe = _tot_oe // 2
                         if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                             _tot_oe *= 2
-                        if pre_card_str != 0:
+                        if pre_card_str != 0 and not _is_osty_atk_bs:
                             _ov = _calc_vuln_mult(_oe["vuln"] > 0, cruelty_pct, int(_oe.get("debilitate") or 0) > 0)
                             _ow = _player_atk_debuff_mult(player)
                             _os = int(pre_card_str * card_hits * _ow * _ov * _oe_slow_m) * replay_mult if pre_card_str > 0 else math.floor(pre_card_str * _ow * _ov * _oe_slow_m) * card_hits * replay_mult
@@ -8164,7 +8166,7 @@ def _expand_sim_beam_candidates(
                                 eff_d = eff_d // 2
                             if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                                 eff_d *= 2
-                        if pre_card_str != 0 and ctype == "Attack":
+                        if pre_card_str != 0 and ctype == "Attack" and not _is_osty_atk_bs:
                             hen_v_mult = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
                             hen_w_mult = _player_atk_debuff_mult(player)
                             if pre_card_str > 0:
@@ -9332,18 +9334,26 @@ def _expand_sim_beam_candidates(
                     new_exhausted += exh_cnt
                     total_ff_hits = exh_cnt
                     m_hit = re.search(r"deal\s+(\d+)\s+damage", desc_low)
-                    vigor_bonus = (get_player_status_amount(player, "VIGOR") if (player and not new_vigor_used) else 0)
+                    init_vigor = get_player_status_amount(player, "VIGOR") if player else 0
+                    vigor_bonus = (init_vigor if (player and not new_vigor_used) else 0)
+                    ff_weak_mult = _player_atk_debuff_mult(player)
                     if m_hit:
-                        base_hit = max(0, int(m_hit.group(1)) + pre_card_str)
+                        # Live McpMod / sts2-cli descriptions already bake initial Strength and Vigor.
+                        # Only adjust for mid-turn Strength deltas and Vigor consumed by an earlier Attack.
+                        base_m = int(m_hit.group(1))
+                        if new_vigor_used and init_vigor > 0:
+                            base_m = max(1, base_m - int(init_vigor * ff_weak_mult))
+                        base_hit = max(0, base_m + pre_card_str)
                     else:
                         init_str = get_player_status_amount(player, "STRENGTH") if player else 0
                         base_hit = max(0, (10 if is_upg else 7) + init_str + pre_card_str + vigor_bonus)
                     new_vigor_used = True
                     ff_vuln_mult = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
-                    ff_weak_mult = _player_atk_debuff_mult(player)
                     ff_slow_mult = (1.0 + 0.10 * int(t_en.get("slow") or 0)) if (t_en and t_en.get("has_slow")) else 1.0
                     hit_ff = int(base_hit * ff_weak_mult * ff_vuln_mult * ff_slow_mult)
-                    if pen_nib_active_on_this_card:
+                    if pen_nib_baked_in and pre_pen_nib_consumed and pre_pen_nib_cnt != 9:
+                        hit_ff = hit_ff // 2
+                    if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                         hit_ff *= 2
                     ff_dmg = hit_ff * total_ff_hits if total_ff_hits > 0 else 0
                     if fnp_amt > 0:

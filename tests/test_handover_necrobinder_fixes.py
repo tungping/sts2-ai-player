@@ -321,6 +321,8 @@ class TestHandoverNecrobinderFixes(unittest.TestCase):
         self.assertNotIn("DREDGE", played)
 
     def test_13_lethality_prefers_heavy_attack_before_fetch(self):
+        # P1-11 confirmed rule: Osty attacks (FETCH) do NOT consume player-owned statuses (LETHALITY),
+        # so playing 0-cost FETCH first preserves +50% Lethality for REAP while also drawing 1 card.
         hand = [
             _card("REAP", "Reap+", cost=3, ctype="Attack", desc="Retain. Deal 33 damage.", idx=0, upgraded=True, target_type="AnyEnemy"),
             _card("FETCH", "Fetch", cost=0, ctype="Attack", desc="Osty deals 3 damage. If this is the first time this card has been played this turn, draw 1 card.", idx=1, target_type="AnyEnemy"),
@@ -329,7 +331,7 @@ class TestHandoverNecrobinderFixes(unittest.TestCase):
         e = [_enemy("FLAIL_KNIGHT_0", "Flail Knight", hp=66, dmg=20)]
         adv = _adv(hand, p, e, round_num=5)
         played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
-        self.assertEqual(played[0], "REAP")
+        self.assertEqual(played[:2], ["FETCH", "REAP"])
 
     def test_14_snap_skipped_when_only_curse_remains(self):
         hand = [

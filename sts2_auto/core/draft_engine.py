@@ -407,7 +407,10 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     if m_fnp:
         score += (int(m_fnp.group(1)) * 6.0) / scaling_denom
     # 11. Generic STS2-native scaling, delayed-turn, X-cost, and tutor mechanics (solo cards only)
-    is_mp_card = any(mp in desc for mp in ("another player", "all players", "other players", "all allies"))
+    is_mp_card = (
+        cid_up in _MULTIPLAYER_CARD_IDS
+        or any(mp in desc for mp in ("another player", "all players", "other players", "all allies", "an ally", "random ally", "allies", "teammate"))
+    )
     if not is_mp_card:
         # 11a. Delayed next-turn Block / Energy / Summon / Tutor / Retain Hand
         m_nt_blk = re.search(r"next\s+turn,\s+gain\s+(\d+)\s+block", desc)
@@ -638,23 +641,35 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
 _ARCHETYPE_CACHE = {}
 
 
+_MULTIPLAYER_CARD_IDS = frozenset({
+    "BEACON_OF_HOPE", "BELIEVE_IN_YOU", "BLADE_SYMPHONY", "BLAZE", "CACOPHONY",
+    "COMPOST", "CONCOCT", "CONSTELLATION", "COORDINATE", "COVERING_FIRE",
+    "DEMONIC_SHIELD", "ENERGY_SURGE", "ENRAPTURE", "ENSEMBLE", "FADE",
+    "FLANKING", "GANG_UP", "GLIMPSE_BEYOND", "HAMMER_TIME", "HIBERNATE",
+    "HUDDLE_UP", "IGNITION", "IMITATION_LEARNING", "INTERCEPT", "KNOCKDOWN",
+    "LARGESSE", "LEGION_OF_BONE", "LIFT", "MIMIC", "ONE_FOR_ALL",
+    "OUTRAGE", "PLOT", "RALLY", "SELF_DEPRECATE", "SNEAKY",
+    "SOULBOUND", "TAG_TEAM", "TANK", "THE_BALL", "TUTOR",
+    "UNDERWORLD", "YOGA",
+})
+
 _CREATE_PAYOFF_IDS = {
     "ARSENAL", "PILLAR_OF_CREATION", "ROCKET_PUNCH",
     "SMOKESTACK", "TRASH_TO_TREASURE", "ALL_IS_WELL",
 }
 _CREATE_FORGE_IDS = {
     "BEAT_INTO_SHAPE", "BIG_BANG", "BULWARK", "CONQUEROR",
-    "FURNACE", "HAMMER_TIME", "REFINE_BLADE", "SEEKING_EDGE",
+    "FURNACE", "REFINE_BLADE", "SEEKING_EDGE",
     "SPOILS_OF_BATTLE", "SUMMON_FORTH", "THE_SMITH", "WROUGHT_IN_WAR",
 }
 _CREATE_EXTRA_IDS = {
-    # Silent Shivs (excludes BLADE_SYMPHONY whose creator=null)
+    # Silent Shivs (excludes multiplayer-only BLADE_SYMPHONY)
     "BLADE_DANCE", "CLOAK_AND_DAGGER", "INFINITE_BLADES", "STORM_OF_STEEL",
     "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "LEADING_STRIKE", "BLADE_OF_INK",
     "UP_MY_SLEEVE", "NIGHTMARE",
-    # Necrobinder Souls / generators
+    # Necrobinder Souls / generators (excludes multiplayer-only GLIMPSE_BEYOND, SOULBOUND)
     "CAPTURE_SPIRIT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE", "REAVE", "UNDEATH",
-    "GLIMPSE_BEYOND", "SEANCE", "SENTRY_MODE", "SOULBOUND", "CALL_OF_THE_VOID",
+    "SEANCE", "SENTRY_MODE", "CALL_OF_THE_VOID",
     # Regent / Colorless / Event / Token (excludes multiplayer-only LARGESSE)
     "QUASAR", "MANIFEST_AUTHORITY", "SPECTRUM_SHIFT", "BUNDLE_OF_JOY",
     "COLLISION_COURSE", "CRASH_LANDING", "HEIRLOOM_HAMMER",
@@ -666,14 +681,14 @@ _CREATE_EXTRA_IDS = {
     # Defect
     "WHITE_NOISE", "CREATIVE_AI", "ADAPTIVE_STRIKE", "BOOST_AWAY",
     "GUNK_UP", "OVERCLOCK", "TURBO", "FIGHT_THROUGH", "COMPACT",
-    # Ironclad
-    "INFERNAL_BLADE", "STOKE", "ANGER", "OUTRAGE", "JUGGLING", "PRIMAL_FORCE",
-    # Fool
-    "BLOT_OUT_THE_SKY", "MYTHIC_FORM", "RUMMAGE", "SELF_DEPRECATE",
+    # Ironclad (excludes multiplayer-only OUTRAGE)
+    "INFERNAL_BLADE", "STOKE", "ANGER", "JUGGLING", "PRIMAL_FORCE",
+    # Fool (excludes multiplayer-only SELF_DEPRECATE)
+    "BLOT_OUT_THE_SKY", "MYTHIC_FORM", "RUMMAGE",
     "BRIGHTEN_UP", "ECSTASY", "ENNUI", "FLORESCENCE", "GROWTH", "JEST",
     "MOURNING_BLOW", "PUNCH_OF_JOY", "SORROWFUL_STRIKE", "VITRIOL",
 }
-_CREATE_EXCLUDED_IDS = {"BLADE_SYMPHONY", "SEEKER_STRIKE", "TUTOR", "LARGESSE"}
+_CREATE_EXCLUDED_IDS = {"BLADE_SYMPHONY", "SEEKER_STRIKE", "TUTOR", "LARGESSE"} | _MULTIPLAYER_CARD_IDS
 _UNPLAYABLE_BLOAT_CREATORS = {
     "BRIGHTEN_UP", "ENNUI", "JEST", "MOURNING_BLOW", "SORROWFUL_STRIKE", "VITRIOL",
     "GUNK_UP", "OVERCLOCK", "TURBO", "BOOST_AWAY", "FIGHT_THROUGH",
@@ -693,6 +708,10 @@ def _is_create_enabler_text(desc: str) -> bool:
         and "from your discard pile" not in desc
         and "in your discard pile" not in desc
         and "another player" not in desc
+        and "an ally" not in desc
+        and "all allies" not in desc
+        and "random ally" not in desc
+        and "teammate" not in desc
     )
 
 
@@ -949,7 +968,7 @@ def analyze_deck_archetype(deck, character=""):
 
         if card_id in {"INVOKE", "SNAP", "DIRGE", "BODYGUARD", "FETCH", "SIC_EM", "HIGH_FIVE", "POKE", "UNLEASH", "FLATTEN", "RATTLE", "SQUEEZE", "CALCIFY", "REANIMATE", "AFTERLIFE", "CLEANSE", "PULL_AGGRO", "NECRO_MASTERY"} or "osty" in desc or "summon" in desc:
             analysis["synergies"].add("NECRO_MINION")
-        if "summon " in desc or card_id in {"BODYGUARD", "DIRGE", "SPUR", "INVOKE", "SIC_EM", "PULL_AGGRO", "AFTERLIFE", "REANIMATE", "LEGION_OF_BONE", "NECRO_MASTERY", "CLEANSE"}:
+        if "summon " in desc or card_id in {"BODYGUARD", "DIRGE", "SPUR", "INVOKE", "SIC_EM", "PULL_AGGRO", "AFTERLIFE", "REANIMATE", "NECRO_MASTERY", "CLEANSE"}:
             analysis["osty_summoners"] += 1
         if is_osty_attack(card) or card_id in {"UNLEASH", "FETCH", "HIGH_FIVE", "SIC_EM", "SNAP", "POKE", "FLATTEN", "RATTLE", "SQUEEZE"}:
             analysis["osty_attacks"] += 1
@@ -1006,6 +1025,9 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     ctype = c.get("type", "")
     if is_status_or_curse_id(cid, ctype):
         return -1000
+    if cid in _MULTIPLAYER_CARD_IDS:
+        # Multiplayer-only cards are completely isolated from solo pools.
+        return -200
 
     if deck is None:
         deck = get_current_deck()
@@ -1218,16 +1240,16 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
     is_sly_card = (
         "sly" in kw_names
         or "sly." in desc
-        or (not is_reworked and cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK", "MEMENTO_MORI", "SNEAKY"])
+        or (not is_reworked and cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK", "MEMENTO_MORI"])
     )
     if is_sly_card:
         # Only hard-gate Sly cards that are unplayable/dead outside discard (e.g., 3-cost Reflex/Tactician/Abrasive/Memento Mori,
-        # 2-cost 6-Block Untouchable, multiplayer-only Sneaky). Playable 1-cost Sly cards like Flick-Flack (7 AoE) score normally.
+        # 2-cost 6-Block Untouchable). Playable 1-cost Sly cards like Flick-Flack (7 AoE) score normally.
         c_cost_sly = get_card_energy_cost(c, 3)
         is_hard_gated_sly = (
             c_cost_sly >= 2
             or "another player" in desc
-            or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "MEMENTO_MORI", "SNEAKY"]
+            or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "MEMENTO_MORI"]
         )
         if arch.get("discard_enablers", 0) < 3:
             if is_hard_gated_sly:
@@ -1762,6 +1784,9 @@ def evaluate_card_upgrade(c, deck=None, character=""):
     ctype = c.get("type", "")
     if is_status_or_curse_id(cid, ctype):
         return -1000
+    if cid in _MULTIPLAYER_CARD_IDS:
+        # Multiplayer-only cards are completely isolated from solo pools.
+        return -200
     replay_cnt = get_card_replay_count(c)
     if "STRIKE_" in cid or cname == "Strike":
         return 44 if replay_cnt > 0 else 12
@@ -2014,6 +2039,9 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
     # Statuses / Curses cannot be enchanted
     if is_status_or_curse_id(cid, ctype):
         return -1000.0
+    if cid in _MULTIPLAYER_CARD_IDS:
+        # Multiplayer-only cards are completely isolated from solo pools.
+        return -200.0
 
     # 1. SLITHER (Wood Carvings: Snake): Cost becomes random 0..3 (expected 1.5) when drawn
     if "SLITHER" in etype or "SNAKE" in etype:
