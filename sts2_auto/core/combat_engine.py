@@ -7565,13 +7565,15 @@ def _expand_sim_beam_candidates(
                 if _rem_nm_hp_bm >= 40:
                     util += min(110.0, _rem_nm_hp_bm * 0.45) * replay_mult
             # Long-fight persistent Power engines (zero immediate dmg/blk in 1-turn Beam Search otherwise)
-            if norm_cid in ("SUBROUTINE", "ORBIT", "TYRANNY", "SPECTRUM_SHIFT"):
+            if norm_cid in ("SUBROUTINE", "ORBIT", "TYRANNY", "SPECTRUM_SHIFT", "DEMESNE"):
                 _rem_nm_hp_pow = sum(
                     max(0, int(hen.get("hp") or 0))
                     for hen in new_enemies
                     if not hen.get("is_minion")
                 )
-                if norm_cid == "SUBROUTINE" and _rem_nm_hp_pow >= 40:
+                if norm_cid == "DEMESNE" and _rem_nm_hp_pow >= 40:
+                    util += min(68.0, _rem_nm_hp_pow * 0.38) * replay_mult
+                elif norm_cid == "SUBROUTINE" and _rem_nm_hp_pow >= 40:
                     _rem_p_hand = sum(
                         1 for idx2 in sim["remaining"]
                         if idx2 != c_idx and str(playable_cards[idx2].get("type") or "") == "Power"
@@ -7591,6 +7593,15 @@ def _expand_sim_beam_candidates(
                     and not (player_has_relic(player, "RUNIC_PYRAMID") or get_player_status_amount(player, "WELL_LAID_PLANS") > 0)
                 ):
                     util += min(26.0, _rem_nm_hp_pow * 0.16) * replay_mult
+            # Hidden Cache (STS2 v0.115.0): +1 Star now, +3(4) Stars next turn.
+            if norm_cid == "HIDDEN_CACHE":
+                _rem_nm_hp_hc = sum(
+                    max(0, int(hen.get("hp") or 0))
+                    for hen in new_enemies
+                    if not hen.get("is_minion")
+                )
+                if _rem_nm_hp_hc >= 35:
+                    util += (14.0 if is_upg else 10.5) * replay_mult
             # Beat Down: plays up to 3 random Attacks from discard pile
             if norm_cid == "BEAT_DOWN" or ("play 3 random attacks" in desc_low and "discard pile" in desc_low):
                 _disc_atks = [

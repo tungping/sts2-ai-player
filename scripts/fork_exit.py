@@ -85,6 +85,18 @@ def _resolve_action_to_sim_cmd(
             if co and co.get("target_type") == "AnyEnemy":
                 sim_args["target_index"] = 0
         return {"cmd": "action", "action": "play_card", "args": sim_args}
+    if act == "use_potion":
+        sim_args = {}
+        if payload.get("potion_index") is not None:
+            sim_args["potion_index"] = int(payload["potion_index"])
+        elif payload.get("slot") is not None:
+            sim_args["potion_index"] = int(payload["slot"])
+        tgt = payload.get("target")
+        if payload.get("target_index") is not None:
+            sim_args["target_index"] = int(payload["target_index"])
+        elif tgt is not None and tgt in ent_to_idx:
+            sim_args["target_index"] = int(ent_to_idx[tgt])
+        return {"cmd": "action", "action": "use_potion", "args": sim_args}
     if act == "end_turn":
         return {"cmd": "action", "action": "end_turn"}
     extra = {k: v for k, v in payload.items() if k != "action"}

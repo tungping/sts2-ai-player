@@ -125,6 +125,14 @@ class TestForkExit(unittest.TestCase):
             picked = fe._load_scenarios(bp, "elite", "ALL", 0, done, per_char=2, per_char_offset=0)
             self.assertEqual([r["scenario_id"] for r in picked], ["defect_0", "defect_1", "ironclad_1", "silent_0", "silent_1"])
 
+    def test_resolve_use_potion_translates_slot_and_target(self):
+        cmd = fe._resolve_action_to_sim_cmd(
+            {"action": "use_potion", "slot": 1, "target": "CEREMONIAL_BEAST_0"},
+            [],
+            {"CEREMONIAL_BEAST_0": 0, "MINION_1": 1},
+        )
+        self.assertEqual(cmd, {"cmd": "action", "action": "use_potion", "args": {"potion_index": 1, "target_index": 0}})
+
 
 if __name__ == "__main__":
     unittest.main()

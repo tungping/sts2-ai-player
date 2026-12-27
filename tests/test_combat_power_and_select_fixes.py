@@ -184,6 +184,56 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
         played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertEqual(set(played), {"TYRANNY", "ORBIT"})
 
+    def test_demesne_and_hidden_cache_long_fight_utility(self):
+        boss = {
+            "entity_id": "WATERFALL_GIANT_0",
+            "id": "WATERFALL_GIANT_0",
+            "name": "Waterfall Giant",
+            "hp": 220,
+            "max_hp": 220,
+            "block": 0,
+            "intents": [{"type": "Buff", "label": "Buff"}],
+            "statuses": [],
+        }
+        necro_state = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "Necrobinder",
+                "hp": 66,
+                "max_hp": 66,
+                "block": 0,
+                "energy": 3,
+                "hand": [
+                    _card("DEMESNE", "Demesne", ctype="Power", cost=3, desc="Ethereal. At the start of your turn, gain [necrobinder_energy_icon.png] and draw 1 additional card.", idx=0, target_type="Self"),
+                    _card("STRIKE_NECROBINDER", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+                    _card("STRIKE_NECROBINDER", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+                    _card("STRIKE_NECROBINDER", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=3),
+                ],
+            },
+        }
+        adv_n = ce.build_combat_advisor(necro_state)
+        self.assertEqual([s.get("card_id") for s in adv_n["recommended_sequence"] if s.get("action") == "play_card"], ["DEMESNE"])
+
+        regent_state = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "Regent",
+                "hp": 66,
+                "max_hp": 75,
+                "block": 0,
+                "energy": 1,
+                "stars": 0,
+                "hand": [
+                    _card("HIDDEN_CACHE", "Hidden Cache", ctype="Skill", cost=1, desc="Gain [star_icon.png]. Next turn, gain [star_icon.png][star_icon.png][star_icon.png].", idx=0, target_type="Self"),
+                    _card("DEFEND_REGENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+                ],
+            },
+        }
+        adv_r = ce.build_combat_advisor(regent_state)
+        self.assertEqual([s.get("card_id") for s in adv_r["recommended_sequence"] if s.get("action") == "play_card"], ["HIDDEN_CACHE"])
+
 
 if __name__ == "__main__":
     unittest.main()
