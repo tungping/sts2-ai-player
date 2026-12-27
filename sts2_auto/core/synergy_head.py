@@ -301,17 +301,20 @@ def _encode_mechanisms_into_vec(
             elif act == "APPLY_POISON":
                 poison += val
             elif act == "APPLY_DOOM":
-                doom += val
+                if str(eff.get("target") or "") != "SELF":
+                    doom += val
             elif act == "GAIN_STRENGTH":
                 strength += amt * eff_mult if amt > 0 else 0.5
             elif act == "GAIN_VIGOR":
                 strength += val * 0.25
             elif act == "GAIN_DEXTERITY":
-                dexterity += val
+                if amt > 0:
+                    dexterity += val
             elif act in ("GAIN_PLATING", "GAIN_THORNS"):
                 dexterity += val * 0.25
             elif act == "GAIN_FOCUS":
-                focus += val
+                if amt > 0:
+                    focus += val
             elif act == "GAIN_ORB_SLOT":
                 orb_slot += val
             elif act == "EXHAUST_CARD":

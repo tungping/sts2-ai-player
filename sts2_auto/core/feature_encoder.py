@@ -615,14 +615,18 @@ def encode_state_features(
                     poison_sum += val
                     loops["poison"][0] += 1
                 elif act_name == "APPLY_DOOM":
-                    doom_sum += val
+                    if str(eff.get("target") or "") != "SELF":
+                        doom_sum += val
                 elif act_name == "GAIN_STRENGTH":
-                    str_src += 1
+                    if amt > 0:
+                        str_src += 1
                 elif act_name == "GAIN_DEXTERITY":
-                    dex_src += 1
+                    if amt > 0:
+                        dex_src += 1
                 elif act_name in ("GAIN_FOCUS", "GAIN_ORB_SLOT"):
-                    foc_src += 1
-                    loops["orb"][1] += 1
+                    if amt > 0:
+                        foc_src += 1
+                        loops["orb"][1] += 1
                 elif act_name == "EXHAUST_CARD":
                     loops["exhaust"][0] += 1
                 elif act_name == "DISCARD_CARD":
@@ -670,6 +674,14 @@ def encode_state_features(
                     loops["creation"][1] += 1
                 elif trig in ("ON_ORB_CHANNEL", "ON_ORB_EVOKE"):
                     loops["orb"][1] += 1
+                elif trig in ("ON_STAR_CHANGE", "ON_FORGE"):
+                    loops["star"][1] += 1
+                elif trig == "ON_OSTY_CHANGE":
+                    loops["osty"][1] += 1
+                elif trig in ("ON_ARROW_SHOT", "ON_IMPALED_TRIGGER"):
+                    loops["arrow"][1] += 1
+                elif trig == "ON_MELODY_SWITCH":
+                    loops["melody"][1] += 1
 
     safe_max_hp = max(1, int(max_hp or 1))
     hp_pct = round(max(0.0, float(hp or 0)) / safe_max_hp, 4)

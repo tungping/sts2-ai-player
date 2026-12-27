@@ -247,7 +247,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
             "Anticipate+",
             ctype="Skill",
             cost=0,
-            desc="Gain 5 Dexterity this turn.",
+            desc="Gain 4 Dexterity this turn.",
             idx=0,
             upgraded=True,
         )

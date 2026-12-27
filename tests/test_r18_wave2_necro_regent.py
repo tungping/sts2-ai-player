@@ -71,7 +71,7 @@ class TestR18Wave2NecroRegent(unittest.TestCase):
 
     def test_regent_combat_fallbacks_upgraded_sovereign_solar_alignment(self):
         conq = _card("CONQUEROR", "Forge 3. Sovereign Blade deals double damage to the enemy this turn.", ctype="Skill", cost=1)
-        sf = _card("SUMMON_FORTH", "Forge 5. Put Sovereign Blade into your Hand.", ctype="Skill", cost=1)
+        sf = _card("SUMMON_FORTH", "Forge 8. Put Sovereign Blade into your Hand.", ctype="Skill", cost=1)
         sb_upg = _card("SOVEREIGN_BLADE", "Retain. Deal 10 damage.", cost=1, is_upgraded=True)
         sb_base = _card("SOVEREIGN_BLADE", "Retain. Deal 10 damage.", cost=2, is_upgraded=False)
         self.assertTrue(ce.is_scaling_or_engine_skill(conq, hand=[conq, sb_upg], energy=2))

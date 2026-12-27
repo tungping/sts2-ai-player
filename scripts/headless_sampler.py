@@ -70,9 +70,6 @@ _DISCARD_TRIGGER_CARDS = frozenset({
     "PREPARED",
     "ACROBATICS",
     "DAGGER_THROW",
-    "CONCENTRATE",
-    "ALL_OUT_ATTACK",
-    "UNLOAD",
     "TOOLS_OF_THE_TRADE",
     "CALCULATED_GAMBLE",
     "GAMBLING_CHIP",
@@ -87,8 +84,6 @@ _EXHAUST_TRIGGER_CARDS = frozenset({
     "TRUE_GRIT",
     "BURNING_PACT",
     "PURITY",
-    "RECYCLE",
-    "SEVER_SOUL",
     "SECOND_WIND",
     "CLEANSE",
 })
@@ -98,10 +93,7 @@ _TRANSFORM_TRIGGER_CARDS = frozenset({
 })
 
 _TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
-    "SETUP",
     "HEADBUTT",
-    "WARCRY",
-    "FORETHOUGHT",
     "HOLOGRAM",
     "THINKING_AHEAD",
 })
@@ -109,9 +101,6 @@ _TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
 _SLY_OR_DISCARD_PAYOFF_IDS = frozenset({
     "REFLEX",
     "TACTICIAN",
-    "SNEAKY_STRIKE",
-    "EVISCERATE",
-    "UNDERHANDED_STRIKE",
 })
 
 _ANCIENT_EVENT_IDS = frozenset({
@@ -1698,6 +1687,7 @@ def build_macro_decision_dict(
     candidates: List[Any],
     chosen: Any,
     decision_source: str,
+    upcoming_pool_profile: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     return {
         "record_type": "macro_decision",
@@ -1720,7 +1710,7 @@ def build_macro_decision_dict(
         "candidates": candidates,
         "chosen": chosen,
         "decision_source": str(decision_source),
-        "upcoming_pool_profile": None,
+        "upcoming_pool_profile": dict(upcoming_pool_profile) if isinstance(upcoming_pool_profile, dict) else None,
     }
 
 
@@ -1818,7 +1808,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     _reset_run_history(character, seed, ascension, build_id)
 
     import sts2_auto.state as sts_state
-    from sts2_auto.core import combat_engine, combat_value, event_engine, route_shop_engine
+    from sts2_auto.core import combat_engine, combat_value, event_engine, monster_engine, route_shop_engine
 
     rng = random.Random(f"explore::{seed}")
     records: List[Dict[str, Any]] = []
@@ -1840,6 +1830,9 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     # Map & loop guards
     cached_full_map: Optional[Dict[str, Any]] = None
     cached_map_act: int = -1
+    act_enc_history: Dict[int, Dict[str, List[str]]] = {}
+    act_id_by_num: Dict[int, str] = {}
+    act_model_dirty: bool = True
     shop_blocked_floor: int = -1
     shop_blocked_indices: set = set()
     shop_step_count_floor: int = 0
@@ -1868,6 +1861,22 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
             policy_tag=policy_tag,
         )
         records.append(rec)
+        # Track already-visited encounters strictly from completed combats (read-only history)
+        _rec_act = int(rec.get("act") or 1)
+        _rec_rt = str(rec.get("room_type") or "monster").lower()
+        _rec_eid = norm_id(rec.get("encounter_id") or "")
+        if _rec_eid and not _rec_eid.endswith("_EVENT_ENCOUNTER") and "_EVENT_" not in _rec_eid:
+            _hist = act_enc_history.setdefault(
+                _rec_act, {"normal_encounters": [], "elite_encounters": [], "boss_encounters": []}
+            )
+            if _rec_rt == "elite":
+                _hist["elite_encounters"].append(_rec_eid)
+            elif _rec_rt == "boss":
+                _hist["boss_encounters"].append(_rec_eid)
+            else:
+                _hist["normal_encounters"].append(_rec_eid)
+            nonlocal act_model_dirty
+            act_model_dirty = True
         if record_turns and active_combat.get("turn_snapshots"):
             post_heal = int(rec.get("post_combat_heal_est") or 0)
             hp_combat_end = 0 if died else max(0, hp_after - post_heal)
@@ -1939,6 +1948,35 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
             cur_floor = int(ctx.get("total_floor") or ctx.get("floor") or state.get("floor") or 0)
             sts_state.run_history["act"] = cur_act
             sts_state.run_history["floor"] = cur_floor
+            _ctx_act_id = norm_id(ctx.get("act_id") or "")
+            if _ctx_act_id and act_id_by_num.get(cur_act) != _ctx_act_id:
+                act_id_by_num[cur_act] = _ctx_act_id
+                act_model_dirty = True
+            _ctx_boss = ctx.get("boss") if isinstance(ctx.get("boss"), dict) else {}
+            if _ctx_boss.get("id"):
+                sts_state.run_history["act_boss"] = norm_id(_ctx_boss["id"])
+            if act_model_dirty or int(sts_state.run_history.get("_last_pool_act") or -1) != cur_act:
+                _aid = act_id_by_num.get(cur_act) or ""
+                if _aid:
+                    _hist = act_enc_history.get(cur_act) or {}
+                    _act_model = monster_engine.build_read_only_act_encounter_model(
+                        _aid,
+                        normal_encounters=_hist.get("normal_encounters"),
+                        elite_encounters=_hist.get("elite_encounters"),
+                        boss_encounters=_hist.get("boss_encounters"),
+                        build_id=build_id,
+                    )
+                    if _act_model is not None:
+                        sts_state.run_history["act_encounter_model"] = _act_model
+                        sts_state.run_history["upcoming_pool_profile"] = monster_engine.compile_upcoming_pool_profile(
+                            _act_model, build_id=build_id
+                        )
+                        sts_state.run_history["_last_pool_act"] = cur_act
+                        act_model_dirty = False
+                elif int(sts_state.run_history.get("_last_pool_act") or -1) != cur_act:
+                    sts_state.run_history["act_encounter_model"] = None
+                    sts_state.run_history["upcoming_pool_profile"] = None
+                    sts_state.run_history["_last_pool_act"] = cur_act
 
             # Flush completed combat as soon as we exit combat (not combat_play & not in-combat card_select)
             in_combat_card_select = (decision == "card_select" and bool(state.get("in_combat")))
@@ -2206,6 +2244,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         candidates=[{"col": c["col"], "row": c["row"], "type": c.get("type")} for c in choices],
                         chosen={"col": chosen_choice["col"], "row": chosen_choice["row"], "type": chosen_choice.get("type")},
                         decision_source=decision_src,
+                        upcoming_pool_profile=sts_state.run_history.get("upcoming_pool_profile"),
                     ))
                     macro_count += 1
 
@@ -2274,6 +2313,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         candidates=cands,
                         chosen=chosen_rec,
                         decision_source=decision_src,
+                        upcoming_pool_profile=sts_state.run_history.get("upcoming_pool_profile"),
                     )
                     _cr_rec["deck_is_pre_pick"] = True
                     records.append(_cr_rec)
@@ -2330,6 +2370,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         candidates=[o["id"] for o in enabled],
                         chosen=chosen_obj["id"] if chosen_obj else "PROCEED",
                         decision_source=decision_src,
+                        upcoming_pool_profile=sts_state.run_history.get("upcoming_pool_profile"),
                     ))
                     macro_count += 1
 

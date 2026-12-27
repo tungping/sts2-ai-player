@@ -4,7 +4,9 @@ Implements calibrated rules for Thieving Hopper, Living Fog & Gas Bomb,
 Gremlin Merc split detection, Slumbering Beetle sleep counter, and Boss drafting bonuses.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
+from pathlib import Path
+import json
 import re
 
 
@@ -530,6 +532,83 @@ def compute_act_relative_floor(cur_floor: int = 1, act: Optional[int] = None) ->
     elif f >= 34:
         return max(1, f - 33)
     return max(1, ((f - 1) % 17) + 1)
+
+
+def is_boss_ahead_by_floor(act: int, cur_floor: int) -> bool:
+    """
+    Returns True if `cur_floor` is at or past the pre-boss threshold for `act`,
+    avoiding modulo-17 drift (e.g., floor 34 in Act 3 is relative floor 1, not boss).
+    """
+    act_i = int(act or 1)
+    act_rel_floor = compute_act_relative_floor(cur_floor, act=act_i)
+    if act_i == 1:
+        return act_rel_floor >= 15
+    if act_i == 2:
+        return act_rel_floor >= 14
+    return act_rel_floor >= 15
+
+
+_PUBLIC_ACT_POOLS_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def load_public_act_encounter_pools(build_id: str = "v0.115.0") -> Dict[str, Dict[str, Any]]:
+    """
+    Loads read-only public act encounter pools (weak/regular/elite/boss definitions only;
+    never peeks into pre-generated room queues or RNG state).
+    """
+    bid = str(build_id or "v0.115.0").strip() or "v0.115.0"
+    if bid in _PUBLIC_ACT_POOLS_CACHE:
+        return _PUBLIC_ACT_POOLS_CACHE[bid]
+    data_dir = Path(__file__).resolve().parent.parent / "data"
+    path = data_dir / f"act_encounter_pools_{bid}.json"
+    if not path.exists():
+        path = data_dir / "act_encounter_pools_v0.115.0.json"
+    acts_map: Dict[str, Dict[str, Any]] = {}
+    if path.exists():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            raw_acts = payload.get("acts")
+            if isinstance(raw_acts, dict):
+                for aid, entry in raw_acts.items():
+                    if isinstance(entry, dict):
+                        acts_map[_norm(aid)] = entry
+        except Exception:
+            acts_map = {}
+    _PUBLIC_ACT_POOLS_CACHE[bid] = acts_map
+    return acts_map
+
+
+def build_read_only_act_encounter_model(
+    act_id: str,
+    *,
+    normal_encounters: Optional[List[str]] = None,
+    elite_encounters: Optional[List[str]] = None,
+    boss_encounters: Optional[List[str]] = None,
+    build_id: str = "v0.115.0",
+) -> Optional[Dict[str, Any]]:
+    """Builds a read-only `act_encounter_model` from public pool defs + already-visited history."""
+    aid = _norm(act_id)
+    if not aid:
+        return None
+    act_def = load_public_act_encounter_pools(build_id=build_id).get(aid)
+    if not isinstance(act_def, dict):
+        return None
+    pools = act_def.get("pools") or {}
+    if not isinstance(pools, dict) or not pools:
+        return None
+    return {
+        "act_id": aid,
+        "act_title": str(act_def.get("act_title") or aid),
+        "number_of_weak_encounters": int(
+            act_def.get("number_of_weak_encounters") or (2 if aid in ("HIVE", "GLORY") else 3)
+        ),
+        "pools": pools,
+        "history": {
+            "normal_encounters": [_norm(x) for x in (normal_encounters or []) if _norm(x)],
+            "elite_encounters": [_norm(x) for x in (elite_encounters or []) if _norm(x)],
+            "boss_encounters": [_norm(x) for x in (boss_encounters or []) if _norm(x)],
+        },
+    }
 
 
 def get_boss_potion_bonus(potion: Dict[str, Any], boss_id: str, cur_floor: int = 1) -> float:
@@ -1181,6 +1260,7 @@ def compute_act_encounter_distribution(
         "weak_remaining": weak_remaining,
         "next_normal_candidates": next_normal,
         "next_elite_candidates": next_elites,
+        "boss_pool": boss_pool,
         "dominant_elite_needs": sorted_needs,
         "model_warnings": warnings,
     }
@@ -1414,3 +1494,50 @@ def resolve_upcoming_pool_profile(
     if isinstance(rc, dict) and isinstance(rc.get("upcoming_pool_profile"), dict):
         return dict(rc["upcoming_pool_profile"])
     return None
+
+
+def resolve_risk_gate_pool_profile(
+    state: Optional[Dict[str, Any]] = None,
+    run_hist: Optional[Dict[str, Any]] = None,
+    base_pool: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Builds a Risk Gate encounter-pool dict containing concrete candidate encounters
+    (`next_normal_candidates`, `next_elite_candidates` with `tags`/`monsters`, `boss_pool`,
+    `act_boss`/`act_bosses`, `normal_phase`) without bloating Agent-yield `upcoming_pool_profile`.
+    """
+    state = state if isinstance(state, dict) else {}
+    run_hist = run_hist if isinstance(run_hist, dict) else {}
+    run_data = state.get("run") or {}
+    pool: Dict[str, Any] = dict(base_pool) if isinstance(base_pool, dict) else {}
+    if not pool:
+        resolved = resolve_upcoming_pool_profile(state, run_hist)
+        if isinstance(resolved, dict):
+            pool = dict(resolved)
+
+    act_model = run_data.get("act_encounter_model") or run_hist.get("act_encounter_model")
+    build_id = str(run_data.get("build_id") or run_hist.get("game_version") or "")
+    if isinstance(act_model, dict):
+        dist = compute_act_encounter_distribution(act_model, build_id=build_id)
+        if isinstance(dist, dict):
+            pool.setdefault("act_id", dist["act_id"])
+            pool["normal_phase"] = dist["normal_phase"]
+            pool["weak_remaining"] = dist["weak_remaining"]
+            if dist.get("next_normal_candidates") and not (pool.get("normal_pool") or pool.get("monster_pool")):
+                pool["next_normal_candidates"] = list(dist["next_normal_candidates"])
+            if dist.get("next_elite_candidates") and not (pool.get("elite_pool") or pool.get("remaining_elites")):
+                pool["next_elite_candidates"] = list(dist["next_elite_candidates"])
+            if dist.get("boss_pool") and not pool.get("boss_pool"):
+                pool["boss_pool"] = list(dist["boss_pool"])
+
+    map_data = state.get("map") if isinstance(state.get("map"), dict) else {}
+    boss_info = map_data.get("boss") if isinstance(map_data.get("boss"), dict) else {}
+    act_boss = _norm(boss_info.get("id") or run_hist.get("act_boss") or pool.get("act_boss") or "")
+    if act_boss and not pool.get("act_boss"):
+        pool["act_boss"] = act_boss
+    if not pool.get("act_bosses"):
+        bosses_raw = map_data.get("bosses") or run_hist.get("act_bosses") or []
+        bosses_norm = [_norm(b) for b in bosses_raw if _norm(b)]
+        if bosses_norm:
+            pool["act_bosses"] = bosses_norm
+    return pool or None

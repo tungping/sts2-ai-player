@@ -26,6 +26,7 @@ from sts2_auto.core.semantic_sieve import sieve_card_text
 
 SCHEMA_PATH = os.path.join(PROJECT_ROOT, "sts2_auto", "data", "mechanism_schema.json")
 ENERGY_ICON_RE = r"\[(?:[a-z_]*_)?energy[^\]]*\]"
+STAR_ICON_RE = r"\[(?:[a-z_]*_)?star[^\]]*\]"
 
 _CHARACTER_POOL_KEYS = ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL")
 
@@ -119,6 +120,12 @@ def _make_mech(
         "conditions": list(conditions or []),
         "effects": effects,
     }
+
+
+_MP_TEXT_RE = re.compile(
+    r"\b(?:ally|allies|all players|another player|other players|everyone's)\b",
+    re.I,
+)
 
 
 def _target_for_enemy_effect(target_type: str, is_aoe: bool, desc_low: str) -> str:
@@ -239,6 +246,16 @@ def compile_card_variant(
             tgt = "OSTY" if act_name == "SUMMON_OSTY" else ("ORB_QUEUE" if act_name in ("GAIN_FOCUS", "GAIN_ORB_SLOT") else "SELF")
             effects.append(_make_effect(act_name, tgt, val))
 
+    # 6b. Temporary "this turn" buffs split out by semantic_sieve into temp_* atomics
+    for temp_k, act_name, tgt in (
+        ("temp_strength", "GAIN_STRENGTH", "SELF"),
+        ("temp_dexterity", "GAIN_DEXTERITY", "SELF"),
+        ("temp_focus", "GAIN_FOCUS", "ORB_QUEUE"),
+    ):
+        tval = int(atomic.get(temp_k) or 0)
+        if tval > 0:
+            extra_mechs.append(_make_mech([_make_effect(act_name, tgt, tval)], scope="TURN_LOCAL"))
+
     # 7. Orbs
     orb_counts: Dict[str, int] = {}
     for orb in (atomic.get("channel") or []):
@@ -333,14 +350,15 @@ def compile_card_variant(
                     effects.append(_make_effect("GAIN_NEXT_TURN_ENERGY", "SELF", n, timing="NEXT_TURN"))
                     matched = True
 
-        # ALL enemies lose N Strength this turn
+        # ALL enemies lose N Strength (this turn = TURN_LOCAL; permanent e.g. RESONANCE = IMMEDIATE)
         if not matched:
-            m_strdown = re.fullmatch(r"all\s+enemies\s+lose\s+(\d+)\s+strength(?:\s+this\s+turn)?", cl_low)
+            m_strdown = re.fullmatch(r"all\s+enemies\s+lose\s+(\d+)\s+strength(\s+this\s+turn)?", cl_low)
             if m_strdown:
+                sd_scope = "TURN_LOCAL" if m_strdown.group(2) else "IMMEDIATE"
                 extra_mechs.append(
                     _make_mech(
                         [_make_effect("GAIN_STRENGTH", "ALL_ENEMIES", -int(m_strdown.group(1)))],
-                        scope="TURN_LOCAL",
+                        scope=sd_scope,
                     )
                 )
                 matched = True
@@ -459,7 +477,14 @@ def compile_card_variant(
         if not matched:
             m_osty_b = re.fullmatch(r"osty's\s+attacks\s+deal\s+(\d+)\s+additional\s+damage", cl_low)
             if m_osty_b:
-                extra_mechs.append(_make_mech([_make_effect("OSTY_ATTACK", "SINGLE_ENEMY", int(m_osty_b.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_OSTY_CHANGE"))
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("SPECIAL_RULE", "OSTY", int(m_osty_b.group(1)))],
+                        scope="PERSISTENT_COMBAT",
+                        trigger="PASSIVE_AURA",
+                        trigger_filter="OSTY_ATTACK",
+                    )
+                )
                 matched = True
         if not matched:
             m_osty_m = re.fullmatch(r"whenever\s+osty\s+loses\s+hp,\s*all\s+enemies\s+lose\s+that\s+much\s+hp\s+as\s+well", cl_low)
@@ -492,6 +517,190 @@ def compile_card_variant(
                 extra_mechs.append(_make_mech([_make_effect("DRAW_CARD", "SELF", int(m_vuln_dr.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_DEBUFF_APPLY"))
                 matched = True
 
+        # Recurring turn-start / turn-end / every-N / card-play STS2 rules
+        if not matched:
+            m_sd = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*apply\s+(\d+)\s+doom\s+to\s+yourself", cl_low)
+            if m_sd:
+                extra_mechs.append(_make_mech([_make_effect("APPLY_DOOM", "SELF", int(m_sd.group(1)), timing="ENEMY_EOT")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_srd = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*apply\s+(\d+)\s+doom\s+to\s+a\s+random\s+enemy", cl_low)
+            if m_srd:
+                extra_mechs.append(_make_mech([_make_effect("APPLY_DOOM", "RANDOM_ENEMY", int(m_srd.group(1)), timing="ENEMY_EOT")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_sloss = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*lose\s+(\d+)\s+(focus|dexterity|strength)", cl_low)
+            if m_sloss:
+                stat_map = {
+                    "focus": ("GAIN_FOCUS", "ORB_QUEUE"),
+                    "dexterity": ("GAIN_DEXTERITY", "SELF"),
+                    "strength": ("GAIN_STRENGTH", "SELF"),
+                }
+                sa, st = stat_map[m_sloss.group(2)]
+                extra_mechs.append(_make_mech([_make_effect(sa, st, -int(m_sloss.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_sch = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*channel\s+(\d+)\s+(lightning|frost|dark|glass|plasma)", cl_low)
+            if m_sch:
+                extra_mechs.append(_make_mech([_make_effect("CHANNEL_ORB", "ORB_QUEUE", int(m_sch.group(1)), subtype=m_sch.group(2).upper())], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_sfg = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*forge\s+(\d+)", cl_low)
+            if m_sfg:
+                extra_mechs.append(_make_mech([_make_effect("FORGE", "SELF", int(m_sfg.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_sst = re.fullmatch(rf"at\s+the\s+start\s+of\s+your\s+turn,\s*gain\s+((?:{STAR_ICON_RE}\s*)+)", cl_low)
+            if m_sst:
+                n_st = len(re.findall(STAR_ICON_RE, m_sst.group(1), re.I))
+                if n_st > 0:
+                    extra_mechs.append(_make_mech([_make_effect("GAIN_STARS", "SELF", n_st)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                    matched = True
+        if not matched:
+            m_dem = re.fullmatch(rf"at\s+the\s+start\s+of\s+your\s+turn,\s*gain\s+((?:{ENERGY_ICON_RE}\s*)+)\s*and\s+draw\s+(\d+)\s+(?:additional\s+)?cards?", cl_low)
+            if m_dem:
+                n_en = len(re.findall(ENERGY_ICON_RE, m_dem.group(1), re.I))
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("GAIN_ENERGY", "SELF", n_en), _make_effect("DRAW_CARD", "SELF", int(m_dem.group(2)))],
+                        scope="PERSISTENT_COMBAT",
+                        trigger="ON_TURN_START",
+                    )
+                )
+                matched = True
+        if not matched:
+            m_sgain = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*gain\s+(\d+)\s+(stretch|vigor|strength|dexterity|plating|aim)", cl_low)
+            if m_sgain:
+                ga = f"GAIN_{m_sgain.group(2).upper()}"
+                extra_mechs.append(_make_mech([_make_effect(ga, "SELF", int(m_sgain.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_cm = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*lose\s+(\d+)\s+hp\s+and\s+gain\s+(\d+)\s+block", cl_low)
+            if m_cm:
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("LOSE_HP_SELF", "SELF", int(m_cm.group(1))), _make_effect("GAIN_BLOCK", "SELF", int(m_cm.group(2)))],
+                        scope="PERSISTENT_COMBAT",
+                        trigger="ON_TURN_START",
+                    )
+                )
+                matched = True
+        if not matched:
+            m_shpl = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*lose\s+(\d+)\s+hp", cl_low)
+            if m_shpl:
+                extra_mechs.append(_make_mech([_make_effect("LOSE_HP_SELF", "SELF", int(m_shpl.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_inf = re.fullmatch(r"whenever\s+you\s+lose\s+hp\s+on\s+your\s+turn,\s*deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", cl_low)
+            if m_inf:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", int(m_inf.group(1)))], scope="PERSISTENT_COMBAT", trigger="ON_HP_LOSS"))
+                matched = True
+        if not matched:
+            m_rb = re.fullmatch(r"at\s+the\s+start\s+of\s+your\s+turn,\s*deal\s+(\d+)\s+damage\s+to\s+all\s+enemies\s+and\s+increase\s+this\s+damage\s+by\s+(\d+)", cl_low)
+            if m_rb:
+                extra_mechs.append(_make_mech([_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", int(m_rb.group(1)), scaling="DYNAMIC")], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"))
+                matched = True
+        if not matched:
+            m_cs = re.fullmatch(r"at\s+the\s+end\s+of\s+your\s+turn,\s*evoke\s+your\s+leftmost\s+orb", cl_low)
+            if m_cs:
+                extra_mechs.append(_make_mech([_make_effect("EVOKE_ORB", "ORB_QUEUE", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_END"))
+                matched = True
+        if not matched:
+            m_tt = re.fullmatch(r"gain\s+(\d+)\s+block\s+at\s+the\s+start\s+of\s+the\s+next\s+(\d+)\s+turns?", cl_low)
+            if m_tt:
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("GAIN_BLOCK", "SELF", int(m_tt.group(1)))],
+                        scope="TURN_LOCAL",
+                        trigger="ON_TURN_START",
+                        conditions=[f"NEXT_{int(m_tt.group(2))}_TURNS"],
+                    )
+                )
+                matched = True
+        if not matched:
+            m_lrod = re.fullmatch(r"at\s+the\s+start\s+of\s+the\s+next\s+(\d+)\s+turns?,\s*channel\s+(\d+)\s+(lightning|frost|dark|glass|plasma)", cl_low)
+            if m_lrod:
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("CHANNEL_ORB", "ORB_QUEUE", int(m_lrod.group(2)), subtype=m_lrod.group(3).upper())],
+                        scope="TURN_LOCAL",
+                        trigger="ON_TURN_START",
+                        conditions=[f"NEXT_{int(m_lrod.group(1))}_TURNS"],
+                    )
+                )
+                matched = True
+        if not matched:
+            m_bomb = re.fullmatch(r"at\s+the\s+end\s+of\s+(\d+)\s+turns?,\s*deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", cl_low)
+            if m_bomb:
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", int(m_bomb.group(2)))],
+                        scope="TURN_LOCAL",
+                        trigger="ON_TURN_END",
+                        conditions=[f"AFTER_{int(m_bomb.group(1))}_TURNS"],
+                    )
+                )
+                matched = True
+        if not matched:
+            m_orb = re.fullmatch(rf"every\s+((?:{ENERGY_ICON_RE}\s*)+)\s*you\s+spend,\s*gain\s+((?:{ENERGY_ICON_RE}\s*)+)", cl_low)
+            if m_orb:
+                n_spend = len(re.findall(ENERGY_ICON_RE, m_orb.group(1), re.I))
+                n_gain = len(re.findall(ENERGY_ICON_RE, m_orb.group(2), re.I))
+                if n_spend > 0 and n_gain > 0:
+                    extra_mechs.append(
+                        _make_mech(
+                            [_make_effect("GAIN_ENERGY", "SELF", n_gain)],
+                            scope="PERSISTENT_COMBAT",
+                            trigger="ON_ENERGY_SPENT",
+                            conditions=[f"EVERY_{n_spend}_ENERGY_SPENT"],
+                        )
+                    )
+                    matched = True
+        if not matched:
+            m_auto = re.fullmatch(rf"every\s+(\d+)\s+cards?\s+you\s+draw,\s*gain\s+((?:{ENERGY_ICON_RE}\s*)+)", cl_low)
+            if m_auto:
+                n_gain = len(re.findall(ENERGY_ICON_RE, m_auto.group(2), re.I))
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("GAIN_ENERGY", "SELF", max(1, n_gain))],
+                        scope="PERSISTENT_COMBAT",
+                        trigger="ON_DRAW",
+                        conditions=[f"EVERY_{int(m_auto.group(1))}_DRAWN"],
+                    )
+                )
+                matched = True
+        if not matched:
+            m_pan = re.fullmatch(r"every\s+time\s+you\s+play\s+(\d+)\s+cards?\s+in\s+a\s+single\s+turn,\s*deal\s+(\d+)\s+damage\s+to\s+all\s+enemies", cl_low)
+            if m_pan:
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("DEAL_DAMAGE_ALL", "ALL_ENEMIES", int(m_pan.group(2)))],
+                        scope="PERSISTENT_COMBAT",
+                        trigger="ON_CARD_PLAYED",
+                        conditions=[f"EVERY_{int(m_pan.group(1))}_CARDS_IN_TURN"],
+                    )
+                )
+                matched = True
+        if not matched:
+            m_caco = re.fullmatch(r"every\s+(\d+)\s+cards?\s+drawn\s+by\s+all\s+players,\s*deal\s+(\d+)\s+damage\s+to\s+a\s+random\s+enemy", cl_low)
+            if m_caco:
+                extra_mechs.append(
+                    _make_mech(
+                        [_make_effect("DEAL_DAMAGE", "RANDOM_ENEMY", int(m_caco.group(2)))],
+                        scope="PERSISTENT_COMBAT",
+                        trigger="ON_DRAW",
+                        conditions=[f"EVERY_{int(m_caco.group(1))}_DRAWN", "MULTIPLAYER_ALLY"],
+                    )
+                )
+                matched = True
+        if not matched:
+            m_tst = re.fullmatch(rf"whenever\s+you\s+play\s+a\s+card,\s*gain\s+((?:{STAR_ICON_RE}\s*)+)", cl_low)
+            if m_tst:
+                n_st = len(re.findall(STAR_ICON_RE, m_tst.group(1), re.I))
+                if n_st > 0:
+                    extra_mechs.append(_make_mech([_make_effect("GAIN_STARS", "SELF", n_st)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_PLAYED"))
+                    matched = True
+
         # The Fool resources
         if not matched:
             m_arr = re.fullmatch(r"gain\s+(\d+|a|an)\s+arrows?", cl_low)
@@ -522,6 +731,29 @@ def compile_card_variant(
         effects.append(_make_effect("PREVENT_DRAW", "SELF", 1))
     if atomic.get("osty_dies"):
         effects.append(_make_effect("SACRIFICE_OSTY", "OSTY", 1))
+    if int(atomic.get("turn_cost_delta") or 0) > 0:
+        extra_mechs.append(
+            _make_mech(
+                [_make_effect("MODIFY_CARD_COST", "HAND", int(atomic["turn_cost_delta"]))],
+                scope="TURN_LOCAL",
+            )
+        )
+    if int(atomic.get("strangle") or 0) > 0:
+        extra_mechs.append(
+            _make_mech(
+                [_make_effect("DEAL_DAMAGE", enemy_target, int(atomic["strangle"]))],
+                scope="TURN_LOCAL",
+                trigger="ON_CARD_PLAYED",
+            )
+        )
+    if int(atomic.get("rage") or 0) > 0:
+        extra_mechs.append(
+            _make_mech(
+                [_make_effect("GAIN_BLOCK", "SELF", int(atomic["rage"]))],
+                scope="TURN_LOCAL",
+                trigger="ON_ATTACK_PLAYED",
+            )
+        )
 
     mechanisms: List[Dict[str, Any]] = []
     primary_scope = "PERSISTENT_COMBAT" if ctype == "Power" else "IMMEDIATE"
@@ -540,7 +772,12 @@ def compile_card_variant(
             )
         )
 
-    has_unmodeled = bool(remaining_residuals) or (not mechanisms and ctype not in ("Status", "Curse"))
+    is_mp = bool(_MP_TEXT_RE.search(desc) or target_type in ("AnyAlly", "AllAllies"))
+    has_unmodeled_rule_op = any(
+        bool(atomic.get(k))
+        for k in ("free_hand", "bounce_return", "retain_stretch")
+    )
+    has_unmodeled = bool(remaining_residuals) or has_unmodeled_rule_op or (not mechanisms and ctype not in ("Status", "Curse"))
 
     return {
         "meta": {
@@ -549,6 +786,7 @@ def compile_card_variant(
             "variant": variant_name,
             "pool": pool,
             "is_colorless": bool(card_root.get("is_colorless") or variant_obj.get("is_colorless")),
+            "is_multiplayer": is_mp,
             "type": ctype,
             "rarity": rarity,
             "cost": _parse_cost_field(variant_obj.get("cost")),
@@ -799,6 +1037,10 @@ def compile_relic(relic: Dict[str, Any]) -> Dict[str, Any]:
         "WHITTLING_KNIFE": [_make_mech([_make_effect("GAIN_AIM", "SELF", 5)], scope="PERSISTENT_COMBAT", trigger="ON_DRAW")],
         "FERTILIZER": [_make_mech([_make_effect("GAIN_STRENGTH", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_CARD_CREATED")],
         "OCARINA": [_make_mech([_make_effect("CREATE_CARD", "HAND", 1, subtype="ANY")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START")],
+        "BLESSED_ANTLER": [
+            _make_mech([_make_effect("GAIN_ENERGY", "SELF", 1)], scope="PERSISTENT_COMBAT", trigger="ON_TURN_START"),
+            _make_mech([_make_effect("CREATE_CARD", "DRAW_PILE", 3, subtype="STATUS")], scope="PERSISTENT_COMBAT", trigger="ON_COMBAT_START"),
+        ],
     }
 
     if rid in _EXACT_RELICS:
@@ -860,8 +1102,9 @@ def compile_relic(relic: Dict[str, Any]) -> Dict[str, Any]:
 
         if "add a random" in desc_low or "add 1 of" in desc_low or "choose 1 of 3 random colorless" in desc_low:
             effs.append(_make_effect("CREATE_CARD", "HAND", 1, subtype="ANY"))
-        if "shuffle" in desc_low and ("dazed" in desc_low or "soot" in desc_low):
-            effs.append(_make_effect("CREATE_CARD", "DRAW_PILE", 2, subtype="STATUS"))
+        m_shuf = re.search(r"\bshuffle\s+(\d+)\s+(?:dazed|soot|wound|burn|slimed|void)", desc_low)
+        if m_shuf:
+            effs.append(_make_effect("CREATE_CARD", "DRAW_PILE", int(m_shuf.group(1)), subtype="STATUS"))
 
         if effs:
             _add(effs, scope=scope, trigger=trig)

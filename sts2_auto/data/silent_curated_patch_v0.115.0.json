@@ -152,7 +152,9 @@
           "scope": "IMMEDIATE",
           "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
           "effects": [
             {
               "action": "CREATE_CARD",
@@ -176,7 +178,9 @@
           "scope": "IMMEDIATE",
           "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "MULTIPLAYER_ALLY"
+          ],
           "effects": [
             {
               "action": "CREATE_CARD",

@@ -74,11 +74,11 @@ class TestM1SieveAndMacro(unittest.TestCase):
         self.assertEqual(v_res["atomic"]["star_gain"], 2)
 
         # 5. Bodyguard (Necrobinder Osty summoner)
-        bodyguard = {"id": "BODYGUARD", "name": "Bodyguard", "type": "Skill", "cost": 1, "description": "Summon 12."}
+        bodyguard = {"id": "BODYGUARD", "name": "Bodyguard", "type": "Skill", "cost": 1, "description": "Summon 5."}
         bg_res = sieve_card_text(bodyguard, in_combat=True)
         self.assertTrue(bg_res["is_pure_atomic"])
         self.assertEqual(bg_res["residual_clauses"], [])
-        self.assertEqual(bg_res["atomic"]["summon"], 12)
+        self.assertEqual(bg_res["atomic"]["summon"], 5)
 
         # 6. Borrowed Time
         borrowed_time = {

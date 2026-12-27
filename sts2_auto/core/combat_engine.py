@@ -3574,7 +3574,7 @@ def _extract_card_enchantment(card: Dict[str, Any]) -> str:
 
 _ARROW_SHOT_CARD_IDS = {
     "FOOLISH_SHOT", "HEAVY_SHOT", "HOBBLING_SHOT", "QUICK_SHOT",
-    "RAIN_SHOT", "RAPID_SHOT", "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT",
+    "RAIN_SHOT", "REPEAT_SHOT", "TWIN_SHOT", "SKY_SHOT", "TRICK_SHOT",
     "MELODIC_SHOT", "BLOSSOM_SHOT", "DIVINE_SHOT", "THE_SHOT",
 }
 
@@ -3850,9 +3850,6 @@ def _estimate_stretch_gain(card: Dict[str, Any], dmg_dealt: Optional[int] = None
     desc_low = str(card.get("description") or "").lower()
     cid = _norm_card_id(card.get("id"))
     if "stretch" not in desc_low:
-        if cid == "PULL_STRING":
-            is_upg = bool(card.get("is_upgraded", False))
-            return 3 if is_upg else 2
         return 0
     if cid == "BLOSSOM_SHOT" or ("gain stretch equal to" in desc_low and "damage dealt" in desc_low):
         return max(0, int(dmg_dealt)) if dmg_dealt is not None else 0
@@ -4601,7 +4598,7 @@ def should_trigger_potion_stop_loss(
     act = int(state.get("act") or (state.get("map") or {}).get("act") or run_history.get("act") or 0)
     if act <= 0:
         floor_num = int(state.get("floor") or run_history.get("floor") or 0)
-        act = 3 if floor_num >= 35 else (2 if floor_num >= 18 else 1)
+        act = 3 if floor_num >= 34 else (2 if floor_num >= 18 else 1)
     is_next_boss = bool(state.get("next_node_is_boss") or run_history.get("next_node_is_boss"))
     if is_next_boss:
         rest_ratio = float(get_macro_param("boss_rest_hp_threshold", 0.72, character=char_ctx))
@@ -4753,8 +4750,7 @@ def _init_turn_action_state(
     sly_discard_only_indices = set()
     has_discard_hand_in_playable = any(
         _norm_card_id(c.get("id")) in (
-            "SURVIVOR", "DAGGER_THROW", "CONCENTRATE", "PREPARED", "ACROBATICS",
-            "CALCULATED_GAMBLE", "ALL_OUT_ATTACK", "UNLOAD",
+            "SURVIVOR", "DAGGER_THROW", "PREPARED", "ACROBATICS", "CALCULATED_GAMBLE",
         )
         or (
             "discard" in str(c.get("description") or "").lower()
@@ -5330,6 +5326,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     inc_after_osty = max(0, total_inc - osty_pool)
     eot_auto_blk = compute_sim_eot_auto_block(sim, player)
     total_blk = sim["block"] + eot_auto_blk
+    sim["_post_hit_osty_hp"] = max(0, osty_pool - total_inc)
+    sim["_post_hit_block"] = max(0, total_blk - inc_after_osty)
     enemy_unblk_raw = max(0, max(0, enemy_inc - osty_pool) - total_blk)
     combat_unblk = max(0, inc_after_osty - total_blk) + int(sim.get("self_dmg_unblk", 0))
     init_buf_total = get_player_status_amount(player, "BUFFER") + int(sim.get("buffer_delta", 0))
@@ -7059,7 +7057,7 @@ def _expand_sim_beam_candidates(
             elif "discard your hand" in desc_low or cid == "CALCULATED_GAMBLE":
                 is_discard_hand_card = True
                 disc_slots = len(sim["remaining"]) + len(new_bad_statuses)
-            elif cid in ["SURVIVOR", "DAGGER_THROW", "CONCENTRATE", "PREPARED", "ACROBATICS"]:
+            elif cid in ["SURVIVOR", "DAGGER_THROW", "PREPARED", "ACROBATICS"]:
                 is_discard_hand_card = True
                 disc_slots = (2 if (cid == "PREPARED" and is_upg) else 1) * replay_mult
             elif ("exhaust" in desc_low and "hand" in desc_low and _RE_EXHAUST_HAND.search(desc_low)) or cid in ["SECOND_WIND", "FIEND_FIRE"]:
@@ -7325,10 +7323,13 @@ def _expand_sim_beam_candidates(
             m_str = _RE_GAIN_STR.search(desc_low) if ("gain" in desc_low and "strength" in desc_low) else None
             _self_sl_m = re.search(r"(?<!enemies\s)(?<!enemy\s)\blose\s+(\d+)\s+strength\b", desc_low)
             _self_lose_str = bool(_self_sl_m or re.search(r"(?<!enemies\s)(?<!enemy\s)\blose\s+x\s+strength\b", desc_low))
-            if m_str and (not _self_lose_str or "end of your turn" in desc_low or cid == "FLEX"):
+            _is_temp_str_desc = (
+                "end of your turn" in desc_low
+                or bool(re.search(r"\bgain\s+\d+\s+strength\s+this\s+turn\b", desc_low))
+            )
+            if m_str and (not _self_lose_str or _is_temp_str_desc):
                 new_str += int(m_str.group(1)) * replay_mult
-                is_temp_s = ("end of your turn" in desc_low or cid == "FLEX")
-                util += int(m_str.group(1)) * (2.0 if is_temp_s else 9.0) * replay_mult
+                util += int(m_str.group(1)) * (2.0 if _is_temp_str_desc else 9.0) * replay_mult
             elif _self_sl_m and not m_str:
                 _sl_amt = int(_self_sl_m.group(1)) * replay_mult
                 new_str -= _sl_amt
@@ -10694,6 +10695,7 @@ def _beam_search_best_turn_action_impl(
                     player=player,
                     round_num=round_num,
                     accel_amt=accel_amt,
+                    pre_attack_hp_loss_fn=_sim_pre_attack_hp_loss,
                 )
                 best_overall = _cv_best
                 best_overall_score = _cv_best_sc

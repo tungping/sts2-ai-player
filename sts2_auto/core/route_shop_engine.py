@@ -65,6 +65,8 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
         run_history["act_bosses"] = []
         run_history["act_encounter_model"] = None
         run_history["upcoming_pool_profile"] = None
+        run_history["next_node_is_boss"] = False
+        run_history["next_node_forced_elite"] = False
     run_history["_last_seen_map_act"] = cur_act
     if boss_id:
         run_history["act_boss"] = boss_id
@@ -323,12 +325,13 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
             rg_model = risk_gate.load_risk_gate(character, build_id=build_id_str or "v0.115.0")
             if rg_model is not None:
                 raw_asc_m = run_data.get("ascension") if run_data.get("ascension") is not None else run_history.get("ascension")
+                rg_map_pool = monster_engine.resolve_risk_gate_pool_profile(state, run_history, base_pool=pool_profile)
                 rg_map_risks = risk_gate.evaluate_map_room_risks(
                     rg_model,
                     deck=deck, relics=player.get("relics"), potions=potions,
                     hp=hp, max_hp=max_hp, gold=gold, act=cur_act, floor=cur_floor,
                     ascension=int(raw_asc_m) if raw_asc_m is not None else 10,
-                    upcoming_pool_profile=pool_profile,
+                    upcoming_pool_profile=rg_map_pool,
                     safety_floor_hp=risk_gate.get_safety_floor_hp(),
                     lethal_prob_veto=risk_gate.get_lethal_prob_veto(),
                 )
@@ -344,7 +347,7 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
                 el_let = rg_map_risks["elite"]["lethal_prob"]
                 mo_let = rg_map_risks["monster"]["lethal_prob"]
                 bo_let = rg_map_risks["boss"]["lethal_prob"]
-                if mo_let >= 0.12 or (bo_let >= 0.25 and cur_floor >= 11):
+                if mo_let >= 0.12 or (bo_let >= 0.25 and monster_engine.compute_act_relative_floor(cur_floor, act=cur_act) >= 11):
                     rg_rest_bonus = 75 if not is_lookahead else 35
                 elif el_let >= 0.28 and hp_pct < 0.72:
                     rg_rest_bonus = 40 if not is_lookahead else 18
@@ -644,13 +647,7 @@ def _is_rest_site_boss_ahead(state, current_floor: int) -> bool:
                     if cnd and str(cnd.get("type") or "").strip().lower() == "boss":
                         return True
     cur_act = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
-    act_rel_floor = monster_engine.compute_act_relative_floor(current_floor, act=cur_act)
-    if cur_act == 1:
-        return act_rel_floor >= 15
-    elif cur_act == 2:
-        return act_rel_floor >= 14
-    else:
-        return act_rel_floor >= 15
+    return monster_engine.is_boss_ahead_by_floor(cur_act, current_floor)
 
 
 def _compute_combat_entry_hp(hp: int, max_hp: int, relic_flags: dict, boss_ahead: bool) -> int:
@@ -1570,7 +1567,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     shop_bid = str(shop_run.get("build_id") or run_history.get("game_version") or "v0.115.0")
     shop_asc_raw = shop_run.get("ascension") if shop_run.get("ascension") is not None else run_history.get("ascension")
     shop_asc = int(shop_asc_raw) if shop_asc_raw is not None else 10
-    shop_pool_profile = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+    shop_pool_profile = monster_engine.resolve_risk_gate_pool_profile(state, run_history)
 
     raw_aff_cards = []
     for it in items:

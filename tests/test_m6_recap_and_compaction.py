@@ -1027,7 +1027,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
                 return {
                     "state_type": "map",
                     "run": {"act": 2, "floor": 18, "seed": "HANDOFF_SEED", "ascension": 3},
-                    "player": {"character": "The Fool", "hp": 58, "max_hp": 77, "gold": 215, "deck": [{"id": "RAPID_SHOT", "name": "Rapid Shot", "type": "Attack", "cost": "1"}], "relics": [{"id": "SONG_BOW", "name": "Song Bow"}], "potions": [{"slot": 0, "id": "DEXTERITY_POTION", "name": "Dexterity Potion"}]},
+                    "player": {"character": "The Fool", "hp": 58, "max_hp": 77, "gold": 215, "deck": [{"id": "QUICK_SHOT", "name": "Quick Shot", "type": "Attack", "cost": "1"}], "relics": [{"id": "SONG_BOW", "name": "Song Bow"}], "potions": [{"slot": 0, "id": "DEXTERITY_POTION", "name": "Dexterity Potion"}]},
                     "map": {"nodes": [{"index": 0, "type": "Monster", "row": 0, "col": 0}, {"index": 1, "type": "Elite", "row": 0, "col": 1}]},
                 }
             return {
@@ -1042,7 +1042,7 @@ class TestM6RecapAndCompaction(unittest.TestCase):
         act_ctx = y_act["state_context"]
         self.assertIn("handoff_summary", act_ctx)
         self.assertIn("HANDOFF_SEED", act_ctx["handoff_summary"])
-        self.assertIn("Rapid Shot", act_ctx["handoff_summary"])
+        self.assertIn("Quick Shot", act_ctx["handoff_summary"])
         self.assertLessEqual(len(act_ctx["decision_journal"]), 12)
         handoff_file = act_ctx.get("act_handoff_file")
         self.assertTrue(handoff_file and os.path.exists(handoff_file))

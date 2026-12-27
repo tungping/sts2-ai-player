@@ -37,7 +37,7 @@ class TestR25Wave2BC(unittest.TestCase):
     def test_profile_filters_brand_blaze_headbutt_acrobatics(self):
         ic = IroncladProfile()
         brand = _card("BRAND", "Brand", "Skill", 0, "Lose 1 HP. Exhaust 1 card. Gain 1 Strength.")
-        blaze = _card("BLAZE", "Blaze", "Attack", 1, "Deal 8 damage. Another player gains 1 Strength.")
+        blaze = _card("BLAZE", "Blaze", "Skill", 2, "Give another player 5 Strength.")
         self.assertEqual(ic.score_card_residual(brand, {}, {}), 6.0)
         self.assertEqual(ic.score_card_residual(blaze, {}, {}), 0.0)
 

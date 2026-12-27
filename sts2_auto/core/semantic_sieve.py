@@ -13,7 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 CONDITIONAL_PATTERNS = re.compile(
-    r"\b(?:if|when|whenever|the first time|each turn|next turn|per|for each|equal to|draw pile|discard pile|exhaust pile|hand)\b|(?<!for )\bevery\b",
+    r"\b(?:if|when|whenever|the first time|each turn|next turn|at the start of|at the end of|per|for each|equal to|draw pile|discard pile|exhaust pile|hand)\b|(?<!for )\bevery\b",
     re.I,
 )
 
@@ -25,6 +25,8 @@ CONDITIONAL_TOKENS = (
     "the first time",
     "each turn",
     "next turn",
+    "at the start of",
+    "at the end of",
     "per",
     "for each",
     "equal to",
@@ -453,6 +455,11 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
         had_damage_in_clause = False
         had_hits_modifier = False
 
+        # 0. Osty deals X damage (must run BEFORE generic dmg_pat so Osty attacks aren't hijacked)
+        for m in re.finditer(r"\bosty\s+deals\s+(\d+)\s+damage\b", rem, re.I):
+            atomic["osty_damage"] += int(m.group(1))
+            rem = _erase_span(rem, m.start(), m.end())
+
         # 1. Base Damage & Hits & AOE & X times
         dmg_pat = re.compile(r"\(?\bdeals?\s+(?:(\d+)|!\w+!)(?:\s*\((\d+)\))?\s+damage\b\)?", re.I)
         for m in dmg_pat.finditer(rem):
@@ -478,9 +485,8 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             had_damage_in_clause = True
             rem = _erase_span(rem, m.start(), m.end())
 
-        # Note: 'all enemies gain ...' is an enemy buff clause; do not erase so it remains in residual_clauses
-
-        for m in re.finditer(r"\b(?:to\s+)?all\s+enemies(?!\s+gain)\b", rem, re.I):
+        # Note: 'all enemies gain/lose/take/heal ...' is a debuff/buff/HP clause; do not erase so it remains in residual_clauses
+        for m in re.finditer(r"\b(?:to\s+)?all\s+enemies(?!\s+(?:gain|lose|take|heal))\b", rem, re.I):
             atomic["is_aoe"] = True
             rem = _erase_span(rem, m.start(), m.end())
 
@@ -595,13 +601,9 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             atomic["star_gain"] += len(re.findall(STAR_ICON_RE, rem, re.I))
             rem = " " * len(rem)
 
-        # 5. Necrobinder Summon & Osty Attack & Doom (handled below with debuff_pat so "X Doom and Y Weak" stays intact)
+        # 5. Necrobinder Summon (Osty attacks are extracted before dmg_pat; Doom is handled with debuff_pat)
         for m in re.finditer(r"\bsummon\s+(\d+)\b", rem, re.I):
             atomic["summon"] += int(m.group(1))
-            rem = _erase_span(rem, m.start(), m.end())
-
-        for m in re.finditer(r"\bosty\s+deals\s+(\d+)\s+damage\b", rem, re.I):
-            atomic["osty_damage"] += int(m.group(1))
             rem = _erase_span(rem, m.start(), m.end())
 
         # 6. Defect Channel N Orbs & Focus
@@ -654,21 +656,25 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
             rem = _erase_span(rem, m.start(), m.end())
 
         debuff_shared_pat = re.compile(
-            r"\bapply\s+(\d+)\s+(vulnerable|weak|poison)\s+and\s+(vulnerable|weak|poison)\b",
+            r"\b(?:apply|applies)\s+(\d+)\s+(vulnerable|weak|poison)\s+and\s+(vulnerable|weak|poison)\b",
             re.I,
         )
         for m in debuff_shared_pat.finditer(rem):
+            if re.match(r"\s+to\s+(?:you|yourself)\b", rem[m.end():], re.I):
+                continue
             qty = int(m.group(1))
             atomic[m.group(2).lower()] += qty
             atomic[m.group(3).lower()] += qty
             rem = _erase_span(rem, m.start(), m.end())
 
         debuff_pat = re.compile(
-            r"\bapply\s+(\d+\s+(?:doom|vulnerable|weak|poison)"
+            r"\b(?:apply|applies)\s+(\d+\s+(?:doom|vulnerable|weak|poison)"
             r"(?:\s*(?:,|and)\s*\d+\s+(?:doom|vulnerable|weak|poison))*)\b",
             re.I,
         )
         for m in debuff_pat.finditer(rem):
+            if re.match(r"\s+to\s+(?:you|yourself)\b", rem[m.end():], re.I):
+                continue
             for val_s, deb_name in re.findall(r"(\d+)\s+(doom|vulnerable|weak|poison)", m.group(1), re.I):
                 atomic[deb_name.lower()] += int(val_s)
             rem = _erase_span(rem, m.start(), m.end())

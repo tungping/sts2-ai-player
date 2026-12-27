@@ -30,7 +30,7 @@ class TestR24CreateEnablersAndRandomGen(unittest.TestCase):
             _card("QUASAR", "Quasar", "Skill", 0, "Choose 1 of 3 random Colorless cards to add into your Hand.", rarity="Uncommon"),
             _card("SPECTRUM_SHIFT", "Spectrum Shift", "Power", 2, "At the start of your turn, add 1 random Colorless card into your Hand.", rarity="Uncommon"),
             _card("COLLISION_COURSE", "Collision Course", "Attack", 0, "Deal 10 damage. Add a Debris into your Hand.", rarity="Common"),
-            _card("CRASH_LANDING", "Crash Landing", "Attack", 1, "Deal 21 damage to ALL enemies. Fill your Hand with Debris.", rarity="Uncommon"),
+            _card("CRASH_LANDING", "Crash Landing", "Attack", 1, "Deal 21 damage to ALL enemies. Fill your Hand with Debris.", rarity="Rare"),
             _card("HEIRLOOM_HAMMER", "Heirloom Hammer", "Attack", 2, "Deal 20 damage. Choose a Colorless card in your Hand. Add a copy of it into your Hand.", rarity="Rare"),
         ]
         for c in creators:
@@ -45,8 +45,8 @@ class TestR24CreateEnablersAndRandomGen(unittest.TestCase):
             _card("ROCKET_PUNCH", "Rocket Punch", "Attack", 2, "Deal 13 damage. Whenever you create a Status card, reduce this card's cost.", rarity="Uncommon"),
             _card("TRASH_TO_TREASURE", "Trash to Treasure", "Power", 1, "Whenever you create a Status card, Channel 1 random Orb.", rarity="Rare"),
             _card("ALL_IS_WELL", "All Is Well", "Skill", 1, "Gain 5 Block for each card you created this turn.", rarity="Uncommon"),
-            _card("SEEKER_STRIKE", "Seeker Strike", "Attack", 1, "Deal 7 damage. Choose 1 of 3 cards in your Draw Pile to add into your Hand.", rarity="Common"),
-            _card("TUTOR", "Tutor", "Skill", 1, "Another player chooses a card in their Draw Pile to add into their Hand.", rarity="Uncommon"),
+            _card("SEEKER_STRIKE", "Seeker Strike", "Attack", 1, "Deal 7 damage. Choose 1 of 3 cards in your Draw Pile to add into your Hand.", rarity="Uncommon"),
+            _card("TUTOR", "Tutor", "Skill", 1, "Another player chooses a card in their Draw Pile to add into their Hand.", rarity="Rare"),
             _card("BLADE_SYMPHONY", "Blade Symphony", "Skill", 1, "All teammates add 2 Shivs into their Hand.", rarity="Uncommon"),
         ]
         for c in non_creators:
@@ -55,7 +55,7 @@ class TestR24CreateEnablersAndRandomGen(unittest.TestCase):
         self.assertEqual(de.analyze_deck_archetype([non_creators[0], non_creators[1]], character="REGENT")["create_payoffs"], 2)
 
     def test_forge_cards_capped_at_one_creator_total(self):
-        f1 = _card("REFINE_BLADE", "Refine Blade", "Skill", 1, "Forge 5.")
+        f1 = _card("REFINE_BLADE", "Refine Blade", "Skill", 1, "Forge 8. Next turn, gain [regent_energy_icon.png].")
         f2 = _card("SUMMON_FORTH", "Summon Forth", "Skill", 1, "Forge 8.")
         arch = de.analyze_deck_archetype([f1, f2], character="REGENT")
         self.assertEqual(arch["create_enablers"], 1)

@@ -4,7 +4,7 @@ Builds a seed-grouped, zero-leakage per-turn combat value dataset for Colab V_th
 
 Reads `combat_turn_snapshot` JSONL files emitted by `scripts/headless_sampler.py --record-turns`,
 encodes every turn snapshot with the canonical `combat_value.encode_turn_state_features`
-(exact 61-dim train/serve schema), deduplicates by `(seed, combat_idx, round_num)`, splits
+(exact 67-dim train/serve schema), deduplicates by `(seed, combat_idx, round_num)`, splits
 80/10/10 strictly by `seed`, and packages a compact `.tar.gz` bundle (zero game binaries)
 ready for Google Drive / Colab AI Pro.
 """

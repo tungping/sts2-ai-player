@@ -53,9 +53,9 @@ class TestM3OutOfCombat(unittest.TestCase):
             {"index": 6, "id": "BLADE_DANCE", "name": "Blade Dance+", "type": "Skill", "cost": "0", "is_upgraded": True, "description": "Add 4 Shivs to your hand."},
             {"index": 7, "id": "POMMEL_STRIKE", "name": "Pommel Strike", "type": "Attack", "cost": "1", "description": "Deal 9 damage. Draw a card."},
             {"index": 8, "id": "BLOODLETTING", "name": "Bloodletting", "type": "Skill", "cost": "0", "description": "Lose 3 HP. Gain [energy_icon.png] [energy_icon.png]."},
-            {"index": 9, "id": "SPOILS_OF_BATTLE", "name": "Spoils of Battle", "type": "Skill", "cost": "1", "description": "Forge 10."},
+            {"index": 9, "id": "SPOILS_OF_BATTLE", "name": "Spoils of Battle", "type": "Skill", "cost": "1", "description": "Forge 6. Draw 2 cards."},
             {"index": 10, "id": "WHIRLWIND", "name": "Whirlwind", "type": "Attack", "cost": "X", "description": "Deal 5 damage to ALL enemies X times."},
-            {"index": 11, "id": "INFLAME", "name": "Inflame", "type": "Power", "cost": "2", "description": "Gain 2 Strength."},
+            {"index": 11, "id": "INFLAME", "name": "Inflame", "type": "Power", "cost": "1", "description": "Gain 2 Strength."},
             {"index": 12, "id": "BASH", "name": "Bash", "type": "Attack", "cost": "2", "description": "Deal 8 damage. Apply 2 Vulnerable.", "enchantment": {"id": "SPIRAL"}},
             {"index": 13, "id": "DREDGE", "name": "Dredge", "type": "Skill", "cost": "1", "description": "Put 3 cards from your discard pile into your hand."},
             {"index": 14, "id": "APOTHEOSIS", "name": "Apotheosis", "type": "Skill", "cost": "2", "description": "Upgrade all cards in your deck for the rest of combat. Exhaust."},
@@ -64,9 +64,9 @@ class TestM3OutOfCombat(unittest.TestCase):
 
         profile = cards.compile_deck_profile(deck, relics=relics, character="Ironclad")
         self.assertEqual(profile["total_cards"], 15)
-        self.assertEqual(profile["cost_curve"], {"0": 3, "1": 8, "2": 3, "3+": 0, "X": 1})
-        self.assertAlmostEqual(profile["avg_cost"], round((0 * 3 + 1 * 8 + 2 * 3) / 14, 2), places=2)
-        self.assertEqual(profile["draw_cards"], 1)
+        self.assertEqual(profile["cost_curve"], {"0": 3, "1": 9, "2": 2, "3+": 0, "X": 1})
+        self.assertAlmostEqual(profile["avg_cost"], round((0 * 3 + 1 * 9 + 2 * 2) / 14, 2), places=2)
+        self.assertEqual(profile["draw_cards"], 2)
         self.assertEqual(profile["energy_cards"], 1)
         self.assertEqual(profile["forge_cards"], 1)
         self.assertEqual(profile["power_count"], 1)
@@ -83,7 +83,7 @@ class TestM3OutOfCombat(unittest.TestCase):
                 "upgraded": {"id": "POMMEL_STRIKE", "cost": "1", "description": "Deal 10 damage. Draw 2 cards."},
             },
             "INFLAME": {
-                "base": {"id": "INFLAME", "cost": "2", "description": "Gain 2 Strength."},
+                "base": {"id": "INFLAME", "cost": "1", "description": "Gain 2 Strength."},
                 "upgraded": {"id": "INFLAME", "cost": "1", "description": "Gain 3 Strength."},
             },
             "BASH": {
@@ -104,7 +104,7 @@ class TestM3OutOfCombat(unittest.TestCase):
         self.assertEqual(by_id["POMMEL_STRIKE"]["atomic_diffs"].get("draw"), 1)
         self.assertEqual(by_id["POMMEL_STRIKE"]["atomic_diffs"].get("damage"), 1)
         self.assertIn("INFLAME", by_id)
-        self.assertEqual(by_id["INFLAME"]["cost_diff"], -1)
+        self.assertEqual(by_id["INFLAME"]["cost_diff"], 0)
         self.assertEqual(by_id["INFLAME"]["atomic_diffs"].get("strength"), 1)
         self.assertIn("BASH", by_id)
         self.assertEqual(by_id["BASH"]["replay_mult"], 2)

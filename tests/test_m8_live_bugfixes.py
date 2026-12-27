@@ -1731,7 +1731,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             _make_card(f"DEFEND_IRONCLAD_{i}", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.")
             for i in range(5)
         ]
-        cand_2cost = _make_card("CARVE", "Carve", ctype="Attack", cost=2, desc="Deal 15 damage.")
+        cand_2cost = _make_card("HEAVY_CLEAVE_SYN", "Heavy Attack", ctype="Attack", cost=2, desc="Deal 15 damage.")
         sc_heavy = evaluate_card(cand_2cost, deck=heavy_deck, character="Ironclad", relics=[])
         sc_lean = evaluate_card(cand_2cost, deck=lean_deck, character="Ironclad", relics=[])
         sc_heavy_relic = evaluate_card(
@@ -1744,7 +1744,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertGreater(sc_heavy_relic, sc_heavy)
 
         # Energy-gen card gets boosted when deck is heavy
-        cand_egen = _make_card("SEEING_RED", "Seeing Red", ctype="Skill", cost=1, desc="Gain 2 Energy.")
+        cand_egen = _make_card("BLOODLETTING", "Bloodletting", ctype="Skill", cost=1, desc="Gain 2 Energy.")
         self.assertGreater(
             evaluate_card(cand_egen, deck=heavy_deck, character="Ironclad"),
             evaluate_card(cand_egen, deck=lean_deck, character="Ironclad"),
@@ -1773,7 +1773,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         #    Stage 1 must NOT fire Double Energy+ at 0 energy; Beam Search & Stage 1 must play Adrenaline first -> Double Energy+ -> Heavy Blow!
         dbl_e = _make_card("DOUBLE_ENERGY", "Double Energy+", ctype="Skill", cost=0, desc="Double your Energy.", idx=0, is_upgraded=True)
         adr = _make_card("ADRENALINE", "Adrenaline", ctype="Skill", cost=0, desc="Gain 1 Energy. Draw 1 card.", idx=1)
-        heavy = _make_card("CARVE", "Carve", ctype="Attack", cost=2, desc="Deal 24 damage.", idx=2)
+        heavy = _make_card("HEAVY_BLOW_SYN", "Heavy Blow", ctype="Attack", cost=2, desc="Deal 24 damage.", idx=2)
         en_24 = _make_enemy("E24", "Grave Moth", hp=24, max_hp=50)
         st_dbl = {
             "state_type": "monster",
@@ -1787,7 +1787,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
 
         adv_dbl = build_combat_advisor(st_dbl)
         self.assertTrue(adv_dbl["has_guaranteed_lethal"])
-        self.assertEqual([s["card_id"] for s in adv_dbl["lethal_sequence"] if s["action"] == "play_card"], ["ADRENALINE", "DOUBLE_ENERGY", "CARVE"])
+        self.assertEqual([s["card_id"] for s in adv_dbl["lethal_sequence"] if s["action"] == "play_card"], ["ADRENALINE", "DOUBLE_ENERGY", "HEAVY_BLOW_SYN"])
 
         # 2. Turbo wasted side-effect guard: at 3 energy with only Strike(1-cost), Turbo is NOT played pointlessly
         turbo = _make_card("TURBO", "Turbo", ctype="Skill", cost=0, desc="Gain 2 Energy. Add a Void into your discard pile.", idx=0)
@@ -1855,7 +1855,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         # 2. Encore+ in hand constrains beam search & knapsack: never plans >1 card after Encore+
         encore = _make_card("ENCORE", "Encore+", ctype="Skill", cost=0, desc="Gain [fool_energy_icon.png]. Draw 3 cards. You can only play 1 more card this turn.", idx=0, target_type="Self", is_upgraded=True)
         hammer = _make_card("WAH_HAMMER", "Wah Hammer+", ctype="Attack", cost=1, desc="Deal 11 damage.", idx=1, is_upgraded=True)
-        rshot = _make_card("RAPID_SHOT", "Rapid Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=2, is_upgraded=True)
+        rshot = _make_card("RAIN_SHOT", "Rain Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=2, is_upgraded=True)
         strike_f = _make_card("STRIKE_FOOL", "Strike+", ctype="Attack", cost=1, desc="Deal 9 damage.", idx=3, is_upgraded=True)
         en_45 = _make_enemy("E45", "Waterfall Giant", hp=45, max_hp=100, dmg=10)
         adv_enc = build_combat_advisor({
@@ -1924,9 +1924,9 @@ class TestM8LiveBugfixes(unittest.TestCase):
         })
         self.assertFalse(adv_enc_active["has_guaranteed_lethal"])
         self.assertEqual(len([s for s in adv_enc_active["recommended_sequence"] if s["action"] == "play_card"]), 1)
-        # 3. Cho Firm+ ordered BEFORE Rapid Shot+ when 1 Arrow is available (16 Block vs 8 Block)
+        # 3. Cho Firm+ ordered BEFORE Rain Shot+ when 1 Arrow is available (16 Block vs 8 Block)
         cho_firm = _make_card("CHO_FIRM", "Cho Firm+", ctype="Skill", cost=1, desc="Gain 8 Block. If you have an Arrow, gain Block an additional time.", idx=0, target_type="Self", is_upgraded=True)
-        rshot_2 = _make_card("RAPID_SHOT", "Rapid Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=1, is_upgraded=True)
+        rshot_2 = _make_card("RAIN_SHOT", "Rain Shot+", ctype="Attack", cost=1, desc="Shoot an Arrow to deal 4 damage 3 times.", idx=1, is_upgraded=True)
         en_atk16 = _make_enemy("E16", "Axebot", hp=60, max_hp=60, dmg=16)
         adv_cho = build_combat_advisor({
             "state_type": "monster",
@@ -1943,7 +1943,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
             },
         })
         rec_cho = [s["card_id"] for s in adv_cho["recommended_sequence"] if s["action"] == "play_card"]
-        self.assertEqual(rec_cho, ["CHO_FIRM", "RAPID_SHOT"])
+        self.assertEqual(rec_cho, ["CHO_FIRM", "RAIN_SHOT"])
         self.assertEqual(adv_cho["est_unblocked"], 0)
 
         # 4. Melody synergy: Wah Cho+ + Ki Hop+ drops Coda+ cost from 6 to 0 and boosts Rhythm Strike+ to 4 hits
@@ -2588,7 +2588,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
 
         # 4. Nock / Cho Ready+ Aim carryover and Ki Rest next-turn energy when no Shot in hand
         nock = _make_card("NOCK", "Nock", ctype="Skill", cost=0, desc="Gain 5 Aim.", idx=0, target_type="Self")
-        cho_ready = _make_card("CHO_READY", "Cho Ready+", ctype="Skill", cost=1, desc="Gain 11 Block. Gain 5 Aim.", idx=1, target_type="Self", is_upgraded=True)
+        cho_ready = _make_card("CHO_READY", "Cho Ready+", ctype="Skill", cost=1, desc="Gain 9 Block. Gain 4 Aim.", idx=1, target_type="Self", is_upgraded=True)
         ki_rest = _make_card("KI_REST", "Ki Rest", ctype="Skill", cost=2, desc="Next turn, gain 5[fool_energy_icon.png]. If you have a Wah or Cho, Retain your Hand this turn.", idx=2, target_type="Self")
         en_200 = _make_enemy("WG", "Waterfall Giant", hp=200, max_hp=240, dmg=0)
         adv_aim = build_combat_advisor({

@@ -142,9 +142,18 @@ _DEBUFF_POWER_IDS = frozenset({
     "DISINTEGRATION",
     "CONSTRICT",
     "NO_DRAW",
-    "ENTANGLED",
+    "NO_BLOCK",
+    "NO_ENERGY_GAIN",
     "HEX",
     "TENDER",
+    "SHRINK",
+    "RINGING",
+    "TANGLED",
+    "SURROUNDED",
+    "DOOM",
+    "ENNUI",
+    "CONFUSED",
+    "CHAINS_OF_BINDING",
 })
 
 _TRACKED_BUFF_IDS = frozenset({
@@ -153,7 +162,6 @@ _TRACKED_BUFF_IDS = frozenset({
     "FOCUS",
     "THORNS",
     "PLATING",
-    "AFTER_IMAGE",
     "AFTERIMAGE",
     "NOXIOUS_FUMES",
     "ENVENOM",
@@ -164,10 +172,12 @@ _TRACKED_BUFF_IDS = frozenset({
     "ACCELERANT",
     "BLUR",
     "INTANGIBLE",
-    "NEXT_TURN_BLOCK",
-    "ENERGIZED",
+    "BLOCK_NEXT_TURN",
+    "ENERGY_NEXT_TURN",
+    "STAR_NEXT_TURN",
+    "SUMMON_NEXT_TURN",
     "DRAW_CARDS_NEXT_TURN",
-    "DRAW_CARD",
+    "CLARITY",
     "ANTICIPATE",
     "VIGOR",
 })
@@ -307,7 +317,7 @@ def encode_turn_state_features(
     pw_foc = pmap.get("FOCUS", 0.0)
     pw_th = pmap.get("THORNS", 0.0)
     pw_plt = pmap.get("PLATING", 0.0)
-    pw_ai = pmap.get("AFTER_IMAGE", 0.0) + pmap.get("AFTERIMAGE", 0.0)
+    pw_ai = pmap.get("AFTERIMAGE", 0.0)
     pw_nf = pmap.get("NOXIOUS_FUMES", 0.0)
     pw_env = pmap.get("ENVENOM", 0.0)
     pw_acc = pmap.get("ACCURACY", 0.0)
@@ -318,9 +328,13 @@ def encode_turn_state_features(
     pw_blur = pmap.get("BLUR", 0.0)
     pw_intan = pmap.get("INTANGIBLE", 0.0)
 
-    nt_blk = float(next_turn_block or 0.0) + pmap.get("NEXT_TURN_BLOCK", 0.0)
-    nt_ene = float(next_turn_energy_bonus or 0.0) + pmap.get("ENERGIZED", 0.0)
-    nt_drw = float(next_turn_draw_bonus or 0.0) + pmap.get("DRAW_CARDS_NEXT_TURN", 0.0) + pmap.get("DRAW_CARD", 0.0)
+    nt_blk = float(next_turn_block or 0.0) + pmap.get("BLOCK_NEXT_TURN", 0.0)
+    nt_ene = float(next_turn_energy_bonus or 0.0) + pmap.get("ENERGY_NEXT_TURN", 0.0)
+    nt_drw = (
+        float(next_turn_draw_bonus or 0.0)
+        + pmap.get("DRAW_CARDS_NEXT_TURN", 0.0)
+        + min(1.0, max(0.0, pmap.get("CLARITY", 0.0)))
+    )
 
     # Enemy board summary
     alive = [e for e in (enemies or []) if isinstance(e, dict) and int(e.get("hp") or 0) > 0 and not e.get("is_dead")]
@@ -668,6 +682,7 @@ def project_sim_leaf_to_turn_features(
     round_num: int,
     accel_amt: int = 0,
     deck_summary: Optional[Dict[str, float]] = None,
+    pre_attack_hp_loss_fn: Optional[Any] = None,
 ) -> Dict[str, float]:
     """
     Projects an end-of-Turn-t Beam Search leaf `sim` into its exact start-of-Turn-(t+1)
@@ -695,7 +710,7 @@ def project_sim_leaf_to_turn_features(
             amt = float(st.get("amount") or 0.0)
             if not nk:
                 continue
-            if nk in ("WEAK", "FRAIL", "VULNERABLE"):
+            if nk in ("WEAK", "FRAIL", "VULNERABLE", "RINGING", "NO_BLOCK", "TANGLED", "SHRINK", "CLARITY", "BLUR"):
                 amt = max(0.0, amt - 1.0)
             elif nk == "ANTICIPATE":
                 continue  # Anticipate Dexterity expires at end of turn
@@ -716,10 +731,11 @@ def project_sim_leaf_to_turn_features(
     pmap["AFTERIMAGE"] = max(pmap.get("AFTERIMAGE", 0.0), float(sim.get("afterimage") or 0.0))
     pmap["PLATING"] = pmap.get("PLATING", 0.0) + float(sim.get("plating_delta") or 0.0)
 
+    leftover_blk = float(sim["_post_hit_block"]) if "_post_hit_block" in sim else float(sim.get("block") or 0.0)
     nt_blk, nt_drw = _apply_played_card_persistent_effects(
         sim.get("plan_steps") or (),
         pmap,
-        sim_block=float(sim.get("block") or 0.0),
+        sim_block=leftover_blk,
         sim_unblk=float(unblk),
         player_dex=pmap.get("DEXTERITY", 0.0),
     )
@@ -742,15 +758,25 @@ def project_sim_leaf_to_turn_features(
         if hp_e <= 0:
             continue
         poi_e = max(0, int(en.get("poison") or 0))
-        # Simulate Poison ticks before enemy acts at Turn t+1
-        ticks = 1 + cur_accel
-        is_intan = int(en.get("intangible") or 0) > 0
-        for _ in range(ticks):
-            if poi_e <= 0 or hp_e <= 0:
-                break
-            hp_e -= (1 if is_intan else poi_e)
-            poi_e = max(0, poi_e - 1)
-        if hp_e <= 0:
+        doom_e = max(0, int(en.get("doom") or 0))
+        # Simulate Poison ticks (and Orb / Bomb / Calendar EOT AoE when provided by Beam Search)
+        if callable(pre_attack_hp_loss_fn):
+            try:
+                pre_loss = max(0, int(pre_attack_hp_loss_fn(en, cur_accel, sim_node=sim) or 0))
+            except Exception:
+                pre_loss = 0
+            hp_e -= pre_loss
+            ticks = 1 + cur_accel
+            poi_e = max(0, poi_e - ticks)
+        else:
+            ticks = 1 + cur_accel
+            is_intan = int(en.get("intangible") or 0) > 0
+            for _ in range(ticks):
+                if poi_e <= 0 or hp_e <= 0:
+                    break
+                hp_e -= (1 if is_intan else poi_e)
+                poi_e = max(0, poi_e - 1)
+        if hp_e <= 0 or doom_e >= hp_e:
             continue
         raw_ref = en.get("raw_ref") or {}
         max_hp_e = max(hp_e, int(raw_ref.get("max_hp") or en.get("init_hp") or hp_e))
@@ -800,8 +826,11 @@ def project_sim_leaf_to_turn_features(
                 p_orb_dark_max = ev_v
 
     p_osty_hp = 0.0
-    if sim.get("osty_alive") and int(sim.get("osty_hp") or 0) > 0:
-        p_osty_hp = float(max(0, int(sim.get("osty_hp") or 0)))
+    if sim.get("osty_alive"):
+        if "_post_hit_osty_hp" in sim:
+            p_osty_hp = float(max(0, int(sim.get("_post_hit_osty_hp") or 0)))
+        elif int(sim.get("osty_hp") or 0) > 0:
+            p_osty_hp = float(max(0, int(sim.get("osty_hp") or 0)))
 
     return encode_turn_state_features(
         act=act,
@@ -952,6 +981,7 @@ class CombatValueModel:
         death_weight: Optional[float] = None,
         unblk_weight: Optional[float] = None,
         max_adjustment: float = DEFAULT_MAX_ADJUSTMENT,
+        pre_attack_hp_loss_fn: Optional[Any] = None,
     ) -> Tuple[Dict[str, Any], float, Dict[str, Any]]:
         """
         Re-ranks top surviving non-lethal Beam Search leaves using Bellman cost:
@@ -1012,6 +1042,7 @@ class CombatValueModel:
                 round_num=round_num,
                 accel_amt=accel_amt,
                 deck_summary=dsum,
+                pre_attack_hp_loss_fn=pre_attack_hp_loss_fn,
             )
             gkey = _strategic_leaf_key(fdict, unblk)
             prev = grouped.get(gkey)

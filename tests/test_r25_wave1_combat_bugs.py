@@ -23,7 +23,7 @@ def _card(cid, name, ctype, cost, desc, *, keywords=None, is_upgraded=False, ind
     }
 
 
-def _enemy(hp=30, block=0, status=None, eid="jaw_worm_1"):
+def _enemy(hp=30, block=0, status=None, eid="nibbit_1"):
     return {
         "entity_id": eid,
         "id": eid,

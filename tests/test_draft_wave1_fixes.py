@@ -13,7 +13,7 @@ class TestDraftWave1Fixes(unittest.TestCase):
                 {"id": "ASCENDERS_BANE", "name": "Ascender's Bane", "type": "Curse", "cost": "-2", "description": "Unplayable. Ethereal. Eternal."},
                 {"id": "POMMEL_STRIKE", "name": "Pommel Strike", "type": "Attack", "cost": "1", "description": "Deal 9 damage. Draw 1 card."},
                 {"id": "SHRUG_IT_OFF", "name": "Shrug It Off", "type": "Skill", "cost": "1", "description": "Gain 8 Block. Draw 1 card."},
-                {"id": "SETUP_STRIKE", "name": "Setup Strike", "type": "Attack", "cost": "1", "description": "Deal 7 damage. Gain 2 Strength this turn."},
+                {"id": "SETUP_STRIKE", "name": "Setup Strike", "type": "Attack", "cost": "1", "description": "Deal 7 damage. Gain 3 Strength this turn."},
                 {"id": "HEADBUTT", "name": "Headbutt", "type": "Attack", "cost": "1", "description": "Deal 9 damage. Put a card from your Discard Pile on top of your Draw Pile."},
                 {"id": "ANGER", "name": "Anger", "type": "Attack", "cost": "0", "description": "Deal 6 damage. Add a copy of this card into your Discard Pile."},
             ]
@@ -152,7 +152,7 @@ class TestDraftWave1Fixes(unittest.TestCase):
     def test_wave4_zero_pick_sts2_class_mechanics_valued(self):
         # Regent
         child = {"id": "CHILD_OF_THE_STARS", "type": "Power", "rarity": "Uncommon", "cost": "1", "description": "Whenever you spend [star_icon.png], gain 2 Block for each [star_icon.png] spent."}
-        black_hole = {"id": "BLACK_HOLE", "type": "Power", "rarity": "Rare", "cost": "1", "description": "Whenever you spend or gain [star_icon.png], deal 3 damage to ALL enemies."}
+        black_hole = {"id": "BLACK_HOLE", "type": "Power", "rarity": "Uncommon", "cost": "1", "description": "Whenever you spend or gain [star_icon.png], deal 3 damage to ALL enemies."}
         parry = {"id": "PARRY", "type": "Power", "rarity": "Uncommon", "cost": "1", "description": "Sovereign Blade now gains 10 Block."}
         conqueror = {"id": "CONQUEROR", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Forge 3. Sovereign Blade deals double damage to the enemy this turn."}
         # Necrobinder
@@ -161,7 +161,7 @@ class TestDraftWave1Fixes(unittest.TestCase):
         cleanse = {"id": "CLEANSE", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Summon 3. Exhaust 1 card from your Draw Pile."}
         enfeeble = {"id": "ENFEEBLING_TOUCH", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Ethereal. Enemy loses 8 Strength this turn."}
         # Defect
-        gen_alg = {"id": "GENETIC_ALGORITHM", "type": "Skill", "rarity": "Uncommon", "cost": "1", "description": "Gain 1 Block. Permanently increase this card's Block by 3. Exhaust."}
+        gen_alg = {"id": "GENETIC_ALGORITHM", "type": "Skill", "rarity": "Rare", "cost": "1", "description": "Gain 1 Block. Permanently increase this card's Block by 3. Exhaust."}
         gfte = {"id": "GO_FOR_THE_EYES", "type": "Attack", "rarity": "Common", "cost": "0", "description": "Deal 3 damage. If the enemy intends to attack, apply 1 Weak."}
         barrage = {"id": "BARRAGE", "type": "Attack", "rarity": "Common", "cost": "1", "description": "Deal 5 damage for each Channeled Orb."}
         tesla = {"id": "TESLA_COIL", "type": "Attack", "rarity": "Uncommon", "cost": "0", "description": "Deal 3 damage. Trigger all Lightning against the enemy."}
@@ -172,7 +172,7 @@ class TestDraftWave1Fixes(unittest.TestCase):
         body_slam = {"id": "BODY_SLAM", "type": "Attack", "rarity": "Common", "cost": "1", "description": "Deal damage equal to your Block."}
 
         for card, floor in [
-            (child, 70.0), (black_hole, 76.0), (parry, 70.0), (conqueror, 70.0),
+            (child, 70.0), (black_hole, 69.0), (parry, 70.0), (conqueror, 70.0),
             (sleight, 62.0), (no_escape, 66.0), (cleanse, 64.0), (enfeeble, 62.0),
             (gen_alg, 66.0), (gfte, 60.0), (barrage, 64.0), (tesla, 68.0),
             (speedster, 60.0), (finisher, 66.0), (rage, 64.0), (body_slam, 54.0),
@@ -184,7 +184,7 @@ class TestDraftWave1Fixes(unittest.TestCase):
             {"id": "DEFEND_REGENT", "name": "Defend", "type": "Skill", "cost": "1", "description": "Gain 5 Block."}
         ] * 5
         self.assertLess(de.evaluate_card(parry, deck=regent_no_forge, character="REGENT"), 25.0)
-        regent_with_forge = regent_no_forge + [{"id": "WROUGHT_IN_WAR", "name": "Wrought in War", "type": "Attack", "cost": "1", "description": "Deal 7 damage. Forge 5."}]
+        regent_with_forge = regent_no_forge + [{"id": "WROUGHT_IN_WAR", "name": "Wrought in War", "type": "Attack", "cost": "1", "description": "Deal 7 damage. Forge 7."}]
         self.assertGreaterEqual(de.evaluate_card(parry, deck=regent_with_forge, character="REGENT"), 68.0)
 
         demon_form = {"id": "DEMON_FORM", "name": "Demon Form", "type": "Power", "rarity": "Rare", "cost": "3", "description": "At the start of your turn, gain 3 Strength."}

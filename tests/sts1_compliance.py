@@ -101,7 +101,7 @@ _SUBSTR_NEEDLES = tuple(
 
 def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = False) -> List[str]:
     """
-    Scans autoplay.py, sts2_auto/, tests/, mod/, and .agents/skills/ for forbidden STS1 terms.
+    Scans autoplay.py, sts2_auto/, scripts/, tests/, mod/, and .agents/skills/ for forbidden STS1 terms.
     Returns a list of violation description strings. Empty list indicates 100% compliance.
     """
     if not pkg_root:
@@ -112,6 +112,7 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
 
     skip_files = {
         "sts1_compliance.py",
+        "validate_mechanisms.py",
     }
     skip_dirs = {"bin", "obj", "__pycache__", ".git", ".vs"}
 
@@ -121,6 +122,7 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
     ]
     scan_dirs = [
         os.path.join(pkg_root, "sts2_auto"),
+        os.path.join(pkg_root, "scripts"),
         os.path.join(pkg_root, "tests"),
         os.path.join(pkg_root, "mod"),
         os.path.join(pkg_root, ".agents", "skills"),

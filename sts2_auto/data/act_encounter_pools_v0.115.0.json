@@ -1,0 +1,727 @@
+{
+  "build_id": "v0.115.0",
+  "source": "public_act_pools_read_only",
+  "acts": {
+    "GLORY": {
+      "act_id": "GLORY",
+      "act_title": "Glory",
+      "number_of_weak_encounters": 2,
+      "pools": {
+        "weak": [
+          {
+            "id": "DEVOTED_SCULPTOR_WEAK",
+            "tags": [],
+            "monsters": [
+              "DEVOTED_SCULPTOR"
+            ]
+          },
+          {
+            "id": "SCROLLS_OF_BITING_WEAK",
+            "tags": [
+              "Scrolls"
+            ],
+            "monsters": [
+              "SCROLL_OF_BITING"
+            ]
+          },
+          {
+            "id": "TURRET_OPERATOR_WEAK",
+            "tags": [],
+            "monsters": [
+              "LIVING_SHIELD",
+              "TURRET_OPERATOR"
+            ]
+          }
+        ],
+        "regular": [
+          {
+            "id": "AXEBOTS_NORMAL",
+            "tags": [],
+            "monsters": [
+              "AXEBOT"
+            ]
+          },
+          {
+            "id": "CONSTRUCT_MENAGERIE_NORMAL",
+            "tags": [],
+            "monsters": [
+              "PUNCH_CONSTRUCT",
+              "CUBEX_CONSTRUCT"
+            ]
+          },
+          {
+            "id": "FABRICATOR_NORMAL",
+            "tags": [],
+            "monsters": [
+              "FABRICATOR",
+              "GUARDBOT",
+              "NOISEBOT",
+              "ZAPBOT",
+              "STABBOT"
+            ]
+          },
+          {
+            "id": "FROG_KNIGHT_NORMAL",
+            "tags": [],
+            "monsters": [
+              "FROG_KNIGHT"
+            ]
+          },
+          {
+            "id": "GLOBE_HEAD_NORMAL",
+            "tags": [],
+            "monsters": [
+              "GLOBE_HEAD"
+            ]
+          },
+          {
+            "id": "OWL_MAGISTRATE_NORMAL",
+            "tags": [],
+            "monsters": [
+              "OWL_MAGISTRATE"
+            ]
+          },
+          {
+            "id": "SCROLLS_OF_BITING_NORMAL",
+            "tags": [
+              "Scrolls"
+            ],
+            "monsters": [
+              "SCROLL_OF_BITING"
+            ]
+          },
+          {
+            "id": "SLIMED_BERSERKER_NORMAL",
+            "tags": [],
+            "monsters": [
+              "SLIMED_BERSERKER"
+            ]
+          },
+          {
+            "id": "THE_LOST_AND_FORGOTTEN_NORMAL",
+            "tags": [],
+            "monsters": [
+              "THE_LOST",
+              "THE_FORGOTTEN"
+            ]
+          }
+        ],
+        "elite": [
+          {
+            "id": "KNIGHTS_ELITE",
+            "tags": [
+              "Knights"
+            ],
+            "monsters": [
+              "FLAIL_KNIGHT",
+              "SPECTRAL_KNIGHT",
+              "MAGI_KNIGHT"
+            ]
+          },
+          {
+            "id": "MECHA_KNIGHT_ELITE",
+            "tags": [],
+            "monsters": [
+              "MECHA_KNIGHT"
+            ]
+          },
+          {
+            "id": "SOUL_NEXUS_ELITE",
+            "tags": [],
+            "monsters": [
+              "SOUL_NEXUS"
+            ]
+          }
+        ],
+        "boss": [
+          {
+            "id": "AEONGLASS_BOSS",
+            "tags": [],
+            "monsters": [
+              "AEONGLASS"
+            ]
+          },
+          {
+            "id": "QUEEN_BOSS",
+            "tags": [],
+            "monsters": [
+              "QUEEN",
+              "TORCH_HEAD_AMALGAM"
+            ]
+          },
+          {
+            "id": "TEST_SUBJECT_BOSS",
+            "tags": [],
+            "monsters": [
+              "TEST_SUBJECT"
+            ]
+          }
+        ]
+      }
+    },
+    "HIVE": {
+      "act_id": "HIVE",
+      "act_title": "Hive",
+      "number_of_weak_encounters": 2,
+      "pools": {
+        "weak": [
+          {
+            "id": "BOWLBUGS_WEAK",
+            "tags": [
+              "Workers"
+            ],
+            "monsters": [
+              "BOWLBUG_EGG",
+              "BOWLBUG_NECTAR",
+              "BOWLBUG_ROCK"
+            ]
+          },
+          {
+            "id": "EXOSKELETONS_WEAK",
+            "tags": [
+              "Exoskeletons"
+            ],
+            "monsters": [
+              "EXOSKELETON"
+            ]
+          },
+          {
+            "id": "THIEVING_HOPPER_WEAK",
+            "tags": [
+              "Thieves"
+            ],
+            "monsters": [
+              "THIEVING_HOPPER"
+            ]
+          },
+          {
+            "id": "TUNNELER_WEAK",
+            "tags": [
+              "Burrower"
+            ],
+            "monsters": [
+              "TUNNELER"
+            ]
+          }
+        ],
+        "regular": [
+          {
+            "id": "BOWLBUGS_NORMAL",
+            "tags": [
+              "Workers"
+            ],
+            "monsters": [
+              "BOWLBUG_EGG",
+              "BOWLBUG_SILK",
+              "BOWLBUG_NECTAR",
+              "BOWLBUG_ROCK"
+            ]
+          },
+          {
+            "id": "CHOMPERS_NORMAL",
+            "tags": [
+              "Chomper"
+            ],
+            "monsters": [
+              "CHOMPER"
+            ]
+          },
+          {
+            "id": "EXOSKELETONS_NORMAL",
+            "tags": [
+              "Exoskeletons"
+            ],
+            "monsters": [
+              "EXOSKELETON"
+            ]
+          },
+          {
+            "id": "HUNTER_KILLER_NORMAL",
+            "tags": [],
+            "monsters": [
+              "HUNTER_KILLER"
+            ]
+          },
+          {
+            "id": "LOUSE_PROGENITOR_NORMAL",
+            "tags": [],
+            "monsters": [
+              "LOUSE_PROGENITOR"
+            ]
+          },
+          {
+            "id": "MYTES_NORMAL",
+            "tags": [],
+            "monsters": [
+              "MYTE"
+            ]
+          },
+          {
+            "id": "OVICOPTER_NORMAL",
+            "tags": [],
+            "monsters": [
+              "OVICOPTER",
+              "TOUGH_EGG"
+            ]
+          },
+          {
+            "id": "SLUMBERING_BEETLE_NORMAL",
+            "tags": [
+              "Workers"
+            ],
+            "monsters": [
+              "BOWLBUG_ROCK",
+              "SLUMBERING_BEETLE",
+              "BOWLBUG_SILK"
+            ]
+          },
+          {
+            "id": "SPINY_TOAD_NORMAL",
+            "tags": [],
+            "monsters": [
+              "SPINY_TOAD"
+            ]
+          },
+          {
+            "id": "THE_OBSCURA_NORMAL",
+            "tags": [],
+            "monsters": [
+              "THE_OBSCURA",
+              "PARAFRIGHT"
+            ]
+          }
+        ],
+        "elite": [
+          {
+            "id": "DECIMILLIPEDE_ELITE",
+            "tags": [],
+            "monsters": [
+              "DECIMILLIPEDE_SEGMENT_FRONT",
+              "DECIMILLIPEDE_SEGMENT_MIDDLE",
+              "DECIMILLIPEDE_SEGMENT_BACK"
+            ]
+          },
+          {
+            "id": "ENTOMANCER_ELITE",
+            "tags": [],
+            "monsters": [
+              "ENTOMANCER"
+            ]
+          },
+          {
+            "id": "INFESTED_PRISMS_ELITE",
+            "tags": [],
+            "monsters": [
+              "INFESTED_PRISM"
+            ]
+          }
+        ],
+        "boss": [
+          {
+            "id": "KAISER_CRAB_BOSS",
+            "tags": [],
+            "monsters": [
+              "CRUSHER",
+              "ROCKET"
+            ]
+          },
+          {
+            "id": "KNOWLEDGE_DEMON_BOSS",
+            "tags": [],
+            "monsters": [
+              "KNOWLEDGE_DEMON"
+            ]
+          },
+          {
+            "id": "THE_INSATIABLE_BOSS",
+            "tags": [],
+            "monsters": [
+              "THE_INSATIABLE"
+            ]
+          }
+        ]
+      }
+    },
+    "OVERGROWTH": {
+      "act_id": "OVERGROWTH",
+      "act_title": "Overgrowth",
+      "number_of_weak_encounters": 3,
+      "pools": {
+        "weak": [
+          {
+            "id": "FUZZY_WURM_CRAWLER_WEAK",
+            "tags": [
+              "Crawler"
+            ],
+            "monsters": [
+              "FUZZY_WURM_CRAWLER"
+            ]
+          },
+          {
+            "id": "NIBBITS_WEAK",
+            "tags": [
+              "Nibbit"
+            ],
+            "monsters": [
+              "NIBBIT"
+            ]
+          },
+          {
+            "id": "SHRINKER_BEETLE_WEAK",
+            "tags": [
+              "Shrinker"
+            ],
+            "monsters": [
+              "SHRINKER_BEETLE"
+            ]
+          },
+          {
+            "id": "SLIMES_WEAK",
+            "tags": [
+              "Slimes"
+            ],
+            "monsters": [
+              "LEAF_SLIME_S",
+              "TWIG_SLIME_S",
+              "LEAF_SLIME_M",
+              "TWIG_SLIME_M"
+            ]
+          }
+        ],
+        "regular": [
+          {
+            "id": "CUBEX_CONSTRUCT_NORMAL",
+            "tags": [],
+            "monsters": [
+              "CUBEX_CONSTRUCT"
+            ]
+          },
+          {
+            "id": "FLYCONID_NORMAL",
+            "tags": [
+              "Mushroom",
+              "Slimes"
+            ],
+            "monsters": [
+              "FLYCONID",
+              "LEAF_SLIME_M",
+              "TWIG_SLIME_M"
+            ]
+          },
+          {
+            "id": "FOGMOG_NORMAL",
+            "tags": [],
+            "monsters": [
+              "FOGMOG",
+              "EYE_WITH_TEETH"
+            ]
+          },
+          {
+            "id": "INKLETS_NORMAL",
+            "tags": [],
+            "monsters": [
+              "INKLET"
+            ]
+          },
+          {
+            "id": "MAWLER_NORMAL",
+            "tags": [],
+            "monsters": [
+              "MAWLER"
+            ]
+          },
+          {
+            "id": "NIBBITS_NORMAL",
+            "tags": [],
+            "monsters": [
+              "NIBBIT"
+            ]
+          },
+          {
+            "id": "OVERGROWTH_CRAWLERS",
+            "tags": [
+              "Shrinker",
+              "Crawler"
+            ],
+            "monsters": [
+              "SHRINKER_BEETLE",
+              "FUZZY_WURM_CRAWLER"
+            ]
+          },
+          {
+            "id": "RUBY_RAIDERS_NORMAL",
+            "tags": [],
+            "monsters": [
+              "AXE_RUBY_RAIDER",
+              "ASSASSIN_RUBY_RAIDER",
+              "BRUTE_RUBY_RAIDER",
+              "CROSSBOW_RUBY_RAIDER",
+              "TRACKER_RUBY_RAIDER"
+            ]
+          },
+          {
+            "id": "SLIMES_NORMAL",
+            "tags": [
+              "Slimes"
+            ],
+            "monsters": [
+              "LEAF_SLIME_S",
+              "TWIG_SLIME_S",
+              "TWIG_SLIME_M",
+              "LEAF_SLIME_M"
+            ]
+          },
+          {
+            "id": "SLITHERING_STRANGLER_NORMAL",
+            "tags": [
+              "Jaxfruit",
+              "Slimes"
+            ],
+            "monsters": [
+              "LEAF_SLIME_S",
+              "TWIG_SLIME_S",
+              "LEAF_SLIME_M",
+              "TWIG_SLIME_M",
+              "SNAPPING_JAXFRUIT",
+              "SLITHERING_STRANGLER"
+            ]
+          },
+          {
+            "id": "SNAPPING_JAXFRUIT_NORMAL",
+            "tags": [
+              "Mushroom",
+              "Jaxfruit"
+            ],
+            "monsters": [
+              "SNAPPING_JAXFRUIT",
+              "FLYCONID"
+            ]
+          },
+          {
+            "id": "VINE_SHAMBLER_NORMAL",
+            "tags": [],
+            "monsters": [
+              "VINE_SHAMBLER"
+            ]
+          }
+        ],
+        "elite": [
+          {
+            "id": "BYGONE_EFFIGY_ELITE",
+            "tags": [],
+            "monsters": [
+              "BYGONE_EFFIGY"
+            ]
+          },
+          {
+            "id": "BYRDONIS_ELITE",
+            "tags": [],
+            "monsters": [
+              "BYRDONIS"
+            ]
+          },
+          {
+            "id": "PHROG_PARASITE_ELITE",
+            "tags": [],
+            "monsters": [
+              "PHROG_PARASITE",
+              "WRIGGLER"
+            ]
+          }
+        ],
+        "boss": [
+          {
+            "id": "CEREMONIAL_BEAST_BOSS",
+            "tags": [],
+            "monsters": [
+              "CEREMONIAL_BEAST"
+            ]
+          },
+          {
+            "id": "THE_KIN_BOSS",
+            "tags": [],
+            "monsters": [
+              "KIN_FOLLOWER",
+              "KIN_PRIEST"
+            ]
+          },
+          {
+            "id": "VANTOM_BOSS",
+            "tags": [],
+            "monsters": [
+              "VANTOM"
+            ]
+          }
+        ]
+      }
+    },
+    "UNDERDOCKS": {
+      "act_id": "UNDERDOCKS",
+      "act_title": "Underdocks",
+      "number_of_weak_encounters": 3,
+      "pools": {
+        "weak": [
+          {
+            "id": "CORPSE_SLUGS_WEAK",
+            "tags": [
+              "Slugs"
+            ],
+            "monsters": [
+              "CORPSE_SLUG"
+            ]
+          },
+          {
+            "id": "SEAPUNK_WEAK",
+            "tags": [
+              "Seapunk"
+            ],
+            "monsters": [
+              "SEAPUNK"
+            ]
+          },
+          {
+            "id": "SLUDGE_SPINNER_WEAK",
+            "tags": [],
+            "monsters": [
+              "SLUDGE_SPINNER"
+            ]
+          },
+          {
+            "id": "TOADPOLES_WEAK",
+            "tags": [],
+            "monsters": [
+              "TOADPOLE"
+            ]
+          }
+        ],
+        "regular": [
+          {
+            "id": "CORPSE_SLUGS_NORMAL",
+            "tags": [
+              "Slugs"
+            ],
+            "monsters": [
+              "CORPSE_SLUG"
+            ]
+          },
+          {
+            "id": "CULTISTS_NORMAL",
+            "tags": [],
+            "monsters": [
+              "CALCIFIED_CULTIST",
+              "DAMP_CULTIST"
+            ]
+          },
+          {
+            "id": "FOSSIL_STALKER_NORMAL",
+            "tags": [],
+            "monsters": [
+              "FOSSIL_STALKER"
+            ]
+          },
+          {
+            "id": "GREMLIN_MERC_NORMAL",
+            "tags": [],
+            "monsters": [
+              "GREMLIN_MERC",
+              "FAT_GREMLIN",
+              "SNEAKY_GREMLIN"
+            ]
+          },
+          {
+            "id": "HAUNTED_SHIP_NORMAL",
+            "tags": [],
+            "monsters": [
+              "HAUNTED_SHIP"
+            ]
+          },
+          {
+            "id": "LIVING_FOG_NORMAL",
+            "tags": [],
+            "monsters": [
+              "LIVING_FOG",
+              "GAS_BOMB"
+            ]
+          },
+          {
+            "id": "PUNCH_CONSTRUCT_NORMAL",
+            "tags": [],
+            "monsters": [
+              "PUNCH_CONSTRUCT"
+            ]
+          },
+          {
+            "id": "SEAPUNK_NORMAL",
+            "tags": [
+              "Seapunk"
+            ],
+            "monsters": [
+              "SEAPUNK",
+              "CALCIFIED_CULTIST"
+            ]
+          },
+          {
+            "id": "SEWER_CLAM_NORMAL",
+            "tags": [],
+            "monsters": [
+              "SEWER_CLAM"
+            ]
+          },
+          {
+            "id": "TWO_TAILED_RATS_NORMAL",
+            "tags": [],
+            "monsters": [
+              "TWO_TAILED_RAT"
+            ]
+          }
+        ],
+        "elite": [
+          {
+            "id": "PHANTASMAL_GARDENERS_ELITE",
+            "tags": [],
+            "monsters": [
+              "PHANTASMAL_GARDENER"
+            ]
+          },
+          {
+            "id": "SKULKING_COLONY_ELITE",
+            "tags": [],
+            "monsters": [
+              "SKULKING_COLONY"
+            ]
+          },
+          {
+            "id": "TERROR_EEL_ELITE",
+            "tags": [],
+            "monsters": [
+              "TERROR_EEL"
+            ]
+          }
+        ],
+        "boss": [
+          {
+            "id": "LAGAVULIN_MATRIARCH_BOSS",
+            "tags": [],
+            "monsters": [
+              "LAGAVULIN_MATRIARCH"
+            ]
+          },
+          {
+            "id": "SOUL_FYSH_BOSS",
+            "tags": [],
+            "monsters": [
+              "SOUL_FYSH"
+            ]
+          },
+          {
+            "id": "WATERFALL_GIANT_BOSS",
+            "tags": [],
+            "monsters": [
+              "WATERFALL_GIANT"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

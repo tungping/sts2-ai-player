@@ -453,11 +453,20 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
         m_st_aim = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+(\d+)\s+aim", desc)
         if m_st_aim:
             score += (int(m_st_aim.group(1)) * 3.0) / scaling_denom
-        m_st_poison = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+apply\s+(\d+)\s+poison\s+to\s+all\s+enemies", desc)
-        if m_st_poison:
-            score += (int(m_st_poison.group(1)) * 10.0) / scaling_denom
         if re.search(r"gain\s+\[[^\]]*energy_icon[^\]]*\]\s+at\s+the\s+start\s+of\s+each\s+turn", desc):
             score += 38.0 / scaling_denom
+        m_st_en_dr = re.search(
+            r"at\s+the\s+start\s+of\s+your\s+turn,\s+gain\s+((?:\[[^\]]*energy_icon[^\]]*\]\s*)+)(?:\s*and\s+draw\s+(\d+)\s+(?:additional\s+)?cards?)?",
+            desc,
+        )
+        if m_st_en_dr and e_gain == 0:
+            _n_en = len(re.findall(r"\[[^\]]*energy_icon[^\]]*\]", m_st_en_dr.group(1)))
+            score += (_n_en * 24.0) / scaling_denom
+            if m_st_en_dr.group(2) and draw_cnt == 0:
+                score += (int(m_st_en_dr.group(2)) * 18.0) / scaling_denom
+        m_st_poison = re.search(r"at\s+the\s+start\s+of\s+your\s+turn,\s+apply\s+(\d+)\s+poison\s+to\s+all\s+enemies", desc)
+        if m_st_poison:
+            score += (int(m_st_poison.group(1)) * (14.0 if int(atomic.get("poison") or 0) == 0 else 10.0)) / scaling_denom
         # 11c. Iconic survival / multiplicative / trigger Powers & Skills
         if "prevent the next time you would lose hp" in desc:
             score += 38.0 / scaling_denom
@@ -827,7 +836,7 @@ def analyze_deck_archetype(deck, character=""):
 
         if "draw" in desc:
             analysis["draw_cards"] += 1
-        if ("gain" in desc and ("energy" in desc or "energy_icon" in desc) and "cost an additional" not in desc) or card_id in {"TURBO", "ADRENALINE", "OFFERING", "BLOODLETTING", "SEEING_RED", "CHARGE_BATTERY", "DOUBLE_ENERGY"}:
+        if ("gain" in desc and ("energy" in desc or "energy_icon" in desc) and "cost an additional" not in desc) or card_id in {"TURBO", "ADRENALINE", "OFFERING", "BLOODLETTING", "CHARGE_BATTERY", "DOUBLE_ENERGY"}:
             analysis["energy_gen_cards"] += 1
         if any(w in desc for w in ["draw", "energy", "gain [star", "retain"]):
             analysis["draw_energy"] += 1
@@ -2113,8 +2122,6 @@ def evaluate_enchant_target_gain(c, enchant_type, deck=None, character=""):
             hit_dmg = 42 if (c.get("is_upgraded") or "+" in cname) else 32
         elif cid == "METEOR_STRIKE":
             hit_dmg = 30 if (c.get("is_upgraded") or "+" in cname) else 24
-        elif cid == "CARVE":
-            hit_dmg = 7
         elif cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
             hit_dmg = 9 if (c.get("is_upgraded") or "+" in cname) else 6
 

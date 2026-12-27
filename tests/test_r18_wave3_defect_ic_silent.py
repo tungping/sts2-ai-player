@@ -56,9 +56,9 @@ class TestR18Wave3DefectIcSilent(unittest.TestCase):
             _card("ZAP", "Channel 1 Lightning.", ctype="Skill"),
             _card("DUALCAST", "Evoke your rightmost Orb twice.", ctype="Skill"),
         ]
-        sig = _card("SIGNAL_BOOST", "The next Power you play is played an extra time. Exhaust.", ctype="Skill", rarity="Uncommon")
+        sig = _card("SIGNAL_BOOST", "The next Power you play is played an extra time. Exhaust.", ctype="Skill", rarity="Rare")
         d_pow = d_start + [
-            _card("DEFRAGMENT", "Gain 1 Focus.", ctype="Power", rarity="Uncommon"),
+            _card("DEFRAGMENT", "Gain 1 Focus.", ctype="Power", rarity="Rare"),
             _card("CAPACITOR", "Gain 2 Orb Slots.", ctype="Power", rarity="Uncommon"),
         ]
         self.assertGreater(de.evaluate_card(sig, d_pow, "DEFECT", []), de.evaluate_card(sig, d_start, "DEFECT", []) + 15.0)

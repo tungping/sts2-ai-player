@@ -637,7 +637,7 @@ class TestV29Bugfixes(unittest.TestCase):
         self.assertEqual(extract_card_self_take_damage(quiver_plain, [globe_head]), 6)
 
         # 8b. Low HP (19/75) with incoming 18 and 11 block available: skip Galvanized Quiver+ (would cost 6 HP)
-        cho_ready = _make_card("CHO_READY", "Cho Ready", ctype="Skill", cost=1, desc="Gain 6 Block. Gain 3 Aim.", idx=1, target_type="Self")
+        cho_ready = _make_card("CHO_READY", "Cho Ready", ctype="Skill", cost=1, desc="Gain 7 Block. Gain 3 Aim.", idx=1, target_type="Self")
         defend = _make_card("DEFEND_FOOL", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=2, target_type="Self")
         adv_low = build_combat_advisor({
             "state_type": "monster",

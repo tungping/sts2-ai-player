@@ -898,7 +898,7 @@ class CombatSequenceExecutor:
 
             def _is_dynamic_cost_reduction_card(c: Dict[str, Any]) -> bool:
                 cid_u = _norm_card_id(c.get("id"))
-                if cid_u in ("PINPOINT", "CODA", "CHO_LIMBS", "EVISCERATE", "MASTERFUL_STAB"):
+                if cid_u in ("PINPOINT", "CODA", "CHO_LIMBS", "FLATTEN"):
                     return True
                 dl = str(c.get("description") or "").lower()
                 return ("costs " in dl and "less" in dl)

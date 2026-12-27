@@ -52,6 +52,7 @@
       "ON_MELODY_SWITCH",
       "ON_TURN_START",
       "ON_TURN_END",
+      "ON_ENERGY_SPENT",
       "ON_COMBAT_START",
       "ON_COMBAT_END",
       "ON_ENEMY_DEATH",

@@ -20,7 +20,7 @@ def _card(cid, ctype="Skill", cost=1, desc="", idx=0, target_type="Self", upgrad
     }
 
 
-def _enemy(eid="JAW_WORM_0", hp=60, dmg=0, statuses=None):
+def _enemy(eid="NIBBIT_0", hp=60, dmg=0, statuses=None):
     intents = [{"type": "Attack", "label": str(dmg)}] if dmg > 0 else [{"type": "Buff", "label": "Buff"}]
     return {
         "entity_id": eid,

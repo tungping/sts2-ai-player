@@ -22,7 +22,7 @@ def _card(cid, ctype="Skill", cost=1, desc="", idx=0, target_type="Self", upgrad
     return c
 
 
-def _enemy(eid="JAW_WORM_0", hp=60, dmg=10):
+def _enemy(eid="NIBBIT_0", hp=60, dmg=10):
     return {
         "entity_id": eid,
         "id": eid,
@@ -69,7 +69,7 @@ class TestR14Wave1SilentSlyWlp(unittest.TestCase):
         player = _player([survivor, untouchable, defend], energy=1, draw_pile=[defend])
         enemies = [_enemy(hp=60, dmg=14)]
         ctx = combat_engine._init_turn_action_state(
-            player["hand"], 1, 0, player, enemies, {"JAW_WORM_0": 14}, lambda e: 1.0, lambda e: False, 0, 0
+            player["hand"], 1, 0, player, enemies, {"NIBBIT_0": 14}, lambda e: 1.0, lambda e: False, 0, 0
         )
         # Verify via build_combat_advisor that Survivor beats Defend (8+6=14 vs 5 Block).
         self.assertIsNotNone(ctx)
@@ -102,10 +102,10 @@ class TestR14Wave1SilentSlyWlp(unittest.TestCase):
 
         # With WLP active, Expertise's retain clause gets zero bonus; Noxious Fumes (Power) reduces hand clog & adds scaling.
         ctx_wlp = combat_engine._init_turn_action_state(
-            p_wlp["hand"], 1, 0, p_wlp, enemies, {"JAW_WORM_0": 0}, lambda e: 1.0, lambda e: False, 0, 0
+            p_wlp["hand"], 1, 0, p_wlp, enemies, {"NIBBIT_0": 0}, lambda e: 1.0, lambda e: False, 0, 0
         )
         ctx_no = combat_engine._init_turn_action_state(
-            p_no["hand"], 1, 0, p_no, enemies, {"JAW_WORM_0": 0}, lambda e: 1.0, lambda e: False, 0, 0
+            p_no["hand"], 1, 0, p_no, enemies, {"NIBBIT_0": 0}, lambda e: 1.0, lambda e: False, 0, 0
         )
         self.assertIsNotNone(ctx_wlp)
         self.assertIsNotNone(ctx_no)
@@ -118,7 +118,7 @@ class TestR14Wave1SilentSlyWlp(unittest.TestCase):
                 "stars": 0,
                 "orbs": (),
                 "enemies": [{
-                    "id": "JAW_WORM_0", "name": "J", "raw_ref": enemies[0],
+                    "id": "NIBBIT_0", "name": "N", "raw_ref": enemies[0],
                     "hp": 80, "init_hp": 80, "block": 0, "init_block": 0,
                     "is_minion": False, "is_eye": False, "is_dying": False,
                     "poison": 0, "doom": 0, "init_poison": 0, "init_doom": 0,

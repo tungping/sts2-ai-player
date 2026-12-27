@@ -601,7 +601,7 @@ def handle_card_reward(state, api_post_fn=None, yield_for_agent=False, session_c
         if risk_gate.is_risk_gate_cruise_enabled() and deck and cards:
             rg_model = risk_gate.load_risk_gate(character, build_id=cr_bid)
             if rg_model is not None:
-                cr_pool = monster_engine.resolve_upcoming_pool_profile(state, run_history)
+                cr_pool = monster_engine.resolve_risk_gate_pool_profile(state, run_history)
                 rg_eval = risk_gate.score_card_reward_risk_adjustment(
                     rg_model,
                     base_deck=deck,

@@ -37,7 +37,7 @@ def _curate_silent_variant(cid: str, raw_desc: str, is_upg: bool) -> Dict[str, A
     elif cid == "ANTICIPATE":
         mechs.append(_make_mech([_make_effect("GAIN_DEXTERITY", "SELF", n0)], scope="TURN_LOCAL"))
     elif cid == "BLADE_SYMPHONY":
-        mechs.append(_make_mech([_make_effect("CREATE_CARD", "HAND", n0, subtype="SHIV")], scope="IMMEDIATE"))
+        mechs.append(_make_mech([_make_effect("CREATE_CARD", "HAND", n0, subtype="SHIV")], scope="IMMEDIATE", conditions=["MULTIPLAYER_ALLY"]))
     elif cid == "BLUR":
         mechs.append(_make_mech([_make_effect("GAIN_BLOCK", "SELF", n0), _make_effect("RETAIN_CARD", "SELF", 1, subtype="NONE")], scope="TURN_LOCAL"))
     elif cid == "BOUNCING_FLASK":

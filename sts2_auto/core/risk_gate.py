@@ -90,6 +90,67 @@ class BlendedTreeEnsemble:
         return (1.0 - w) * self.primary.predict(vec) + w * self.secondary.predict(vec)
 
 
+def _normalize_pool_targets(
+    pool: Optional[Dict[str, Any]],
+    rtype: str,
+) -> List[Tuple[float, str, Dict[str, Any]]]:
+    """
+    Normalizes legacy (`normal_pool`/`monster_pool`, `elite_pool`/`remaining_elites`,
+    `boss_pool`/`act_boss`) and live (`next_normal_candidates`, `next_elite_candidates`,
+    `act_bosses`, `normal_phase`) pool schemas into `(prob_weight, eff_room_type, profile)`
+    tuples preserving binary 0/1 encounter flags matching Risk Gate tree splits.
+    """
+    p = pool if isinstance(pool, dict) else {}
+    is_weak_phase = (rtype == "monster" and str(p.get("normal_phase") or "").strip().lower() == "weak")
+    eff_rtype = "weak" if is_weak_phase else rtype
+    limit = 6 if rtype == "monster" else (3 if rtype == "elite" else 2)
+
+    raw_items: List[Any] = []
+    if rtype == "monster":
+        raw_items = list(p.get("normal_pool") or p.get("monster_pool") or p.get("next_normal_candidates") or [])
+    elif rtype == "elite":
+        raw_items = list(p.get("elite_pool") or p.get("remaining_elites") or p.get("next_elite_candidates") or [])
+    elif rtype == "boss":
+        raw_items = list(p.get("boss_pool") or p.get("next_boss_candidates") or [])
+        if not raw_items and p.get("act_boss"):
+            raw_items = [p["act_boss"]]
+        elif not raw_items and p.get("act_bosses"):
+            raw_items = list(p["act_bosses"])
+
+    if not raw_items:
+        return [(1.0, eff_rtype, {"encounter_id": "", "room_type": eff_rtype})]
+
+    # Sort probabilistic entries highest-first before slicing so top candidates are kept.
+    if any(isinstance(it, dict) and float(it.get("prob") or 0.0) > 0.0 for it in raw_items):
+        raw_items = sorted(raw_items, key=lambda it: float(it.get("prob") or 0.0) if isinstance(it, dict) else 0.0, reverse=True)
+    selected = raw_items[:limit]
+
+    profs: List[Tuple[float, str, Dict[str, Any]]] = []
+    probs: List[float] = []
+    for it in selected:
+        if isinstance(it, dict):
+            ep = dict(it)
+            eid = str(ep.get("encounter_id") or ep.get("id") or "")
+            if eid:
+                ep["encounter_id"] = eid
+            item_rt = "weak" if (is_weak_phase or eid.upper().endswith("_WEAK")) else str(ep.get("room_type") or eff_rtype)
+            ep["room_type"] = item_rt
+            raw_prob = float(ep.get("prob") or 0.0)
+        else:
+            eid = str(it or "")
+            item_rt = "weak" if (is_weak_phase or eid.upper().endswith("_WEAK")) else eff_rtype
+            ep = {"encounter_id": eid, "room_type": item_rt}
+            raw_prob = 0.0
+        probs.append(raw_prob)
+        profs.append((raw_prob, item_rt, ep))
+
+    total_p = sum(probs)
+    if total_p > 0.0 and all(pr > 0.0 for pr in probs):
+        return [(pr / total_p, rt, ep) for pr, rt, ep in profs]
+    uw = 1.0 / float(len(profs))
+    return [(uw, rt, ep) for _, rt, ep in profs]
+
+
 class RiskGateModel:
     """Loaded, schema-verified quantile damage-loss & lethal probability risk gate."""
 
@@ -269,38 +330,12 @@ class RiskGateModel:
         current act's upcoming monster, elite, and boss targets (read-only public pool).
         """
         pool = upcoming_pool_profile or {}
-        eval_targets: List[Tuple[str, float, Dict[str, Any]]] = []
+        eval_targets: List[Tuple[str, str, float, Dict[str, Any]]] = []
 
-        # Build weighted evaluation targets across monster / elite / boss pools
-        elite_pool = pool.get("elite_pool") or pool.get("remaining_elites") or []
-        boss_pool = pool.get("boss_pool") or ([pool["act_boss"]] if pool.get("act_boss") else [])
-        monster_pool = pool.get("normal_pool") or pool.get("monster_pool") or []
-
-        def _to_prof(item: Any, rtype: str) -> Dict[str, Any]:
-            if isinstance(item, dict):
-                return item
-            return {"encounter_id": str(item or ""), "room_type": rtype}
-
-        if monster_pool:
-            w = 0.40 / float(len(monster_pool[:4]))
-            for it in monster_pool[:4]:
-                eval_targets.append(("monster", w, _to_prof(it, "monster")))
-        else:
-            eval_targets.append(("monster", 0.40, {"encounter_id": "", "room_type": "monster"}))
-
-        if elite_pool:
-            w = 0.35 / float(len(elite_pool[:3]))
-            for it in elite_pool[:3]:
-                eval_targets.append(("elite", w, _to_prof(it, "elite")))
-        else:
-            eval_targets.append(("elite", 0.35, {"encounter_id": "", "room_type": "elite"}))
-
-        if boss_pool:
-            w = 0.25 / float(len(boss_pool[:2]))
-            for it in boss_pool[:2]:
-                eval_targets.append(("boss", w, _to_prof(it, "boss")))
-        else:
-            eval_targets.append(("boss", 0.25, {"encounter_id": "", "room_type": "boss"}))
+        # Build prob-weighted concrete evaluation targets across monster / elite / boss pools
+        for rtype, tier_w in (("monster", 0.40), ("elite", 0.35), ("boss", 0.25)):
+            for cand_w, eff_rt, prof in _normalize_pool_targets(pool, rtype):
+                eval_targets.append((rtype, eff_rt, tier_w * cand_w, prof))
 
         weighted_p50 = 0.0
         weighted_p90 = 0.0
@@ -311,7 +346,7 @@ class RiskGateModel:
         worst_target = ""
 
         by_room: Dict[str, Dict[str, float]] = {}
-        for rtype, weight, prof in eval_targets:
+        for rtype, eff_rt, weight, prof in eval_targets:
             pred = self.predict_combat_risk(
                 deck=deck,
                 relics=relics,
@@ -323,7 +358,7 @@ class RiskGateModel:
                 floor=floor,
                 ascension=ascension,
                 max_potion_slots=max_potion_slots,
-                room_type=rtype,
+                room_type=eff_rt,
                 encounter_profile=prof,
             )
             weighted_p50 += weight * pred["p50_hp_loss"]
@@ -333,7 +368,7 @@ class RiskGateModel:
             if pred["p90_hp_loss"] >= worst_p90_loss:
                 worst_p90_loss = pred["p90_hp_loss"]
                 worst_rem_hp_p90 = pred["rem_hp_p90"]
-                worst_target = str(prof.get("encounter_id") or rtype)
+                worst_target = str(prof.get("encounter_id") or prof.get("id") or rtype)
             if pred["lethal_prob"] > max_lethal_prob:
                 max_lethal_prob = pred["lethal_prob"]
 
@@ -795,30 +830,19 @@ def evaluate_map_room_risks(
     lv = DEFAULT_LETHAL_PROB_VETO if lethal_prob_veto is None else float(lethal_prob_veto)
     pool = upcoming_pool_profile or {}
     out: Dict[str, Dict[str, Any]] = {}
-    for rtype, pool_key in (("monster", "normal_pool"), ("elite", "elite_pool"), ("boss", "boss_pool")):
-        entries = pool.get(pool_key) or []
-        if rtype == "boss" and not entries and pool.get("act_boss"):
-            entries = [pool["act_boss"]]
-        if entries:
-            preds = []
-            for it in entries[:3]:
-                ep = it if isinstance(it, dict) else {"encounter_id": str(it), "room_type": rtype}
-                preds.append(model.predict_combat_risk(
-                    deck=deck, relics=relics, potions=potions,
-                    hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
-                    ascension=ascension, room_type=rtype, encounter_profile=ep,
-                ))
-            p50 = sum(p["p50_hp_loss"] for p in preds) / len(preds)
-            p90 = max(p["p90_hp_loss"] for p in preds)
-            rem90 = min(p["rem_hp_p90"] for p in preds)
-            let_p = max(p["lethal_prob"] for p in preds)
-        else:
-            p = model.predict_combat_risk(
+    for rtype in ("monster", "elite", "boss"):
+        targets = _normalize_pool_targets(pool, rtype)
+        preds: List[Tuple[float, Dict[str, Any]]] = []
+        for cand_w, eff_rt, ep in targets:
+            preds.append((cand_w, model.predict_combat_risk(
                 deck=deck, relics=relics, potions=potions,
                 hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
-                ascension=ascension, room_type=rtype, encounter_profile={"room_type": rtype},
-            )
-            p50, p90, rem90, let_p = p["p50_hp_loss"], p["p90_hp_loss"], p["rem_hp_p90"], p["lethal_prob"]
+                ascension=ascension, room_type=eff_rt, encounter_profile=ep,
+            )))
+        p50 = sum(w * p["p50_hp_loss"] for w, p in preds)
+        p90 = max(p["p90_hp_loss"] for _, p in preds)
+        rem90 = min(p["rem_hp_p90"] for _, p in preds)
+        let_p = max(p["lethal_prob"] for _, p in preds)
         veto = (rem90 < sf) or (let_p >= lv)
         out[rtype] = {
             "p50_hp_loss": round(p50, 2),
@@ -1132,12 +1156,11 @@ def build_risk_gate_advisory(
     lv = get_lethal_prob_veto()
 
     pool = upcoming_pool_profile
-    if pool is None:
-        try:
-            from . import monster_engine
-            pool = monster_engine.resolve_upcoming_pool_profile(state, rh)
-        except Exception:
-            pool = None
+    try:
+        from . import monster_engine
+        pool = monster_engine.resolve_risk_gate_pool_profile(state, rh, base_pool=pool)
+    except Exception:
+        pass
 
     room_risks = evaluate_map_room_risks(
         model,
@@ -1250,13 +1273,21 @@ def build_risk_gate_advisory(
                 "min_p90_risk_option": best_min_risk,
             }
     elif stype == "rest_site":
-        boss_ahead = bool(rh.get("next_node_is_boss")) or (floor % 17 in (0, 15, 16))
+        try:
+            from . import monster_engine
+            floor_boss_ahead = monster_engine.is_boss_ahead_by_floor(act, floor)
+        except Exception:
+            floor_boss_ahead = False
+        boss_ahead = bool(rh.get("next_node_is_boss")) or floor_boss_ahead
         tgt_rt = "boss" if boss_ahead else "elite"
+        act_boss = str((pool or {}).get("act_boss") or rh.get("act_boss") or "")
+        enc_prof = {"encounter_id": act_boss, "room_type": "boss"} if (boss_ahead and act_boss) else None
         advisory["rest_vs_smith"] = evaluate_rest_vs_smith(
             model,
             deck=deck, relics=relics, potions=potions,
             hp=hp, max_hp=max_hp, gold=gold, act=act, floor=floor,
             ascension=ascension, target_room_type=tgt_rt,
+            encounter_profile=enc_prof,
             safety_floor_hp=sf, lethal_prob_veto=lv,
         )
     elif stype in ("shop", "fake_merchant"):

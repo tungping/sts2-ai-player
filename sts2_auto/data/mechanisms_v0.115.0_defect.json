@@ -4,9 +4,9 @@
   "pool_filter": "DEFECT",
   "stats": {
     "card_variants": 486,
-    "unmodeled_card_variants": 347,
+    "unmodeled_card_variants": 311,
     "relics": 274,
-    "unmodeled_relics": 130,
+    "unmodeled_relics": 129,
     "enchantments": 22,
     "unmodeled_enchantments": 0
   },
@@ -18,6 +18,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 1,
@@ -45,6 +46,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 0,
@@ -72,6 +74,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -113,6 +116,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -154,6 +158,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -180,6 +185,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -206,6 +212,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -247,6 +254,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -288,6 +296,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -312,6 +321,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -338,6 +348,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -365,6 +376,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 2,
@@ -392,6 +404,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 1,
@@ -419,6 +432,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 1,
@@ -461,6 +475,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 1,
@@ -502,6 +517,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -528,6 +544,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -539,9 +556,11 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_DRAW",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "EVERY_10_DRAWN"
+          ],
           "effects": [
             {
               "action": "GAIN_ENERGY",
@@ -555,10 +574,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "Every 10 cards you draw"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Every 10 cards you draw, gain [colorless_energy_icon.png]."
       }
     },
@@ -569,6 +586,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 0,
@@ -580,9 +598,11 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_DRAW",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "EVERY_10_DRAWN"
+          ],
           "effects": [
             {
               "action": "GAIN_ENERGY",
@@ -596,10 +616,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "Every 10 cards you draw"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Every 10 cards you draw, gain [colorless_energy_icon.png]."
       }
     },
@@ -610,6 +628,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -637,6 +656,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -684,6 +704,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -731,6 +752,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -755,6 +777,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -779,6 +802,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -803,6 +827,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -829,6 +854,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 0,
@@ -876,6 +902,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 0,
@@ -923,6 +950,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 3,
@@ -947,6 +975,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 3,
@@ -971,6 +1000,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 1,
@@ -995,6 +1025,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -1019,6 +1050,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -1043,6 +1075,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Ancient",
         "cost": 1,
@@ -1067,13 +1100,27 @@
               "timing": "NOW"
             }
           ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_FOCUS",
+              "target": "ORB_QUEUE",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn, lose 1 Focus"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 5 Focus. At the start of your turn, lose 1 Focus."
       }
     },
@@ -1084,6 +1131,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Ancient",
         "cost": 1,
@@ -1108,13 +1156,27 @@
               "timing": "NOW"
             }
           ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "GAIN_FOCUS",
+              "target": "ORB_QUEUE",
+              "subtype": "NONE",
+              "amount": -1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn, lose 1 Focus"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 6 Focus. At the start of your turn, lose 1 Focus."
       }
     },
@@ -1125,6 +1187,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 0,
@@ -1153,9 +1216,7 @@
       ],
       "fallback": {
         "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your next turn, return this to your Hand"
-        ],
+        "residual_clauses": [],
         "raw_text": "Deal 3 damage. At the start of your next turn, return this to your Hand."
       }
     },
@@ -1166,6 +1227,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 0,
@@ -1194,9 +1256,7 @@
       ],
       "fallback": {
         "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your next turn, return this to your Hand"
-        ],
+        "residual_clauses": [],
         "raw_text": "Deal 4 damage. At the start of your next turn, return this to your Hand."
       }
     },
@@ -1207,6 +1267,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 0,
@@ -1248,6 +1309,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 0,
@@ -1289,6 +1351,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -1331,6 +1394,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -1373,6 +1437,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 0,
@@ -1422,6 +1487,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 0,
@@ -1471,6 +1537,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -1495,6 +1562,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -1519,6 +1587,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 2,
@@ -1568,6 +1637,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 2,
@@ -1617,6 +1687,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -1643,6 +1714,7 @@
         "variant": "base",
         "pool": "QUEST_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Quest",
         "rarity": "Quest",
         "cost": 0,
@@ -1669,6 +1741,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 0,
@@ -1708,6 +1781,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 0,
@@ -1747,6 +1821,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -1771,6 +1846,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -1795,6 +1871,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Event",
         "cost": 1,
@@ -1819,6 +1896,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Event",
         "cost": 1,
@@ -1843,6 +1921,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -1882,6 +1961,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -1921,6 +2001,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -1945,6 +2026,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -1969,6 +2051,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -1993,6 +2076,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -2017,6 +2101,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -2064,6 +2149,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -2111,6 +2197,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -2137,6 +2224,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -2161,6 +2249,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 0,
@@ -2202,6 +2291,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 0,
@@ -2243,6 +2333,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 0,
@@ -2284,6 +2375,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 0,
@@ -2325,6 +2417,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -2350,6 +2443,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -2397,6 +2491,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -2444,6 +2539,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -2485,6 +2581,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -2526,6 +2623,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -2567,6 +2665,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -2608,6 +2707,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -2630,7 +2730,15 @@
               "amount": 2,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
             {
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
@@ -2643,10 +2751,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the end of your turn, your leftmost Orb"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Channel 2 Dark. At the end of your turn, Evoke your leftmost Orb."
       }
     },
@@ -2657,6 +2763,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -2679,7 +2786,15 @@
               "amount": 3,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_END",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
             {
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
@@ -2692,10 +2807,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the end of your turn, your leftmost Orb"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Channel 3 Dark. At the end of your turn, Evoke your leftmost Orb."
       }
     },
@@ -2706,6 +2819,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -2730,6 +2844,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -2754,6 +2869,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -2801,6 +2917,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -2848,6 +2965,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -2872,6 +2990,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -2896,6 +3015,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -2920,6 +3040,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -2944,6 +3065,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -2969,6 +3091,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -3010,6 +3133,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -3051,6 +3175,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -3077,6 +3202,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -3103,6 +3229,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -3128,6 +3255,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -3169,6 +3297,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -3210,6 +3339,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 1,
@@ -3234,6 +3364,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -3260,6 +3391,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -3286,6 +3418,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Basic",
         "cost": 1,
@@ -3325,6 +3458,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Basic",
         "cost": 1,
@@ -3364,6 +3498,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -3403,6 +3538,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -3442,6 +3578,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 0,
@@ -3483,6 +3620,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 0,
@@ -3524,6 +3662,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -3551,6 +3690,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -3576,6 +3716,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -3600,6 +3741,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -3627,6 +3769,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -3654,6 +3797,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -3680,6 +3824,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -3706,6 +3851,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -3732,6 +3878,7 @@
         "variant": "base",
         "pool": "QUEST_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Quest",
         "rarity": "Quest",
         "cost": 0,
@@ -3758,6 +3905,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -3800,6 +3948,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -3842,6 +3991,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Basic",
         "cost": 1,
@@ -3861,7 +4011,7 @@
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
               "subtype": "NONE",
-              "amount": 1,
+              "amount": 2,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -3869,10 +4019,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "your rightmost Orb twice"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Evoke your rightmost Orb twice."
       }
     },
@@ -3883,6 +4031,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Basic",
         "cost": 0,
@@ -3902,7 +4051,7 @@
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
               "subtype": "NONE",
-              "amount": 1,
+              "amount": 2,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -3910,10 +4059,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "your rightmost Orb twice"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Evoke your rightmost Orb twice."
       }
     },
@@ -3924,6 +4071,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -3949,6 +4097,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -3974,6 +4123,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -4000,6 +4150,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -4024,6 +4175,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4067,6 +4219,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4110,6 +4263,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -4134,6 +4288,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -4158,6 +4313,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 2,
@@ -4184,6 +4340,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 2,
@@ -4208,6 +4365,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -4232,6 +4390,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -4256,6 +4415,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -4282,14 +4442,13 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
         "star_cost": null,
         "target_type": "Self",
-        "keywords": [
-          "RETAIN"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [
@@ -4325,14 +4484,13 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
         "star_cost": null,
         "target_type": "Self",
-        "keywords": [
-          "RETAIN"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [
@@ -4368,6 +4526,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -4407,6 +4566,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -4446,6 +4606,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -4486,6 +4647,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -4526,6 +4688,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4550,6 +4713,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4574,6 +4738,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -4584,7 +4749,7 @@
       },
       "mechanisms": [
         {
-          "scope": "IMMEDIATE",
+          "scope": "TURN_LOCAL",
           "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
           "conditions": [],
@@ -4601,10 +4766,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "this turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 5 Strength this turn."
       }
     },
@@ -4615,6 +4778,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -4625,7 +4789,7 @@
       },
       "mechanisms": [
         {
-          "scope": "IMMEDIATE",
+          "scope": "TURN_LOCAL",
           "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
           "conditions": [],
@@ -4642,10 +4806,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "this turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 7 Strength this turn."
       }
     },
@@ -4656,6 +4818,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 2,
@@ -4680,6 +4843,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4704,6 +4868,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4745,6 +4910,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4786,6 +4952,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -4833,6 +5000,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -4880,6 +5048,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4921,6 +5090,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -4962,14 +5132,13 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
         "star_cost": null,
         "target_type": "RandomEnemy",
-        "keywords": [
-          "EXHAUST"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [],
@@ -4989,14 +5158,13 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
         "star_cost": null,
         "target_type": "RandomEnemy",
-        "keywords": [
-          "EXHAUST"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [],
@@ -5016,6 +5184,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -5063,6 +5232,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -5110,6 +5280,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -5132,7 +5303,15 @@
               "amount": 9,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
             {
               "action": "GAIN_FOCUS",
               "target": "ORB_QUEUE",
@@ -5145,10 +5324,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "this turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Deal 9 damage. Gain 1 Focus this turn."
       }
     },
@@ -5159,6 +5336,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -5181,7 +5359,15 @@
               "amount": 11,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_PLAY",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
             {
               "action": "GAIN_FOCUS",
               "target": "ORB_QUEUE",
@@ -5194,10 +5380,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "this turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Deal 11 damage. Gain 2 Focus this turn."
       }
     },
@@ -5208,6 +5392,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -5235,6 +5420,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 1,
@@ -5261,6 +5447,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -5302,6 +5489,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -5343,6 +5531,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -5384,6 +5573,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -5425,6 +5615,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -5466,6 +5657,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -5505,6 +5697,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -5546,6 +5739,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -5587,6 +5781,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -5630,6 +5825,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -5673,6 +5869,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 1,
@@ -5712,6 +5909,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 1,
@@ -5751,6 +5949,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -5798,6 +5997,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -5845,6 +6045,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -5892,6 +6093,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -5939,6 +6141,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -5963,6 +6166,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 0,
@@ -5987,6 +6191,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -6011,6 +6216,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -6037,6 +6243,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 0,
@@ -6078,6 +6285,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 0,
@@ -6119,6 +6327,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -6144,6 +6353,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -6170,6 +6380,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -6212,6 +6423,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -6254,6 +6466,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -6278,6 +6491,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -6302,6 +6516,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -6343,6 +6558,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -6384,6 +6600,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 0,
@@ -6408,6 +6625,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 0,
@@ -6432,6 +6650,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Event",
         "cost": 1,
@@ -6456,6 +6675,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Event",
         "cost": 1,
@@ -6482,6 +6702,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -6523,6 +6744,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -6564,15 +6786,14 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
         "star_cost": null,
         "target_type": "Self",
-        "keywords": [
-          "REPLAY"
-        ],
-        "replay": 1
+        "keywords": [],
+        "replay": 0
       },
       "mechanisms": [],
       "fallback": {
@@ -6590,15 +6811,14 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
         "star_cost": null,
         "target_type": "Self",
-        "keywords": [
-          "REPLAY"
-        ],
-        "replay": 1
+        "keywords": [],
+        "replay": 0
       },
       "mechanisms": [],
       "fallback": {
@@ -6616,6 +6836,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -6659,6 +6880,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -6700,6 +6922,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 0,
@@ -6712,7 +6935,7 @@
       },
       "mechanisms": [
         {
-          "scope": "IMMEDIATE",
+          "scope": "TURN_LOCAL",
           "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
           "conditions": [],
@@ -6729,10 +6952,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "this turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 2 Focus this turn. Exhaust."
       }
     },
@@ -6743,6 +6964,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 0,
@@ -6753,7 +6975,7 @@
       },
       "mechanisms": [
         {
-          "scope": "IMMEDIATE",
+          "scope": "TURN_LOCAL",
           "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
           "conditions": [],
@@ -6770,10 +6992,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "this turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 2 Focus this turn."
       }
     },
@@ -6784,6 +7004,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -6827,6 +7048,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -6870,6 +7092,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -6911,6 +7134,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 2,
@@ -6952,6 +7176,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 3,
@@ -6999,6 +7224,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 3,
@@ -7046,6 +7272,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7072,6 +7299,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7096,6 +7324,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -7123,6 +7352,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -7150,6 +7380,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -7174,6 +7405,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -7198,6 +7430,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -7224,6 +7457,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -7248,6 +7482,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7289,6 +7524,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7330,6 +7566,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7354,6 +7591,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7378,6 +7616,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 3,
@@ -7419,6 +7658,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 3,
@@ -7460,6 +7700,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -7486,6 +7727,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -7512,6 +7754,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -7561,6 +7804,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -7610,6 +7854,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -7636,6 +7881,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -7662,6 +7908,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -7703,6 +7950,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -7744,6 +7992,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 3,
@@ -7785,6 +8034,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 3,
@@ -7826,6 +8076,7 @@
         "variant": "base",
         "pool": "QUEST_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Quest",
         "rarity": "Quest",
         "cost": 0,
@@ -7852,6 +8103,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -7891,6 +8143,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -7930,6 +8183,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7954,6 +8208,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -7978,6 +8233,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -8000,7 +8256,17 @@
               "amount": 4,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "NEXT_2_TURNS"
+          ],
+          "effects": [
             {
               "action": "CHANNEL_ORB",
               "target": "ORB_QUEUE",
@@ -8013,10 +8279,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of the next 2 turns"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 4 Block. At the start of the next 2 turns, Channel 1 Lightning."
       }
     },
@@ -8027,6 +8291,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 1,
@@ -8049,7 +8314,17 @@
               "amount": 7,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "NEXT_2_TURNS"
+          ],
+          "effects": [
             {
               "action": "CHANNEL_ORB",
               "target": "ORB_QUEUE",
@@ -8062,10 +8337,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of the next 2 turns"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 7 Block. At the start of the next 2 turns, Channel 1 Lightning."
       }
     },
@@ -8076,6 +8349,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -8100,6 +8374,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -8124,6 +8399,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -8166,6 +8442,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -8208,6 +8485,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -8232,6 +8510,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -8258,6 +8537,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "None",
         "rarity": "Event",
         "cost": 1,
@@ -8282,6 +8562,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "None",
         "rarity": "Event",
         "cost": 1,
@@ -8308,6 +8589,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -8349,6 +8631,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -8390,6 +8673,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Ancient",
         "cost": 1,
@@ -8432,6 +8716,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Ancient",
         "cost": 1,
@@ -8474,6 +8759,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 2,
@@ -8498,6 +8784,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -8522,6 +8809,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 2,
@@ -8549,6 +8837,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 2,
@@ -8576,6 +8865,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 5,
@@ -8623,6 +8913,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 5,
@@ -8670,6 +8961,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -8711,6 +9003,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -8752,6 +9045,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -8793,6 +9087,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -8834,6 +9129,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -8860,6 +9156,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -8884,6 +9181,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -8910,6 +9208,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -8936,6 +9235,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -8960,6 +9260,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -9001,6 +9302,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -9042,6 +9344,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -9083,6 +9386,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -9124,6 +9428,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -9173,6 +9478,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -9222,6 +9528,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -9271,6 +9578,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -9320,6 +9628,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -9361,6 +9670,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -9402,6 +9712,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": "X",
@@ -9429,10 +9740,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "your rightmost Orb"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Evoke your rightmost Orb X times."
       }
     },
@@ -9443,6 +9752,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": "X",
@@ -9470,10 +9780,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "your rightmost Orb X+1 times"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Evoke your rightmost Orb X+1 times."
       }
     },
@@ -9484,6 +9792,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -9525,6 +9834,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -9566,6 +9876,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Ancient",
         "cost": 1,
@@ -9609,6 +9920,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Ancient",
         "cost": 1,
@@ -9652,6 +9964,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -9678,6 +9991,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -9702,6 +10016,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 0,
@@ -9726,6 +10041,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -9781,6 +10097,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -9836,6 +10153,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -9877,6 +10195,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -9918,6 +10237,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -9942,6 +10262,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": true,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -9966,6 +10287,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -10005,6 +10327,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -10044,6 +10367,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10085,6 +10409,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10126,6 +10451,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10137,9 +10463,11 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_CARD_PLAYED",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "EVERY_5_CARDS_IN_TURN"
+          ],
           "effects": [
             {
               "action": "DEAL_DAMAGE_ALL",
@@ -10153,10 +10481,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "Every time you play 5 cards in a single turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Every time you play 5 cards in a single turn, deal 10 damage to ALL enemies."
       }
     },
@@ -10167,6 +10493,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10178,9 +10505,11 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_CARD_PLAYED",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "EVERY_5_CARDS_IN_TURN"
+          ],
           "effects": [
             {
               "action": "DEAL_DAMAGE_ALL",
@@ -10194,10 +10523,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "Every time you play 5 cards in a single turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Every time you play 5 cards in a single turn, deal 14 damage to ALL enemies."
       }
     },
@@ -10208,6 +10535,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10251,6 +10579,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10294,6 +10623,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -10334,6 +10664,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -10374,6 +10705,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -10399,6 +10731,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -10410,7 +10743,7 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_TURN_START",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -10426,10 +10759,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "At the start of your turn, gain 4 Vigor."
       }
     },
@@ -10440,6 +10771,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -10451,7 +10783,7 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_TURN_START",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -10467,10 +10799,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "At the start of your turn, gain 6 Vigor."
       }
     },
@@ -10481,6 +10811,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10522,6 +10853,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10563,6 +10895,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10589,6 +10922,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10613,6 +10947,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -10660,6 +10995,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -10707,6 +11043,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10734,6 +11071,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -10761,6 +11099,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 1,
@@ -10780,7 +11119,7 @@
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
               "subtype": "NONE",
-              "amount": 1,
+              "amount": 4,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -10788,10 +11127,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "your rightmost Orb 4 times"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Evoke your rightmost Orb 4 times."
       }
     },
@@ -10802,6 +11139,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 0,
@@ -10821,7 +11159,7 @@
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
               "subtype": "NONE",
-              "amount": 1,
+              "amount": 4,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -10829,10 +11167,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "your rightmost Orb 4 times"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Evoke your rightmost Orb 4 times."
       }
     },
@@ -10843,6 +11179,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 2,
@@ -10900,6 +11237,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 2,
@@ -10955,6 +11293,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 2,
@@ -10996,6 +11335,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 2,
@@ -11037,6 +11377,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -11080,6 +11421,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -11123,6 +11465,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -11164,6 +11507,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -11205,6 +11549,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 3,
@@ -11253,6 +11598,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 3,
@@ -11301,6 +11647,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -11327,6 +11674,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 3,
@@ -11370,6 +11718,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 3,
@@ -11413,6 +11762,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -11454,6 +11804,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -11495,6 +11846,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -11521,6 +11873,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -11547,6 +11900,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -11589,6 +11943,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -11631,6 +11986,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -11680,6 +12036,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -11729,6 +12086,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -11740,7 +12098,7 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_TURN_START",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -11749,17 +12107,15 @@
               "target": "ALL_ENEMIES",
               "subtype": "NONE",
               "amount": 5,
-              "scaling": "FIXED",
+              "scaling": "DYNAMIC",
               "timing": "NOW"
             }
           ]
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn, and increase this damage by 5"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "At the start of your turn, deal 5 damage to ALL enemies and increase this damage by 5."
       }
     },
@@ -11770,6 +12126,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 3,
@@ -11781,7 +12138,7 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_TURN_START",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -11790,17 +12147,15 @@
               "target": "ALL_ENEMIES",
               "subtype": "NONE",
               "amount": 10,
-              "scaling": "FIXED",
+              "scaling": "DYNAMIC",
               "timing": "NOW"
             }
           ]
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn, and increase this damage by 5"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "At the start of your turn, deal 10 damage to ALL enemies and increase this damage by 5."
       }
     },
@@ -11811,6 +12166,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -11836,14 +12192,13 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
         "star_cost": null,
         "target_type": "AnyEnemy",
-        "keywords": [
-          "RETAIN"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [
@@ -11879,14 +12234,13 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
         "star_cost": null,
         "target_type": "AnyEnemy",
-        "keywords": [
-          "RETAIN"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [
@@ -11922,14 +12276,13 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
         "star_cost": null,
         "target_type": "Self",
-        "keywords": [
-          "EXHAUST"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [
@@ -11971,14 +12324,13 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
         "star_cost": null,
         "target_type": "Self",
-        "keywords": [
-          "EXHAUST"
-        ],
+        "keywords": [],
         "replay": 0
       },
       "mechanisms": [
@@ -12020,6 +12372,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12069,6 +12422,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12118,6 +12472,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -12144,6 +12499,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -12171,6 +12527,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -12197,6 +12554,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -12221,6 +12579,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -12247,6 +12606,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -12271,6 +12631,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12312,6 +12673,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12353,6 +12715,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -12400,6 +12763,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -12447,6 +12811,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -12473,6 +12838,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -12502,18 +12868,16 @@
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
               "subtype": "NONE",
-              "amount": 1,
-              "scaling": "FIXED",
+              "amount": 2,
+              "scaling": "PER_ORB",
               "timing": "NOW"
             }
           ]
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "all of your Orbs twice"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Deal 7 damage to ALL enemies. Evoke all of your Orbs twice. Exhaust."
       }
     },
@@ -12524,6 +12888,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Rare",
         "cost": 1,
@@ -12553,18 +12918,16 @@
               "action": "EVOKE_ORB",
               "target": "ORB_QUEUE",
               "subtype": "NONE",
-              "amount": 1,
-              "scaling": "FIXED",
+              "amount": 2,
+              "scaling": "PER_ORB",
               "timing": "NOW"
             }
           ]
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "all of your Orbs twice"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Deal 11 damage to ALL enemies. Evoke all of your Orbs twice. Exhaust."
       }
     },
@@ -12575,6 +12938,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -12616,6 +12980,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -12657,6 +13022,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -12674,6 +13040,14 @@
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
+            {
+              "action": "APPLY_VULNERABLE",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 3,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
             {
               "action": "APPLY_WEAK",
               "target": "ALL_ENEMIES",
@@ -12686,10 +13060,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "Vulnerable"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Apply 3 Weak and Vulnerable to ALL enemies. Exhaust."
       }
     },
@@ -12700,6 +13072,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -12718,6 +13091,14 @@
           "conditions": [],
           "effects": [
             {
+              "action": "APPLY_VULNERABLE",
+              "target": "ALL_ENEMIES",
+              "subtype": "NONE",
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            },
+            {
               "action": "APPLY_WEAK",
               "target": "ALL_ENEMIES",
               "subtype": "NONE",
@@ -12729,10 +13110,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "Vulnerable"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Apply 5 Weak and Vulnerable to ALL enemies. Exhaust."
       }
     },
@@ -12743,6 +13122,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -12769,6 +13149,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -12795,6 +13176,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12834,6 +13216,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12873,6 +13256,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 1,
@@ -12914,6 +13298,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -12938,6 +13323,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12962,6 +13348,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -12986,6 +13373,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -13010,6 +13398,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -13051,6 +13440,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -13092,6 +13482,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 2,
@@ -13133,6 +13524,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 1,
@@ -13174,6 +13566,47 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
+        "type": "Power",
+        "rarity": "Rare",
+        "cost": 1,
+        "star_cost": null,
+        "target_type": "Self",
+        "keywords": [],
+        "replay": 0
+      },
+      "mechanisms": [
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
+            {
+              "action": "CHANNEL_ORB",
+              "target": "ORB_QUEUE",
+              "subtype": "GLASS",
+              "amount": 1,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        }
+      ],
+      "fallback": {
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
+        "raw_text": "At the start of your turn, Channel 1 Glass."
+      }
+    },
+    "SPINNER::upgraded": {
+      "meta": {
+        "id": "SPINNER",
+        "name": "Spinner+",
+        "variant": "upgraded",
+        "pool": "DEFECT_CARD_POOL",
+        "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -13198,35 +13631,10 @@
               "timing": "NOW"
             }
           ]
-        }
-      ],
-      "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn"
-        ],
-        "raw_text": "At the start of your turn, Channel 1 Glass."
-      }
-    },
-    "SPINNER::upgraded": {
-      "meta": {
-        "id": "SPINNER",
-        "name": "Spinner+",
-        "variant": "upgraded",
-        "pool": "DEFECT_CARD_POOL",
-        "is_colorless": false,
-        "type": "Power",
-        "rarity": "Rare",
-        "cost": 1,
-        "star_cost": null,
-        "target_type": "Self",
-        "keywords": [],
-        "replay": 0
-      },
-      "mechanisms": [
+        },
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_PLAY",
+          "trigger": "ON_TURN_START",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -13234,7 +13642,7 @@
               "action": "CHANNEL_ORB",
               "target": "ORB_QUEUE",
               "subtype": "GLASS",
-              "amount": 2,
+              "amount": 1,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -13242,10 +13650,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your turn"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Channel 1 Glass. At the start of your turn, Channel 1 Glass."
       }
     },
@@ -13256,6 +13662,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -13281,6 +13688,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 1,
@@ -13306,6 +13714,7 @@
         "variant": "base",
         "pool": "QUEST_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Quest",
         "rarity": "Quest",
         "cost": 0,
@@ -13332,6 +13741,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 1,
@@ -13356,6 +13766,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -13403,6 +13814,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Event",
         "cost": 1,
@@ -13450,6 +13862,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -13474,6 +13887,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 1,
@@ -13498,6 +13912,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -13537,6 +13952,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -13576,6 +13992,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -13600,6 +14017,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 0,
@@ -13624,6 +14042,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -13665,6 +14084,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -13706,6 +14126,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Basic",
         "cost": 1,
@@ -13745,6 +14166,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Basic",
         "cost": 1,
@@ -13784,6 +14206,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -13808,6 +14231,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 0,
@@ -13832,6 +14256,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 3,
@@ -13873,6 +14298,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 3,
@@ -13914,6 +14340,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -13955,6 +14382,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -13996,6 +14424,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -14043,6 +14472,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 1,
@@ -14090,6 +14520,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -14109,7 +14540,7 @@
           "conditions": [],
           "effects": [
             {
-              "action": "DEAL_DAMAGE",
+              "action": "OSTY_ATTACK",
               "target": "RANDOM_ENEMY",
               "subtype": "NONE",
               "amount": 10,
@@ -14122,7 +14553,7 @@
       "fallback": {
         "has_unmodeled_mechanic": true,
         "residual_clauses": [
-          "Osty to a random enemy"
+          "to a random enemy"
         ],
         "raw_text": "Ethereal. Osty deals 10 damage to a random enemy. Exhaust."
       }
@@ -14134,6 +14565,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -14153,7 +14585,7 @@
           "conditions": [],
           "effects": [
             {
-              "action": "DEAL_DAMAGE",
+              "action": "OSTY_ATTACK",
               "target": "RANDOM_ENEMY",
               "subtype": "NONE",
               "amount": 15,
@@ -14166,7 +14598,7 @@
       "fallback": {
         "has_unmodeled_mechanic": true,
         "residual_clauses": [
-          "Osty to a random enemy"
+          "to a random enemy"
         ],
         "raw_text": "Ethereal. Osty deals 15 damage to a random enemy. Exhaust."
       }
@@ -14178,6 +14610,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -14202,6 +14635,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -14226,6 +14660,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -14267,6 +14702,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -14308,6 +14744,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -14349,6 +14786,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 2,
@@ -14390,6 +14828,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -14431,6 +14870,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -14472,6 +14912,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": "X",
@@ -14496,6 +14937,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": "X",
@@ -14520,6 +14962,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -14561,6 +15004,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 0,
@@ -14602,6 +15046,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -14643,6 +15088,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": true,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -14684,6 +15130,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -14694,10 +15141,12 @@
       },
       "mechanisms": [
         {
-          "scope": "IMMEDIATE",
-          "trigger": "ON_PLAY",
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_END",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "AFTER_3_TURNS"
+          ],
           "effects": [
             {
               "action": "DEAL_DAMAGE_ALL",
@@ -14711,10 +15160,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the end of 3 turns"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "At the end of 3 turns, deal 40 damage to ALL enemies."
       }
     },
@@ -14725,6 +15172,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 2,
@@ -14735,10 +15183,12 @@
       },
       "mechanisms": [
         {
-          "scope": "IMMEDIATE",
-          "trigger": "ON_PLAY",
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_END",
           "trigger_filter": "NONE",
-          "conditions": [],
+          "conditions": [
+            "AFTER_3_TURNS"
+          ],
           "effects": [
             {
               "action": "DEAL_DAMAGE_ALL",
@@ -14752,10 +15202,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the end of 3 turns"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "At the end of 3 turns, deal 50 damage to ALL enemies."
       }
     },
@@ -14766,6 +15214,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -14807,6 +15256,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -14848,6 +15298,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -14875,6 +15326,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -14902,6 +15354,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -14943,6 +15396,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -14984,6 +15438,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15033,6 +15488,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15082,6 +15538,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15108,6 +15565,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15134,6 +15592,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -15175,6 +15634,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 0,
@@ -15216,6 +15676,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15259,6 +15720,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15302,6 +15764,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15353,6 +15816,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15404,6 +15868,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15430,6 +15895,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15456,6 +15922,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15498,6 +15965,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15540,6 +16008,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15566,6 +16035,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15592,6 +16062,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15635,6 +16106,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15678,6 +16150,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15704,6 +16177,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15730,6 +16204,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -15773,6 +16248,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -15816,6 +16292,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15865,6 +16342,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -15914,14 +16392,14 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
         "star_cost": null,
         "target_type": "Self",
         "keywords": [
-          "EXHAUST",
-          "UNPLAYABLE"
+          "EXHAUST"
         ],
         "replay": 0
       },
@@ -15966,14 +16444,14 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
         "star_cost": null,
         "target_type": "Self",
         "keywords": [
-          "EXHAUST",
-          "UNPLAYABLE"
+          "EXHAUST"
         ],
         "replay": 0
       },
@@ -16018,6 +16496,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -16044,6 +16523,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Token",
         "cost": 0,
@@ -16070,6 +16550,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -16096,6 +16577,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -16122,6 +16604,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -16165,6 +16648,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -16206,6 +16690,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16234,9 +16719,7 @@
       ],
       "fallback": {
         "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your next turn, return this to your Hand"
-        ],
+        "residual_clauses": [],
         "raw_text": "Deal 11 damage. At the start of your next turn, return this to your Hand."
       }
     },
@@ -16247,6 +16730,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16275,9 +16759,7 @@
       ],
       "fallback": {
         "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "At the start of your next turn, return this to your Hand"
-        ],
+        "residual_clauses": [],
         "raw_text": "Deal 14 damage. At the start of your next turn, return this to your Hand."
       }
     },
@@ -16288,6 +16770,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16327,6 +16810,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16366,6 +16850,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 2,
@@ -16385,7 +16870,25 @@
               "action": "GAIN_BLOCK",
               "target": "SELF",
               "subtype": "NONE",
-              "amount": 10,
+              "amount": 5,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "NEXT_2_TURNS"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 5,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -16393,10 +16896,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "at the start of the next 2 turns"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 5 Block. Gain 5 Block at the start of the next 2 turns."
       }
     },
@@ -16407,6 +16908,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Event",
         "cost": 2,
@@ -16426,7 +16928,25 @@
               "action": "GAIN_BLOCK",
               "target": "SELF",
               "subtype": "NONE",
-              "amount": 14,
+              "amount": 7,
+              "scaling": "FIXED",
+              "timing": "NOW"
+            }
+          ]
+        },
+        {
+          "scope": "TURN_LOCAL",
+          "trigger": "ON_TURN_START",
+          "trigger_filter": "NONE",
+          "conditions": [
+            "NEXT_2_TURNS"
+          ],
+          "effects": [
+            {
+              "action": "GAIN_BLOCK",
+              "target": "SELF",
+              "subtype": "NONE",
+              "amount": 7,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -16434,10 +16954,8 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
-        "residual_clauses": [
-          "at the start of the next 2 turns"
-        ],
+        "has_unmodeled_mechanic": false,
+        "residual_clauses": [],
         "raw_text": "Gain 7 Block. Gain 7 Block at the start of the next 2 turns."
       }
     },
@@ -16448,6 +16966,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 1,
@@ -16474,6 +16993,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 1,
@@ -16498,6 +17018,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Power",
         "rarity": "Rare",
         "cost": 0,
@@ -16522,6 +17043,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 0,
@@ -16563,6 +17085,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Common",
         "cost": 0,
@@ -16604,6 +17127,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16643,6 +17167,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16682,6 +17207,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16721,6 +17247,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": 1,
@@ -16760,6 +17287,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 2,
@@ -16802,6 +17330,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Common",
         "cost": 2,
@@ -16844,6 +17373,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -16871,6 +17401,7 @@
         "variant": "base",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": "X",
@@ -16912,6 +17443,7 @@
         "variant": "upgraded",
         "pool": "COLORLESS_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Uncommon",
         "cost": "X",
@@ -16953,6 +17485,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 3,
@@ -16979,6 +17512,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Rare",
         "cost": 3,
@@ -17003,6 +17537,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -17027,6 +17562,7 @@
         "variant": "base",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -17076,6 +17612,7 @@
         "variant": "upgraded",
         "pool": "TOKEN_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Token",
         "cost": 0,
@@ -17125,6 +17662,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Ancient",
         "cost": 2,
@@ -17168,6 +17706,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Attack",
         "rarity": "Ancient",
         "cost": 2,
@@ -17211,6 +17750,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 1,
@@ -17238,6 +17778,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Uncommon",
         "cost": 0,
@@ -17265,6 +17806,7 @@
         "variant": "base",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 0,
@@ -17291,6 +17833,7 @@
         "variant": "upgraded",
         "pool": "EVENT_CARD_POOL",
         "is_colorless": true,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Ancient",
         "cost": 0,
@@ -17318,6 +17861,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -17344,6 +17888,7 @@
         "variant": "base",
         "pool": "STATUS_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Status",
         "rarity": "Status",
         "cost": 0,
@@ -17368,6 +17913,7 @@
         "variant": "base",
         "pool": "CURSE_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Curse",
         "rarity": "Curse",
         "cost": 0,
@@ -17393,6 +17939,7 @@
         "variant": "base",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Basic",
         "cost": 1,
@@ -17432,6 +17979,7 @@
         "variant": "upgraded",
         "pool": "DEFECT_CARD_POOL",
         "is_colorless": false,
+        "is_multiplayer": false,
         "type": "Skill",
         "rarity": "Basic",
         "cost": 0,
@@ -17895,14 +18443,6 @@
               "amount": 4,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
-            {
-              "action": "CREATE_CARD",
-              "target": "DRAW_PILE",
-              "subtype": "STATUS",
-              "amount": 2,
-              "scaling": "FIXED",
-              "timing": "NOW"
             }
           ]
         }
@@ -17978,7 +18518,7 @@
       "mechanisms": [
         {
           "scope": "PERSISTENT_COMBAT",
-          "trigger": "ON_COMBAT_START",
+          "trigger": "ON_TURN_START",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -17989,12 +18529,20 @@
               "amount": 1,
               "scaling": "FIXED",
               "timing": "NOW"
-            },
+            }
+          ]
+        },
+        {
+          "scope": "PERSISTENT_COMBAT",
+          "trigger": "ON_COMBAT_START",
+          "trigger_filter": "NONE",
+          "conditions": [],
+          "effects": [
             {
               "action": "CREATE_CARD",
               "target": "DRAW_PILE",
               "subtype": "STATUS",
-              "amount": 2,
+              "amount": 3,
               "scaling": "FIXED",
               "timing": "NOW"
             }
@@ -18002,7 +18550,7 @@
         }
       ],
       "fallback": {
-        "has_unmodeled_mechanic": true,
+        "has_unmodeled_mechanic": false,
         "raw_text": "Gain [colorless_energy_icon.png] at the start of each turn. At the start of each combat, shuffle 3 Dazed into your Draw Pile."
       }
     },

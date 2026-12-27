@@ -73,7 +73,7 @@ class TestR11Wave2DraftSieve(unittest.TestCase):
             "description": "Ethereal. Apply 2 Vulnerable.",
         }
         defend_n = {
-            "id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "rarity": "Starter", "cost": "1",
+            "id": "DEFEND_NECROBINDER", "name": "Defend", "type": "Skill", "rarity": "Basic", "cost": "1",
             "description": "Gain 5 Block.",
         }
         self.assertLess(de.evaluate_card(setup_strike, deck=[], character="IRONCLAD", include_duplicate_penalty=False), 72.0)

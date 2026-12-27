@@ -733,7 +733,7 @@ class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
             "name": "Demon Form",
             "type": "Power",
             "cost": "3",
-            "description": "At the start of your turn, gain 2 Strength.",
+            "description": "At the start of your turn, gain 3 Strength.",
         }
         score = evaluate_card(demon_form, deck=[], character="IRONCLAD")
         self.assertGreater(score, 0, f"Demon Form must not be penalized -500 (got {score})")
@@ -753,7 +753,7 @@ class TestFix03SubstringCollisionsAndFormulas(unittest.TestCase):
             "name": "Biased Cognition",
             "type": "Power",
             "cost": "1",
-            "description": "Gain 4 Focus. At the start of your turn, lose 1 Focus.",
+            "description": "Gain 5 Focus. At the start of your turn, lose 1 Focus.",
         }
         # In Defect, it should evaluate normally
         bc_score = evaluate_card(biased_cog, deck=[], character="DEFECT")
@@ -1858,18 +1858,18 @@ class TestFix07MultiEnemyAndFormulaPrecision(unittest.TestCase):
         # Even after playing Turbo and Defend, unblocked damage MUST still include the 6 HP loss from Bad Luck!
         self.assertGreaterEqual(unblk, 6, "Bad Luck must not be purged by Turbo's mention of 'discard pile'")
 
-    def test_flex_grants_turn_strength(self):
+    def test_feeding_frenzy_grants_turn_strength(self):
         from sts2_auto.core.combat_engine import beam_search_best_turn_action
 
-        flex = {"id": "FLEX", "name": "Flex", "type": "Skill", "cost": "0", "description": "Gain 2 Strength. At the end of your turn, lose 2 Strength.", "can_play": True}
+        frenzy = {"id": "FEEDING_FRENZY", "name": "Feeding Frenzy", "type": "Skill", "cost": "0", "description": "Gain 5 Strength this turn.", "can_play": True}
         strike = {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage.", "can_play": True}
 
         player = {"hp": 70, "max_hp": 80, "block": 0, "powers": [], "relics": []}
-        # Enemy with 8 HP: base Strike (6 dmg) cannot kill; Flex (2 Str) + Strike (8 dmg) kills!
-        enemy = {"id": "e1", "name": "Enemy", "hp": 8, "max_hp": 8, "block": 0, "intents": []}
+        # Enemy with 11 HP: base Strike (6 dmg) cannot kill; Feeding Frenzy (+5 Str) + Strike (11 dmg) kills!
+        enemy = {"id": "e1", "name": "Enemy", "hp": 11, "max_hp": 11, "block": 0, "intents": []}
 
         card, target, score, trace, unblk = beam_search_best_turn_action(
-            hand=[flex, strike],
+            hand=[frenzy, strike],
             energy=2,
             stars=0,
             player=player,
@@ -1881,7 +1881,7 @@ class TestFix07MultiEnemyAndFormulaPrecision(unittest.TestCase):
             hand_status_dmg=0,
         )
         self.assertIsNotNone(card)
-        self.assertEqual(card.get("id"), "FLEX")
+        self.assertEqual(card.get("id"), "FEEDING_FRENZY")
         self.assertIn("Strike", trace)
 
     def test_maul_bonus_chaining(self):
