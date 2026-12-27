@@ -201,7 +201,8 @@ class TestR19FoolCombat(unittest.TestCase):
         self.assertTrue(q_s_s)
         self.assertEqual(q_s_s[0]["enemies"][0]["hp"], 35)
 
-    def test_cho_ki_regains_spent_stretch_intra_turn(self):
+    def test_cho_ki_preserves_current_stretch_without_fake_refund(self):
+        # sts2.dll IL: there is NO SpentStretch field in STS2; Cho Ki only preserves Stretch active when played.
         df = _card("DEFEND_FOOL", "Defend", "Skill", 1, "Gain 5 Block.", target="Self", index=0)
         ck = _card("CHO_KI", "Cho Ki", "Skill", 1, "Gain 8 Block. Regain any spent Stretch.", target="Self", index=1)
         p = _fool(statuses=[{"id": "STRETCH", "amount": 6}])
@@ -211,11 +212,15 @@ class TestR19FoolCombat(unittest.TestCase):
         df_first = [c for c in children if list(c["trace"]) == ["Defend"]]
         self.assertTrue(df_first)
         self.assertEqual(df_first[0]["stretch"], 0)
-        self.assertEqual(df_first[0]["stretch_spent"], 6)
         df_then_ck = [c for c in children if list(c["trace"]) == ["Defend", "Cho Ki"]]
         self.assertTrue(df_then_ck)
-        self.assertEqual(df_then_ck[0]["stretch"], 6)
-        self.assertEqual(df_then_ck[0]["stretch_spent"], 0)
+        self.assertEqual(df_then_ck[0]["stretch"], 0)
+        ck_first = [c for c in children if list(c["trace"]) == ["Cho Ki"]]
+        self.assertTrue(ck_first)
+        self.assertEqual(ck_first[0]["stretch"], 6)
+        ck_then_df = [c for c in children if list(c["trace"]) == ["Cho Ki", "Defend"]]
+        self.assertTrue(ck_then_df)
+        self.assertEqual(ck_then_df[0]["stretch"], 0)
 
     def test_harmonic_shield_scales_with_melodies(self):
         hs = _card(

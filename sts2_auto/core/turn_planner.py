@@ -1125,17 +1125,19 @@ class CombatSequenceExecutor:
             elif allow_forge_sb_add > 0 and "choose " not in desc_low and "random" not in desc_low:
                 fetches_or_creates_random = False
             else:
-                fetches_or_creates_random = bool(sv.get("creates_random_card")) or any(
-                    k in desc_low
-                    for k in (
-                        "add a random",
-                        "create a random",
-                        "discover",
-                        "choose ",
-                        "into your hand",
-                        "from your discard pile",
-                        "from your draw pile",
-                        "from your exhaust pile",
+                fetches_or_creates_random = (ctype != "Power") and (
+                    bool(sv.get("creates_random_card")) or any(
+                        k in desc_low
+                        for k in (
+                            "add a random",
+                            "create a random",
+                            "discover",
+                            "choose ",
+                            "into your hand",
+                            "from your discard pile",
+                            "from your draw pile",
+                            "from your exhaust pile",
+                        )
                     )
                 )
                 if ("from your discard" in desc_low and "shoot" in desc_low) or (

@@ -52,7 +52,7 @@ def get_enemy_thorns(enemy):
     for s in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
         sid = str(s.get("id") or "").upper()
         sname = str(s.get("name") or "").upper()
-        if any(w in sid or w in sname for w in ("THORNS", "SPIKES", "SPIKE", "SPINES", "FLAME_BARRIER", "REFLECT")):
+        if any(w in sid or w in sname for w in ("THORNS", "SPIKES", "SPIKE", "SPINES", "FLAME_BARRIER")):
             total_thorns += max(0, int(s.get("amount") or 0))
     return total_thorns
 
@@ -1957,6 +1957,18 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                         hit_dmg = max(0, hit_dmg - int(init_aim * aim_mult * player_atk_debuff_mult))
                 if aim_bonus > 0:
                     hit_dmg += int(aim_bonus * aim_mult * player_atk_debuff_mult)
+            if cid == "WAH_SYMPHONY" and not m_calc_dmg and (card.get("stats") or {}).get("calculateddamage") is None:
+                _m_ws = re.search(r"deals?\s+(\d+)\s+additional\s+damage\s+for\s+all\s+your", desc_low)
+                if _m_ws and isinstance(player, dict):
+                    _ws_per = int(_m_ws.group(1))
+                    _ws_cnt = 0
+                    for _pk in ("hand", "draw_pile", "discard_pile", "exhaust_pile"):
+                        for _pc in (player.get(_pk) or ()):
+                            if isinstance(_pc, dict):
+                                _pm = _card_melodies(_pc)
+                                if "CHO" in _pm or "KI" in _pm:
+                                    _ws_cnt += 1
+                    hit_dmg += _ws_per * _ws_cnt
             if cid == "NAIL" and not (force_impaled or enemy_has_status(enemy, "IMPALED")):
                 return 0
             if cid == "WAH_HAMMER" and force_impaled and not enemy_has_status(enemy, "IMPALED"):
@@ -3490,15 +3502,19 @@ def _is_malignant_status_or_curse(card: Dict[str, Any]) -> bool:
 def _card_has_keyword(card: Dict[str, Any], kw_lower: str) -> bool:
     if not isinstance(card, dict):
         return False
+    desc_low = str(card.get("description") or "").lower()
+    if kw_lower == "ethereal":
+        # HoverTips leak "Ethereal" onto cards that merely mention/grant it (e.g. CALL_OF_THE_VOID, SCULPTING_STRIKE).
+        if desc_low.strip():
+            return bool(re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc_low))
     for k in (card.get("keywords") or ()):
         kn = (str(k.get("name") or k.get("id") or "") if isinstance(k, dict) else str(k)).lower()
         if kw_lower in kn:
             return True
-    desc_low = str(card.get("description") or "").lower()
     if kw_lower == "retain":
         return bool(re.search(r"(?:^|[.\n]\s*)retain\b", desc_low))
     if kw_lower == "ethereal":
-        return "ethereal" in desc_low
+        return bool(re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc_low))
     return kw_lower in desc_low
 
 
@@ -5094,6 +5110,7 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     cur_accel = accel_amt + sim["bonus_accel"]
     total_inc = 0
     enemy_hit_events: List[int] = []
+    enemy_atk_events: List[Tuple[Dict[str, Any], int]] = []
     paper_cuts_risk = 0
     kills_pre = 0
     kills_post_doom = 0
@@ -5146,7 +5163,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 _eh = max(1, int(en.get("hits") or 1))
                 _q, _r = divmod(int(en_atk_inc), _eh)
                 for _hi in range(_eh):
-                    enemy_hit_events.append(_q + (1 if _hi < _r else 0))
+                    _h_val = _q + (1 if _hi < _r else 0)
+                    enemy_hit_events.append(_h_val)
+                    enemy_atk_events.append((en, _h_val))
             if en_atk_inc > 0 and en.get("paper_cuts", 0) > 0:
                 paper_cuts_risk += int(en["paper_cuts"])
             if not en["is_minion"] and not doomed_post and en.get("enrage", 0) > 0 and en.get("str_up", 0) > 0:
@@ -5338,6 +5357,42 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         unblk = combat_unblk + sim["self_hp_loss"] + eff_eot_hp_loss
     else:
         unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
+
+    # ReflectPower (STS2 v0.115.0 IL): reflects blocked powered-attack damage back to each attacker (Unpowered, blockable).
+    if int(sim.get("reflect_turns") or 0) > 0 and not combat_killed_by_player_now and enemy_atk_events and total_blk > 0:
+        _r_osty = osty_pool
+        _r_blk = total_blk
+        _ref_by_en: Dict[int, Tuple[Dict[str, Any], int, int]] = {}
+        for _a_en, _hd in enemy_atk_events:
+            if _hd <= 0:
+                continue
+            _abs_o = min(_r_osty, _hd)
+            _r_osty -= _abs_o
+            _rem_h = _hd - _abs_o
+            _abs_b = min(_r_blk, _rem_h)
+            _r_blk -= _abs_b
+            if _abs_b > 0:
+                _ek = id(_a_en)
+                _prev = _ref_by_en.get(_ek)
+                _ref_by_en[_ek] = (_a_en, (_prev[1] if _prev else 0) + _abs_b, (_prev[2] if _prev else 0) + 1)
+        for _a_en, _ref_tot, _ref_hits in _ref_by_en.values():
+            _pre_loss = _sim_pre_attack_hp_loss(_a_en, cur_accel, sim_node=sim)
+            _rem_hp = max(0, int(_a_en["hp"]) - _pre_loss)
+            if _rem_hp <= 0:
+                continue
+            _eff_ref = max(0, _ref_tot - int(_a_en.get("block") or 0))
+            if int(_a_en.get("intangible") or 0) > 0 and _eff_ref > 0:
+                _eff_ref = min(_eff_ref, _ref_hits)
+            _htk_c = int(_a_en.get("hard_to_kill_cap") or 0)
+            if _htk_c > 0 and _eff_ref > 0:
+                _eff_ref = min(_eff_ref, _htk_c * _ref_hits)
+            if _a_en.get("has_hardened_shell"):
+                _eff_ref = min(_eff_ref, max(0, int(_a_en.get("hardened_shell_rem") or 0)))
+            _hp_loss = min(_eff_ref, _rem_hp)
+            if _hp_loss > 0:
+                dmg_score += _hp_loss * 2.2
+                if (not _a_en["is_minion"]) and _hp_loss >= _rem_hp:
+                    dmg_score += 90.0
 
     # The Gambit lethal guard: if player has GAMBIT status or sim played THE_GAMBIT, any combat unblocked damage is fatal!
     has_gambit = (
@@ -6770,7 +6825,30 @@ def _expand_sim_beam_candidates(
                 _burst_doubled_card = True
             if norm_cid == "BURST":
                 new_burst_charges += (2 if is_upg else 1) * replay_mult
+            # KiVersePower (STS2 v0.115.0 IL): additive +1 play on next 1(2) Wah or Cho card(s), persists across turns.
+            new_ki_verse_charges = int(sim.get("ki_verse_charges") or 0)
+            _pre_kv_mult = replay_mult
+            _kv_mels = _card_melodies(card)
+            if ("WAH" in _kv_mels or "CHO" in _kv_mels) and norm_cid != "KI_VERSE" and new_ki_verse_charges > 0:
+                replay_mult += 1
+                new_ki_verse_charges -= 1
+            if norm_cid == "KI_VERSE":
+                new_ki_verse_charges += (2 if is_upg else 1) * replay_mult
             rem_e = 0 if str(card.get("cost", "")).upper() == "X" else (sim["energy"] - c_cost)
+            # OrbitPower (STS2 v0.115.0 IL): gain +Amount Energy every 4 Energy spent AFTER Orbit is active.
+            new_orbit_amt = int(sim.get("orbit_amt") or 0)
+            new_orbit_energy_spent = int(sim.get("orbit_energy_spent") or 0)
+            _e_spent_orbit = max(0, int(sim["energy"]) - rem_e)
+            if new_orbit_amt > 0 and _e_spent_orbit > 0:
+                _o_trigs = ((new_orbit_energy_spent + _e_spent_orbit) // 4) - (new_orbit_energy_spent // 4)
+                if _o_trigs > 0:
+                    rem_e += new_orbit_amt * _o_trigs
+                new_orbit_energy_spent += _e_spent_orbit
+            if norm_cid == "ORBIT":
+                new_orbit_amt += 1 * replay_mult
+            new_reflect_turns = int(sim.get("reflect_turns") or 0)
+            if norm_cid == "REFLECT":
+                new_reflect_turns += 1 * replay_mult
             rem_s = sim["stars"] - s_cost
             new_blk = sim["block"]
             new_orichalcum = sim["orichalcum_active"]
@@ -7458,7 +7536,6 @@ def _expand_sim_beam_candidates(
 
             # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
             new_stretch = int(sim.get("stretch", 0))
-            new_stretch_spent = int(sim.get("stretch_spent", 0))
             new_vambrace_active = bool(sim.get("vambrace_active", False))
             deferred_post_dmg_blk = 0
             is_fisticuffs_blk = (norm_cid == "FISTICUFFS" or "gain block equal to" in desc_low)
@@ -7467,6 +7544,8 @@ def _expand_sim_beam_candidates(
                 blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk, arrows_available=sim.get("arrows"), melody_count=_cur_mel_cnt_bs)
                 if _burst_doubled_card and blk_gain > 0:
                     blk_gain *= 2
+                if replay_mult > _pre_kv_mult and blk_gain > 0:
+                    blk_gain = (blk_gain * replay_mult) // max(1, _pre_kv_mult)
                 # Evil Eye(+): double Block if a card was exhausted earlier this turn in sim (avoid double-counting when live telemetry already baked it in)
                 if (norm_cid == "EVIL_EYE" or "if you have exhausted a card this turn" in desc_low) and sim["exhausted_this_turn"] > 0 and int(player.get("exhausted_this_turn") or 0) == 0:
                     blk_gain *= 2
@@ -7490,9 +7569,7 @@ def _expand_sim_beam_candidates(
                                         blk_gain = blk_single + (replay_mult - 1) * (blk_single // 2)
                                     if stretch_delta != 0:
                                         blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * (replay_mult + 1))
-                                    if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
-                                        if new_stretch > 0:
-                                            new_stretch_spent += new_stretch
+                                    if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low and "regain any spent stretch" not in desc_low:
                                         new_stretch = 0
                                     if new_dex != 0:
                                         dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
@@ -7506,9 +7583,7 @@ def _expand_sim_beam_candidates(
                                     blk_gain = blk_gain // 2
                                     if stretch_delta != 0:
                                         blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * replay_mult)
-                                    if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
-                                        if new_stretch > 0:
-                                            new_stretch_spent += new_stretch
+                                    if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low and "regain any spent stretch" not in desc_low:
                                         new_stretch = 0
                                     if new_dex != 0:
                                         dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
@@ -7519,9 +7594,7 @@ def _expand_sim_beam_candidates(
                                         new_unmovable = False
                             else:
                                 blk_gain = max(0, blk_gain + int(stretch_delta * frail_mult) * blk_apps_bs * replay_mult)
-                                if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low:
-                                    if new_stretch > 0:
-                                        new_stretch_spent += new_stretch
+                                if norm_cid != "CHO_KI" and "stretch is not consumed" not in desc_low and "regain any spent stretch" not in desc_low:
                                     new_stretch = 0
                                 if new_dex != 0:
                                     dex_blk_add = (math.floor(new_dex * 0.75) if new_dex < 0 else int(new_dex * 0.75)) if get_player_status_amount(player, "FRAIL") > 0 else new_dex
@@ -7572,10 +7645,7 @@ def _expand_sim_beam_candidates(
                     new_vambrace_active = False
                 new_blk += _parry_blk_p * replay_mult * _sm_inc
                 new_orichalcum = False
-            if norm_cid == "CHO_KI" or "regain any spent stretch" in desc_low:
-                if new_stretch_spent > 0:
-                    new_stretch += new_stretch_spent
-                    new_stretch_spent = 0
+            # Note: sts2.dll IL has no SpentStretch counter — CHO_KI only preserves its own current Stretch (handled above).
             stretch_gain_bs = _estimate_stretch_gain(card) * replay_mult
             if stretch_gain_bs > 0:
                 new_stretch += stretch_gain_bs
@@ -7685,6 +7755,9 @@ def _expand_sim_beam_candidates(
                 honing_bonus_pct=pre_honing_pct,
                 serrated_arrows_pct=pre_serrated_pct,
             )
+            if replay_mult > _pre_kv_mult and dmg_dealt > 0:
+                dmg_dealt = (dmg_dealt * replay_mult) // max(1, _pre_kv_mult)
+                card_hits = (card_hits * replay_mult) // max(1, _pre_kv_mult)
             if _is_arrow_shot_card and dmg_dealt > 0:
                 new_quietus_mult = 1
                 _is_aoe_pre = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
@@ -7997,6 +8070,8 @@ def _expand_sim_beam_candidates(
                             honing_bonus_pct=pre_honing_pct,
                             serrated_arrows_pct=pre_serrated_pct,
                         )
+                        if replay_mult > _pre_kv_mult and eff_d > 0:
+                            eff_d = (eff_d * replay_mult) // max(1, _pre_kv_mult)
                         if _is_arrow_shot_card and is_aoe and eff_d > 0 and hen.get("dislike_you", 0) > 0:
                             hen["dislike_you"] = 0
                         if norm_cid == "SOVEREIGN_BLADE" and eff_d > 0:
@@ -8782,7 +8857,103 @@ def _expand_sim_beam_candidates(
                         util += max(2.0, _tut_best) - _exh_tax
                 else:
                     util += 10.0
-            new_rem = sim["remaining"][:r_pos] + sim["remaining"][r_pos + 1 :]
+            new_pw_plays = int(sim.get("pw_plays") or 0)
+            _keep_in_hand_pw = (
+                norm_cid == "PARTICLE_WALL"
+                and s_cost > 0
+                and new_pw_plays < 6
+                and "exhaust" not in desc_low
+                and not _card_has_keyword(card, "exhaust")
+            )
+            if _keep_in_hand_pw:
+                new_rem = sim["remaining"]
+                new_pw_plays += 1
+            else:
+                new_rem = sim["remaining"][:r_pos] + sim["remaining"][r_pos + 1 :]
+
+            # CHO_CHORUS (STS2 v0.115.0 IL): snapshots Hand Wah/Ki cards left-to-right and AutoPlays them free (target=null).
+            cho_chorus_dropped_cnt = 0
+            if norm_cid == "CHO_CHORUS" and new_rem:
+                _cc_targets = sorted(
+                    [
+                        idx2 for idx2 in new_rem
+                        if ("WAH" in _card_melodies(playable_cards[idx2]) or "KI" in _card_melodies(playable_cards[idx2]))
+                    ],
+                    key=lambda idx2: int(playable_cards[idx2].get("index", idx2)),
+                )
+                if _cc_targets:
+                    _cc_set = set(_cc_targets)
+                    new_rem = tuple(idx2 for idx2 in new_rem if idx2 not in _cc_set)
+                    cho_chorus_dropped_cnt = len(_cc_targets)
+                    for _ac_idx in _cc_targets:
+                        _ac = playable_cards[_ac_idx]
+                        _ac_id = _norm_card_id(_ac.get("id"))
+                        _ac_desc = str(_ac.get("description") or "").lower()
+                        _ac_upg = bool(_ac.get("upgraded")) or str(_ac.get("name") or "").endswith("+")
+                        _ac_mels = _card_melodies(_ac)
+                        _ac_reps = 1 + get_card_replay_count(_ac)
+                        if ("WAH" in _ac_mels or "CHO" in _ac_mels) and _ac_id != "KI_VERSE" and new_ki_verse_charges > 0:
+                            _ac_reps += 1
+                            new_ki_verse_charges -= 1
+                        if _ac_id == "KI_VERSE":
+                            new_ki_verse_charges += (2 if _ac_upg else 1) * _ac_reps
+                        _ac_cur_mel_cnt = init_melody_count_bs + int(new_melodies_cnt_bs)
+                        if is_block_card(_ac) and not _is_summon_only_card(_ac):
+                            _ac_blk = estimate_card_block(
+                                _ac, current_energy=sim["energy"], player=player,
+                                alive_enemies=alive_enemies, current_player_block=new_blk,
+                                arrows_available=new_arrows_bs, melody_count=_ac_cur_mel_cnt,
+                            ) * _ac_reps
+                            if _ac_blk > 0:
+                                _ac_frail = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
+                                _ac_apps = _estimate_card_block_applications(_ac, player=player, arrows_available=new_arrows_bs, melody_count=_ac_cur_mel_cnt)
+                                _ac_s_delta = new_stretch - init_stretch
+                                if _ac_s_delta != 0:
+                                    _ac_blk = max(0, _ac_blk + int(_ac_s_delta * _ac_frail) * _ac_apps * _ac_reps)
+                                if _ac_id != "CHO_KI" and "stretch is not consumed" not in _ac_desc and "regain any spent stretch" not in _ac_desc:
+                                    new_stretch = 0
+                                new_blk += _ac_blk * _sm_inc
+                                new_orichalcum = False
+                        _ac_s_gain = _estimate_stretch_gain(_ac) * _ac_reps
+                        if _ac_s_gain > 0:
+                            new_stretch += _ac_s_gain
+                        _ac_aim = _card_aim_gain_now(_ac, sim["energy"], player=player) * _ac_reps
+                        if _ac_aim > 0:
+                            new_aim_bonus_bs += _ac_aim
+                        _ac_tgt = str(_ac.get("target") or "").lower()
+                        _ac_aoe = (_ac_tgt in ("allenemies", "all_enemies") or "all enemies" in _ac_desc)
+                        if _ac.get("type") == "Attack" or _ac_aoe:
+                            _living_cc = [he for he in new_enemies if he["hp"] > 0]
+                            if _living_cc:
+                                if _ac_aoe:
+                                    for _he in _living_cc:
+                                        _ac_d = estimate_card_damage(
+                                            _ac, current_energy=sim["energy"], enemy=_he.get("raw_ref"),
+                                            player=player, alive_enemies=alive_enemies, arrows_available=new_arrows_bs,
+                                            aim_bonus=new_aim_bonus_bs, melodies=new_melodies_bs,
+                                        )
+                                        if _ac_d > 0:
+                                            _apply_sim_damage_to_enemy(_he, _ac_d * _ac_reps, hits=_ac_reps, blockable=True, is_powered_attack=True)
+                                else:
+                                    _nm_cc = [he for he in _living_cc if not he["is_minion"]] or _living_cc
+                                    _cons_en = max(_nm_cc, key=lambda he: int(he.get("hp") or 0))
+                                    _ac_d = estimate_card_damage(
+                                        _ac, current_energy=sim["energy"], enemy=_cons_en.get("raw_ref"),
+                                        player=player, alive_enemies=alive_enemies, arrows_available=new_arrows_bs,
+                                        aim_bonus=new_aim_bonus_bs, melodies=new_melodies_bs,
+                                    )
+                                    if _ac_d > 0:
+                                        _apply_sim_damage_to_enemy(_cons_en, _ac_d * _ac_reps, hits=_ac_reps, blockable=True, is_powered_attack=True)
+                        _ac_gained = _ac_mels - new_melodies_bs
+                        if _ac_gained:
+                            new_melodies_bs = new_melodies_bs | _ac_mels
+                            new_melodies_cnt_bs = min(max_new_mel_bs, new_melodies_cnt_bs + len(_ac_gained))
+                        if "draw " in _ac_desc and "cannot draw" not in _ac_desc:
+                            new_has_drawn = True
+                        if "next turn, gain" in _ac_desc and "energy" in _ac_desc:
+                            _m_nte = re.search(r"gain\s+(\d+)\s+energy", _ac_desc)
+                            new_next_turn_energy += (int(_m_nte.group(1)) if _m_nte else 1) * _ac_reps
+                    _resolve_enemy_deaths_post_dmg()
 
             # Thrash: deterministically removes the sole other Attack in hand so advisor never plans playing it afterward
             _thrash_is_det = False
@@ -9159,7 +9330,7 @@ def _expand_sim_beam_candidates(
                 post_play_hand_bs = 0
             elif norm_cid == "SECOND_WIND" or (jit_handled_rem and cons_mode):
                 post_play_hand_bs = len(new_rem) + new_unplayable_all
-            new_hand_count = post_play_hand_bs
+            new_hand_count = max(0, post_play_hand_bs - cho_chorus_dropped_cnt + (1 if _keep_in_hand_pw else 0))
 
             if shiv_spec is not None and not is_turn_ended:
                 shiv_sim_st = {
@@ -9392,7 +9563,11 @@ def _expand_sim_beam_candidates(
                 "dazed_added": new_dazed_added,
                 "yah_pending": new_yah_pending,
                 "stretch": new_stretch,
-                "stretch_spent": new_stretch_spent,
+                "ki_verse_charges": new_ki_verse_charges,
+                "orbit_amt": new_orbit_amt,
+                "orbit_energy_spent": new_orbit_energy_spent,
+                "reflect_turns": new_reflect_turns,
+                "pw_plays": new_pw_plays,
                 "quietus_bonus_mult": new_quietus_mult,
                 "honing_bonus_pct": new_honing_pct,
                 "serrated_bonus_pct": new_serrated_bonus_pct,
@@ -9965,7 +10140,10 @@ def _beam_search_best_turn_action_impl(
             int(sim.get("tune_amt", 0)),
             int(sim.get("yah_pending", 0)),
             int(sim.get("stretch", 0)),
-            int(sim.get("stretch_spent", 0)),
+            int(sim.get("ki_verse_charges", 0)),
+            int(sim.get("orbit_amt", 0)),
+            int(sim.get("orbit_energy_spent", 0)) % 4 if int(sim.get("orbit_amt", 0)) > 0 else 0,
+            int(sim.get("reflect_turns", 0)),
             int(sim.get("quietus_bonus_mult", 1)),
             int(sim.get("honing_bonus_pct", 0)),
             int(sim.get("serrated_bonus_pct", 0)),
@@ -10141,7 +10319,11 @@ def _beam_search_best_turn_action_impl(
         "dazed_added": 0,
         "yah_pending": 0,
         "stretch": init_stretch,
-        "stretch_spent": 0,
+        "ki_verse_charges": get_player_status_amount(player, "KI_VERSE") if player else 0,
+        "orbit_amt": get_player_status_amount(player, "ORBIT") if player else 0,
+        "orbit_energy_spent": 0,
+        "reflect_turns": get_player_status_amount(player, "REFLECT") if player else 0,
+        "pw_plays": 0,
         "quietus_bonus_mult": 1,
         "honing_bonus_pct": 0,
         "serrated_bonus_pct": 0,

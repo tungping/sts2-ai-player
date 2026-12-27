@@ -293,7 +293,9 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     desc_has_standalone_exhaust = bool(
         re.search(r"(?:^|[.;\n,])\s*exhaust\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
     )
-    desc_mentions_ethereal_ref = bool(re.search(r"\bethereal\s+cards?\b", desc, re.IGNORECASE))
+    desc_mentions_ethereal_ref = bool(
+        re.search(r"\b(?:ethereal\s+cards?|(?:gains?|add(?:s|ed)?)\s+ethereal)\b", desc, re.IGNORECASE)
+    )
     desc_has_standalone_ethereal = bool(
         re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
     )
@@ -315,16 +317,18 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
 
     full_text_lower = (desc + " " + " ".join(kw_names)).lower()
 
-    # 3. Detect random card creation
+    # 3. Detect random card creation (exclude delayed Powers in combat so they don't get
+    #    bogus Information-First RNG bonuses or block Stage 1A-1 0-cost accelerators).
     creates_random_card = False
-    for pat in RANDOM_GENERATION_PATTERNS:
-        if (
-            re.search(pat, full_text_lower)
-            or re.search(pat, card_id.lower())
-            or re.search(pat, card_name.lower())
-        ):
-            creates_random_card = True
-            break
+    if not (in_combat and ctype == "Power"):
+        for pat in RANDOM_GENERATION_PATTERNS:
+            if (
+                re.search(pat, full_text_lower)
+                or re.search(pat, card_id.lower())
+                or re.search(pat, card_name.lower())
+            ):
+                creates_random_card = True
+                break
 
     # 4. Clause splitting
     # Mask '.png' inside [energy_icon.png] / [star_icon.png] to protect clause boundary splitting

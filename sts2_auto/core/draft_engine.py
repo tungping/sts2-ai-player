@@ -708,7 +708,7 @@ def analyze_deck_archetype(deck, character=""):
             analysis["zero_cost_cards"] += 1
         if (
             bool(re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc))
-            or card_id in {"DEFILE", "CALL_OF_THE_VOID", "DEMESNE", "LETHALITY", "VOID_FORM", "ECHO_FORM"}
+            or card_id in {"DEFILE", "DEMESNE", "LETHALITY", "VOID_FORM", "ECHO_FORM"}
         ):
             analysis["ethereal_cards"] += 1
 
