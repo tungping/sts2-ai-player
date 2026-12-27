@@ -828,6 +828,14 @@ def get_enemy_avoid_kill_penalty(enemy: Dict[str, Any], alive_enemies: Optional[
     return 0.0
 
 
+def is_phantasmal_gardener(enemy: Dict[str, Any]) -> bool:
+    if not isinstance(enemy, dict):
+        return False
+    eid = str(enemy.get("entity_id") or enemy.get("id") or "").lower()
+    name = str(enemy.get("name") or "").lower()
+    return "phantasmal_gardener" in eid or "phantasmal gardener" in name
+
+
 def get_monster_combat_focus_bonus(
     enemy: Dict[str, Any],
     round_num: int = 1,
@@ -841,6 +849,25 @@ def get_monster_combat_focus_bonus(
         bonus += get_hopper_combat_focus(enemy, round_num)
     if is_torch_head_amalgam(enemy) and has_live_queen_boss(alive_enemies):
         bonus -= 250.0
+    # PhantasmalGardeners (4x26-32 HP, Skittish): each rotates into Buff (+3 Str), scaling its 1x3 multi-hit sharply.
+    # Use a relative bonus above the lowest live Gardener so uniform Str stacks never saturate Beam's prio cap.
+    if is_phantasmal_gardener(enemy) and alive_enemies and len(alive_enemies) > 1:
+        def _raw_gardener_threat(en: Dict[str, Any]) -> float:
+            s_amt = 0
+            for st in (en.get("powers") or en.get("statuses") or en.get("status") or []):
+                if isinstance(st, dict) and "STRENGTH" in str(st.get("id") or st.get("name") or "").upper():
+                    s_amt += int(st.get("amount") or 0)
+            if s_amt >= 2:
+                return min(90.0, s_amt * 25.0)
+            for intent in (en.get("intents") or []):
+                if isinstance(intent, dict) and str(intent.get("type") or "").lower() == "buff":
+                    return 55.0
+            return 0.0
+
+        live_g = [oe for oe in alive_enemies if is_phantasmal_gardener(oe)]
+        if len(live_g) > 1:
+            min_g = min(_raw_gardener_threat(oe) for oe in live_g)
+            bonus += max(0.0, _raw_gardener_threat(enemy) - min_g)
     return bonus
 
 KNOWN_ENEMY_STATUS_IDS = frozenset(

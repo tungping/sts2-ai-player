@@ -149,7 +149,7 @@ python3 -u autoplay.py 10
 │   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（6 职业含 Fool、解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3）
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
 │   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
-├── tests/                                   # 离线全链路回归测试套件（664 项通过 / 5 项因归档非战斗 ML 权重跳过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（665 项通过 / 5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓（含 `scripts/`）STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件

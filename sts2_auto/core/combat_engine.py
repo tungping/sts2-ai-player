@@ -5242,8 +5242,14 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     next_dmg_bonus = min(24.0, max(0.0, float(en.get("next_exp_dmg") or 0.0)) * 1.5)
                     prio_mult = 1.0 + max(0.0, min(220.0, en["prio"] + next_dmg_bonus)) / 250.0
                     dmg_score += eff_hp_lost * 2.4 * prio_mult + blk_broken * 1.1 * prio_mult
-                    if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
-                        vuln_setup_bonus += 10.0
+                    _init_v_en = get_enemy_status_amount(en["raw_ref"], "VULNERABLE")
+                    _new_v_en = int(en["vuln"] or 0)
+                    if _new_v_en > _init_v_en:
+                        _gain_v_now = 10.0 if (_init_v_en == 0 and _new_v_en > 0) else 0.0
+                        _init_fut_v = min(3, max(0, _init_v_en - 1))
+                        _new_fut_v = min(3, max(0, _new_v_en - 1))
+                        _v_hp_scale = min(1.0, max(0.25, int(en["hp"]) / 40.0))
+                        vuln_setup_bonus += _gain_v_now + max(0, _new_fut_v - _init_fut_v) * 14.0 * _v_hp_scale
                 elif not en["is_eye"]:
                     _eid_l = str(en.get("id") or "").lower()
                     _ename_l = str(en.get("name") or "").lower()
@@ -5258,8 +5264,14 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                         direct_hp_lost = max(0, en["init_hp"] - max(0, en["hp"]))
                         dot_hp_lost = max(0, eff_hp_lost - direct_hp_lost)
                         dmg_score += direct_hp_lost * 3.1 + dot_hp_lost * 0.9 + blk_broken * 1.1
-                        if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
-                            vuln_setup_bonus += 12.0
+                        _init_v_kf = get_enemy_status_amount(en["raw_ref"], "VULNERABLE")
+                        _new_v_kf = int(en["vuln"] or 0)
+                        if _new_v_kf > _init_v_kf:
+                            _gain_vk_now = 12.0 if (_init_v_kf == 0 and _new_v_kf > 0) else 0.0
+                            _init_fut_vk = min(3, max(0, _init_v_kf - 1))
+                            _new_fut_vk = min(3, max(0, _new_v_kf - 1))
+                            _vk_hp_scale = min(1.0, max(0.25, int(en["hp"]) / 40.0))
+                            vuln_setup_bonus += _gain_vk_now + max(0, _new_fut_vk - _init_fut_vk) * 14.0 * _vk_hp_scale
                     else:
                         _raw_en_m = en.get("raw_ref") or {}
                         _other_leader_alive_m = any(
@@ -10244,7 +10256,7 @@ def _beam_search_best_turn_action_impl(
             (
                 en["hp"],
                 en["block"],
-                1 if en["vuln"] > 0 else 0,
+                min(4, int(en["vuln"])),
                 1 if en["weak"] > 0 else 0,
                 en["poison"],
                 en["doom"],

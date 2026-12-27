@@ -234,6 +234,47 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
         adv_r = ce.build_combat_advisor(regent_state)
         self.assertEqual([s.get("card_id") for s in adv_r["recommended_sequence"] if s.get("action") == "play_card"], ["HIDDEN_CACHE"])
 
+    def test_vulnerable_duration_ranks_bash_above_beam_cell_on_high_hp_enemy(self):
+        from sts2_auto.core import monster_engine as me
+        byrd = {
+            "entity_id": "BYRDONIS_0",
+            "id": "BYRDONIS_0",
+            "name": "Byrdonis",
+            "hp": 90,
+            "max_hp": 90,
+            "block": 0,
+            "intents": [{"type": "Attack", "damage": 19, "hits": 1, "label": "19"}],
+            "statuses": [],
+        }
+        state = {
+            "state_type": "elite",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [byrd]},
+            "player": {
+                "character": "Ironclad",
+                "hp": 65,
+                "max_hp": 81,
+                "block": 0,
+                "energy": 2,
+                "hand": [
+                    _card("BASH", "Bash", ctype="Attack", cost=2, desc="Deal 8 damage. Apply 2 Vulnerable.", idx=0),
+                    _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+                    _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2),
+                ],
+            },
+        }
+        bd = {"_capture_top_k": 4}
+        ce.handle_combat(state, api_post_fn=lambda _: {"status": "ok"}, yield_for_agent=False, allow_proactive_potions=False, beam_details=bd)
+        cands = {c["card_id"]: c["beam_score"] for c in (bd.get("top_candidates") or [])}
+        self.assertGreater(cands["BASH"], cands["STRIKE_IRONCLAD"])
+        # Confirm PHANTASMAL_GARDENER focus helper prioritizes Buff and scaled Strength over plain attacker
+        g_plain = {"entity_id": "PHANTASMAL_GARDENER_1", "name": "Phantasmal Gardener", "intents": [{"type": "Attack", "damage": 5}], "powers": []}
+        g_buff = {"entity_id": "PHANTASMAL_GARDENER_3", "name": "Phantasmal Gardener", "intents": [{"type": "Buff"}], "powers": []}
+        g_str = {"entity_id": "PHANTASMAL_GARDENER_2", "name": "Phantasmal Gardener", "intents": [{"type": "Attack", "damage": 8}], "powers": [{"id": "STRENGTH_POWER", "amount": 3}]}
+        self.assertEqual(me.get_monster_combat_focus_bonus(g_plain, 1, [g_plain, g_buff, g_str]), 0.0)
+        self.assertGreater(me.get_monster_combat_focus_bonus(g_buff, 1, [g_plain, g_buff, g_str]), 0.0)
+        self.assertGreater(me.get_monster_combat_focus_bonus(g_str, 2, [g_plain, g_buff, g_str]), me.get_monster_combat_focus_bonus(g_buff, 2, [g_plain, g_buff, g_str]))
+        self.assertEqual(me.get_monster_combat_focus_bonus(g_buff, 1, [g_buff]), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
