@@ -486,7 +486,8 @@ class CombatSequenceExecutor:
         if str(card.get("cost", "")).upper() == "X" and "x times" in desc_low and "evoke" not in desc_low:
             x_val = energy + (2 if player_has_relic(player, "CHEMICAL_X") else 0)
             return max(0, x_val)
-        m_times = re.search(r"(\d+)\s+times", desc_low)
+        desc_for_hits = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc_low)
+        m_times = re.search(r"(\d+)\s+times", desc_for_hits)
         if m_times and "evoke" not in desc_low:
             return max(1, int(m_times.group(1)))
         return 1
@@ -1106,9 +1107,17 @@ class CombatSequenceExecutor:
             elif norm_cid == "BLADE_DANCE":
                 allow_shiv_add = (4 if is_upg else 3) * replay_mult
             elif norm_cid == "HIDDEN_DAGGERS":
-                allow_shiv_add = (2 if is_upg else 1) * replay_mult
+                allow_shiv_add = 2 * replay_mult
             elif norm_cid == "FAN_OF_KNIVES":
                 allow_shiv_add = (5 if is_upg else 4) * replay_mult
+            elif norm_cid == "UP_MY_SLEEVE":
+                allow_shiv_add = (4 if is_upg else 3) * replay_mult
+            elif norm_cid == "BLADE_OF_INK":
+                allow_shiv_add = (3 if is_upg else 2) * replay_mult
+            elif norm_cid == "LEADING_STRIKE":
+                allow_shiv_add = 2 * replay_mult
+            elif norm_cid == "STORM_OF_STEEL":
+                allow_shiv_add = max(0, len(hand) - 1) * replay_mult
             allow_debris_add = 0
             if norm_cid == "CRASH_LANDING" or "fill your hand with debris" in desc_low:
                 allow_debris_add = max(0, 10 - max(0, len(hand) - 1))
@@ -1120,7 +1129,7 @@ class CombatSequenceExecutor:
             if (norm_cid == "BULWARK" or "forge " in desc_low) and not has_more_play_steps:
                 allow_forge_sb_add = 1
 
-            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "CRASH_LANDING", "MAKE_IT_SO") or "fill your hand with debris" in desc_low:
+            if norm_cid in ("CLOAK_AND_DAGGER", "BLADE_DANCE", "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "UP_MY_SLEEVE", "BLADE_OF_INK", "LEADING_STRIKE", "STORM_OF_STEEL", "CRASH_LANDING", "MAKE_IT_SO") or "fill your hand with debris" in desc_low:
                 fetches_or_creates_random = False
             elif allow_forge_sb_add > 0 and "choose " not in desc_low and "random" not in desc_low:
                 fetches_or_creates_random = False

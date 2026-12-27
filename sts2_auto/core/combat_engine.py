@@ -999,7 +999,7 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
     is_upg = card.get("is_upgraded", False)
     replay_mult = 1 + get_card_replay_count(card)
 
-    if cid in ("RAGE", "SECOND_WIND", "SHADOWMELD") or "double your block gain" in desc_low or "whenever you play an attack" in desc_low:
+    if cid in ("RAGE", "SECOND_WIND", "SHADOWMELD", "ESCAPE_PLAN") or "if you draw a skill" in desc_low or "double your block gain" in desc_low or "whenever you play an attack" in desc_low:
         return 0
 
     if cid == "ENTRENCH" or ("double your block" in desc_low and "block gain" not in desc_low):
@@ -1073,7 +1073,6 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
         "CLOAK_AND_DAGGER": 6,
         "SURVIVOR": 11 if is_upg else 8,
         "DEFLECT": 7 if is_upg else 4,
-        "ESCAPE_PLAN": 5 if is_upg else 3,
         "GRAVE_WARDEN": 10 if is_upg else 7,
         "BODYGUARD": 7 if is_upg else 5,
         "ULTIMATE_DEFEND": 15 if is_upg else 11,
@@ -1563,14 +1562,16 @@ def _is_sly_card(card: Dict[str, Any]) -> bool:
     if not isinstance(card, dict):
         return False
     cid = _norm_card_id(card.get("id"))
-    if cid in ("FLICK_FLACK", "RICOCHET", "UNTOUCHABLE", "REFLEX", "TACTICIAN"):
+    if cid in ("FLICK_FLACK", "RICOCHET", "UNTOUCHABLE", "REFLEX", "TACTICIAN", "ABRASIVE", "MEMENTO_MORI", "SNEAKY"):
         return True
+    desc_low = str(card.get("description") or "").lower()
+    if desc_low.strip():
+        return bool(re.search(r"(?:^|[.;\n,])\s*sly\s*(?:$|[.;\n,])", desc_low))
     for kw in (card.get("keywords") or []):
         kw_s = str(kw.get("name") or kw.get("id") or "" if isinstance(kw, dict) else kw).lower()
         if "sly" in kw_s:
             return True
-    desc_low = str(card.get("description") or "").lower()
-    return bool(re.search(r"\bsly\b", desc_low))
+    return False
 
 
 def _parse_bad_status_token(st: str) -> Tuple[str, int]:
@@ -1823,6 +1824,8 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
         return len(orbs or [])
     if cid == "WAH_BLAST" or ("cho" in desc_low and "ki" in desc_low and "melody" in desc_low and "twice" in desc_low):
         return 2 if _wah_blast_has_melody(player=player, melodies=melodies) else 1
+    if cid in ("DISMANTLE", "SPITE", "DARKNESS") or "if the enemy is vulnerable, hits" in desc_low or "if you lost hp this turn, hits" in desc_low or "trigger the passive ability of all dark orbs" in desc_low:
+        return 1
     if "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
         return 2
     if "thrice" in desc_low or "three times" in desc_low:
@@ -1979,6 +1982,12 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                 hits = int(m_dyn_hits.group(1))
             elif cid == "WAH_BLAST" or ("cho" in desc_low and "ki" in desc_low and "melody" in desc_low and "twice" in desc_low):
                 hits = 2 if _wah_blast_has_melody(player=player, melodies=melodies) else 1
+            elif cid == "DISMANTLE" or "if the enemy is vulnerable, hits" in desc_low:
+                hits = 2 if (force_vulnerable or (enemy and get_enemy_status_amount(enemy, "VULNERABLE") > 0)) else 1
+            elif cid == "SPITE" or "if you lost hp this turn, hits" in desc_low:
+                hits = 1
+            elif cid == "DARKNESS" or "trigger the passive ability of all dark orbs" in desc_low:
+                hits = 1
             elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
                 hits = 2
             elif "thrice" in desc_low or "three times" in desc_low:
@@ -2275,6 +2284,7 @@ def solve_lethal_knapsack(
     round_num=1,
     allow_post_attack_doom=False,
     max_cards_to_play=None,
+    battle=None,
 ):
     _enter_lookup_cache()
     try:
@@ -2290,6 +2300,7 @@ def solve_lethal_knapsack(
             round_num=round_num,
             allow_post_attack_doom=allow_post_attack_doom,
             max_cards_to_play=max_cards_to_play,
+            battle=battle,
         )
     finally:
         _exit_lookup_cache()
@@ -2307,6 +2318,7 @@ def _solve_lethal_knapsack_impl(
     round_num=1,
     allow_post_attack_doom=False,
     max_cards_to_play=None,
+    battle=None,
 ):
     """
     Energy & Star-constrained Knapsack Lethal Solver.
@@ -2337,7 +2349,7 @@ def _solve_lethal_knapsack_impl(
     hard_to_kill_cap = get_enemy_status_amount(enemy, "HARD_TO_KILL")
 
     if max_cards_to_play is None:
-        max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand)
+        max_cards_to_play, _ = get_remaining_card_play_limit(player, hand=hand, battle=battle)
     if max_cards_to_play is not None and max_cards_to_play <= 0:
         return False, None, 0, 0, 0
 
@@ -3325,19 +3337,21 @@ def _hits_needed_to_kill_single_enemy(
     k_needed = 0
     while rem_hp > 0 and k_needed < max_hits:
         k_needed += 1
-        if is_intan or rem_slip > 0:
+        # Intangible caps before Block; Slippery (ModifyHpLostAfterOsty) caps unblocked HP loss to 1 and decrements only when HP loss >= 1.
+        if is_intan:
             hd = 1
         elif rem_flut > 0:
             hd = int(per_hit_raw * 0.5)
         else:
             hd = per_hit_raw
-        if rem_slip > 0:
-            rem_slip -= 1
         if hd <= rem_blk:
             rem_blk -= hd
             continue
         hp_loss = hd - rem_blk
         rem_blk = 0
+        if rem_slip > 0:
+            hp_loss = min(hp_loss, 1)
+            rem_slip -= 1
         if htk_cap > 0:
             hp_loss = min(hp_loss, htk_cap)
         if has_hs:
@@ -4843,7 +4857,8 @@ def _init_turn_action_state(
     if fog_enemy:
         can_kill_fog, _, _, _, _ = solve_lethal_knapsack(
             hand, energy, stars, fog_enemy, orbs=orbs,
-            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player
+            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player,
+            max_cards_to_play=max_cards_to_play,
         )
     monster_engine.adjust_fog_and_gas_bombs(alive_enemies, can_kill_fog_this_turn=can_kill_fog)
     for e in alive_enemies:
@@ -5977,32 +5992,51 @@ def _decide_combat_potions(
                 m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
                 if m_pdmg:
                     pdmg = int(m_pdmg.group(1))
-                    if "times" not in pdesc_low and get_enemy_status_amount(sim_enemy, "SLIPPERY") > 0 and pdmg > 1:
+                    if get_enemy_status_amount(sim_enemy, "INTANGIBLE") > 0 and pdmg > 1:
                         pdmg = 1
                     eblk = int(sim_enemy.get("block") or 0)
                     if pdmg <= eblk:
                         sim_enemy["block"] = eblk - pdmg
                     else:
                         sim_enemy["block"] = 0
-                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - (pdmg - eblk))
+                        hp_loss_p = pdmg - eblk
+                        if "times" not in pdesc_low and get_enemy_status_amount(sim_enemy, "SLIPPERY") > 0 and hp_loss_p > 1:
+                            hp_loss_p = 1
+                        sim_enemy["hp"] = max(0, int(sim_enemy.get("hp") or 0) - hp_loss_p)
+                    modified = True
+                _sim_art_rem = get_enemy_status_amount(sim_enemy, "ARTIFACT")
+                def _try_apply_pot_debuff(st_id: str, st_name: str, amt: int) -> None:
+                    nonlocal _sim_art_rem, modified
+                    if amt <= 0:
+                        return
+                    if _sim_art_rem > 0:
+                        _sim_art_rem -= 1
+                        for _st_e in sim_enemy["status"]:
+                            if isinstance(_st_e, dict) and "ARTIFACT" in str(_st_e.get("id") or _st_e.get("name") or "").upper() and int(_st_e.get("amount") or 0) > 0:
+                                _st_e["amount"] = int(_st_e["amount"]) - 1
+                                break
+                        return
+                    sim_enemy["status"].append({"id": st_id, "name": st_name, "amount": amt})
                     modified = True
                 m_ppois = re.search(r"[Aa]pply\s+(\d+)\s+[Pp]oison", pdesc)
                 if m_ppois:
                     p_add = int(m_ppois.group(1)) + (1 if player_has_relic(player, "SNECKO_SKULL") else 0)
-                    sim_enemy["status"].append({"id": "POISON_POWER", "name": "Poison", "amount": p_add})
-                    modified = True
+                    _try_apply_pot_debuff("POISON_POWER", "Poison", p_add)
                 if "vulnerable" in pdesc_low:
-                    sim_enemy["status"].append({"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2})
-                    modified = True
+                    m_pvuln = re.search(r"\bapply\s+(\d+)\s+(?:weak\s+and\s+)?vulnerable\b", pdesc_low)
+                    v_amt = int(m_pvuln.group(1)) if m_pvuln else 2
+                    if "weak" in pdesc_low:
+                        _try_apply_pot_debuff("WEAK_POWER", "Weak", v_amt)
+                    _try_apply_pot_debuff("VULNERABLE_POWER", "Vulnerable", v_amt)
                 m_pdoom = re.search(r"[Aa]pply\s+(\d+)\s+[Dd]oom", pdesc)
                 if m_pdoom and unblocked == 0:
-                    sim_enemy["status"].append({"id": "DOOM_POWER", "name": "Doom", "amount": int(m_pdoom.group(1))})
-                    modified = True
+                    _try_apply_pot_debuff("DOOM_POWER", "Doom", int(m_pdoom.group(1)))
                 if modified:
                     pot_kills_alone = (int(sim_enemy.get("hp") or 0) <= 0) or enemy_will_die_before_attack_fn(sim_enemy)
                     pot_lethal, _, _, _, _ = solve_lethal_knapsack(
                         hand, energy, stars, sim_enemy, orbs=orbs, alive_enemy_count=len(alive_enemies),
-                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
+                        alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0),
+                        max_cards_to_play=rem_card_plays_pot, battle=state.get("battle"),
                     )
                     if pot_kills_alone or pot_lethal:
                         payload = {"action": "use_potion", "slot": pot["slot"]}
@@ -7272,11 +7306,11 @@ def _expand_sim_beam_candidates(
             elif norm_cid == "DARK_EMBRACE":
                 new_de_delta += 1 * replay_mult
             new_howl_in_exhaust = bool(sim.get("howl_in_exhaust", False))
-            # Track cards that exhaust themselves or 1+ cards during play (for Evil Eye / Dark Embrace)
-            _kw_exh_self = any(
+            # Track cards that exhaust themselves (strict standalone Exhaust keyword) or exhaust other cards during play.
+            _kw_exh_self = bool(re.search(r"(?:^|[.;\n,])\s*exhaust\s*(?:$|[.;\n,])", desc_low)) if desc_low.strip() else any(
                 "exhaust" in (str(k.get("name") or k.get("id") or "") if isinstance(k, dict) else str(k)).lower()
                 for k in (card.get("keywords") or [])
-            ) or bool(re.search(r"(?:^|[.\n]\s*)exhaust\b", desc_low))
+            )
             if _kw_exh_self:
                 new_exhausted += replay_mult
                 if _is_exhaust_pile_replay_card_ce(card):
@@ -7690,6 +7724,12 @@ def _expand_sim_beam_candidates(
                 card_hits = int(m_dyn_hits.group(1))
             elif norm_cid == "WAH_BLAST" or ("cho" in desc_low and "ki" in desc_low and "melody" in desc_low and "twice" in desc_low):
                 card_hits = 2 if _wah_blast_has_melody(player=player, melodies=sim.get("melodies")) else 1
+            elif norm_cid == "DISMANTLE" or "if the enemy is vulnerable, hits" in desc_low:
+                card_hits = 2 if (t_en and t_en.get("vuln", 0) > 0) else 1
+            elif norm_cid == "SPITE" or "if you lost hp this turn, hits" in desc_low:
+                card_hits = 1
+            elif norm_cid == "DARKNESS" or "trigger the passive ability of all dark orbs" in desc_low:
+                card_hits = 1
             elif "twice" in desc_low and "evoke" not in desc_low and "lightning" not in desc_low:
                 card_hits = 2
             elif "thrice" in desc_low or "three times" in desc_low:
@@ -10526,6 +10566,7 @@ def _beam_search_best_turn_action_impl(
                     new_melodies_cnt_bs = child_sim["new_melodies_cnt"]
                     new_free_hand = child_sim["free_hand"]
                     new_turn_cost_delta = child_sim["turn_cost_delta"]
+                    new_atk_cost_delta = int(child_sim.get("atk_cost_delta") or 0)
                     new_no_draw = child_sim["no_draw"]
                     rem_needed_e = 0
                     rem_has_draw = False
@@ -10545,7 +10586,8 @@ def _beam_search_best_turn_action_impl(
                                     c2_cost = m2["base_cost"]
                                     if m2["is_coda"]:
                                         c2_cost = max(0, c2_cost - 2 * new_melodies_cnt_bs)
-                                    c2_cost = 0 if new_free_hand else max(0, c2_cost + new_turn_cost_delta)
+                                    _atk_disc_m = new_atk_cost_delta if m2["type"] == "Attack" else 0
+                                    c2_cost = 0 if new_free_hand else max(0, c2_cost + new_turn_cost_delta + _atk_disc_m)
                                 rem_card_costs.append(c2_cost)
                                 if m2["has_draw"] and not new_no_draw:
                                     rem_has_draw = True
@@ -10844,6 +10886,8 @@ def _handle_combat_stage2_knapsack(
     log_fn: Any,
     enemy_will_die_before_attack_fn: Any = None,
     enemy_already_doomed_post_attack_fn: Any = None,
+    max_cards_to_play: Optional[int] = None,
+    battle: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, bool, bool, Optional[Dict[str, Any]], int]:
     harvest_suppressed_kill = False
 
@@ -10857,7 +10901,8 @@ def _handle_combat_stage2_knapsack(
     if can_attack and not is_lethal_primary and unblocked == 0 and not _will_die(attack_target) and not _is_doomed(attack_target):
         is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
             hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
-            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=True
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=True,
+            max_cards_to_play=max_cards_to_play, battle=battle,
         )
         if is_lethal_primary and skip_non_harvest_preempt:
             harvest_suppressed_kill = True
@@ -10882,7 +10927,8 @@ def _handle_combat_stage2_knapsack(
             continue
         is_lethal_sec, lethal_card_sec, lethal_dmg_sec, _, _ = solve_lethal_knapsack(
             hand, energy, stars, other_e, orbs=orbs, alive_enemy_count=len(alive_enemies),
-            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0)
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=(unblocked == 0),
+            max_cards_to_play=max_cards_to_play, battle=battle,
         )
         if is_lethal_sec and lethal_card_sec:
             if (
@@ -11377,12 +11423,14 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     if has_gambit_player:
         acceptable_chip = 0
 
+    _rem_card_plays, _ = get_remaining_card_play_limit(player, hand=hand, battle=battle)
     fog_enemy = next((e for e in alive_enemies if monster_engine.is_living_fog(e)), None)
     can_kill_fog = False
     if fog_enemy:
         can_kill_fog, _, _, _, _ = solve_lethal_knapsack(
             hand, energy, stars, fog_enemy, orbs=orbs,
-            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player
+            alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies, player=player,
+            max_cards_to_play=_rem_card_plays, battle=battle,
         )
     monster_engine.adjust_fog_and_gas_bombs(alive_enemies, can_kill_fog_this_turn=can_kill_fog)
     for e in alive_enemies:
@@ -11565,7 +11613,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     for me in sorted(main_candidates, key=lambda x: (x.get("max_hp", 0), enemy_priority(x)), reverse=True):
         is_l, l_card, l_dmg, l_se, l_ah = solve_lethal_knapsack(
             hand, energy, stars, me, orbs=orbs, alive_enemy_count=len(alive_enemies),
-            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,
+            max_cards_to_play=_rem_card_plays, battle=battle,
         )
         if is_l and l_card:
             # Safety check in multi-enemy fights: if killing `me` still leaves OTHER non-minion enemies dealing lethal or heavy unblocked damage,
@@ -11589,7 +11638,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     elif not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target):
         is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
             hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
-            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False
+            alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,
+            max_cards_to_play=_rem_card_plays, battle=battle,
         )
         other_main_dmg = sum(
             enemy_threats.get(oe.get("entity_id"), 0)
@@ -11604,7 +11654,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         if unblocked > 0 and enemy_threats.get(attack_target.get("entity_id"), 0) > 0:
             is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
                 hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
-                alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False
+                alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=False,
+                max_cards_to_play=_rem_card_plays, battle=battle,
             )
         else:
             is_lethal_primary, lethal_card_primary, lethal_dmg_primary = False, None, 0
@@ -11656,6 +11707,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                             hand_without, energy - 1, stars, attack_target, orbs=orbs,
                             alive_enemy_count=len(alive_enemies), alive_enemies=alive_enemies,
                             player=player, round_num=round_num, allow_post_attack_doom=False,
+                            max_cards_to_play=(None if _rem_card_plays is None else max(0, _rem_card_plays - 1)),
+                            battle=battle,
                         )
                         if is_l2:
                             best_blk_card = c
@@ -11767,7 +11820,6 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         if play_card_safely(lethal_card_primary, target_id):
             return
 
-    _rem_card_plays, _ = get_remaining_card_play_limit(player, hand=hand, battle=battle)
     if _handle_combat_stage1_accelerators(
         hand=hand,
         player=player,
@@ -11820,6 +11872,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         log_fn=log,
         enemy_will_die_before_attack_fn=enemy_will_die_before_attack,
         enemy_already_doomed_post_attack_fn=enemy_already_doomed_post_attack,
+        max_cards_to_play=_rem_card_plays,
+        battle=battle,
     )
     if _s2_h_supp:
         _harvest_suppressed_kill = True

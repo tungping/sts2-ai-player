@@ -295,6 +295,7 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     desc_has_standalone_exhaust = bool(
         re.search(r"(?:^|[.;\n,])\s*exhaust\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
     )
+    desc_mentions_exhaust_ref = bool(re.search(r"\bexhaust\w*\b", desc, re.IGNORECASE))
     desc_mentions_ethereal_ref = bool(
         re.search(r"\b(?:ethereal\s+cards?|(?:gains?|add(?:s|ed)?)\s+ethereal)\b", desc, re.IGNORECASE)
     )
@@ -304,18 +305,39 @@ def sieve_card_text(card: Dict[str, Any], in_combat: bool = True) -> Dict[str, A
     desc_has_standalone_retain = bool(
         re.search(r"(?:^|[.;\n,])\s*retain\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
     )
-    desc_mentions_forge = bool(re.search(r"\b(?:forge|sovereign blade)\b", desc, re.IGNORECASE))
+    desc_mentions_forge_or_retain_ref = bool(re.search(r"\b(?:forge|sovereign blade|retain)\b", desc, re.IGNORECASE))
+    desc_has_standalone_sly = bool(
+        re.search(r"(?:^|[.;\n,])\s*sly\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
+    )
+    desc_mentions_sly_ref = bool(re.search(r"\bsly\b", desc, re.IGNORECASE))
+    desc_has_standalone_unplayable = bool(
+        re.search(r"(?:^|[.;\n,])\s*unplayable\s*(?:$|[.;\n,])", desc, re.IGNORECASE)
+    )
+    desc_mentions_unplayable_token_ref = bool(
+        re.search(r"\b(?:soot|dazed|wound|void|sadness|unplayable)\b", desc, re.IGNORECASE)
+    )
+    desc_mentions_replay_ref = bool(
+        re.search(r"\b(?:gains?|add(?:s|ed)?|without)\s+replay\b", desc, re.IGNORECASE)
+    )
     for kw in kw_names:
         for base_kw in CARD_KEYWORDS_SET:
             if re.search(rf"\b{base_kw}\b", kw):
-                if base_kw == "exhaust" and has_ethereal_kw and desc.strip() and not desc_has_standalone_exhaust:
-                    continue
-                if base_kw == "ethereal" and desc_mentions_ethereal_ref and desc.strip() and not desc_has_standalone_ethereal:
-                    continue
-                if base_kw == "retain" and desc_mentions_forge and desc.strip() and not desc_has_standalone_retain:
-                    continue
+                if desc.strip():
+                    # Live MCP omits keyword text from description occasionally (e.g. Echo Form Ethereal),
+                    # so suppress hover-tip leaks when description references the keyword non-standalone or pulls it in indirectly.
+                    if base_kw == "exhaust" and (has_ethereal_kw or desc_mentions_exhaust_ref) and not desc_has_standalone_exhaust:
+                        continue
+                    if base_kw == "ethereal" and desc_mentions_ethereal_ref and not desc_has_standalone_ethereal:
+                        continue
+                    if base_kw == "retain" and desc_mentions_forge_or_retain_ref and not desc_has_standalone_retain:
+                        continue
+                    if base_kw == "sly" and desc_mentions_sly_ref and not desc_has_standalone_sly:
+                        continue
+                    if base_kw == "unplayable" and desc_mentions_unplayable_token_ref and not desc_has_standalone_unplayable:
+                        continue
                 atomic[base_kw] = True
-    atomic["replay"] = max(atomic["replay"], _extract_replay_from_keywords(kw_list))
+    if not (desc.strip() and desc_mentions_replay_ref):
+        atomic["replay"] = max(atomic["replay"], _extract_replay_from_keywords(kw_list))
 
     full_text_lower = (desc + " " + " ".join(kw_names)).lower()
 
@@ -784,7 +806,11 @@ def diff_card_upgrade(
         int(upg_sieve["atomic"].get("replay", 0)),
     )
     card_sieve_replay = sieve_card_text(card, in_combat=True)["atomic"].get("replay", 0)
-    card_kw_replay = _extract_replay_from_keywords(card.get("keywords") or [])
+    card_desc_low = str(card.get("description") or card.get("text") or "").lower()
+    card_mentions_replay_ref = bool(
+        re.search(r"\b(?:gains?|add(?:s|ed)?|without)\s+replay\b", card_desc_low)
+    )
+    card_kw_replay = 0 if (card_desc_low.strip() and card_mentions_replay_ref) else _extract_replay_from_keywords(card.get("keywords") or [])
     enc_replay = _extract_replay_from_enchantment(card.get("enchantment"))
     card_replay = max(card_sieve_replay, card_kw_replay, enc_replay)
     replay_mult = 1 + max(base_replay, card_replay)

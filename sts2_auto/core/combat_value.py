@@ -713,7 +713,7 @@ def project_sim_leaf_to_turn_features(
     pmap["STRENGTH"] = pmap.get("STRENGTH", 0.0) + float(sim.get("str") or 0.0)
     pmap["DEXTERITY"] = pmap.get("DEXTERITY", 0.0) + float(sim.get("dex") or 0.0)
     pmap["FOCUS"] = pmap.get("FOCUS", 0.0) + float(sim.get("focus") or 0.0)
-    pmap["AFTER_IMAGE"] = max(pmap.get("AFTER_IMAGE", 0.0), float(sim.get("afterimage") or 0.0))
+    pmap["AFTERIMAGE"] = max(pmap.get("AFTERIMAGE", 0.0), float(sim.get("afterimage") or 0.0))
     pmap["PLATING"] = pmap.get("PLATING", 0.0) + float(sim.get("plating_delta") or 0.0)
 
     nt_blk, nt_drw = _apply_played_card_persistent_effects(

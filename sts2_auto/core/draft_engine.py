@@ -135,6 +135,8 @@ def is_block_card(card):
     desc = card.get("description", "").lower()
     # Dynamic text check first so reworked cards that lost Block are never misclassified as block cards!
     if desc:
+        if "if you draw a skill" in desc:
+            return False
         has_block_gain = (
             ("block" in desc)
             and bool(
@@ -180,7 +182,10 @@ def applies_vulnerable(card):
     cid = card.get("id", "").upper()
     desc = card.get("description", "").lower()
     if desc:
-        return "vulnerable" in desc
+        return (
+            not re.search(r"whenever\s+you\s+apply\s+vulnerable", desc)
+            and bool(re.search(r"\bappl(?:y|ies)\b[^.;\n]*\bvulnerable\b|\bdouble\b[^.;\n]*\bvulnerable\b", desc))
+        )
     return any(w in cid for w in [
         "BASH", "UPPERCUT", "THUNDERCLAP", "TREMBLE", "TAUNT", "MOLTEN_FIST",
         "EXPOSE", "DEBILITATE", "PUTREFY", "BEAM_CELL", "FEAR", "DOMINATE",
@@ -192,7 +197,10 @@ def applies_weak_or_str_down(card):
     cid = card.get("id", "").upper()
     desc = card.get("description", "").lower()
     if desc:
-        return "weak" in desc or ("lose" in desc and "strength" in desc) or ("-" in desc and "strength" in desc)
+        return bool(re.search(
+            r"\bappl(?:y|ies)\b[^.;\n]*\bweak\b|\b(?:enemy|enemies)\s+loses?\s+(?:\d+|x)\s+strength\b|-\s*(?:\d+|x)\s+strength\b",
+            desc,
+        ))
     return any(w in cid for w in [
         "NEUTRALIZE", "LEG_SWEEP", "UPPERCUT", "MALAISE", "PIERCING_WAIL",
         "DARK_SHACKLES", "GO_FOR_THE_EYES", "FALLING_STAR", "KNOW_THY_PLACE",
