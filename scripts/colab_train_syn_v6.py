@@ -41,12 +41,21 @@ def set_seed(seed: int = 42) -> None:
 
 
 class AdvDataset(Dataset):
-    def __init__(self, jsonl_path: str, meta: Dict[str, Any], ch_asc_bal_power: float = 0.3, w_explore: float = 3.0):
+    def __init__(
+        self,
+        jsonl_path: str,
+        meta: Dict[str, Any],
+        ch_asc_bal_power: float = 0.3,
+        w_explore: float = 3.0,
+        num_pols: int = 3,
+        a0_boost: float = 1.0,
+    ):
         max_tok = int(meta["max_tokens"])
         dt_dim = int(meta["deck_tok_dim"])
         max_c = int(meta["max_cands"])
         c_dim = int(meta["cand_dim"])
         ctx_dim = int(meta["ctx_dim"])
+        self.num_pols = max(2, int(num_pols))
 
         n = 0
         with open(jsonl_path, "r", encoding="utf-8") as fp:
@@ -55,7 +64,7 @@ class AdvDataset(Dataset):
                     n += 1
         self.n = n
         self.ctx = np.zeros((n, ctx_dim), dtype=np.float32)
-        self.v0_x = np.zeros((n, ctx_dim + 3), dtype=np.float32)  # ctx + pol_oh(2) + max_rar(1)
+        self.v0_x = np.zeros((n, ctx_dim + self.num_pols + 1), dtype=np.float32)  # ctx + pol_oh(K) + max_rar(1)
         self.dt = np.zeros((n, max_tok, dt_dim), dtype=np.float16)
         self.dt_msk = np.zeros((n, max_tok), dtype=np.bool_)
         self.cv = np.zeros((n, max_c, c_dim), dtype=np.float32)
@@ -66,6 +75,7 @@ class AdvDataset(Dataset):
         self.is_exp = np.zeros(n, dtype=np.bool_)
         self.ch = np.zeros(n, dtype=np.int64)
         self.asc = np.zeros(n, dtype=np.int64)
+        self.pol = np.zeros(n, dtype=np.int64)
 
         grp_cnt = collections.Counter()
         with open(jsonl_path, "r", encoding="utf-8") as fp:
@@ -76,14 +86,15 @@ class AdvDataset(Dataset):
                 r = json.loads(line)
                 c = int(r["ch"])
                 a = int(r["asc"])
+                pol = max(0, min(self.num_pols - 1, int(r["pol"])))
                 self.ch[i] = c
                 self.asc[i] = a
+                self.pol[i] = pol
                 grp_cnt[(c, a)] += 1
                 self.ctx[i] = np.asarray(r["ctx"], dtype=np.float32)
-                pol = int(r["pol"])
                 self.v0_x[i, :ctx_dim] = self.ctx[i]
-                self.v0_x[i, ctx_dim + (0 if pol == 0 else 1)] = 1.0
-                self.v0_x[i, ctx_dim + 2] = float(r.get("rar") or 0.0)
+                self.v0_x[i, ctx_dim + pol] = 1.0
+                self.v0_x[i, ctx_dim + self.num_pols] = float(r.get("rar") or 0.0)
                 dtoks = r["dt"][:max_tok]
                 if dtoks:
                     self.dt[i, :len(dtoks)] = np.asarray(dtoks, dtype=np.float16)
@@ -105,6 +116,9 @@ class AdvDataset(Dataset):
                 cnt = float(grp_cnt[(int(self.ch[idx]), int(self.asc[idx]))])
                 self.bal_w[idx] = (mean_grp / max(1.0, cnt)) ** ch_asc_bal_power
         self.bal_w /= float(self.bal_w.mean() or 1.0)
+        if float(a0_boost) != 1.0:
+            self.bal_w = self.bal_w * np.where(self.asc == 0, float(a0_boost), 1.0).astype(np.float32)
+            self.bal_w /= float(self.bal_w.mean() or 1.0)
         self.adv_w = self.bal_w * np.where(self.is_exp, float(w_explore), 1.0).astype(np.float32)
         self.adv_w /= float(self.adv_w.mean() or 1.0)
         self.target_adv = np.zeros(n, dtype=np.float32)
@@ -228,6 +242,22 @@ def _export_weights_json(model: AdvantageNet) -> Dict[str, Any]:
     return out
 
 
+def _detect_num_pols(data_dir: str) -> int:
+    max_pol = 1
+    for split in ("train.jsonl", "val.jsonl", "test.jsonl"):
+        p = os.path.join(data_dir, split)
+        if not os.path.exists(p):
+            continue
+        with open(p, "r", encoding="utf-8") as fp:
+            for line in fp:
+                if not line.strip():
+                    continue
+                pol = int(json.loads(line).get("pol", 0))
+                if pol > max_pol:
+                    max_pol = pol
+    return max_pol + 1
+
+
 def train_arm(
     *,
     data_dir: str,
@@ -244,6 +274,11 @@ def train_arm(
     lr: float = 2e-3,
     seed: int = 42,
     device_str: str = "cuda",
+    num_pols: int = 0,
+    a0_boost: float = 1.0,
+    sel_mode: str = "mixed",
+    target_pred_std: float = 0.0,
+    max_ep_adv: int = 0,
 ) -> Dict[str, Any]:
     t0 = time.time()
     set_seed(seed)
@@ -253,9 +288,14 @@ def train_arm(
     with open(os.path.join(data_dir, "vocab.json"), "r", encoding="utf-8") as fp:
         vocab = json.load(fp)
 
-    tr_ds = AdvDataset(os.path.join(data_dir, "train.jsonl"), meta, ch_asc_bal_power=bal_power, w_explore=w_explore)
-    va_ds = AdvDataset(os.path.join(data_dir, "val.jsonl"), meta, ch_asc_bal_power=0.0, w_explore=1.0)
-    te_ds = AdvDataset(os.path.join(data_dir, "test.jsonl"), meta, ch_asc_bal_power=0.0, w_explore=1.0)
+    k_pols = int(num_pols) if int(num_pols) >= 2 else _detect_num_pols(data_dir)
+    tr_ds = AdvDataset(
+        os.path.join(data_dir, "train.jsonl"), meta,
+        ch_asc_bal_power=bal_power, w_explore=w_explore, num_pols=k_pols, a0_boost=a0_boost,
+    )
+    va_ds = AdvDataset(os.path.join(data_dir, "val.jsonl"), meta, ch_asc_bal_power=0.0, w_explore=1.0, num_pols=k_pols)
+    te_ds = AdvDataset(os.path.join(data_dir, "test.jsonl"), meta, ch_asc_bal_power=0.0, w_explore=1.0, num_pols=k_pols)
+    print(f"[{arm_name}] num_pols={k_pols} v0_in_dim={tr_ds.v0_x.shape[1]} sel_mode={sel_mode} a0_boost={a0_boost} target_std={target_pred_std}")
 
     # Stage 1: fit state-only V_0(s)
     v0 = BaselineV0(tr_ds.v0_x.shape[1]).to(device)
@@ -312,7 +352,8 @@ def train_arm(
         {"params": syn_params, "weight_decay": syn_wd},
         {"params": emb_params, "weight_decay": emb_wd},
     ], lr=lr)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs_adv)
+    eff_epochs = int(max_ep_adv) if int(max_ep_adv) > 0 else int(epochs_adv)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=eff_epochs)
 
     tr_ld = DataLoader(tr_ds, batch_size=batch_size, shuffle=True, drop_last=False)
     va_ld = DataLoader(va_ds, batch_size=1024, shuffle=False)
@@ -358,7 +399,8 @@ def train_arm(
     best_sel = 1e9
     best_ep = 0
     best_state = None
-    for ep in range(1, epochs_adv + 1):
+    best_va_std = 1.0
+    for ep in range(1, eff_epochs + 1):
         model.train()
         for ctx, dt, dt_msk, cv, ci, c_msk, y_idx, t_adv, adv_w, _ in tr_ld:
             ctx, dt, dt_msk, cv, ci, c_msk, y_idx, t_adv, adv_w = (
@@ -383,16 +425,25 @@ def train_arm(
             opt.step()
         sched.step()
         vm = _eval_loader(va_ld)
-        sel = 0.5 * vm["huber_exp"] + 0.5 * vm["huber"]
+        if sel_mode == "huber_exp":
+            sel = vm["huber_exp"]
+        elif sel_mode == "corr_exp":
+            sel = -vm["corr_exp"] + 0.05 * max(0.0, vm["pred_std"] - 1.35)
+        else:
+            sel = 0.5 * vm["huber_exp"] + 0.5 * vm["huber"]
         if sel < best_sel:
             best_sel = sel
             best_ep = ep
+            best_va_std = float(vm["pred_std"])
             best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
-        if ep in (1, 6, 12, 18, epochs_adv):
+        if ep in (1, 3, 6, 10, 12, 18, eff_epochs):
             print(f"[{arm_name}] ep={ep:02d} va_h={vm['huber']:.4f} va_hexp={vm['huber_exp']:.4f} va_r={vm['corr_all']:+.4f} va_rexp={vm['corr_exp']:+.4f} pstd={vm['pred_std']:.3f}")
 
     model.load_state_dict(best_state)
     tm = _eval_loader(te_ld)
+    calibrated_adv_scale = 1.5
+    if float(target_pred_std) > 0.0 and best_va_std > 1e-4:
+        calibrated_adv_scale = round(max(0.5, min(3.0, 1.5 * (float(target_pred_std) / best_va_std))), 4)
 
     # Per-char test metrics
     model.eval()
@@ -450,7 +501,8 @@ def train_arm(
         "characters": meta["characters"],
         "card_vocab": vocab,
         "emb_scale": 0.3,
-        "adv_scale": 1.5,
+        "adv_scale": calibrated_adv_scale,
+        "num_pols": k_pols,
         "weights": _export_weights_json(model),
         "parity_refs": parity_refs,
     }
@@ -462,8 +514,15 @@ def train_arm(
             "lambda_awr": lambda_awr,
             "emb_wd": emb_wd,
             "syn_wd": syn_wd,
+            "num_pols": k_pols,
+            "a0_boost": a0_boost,
+            "sel_mode": sel_mode,
+            "target_pred_std": target_pred_std,
+            "calibrated_adv_scale": calibrated_adv_scale,
+            "max_ep_adv": max_ep_adv,
         },
         "best_epoch": best_ep,
+        "val_pred_std": round(best_va_std, 4),
         "train_seconds": round(time.time() - t0, 1),
         "n_params": sum(p.numel() for p in model.parameters()),
         "v0_val_huber": round(best_v0_loss, 4),
@@ -485,6 +544,7 @@ def main() -> int:
     ap.add_argument("--dataset-tar", required=True)
     ap.add_argument("--out-root", default="/content/r19_syn6_out")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--preset", default="v6", choices=("v6", "v6e"))
     args = ap.parse_args()
 
     work_dir = "/content/r19_syn6_data"
@@ -492,11 +552,19 @@ def main() -> int:
     with tarfile.open(args.dataset_tar, "r:gz") as tf:
         tf.extractall(work_dir)
 
-    arms = [
-        ("v6a_ew3_bal03", dict(w_explore=3.0, bal_power=0.3, lambda_awr=0.0, emb_wd=0.05, syn_wd=0.02)),
-        ("v6b_ew1_bal03", dict(w_explore=1.0, bal_power=0.3, lambda_awr=0.0, emb_wd=0.05, syn_wd=0.02)),
-        ("v6c_ew3_awr015", dict(w_explore=3.0, bal_power=0.3, lambda_awr=0.15, emb_wd=0.05, syn_wd=0.02)),
-    ]
+    if args.preset == "v6e":
+        # Fixed pol_oh(3) + explore-only early stop + calibrated adv_scale + A0 rebalance
+        arms = [
+            ("v6ea_pol3_hexp_awr0", dict(w_explore=3.0, bal_power=0.35, a0_boost=1.4, lambda_awr=0.0, emb_wd=0.06, syn_wd=0.03, sel_mode="huber_exp", target_pred_std=1.25)),
+            ("v6eb_pol3_hexp_awr005", dict(w_explore=3.0, bal_power=0.35, a0_boost=1.4, lambda_awr=0.05, emb_wd=0.06, syn_wd=0.03, sel_mode="huber_exp", target_pred_std=1.25)),
+            ("v6ec_pol3_cexp_awr005", dict(w_explore=4.0, bal_power=0.5, a0_boost=1.5, lambda_awr=0.05, emb_wd=0.08, syn_wd=0.04, sel_mode="corr_exp", target_pred_std=1.25, max_ep_adv=8)),
+        ]
+    else:
+        arms = [
+            ("v6a_ew3_bal03", dict(w_explore=3.0, bal_power=0.3, lambda_awr=0.0, emb_wd=0.05, syn_wd=0.02)),
+            ("v6b_ew1_bal03", dict(w_explore=1.0, bal_power=0.3, lambda_awr=0.0, emb_wd=0.05, syn_wd=0.02)),
+            ("v6c_ew3_awr015", dict(w_explore=3.0, bal_power=0.3, lambda_awr=0.15, emb_wd=0.05, syn_wd=0.02)),
+        ]
     reports = []
     for name, kw in arms:
         reports.append(train_arm(data_dir=work_dir, out_dir=os.path.join(args.out_root, name), arm_name=name, device_str=args.device, **kw))

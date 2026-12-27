@@ -74,6 +74,22 @@ class CompiledTreeEnsemble:
         return total
 
 
+class BlendedTreeEnsemble:
+    """Weighted average wrapper over two compiled tree ensembles (zero runtime deps)."""
+
+    __slots__ = ("primary", "secondary", "weight", "objective")
+
+    def __init__(self, primary: CompiledTreeEnsemble, secondary: CompiledTreeEnsemble, weight: float):
+        self.primary = primary
+        self.secondary = secondary
+        self.weight = max(0.0, min(1.0, float(weight)))
+        self.objective = primary.objective
+
+    def predict(self, vec: Sequence[float]) -> float:
+        w = self.weight
+        return (1.0 - w) * self.primary.predict(vec) + w * self.secondary.predict(vec)
+
+
 class RiskGateModel:
     """Loaded, schema-verified quantile damage-loss & lethal probability risk gate."""
 
@@ -97,9 +113,23 @@ class RiskGateModel:
         }
 
         models = bundle.get("models") or {}
-        self.p50_model = CompiledTreeEnsemble(models["p50_hp_loss"])
-        self.p90_model = CompiledTreeEnsemble(models["p90_hp_loss"])
-        self.lethal_model = CompiledTreeEnsemble(models["lethal_prob"]) if "lethal_prob" in models else None
+        p50_m: Any = CompiledTreeEnsemble(models["p50_hp_loss"])
+        p90_m: Any = CompiledTreeEnsemble(models["p90_hp_loss"])
+        let_m: Any = CompiledTreeEnsemble(models["lethal_prob"]) if "lethal_prob" in models else None
+
+        sec_models = bundle.get("secondary_models")
+        blend_w = float(bundle.get("blend_weight") or 0.0)
+        if isinstance(sec_models, dict) and 0.0 < blend_w < 1.0:
+            if "p50_hp_loss" in sec_models:
+                p50_m = BlendedTreeEnsemble(p50_m, CompiledTreeEnsemble(sec_models["p50_hp_loss"]), blend_w)
+            if "p90_hp_loss" in sec_models:
+                p90_m = BlendedTreeEnsemble(p90_m, CompiledTreeEnsemble(sec_models["p90_hp_loss"]), blend_w)
+            if let_m is not None and "lethal_prob" in sec_models:
+                let_m = BlendedTreeEnsemble(let_m, CompiledTreeEnsemble(sec_models["lethal_prob"]), blend_w)
+
+        self.p50_model = p50_m
+        self.p90_model = p90_m
+        self.lethal_model = let_m
         self.mech_table = mech_table
 
     @classmethod
