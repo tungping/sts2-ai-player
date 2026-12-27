@@ -3,6 +3,7 @@ Silent Character Profile for STS2.
 70 Base HP, Sly 0-cost discard chains, Shiv + Accuracy/Envenom, Poison + Accelerant/Outbreak.
 """
 
+import re
 from typing import Dict, Any
 from .base_profile import CharacterProfile
 
@@ -35,8 +36,8 @@ class SilentProfile(CharacterProfile):
         elif cid == "PURITY":
             bonus += 8.0
 
-        # Sly / Discard / Shiv synergy
-        if "discard" in desc and "lose" not in desc:
+        # Sly / Discard / Shiv synergy (exclude "from your Discard Pile" non-discard cards)
+        if re.search(r"\bdiscard\s+(?:\d+|a|an|your|any|up\s+to)\b", desc):
             bonus += 8.0
         if "poison" in desc:
             bonus += 6.0

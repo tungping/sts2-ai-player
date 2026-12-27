@@ -340,7 +340,8 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     score += int(atomic.get("vulnerable") or 0) * (6.5 / util_denom)
     score += int(atomic.get("weak") or 0) * (5.0 / util_denom)
     score += int(atomic.get("poison") or 0) * (2.5 / util_denom)
-    score += int(atomic.get("doom") or 0) * (1.2 / util_denom)
+    if "doom to yourself" not in desc:
+        score += int(atomic.get("doom") or 0) * (1.2 / util_denom)
     score += int(atomic.get("strength") or 0) * (8.5 / scaling_denom)
     score += int(atomic.get("temp_strength") or 0) * (4.5 / util_denom)
     score += int(atomic.get("dexterity") or 0) * (8.5 / scaling_denom)
@@ -363,12 +364,14 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
             score += min(30.0, _ev_cnt * 7.5) / util_denom
 
     # High-impact STS2 native mechanics not captured by basic atomic counts:
-    # 1. Temporary enemy Strength reduction (Piercing Wail AoE vs single-target Enfeebling Touch/Dark Shackles)
-    m_str_dn = re.search(r"(all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength\s+this\s+turn", desc)
+    # 1. Enemy Strength reduction (temporary "this turn" e.g. Piercing Wail/Enfeebling Touch vs permanent e.g. Resonance/Shared Fate)
+    m_str_dn = re.search(r"(all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength(\s+this\s+turn)?", desc)
     if m_str_dn:
         is_all_str_dn = "all" in m_str_dn.group(1)
         str_dn_amt = int(m_str_dn.group(2))
-        score += (str_dn_amt * (4.6 if is_all_str_dn else 1.8)) / util_denom
+        is_perm_str_dn = m_str_dn.group(3) is None
+        _str_dn_w = (6.5 if is_all_str_dn else 3.0) if is_perm_str_dn else (4.6 if is_all_str_dn else 1.8)
+        score += (str_dn_amt * _str_dn_w) / util_denom
     # 2. Plating (Stone Armor, Neutron Aegis, Eternal Armor)
     m_plat = re.search(r"gain\s+(\d+)\s+plating", desc)
     if m_plat:
@@ -607,6 +610,9 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
     m_lose_str = re.search(r"(?<!enemies )(?<!enemy )\blose\s+(\d+)\s+strength\b", desc)
     if m_lose_str:
         score -= min(18.0, int(m_lose_str.group(1)) * 6.0)
+    m_self_doom = re.search(r"\bapply\s+(\d+)\s+doom\s+to\s+yourself\b", desc)
+    if m_self_doom:
+        score -= min(24.0, int(m_self_doom.group(1)) * 6.0)
     # Sadness ("Unplayable. Retain.") permanently clogs a hand slot unless cleaned/converted
     n_sadness = 0
     m_sad = re.search(r"\badd\s+(\d+|a|an)\s+sadness\s+(?:into|to)\s+your\s+hand", desc)
@@ -1432,7 +1438,11 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         if cid == "RADIATE" and arch.get("non_starter_star_gen", 0) < 2:
             score -= 45
         if cid in ["CONQUEROR", "SUMMON_FORTH", "PARRY", "SWORD_SAGE"]:
-            if arch.get("forge_cards", 0) == 0:
+            _has_fencing_manual = any(
+                "FENCING_MANUAL" in str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
+                for r in (relics or [])
+            )
+            if arch.get("forge_cards", 0) == 0 and not _has_fencing_manual:
                 score -= 60
         elif cid in ["REFINE_BLADE", "BULWARK", "FURNACE", "SPOILS_OF_BATTLE", "WROUGHT_IN_WAR"]:
             if arch.get("forge_cards", 0) >= 1:

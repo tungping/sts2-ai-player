@@ -32,8 +32,10 @@ class IroncladProfile(CharacterProfile):
         elif cid in ["PANACHE", "FISTICUFFS"]:
             bonus += 4.0
 
-        # Permanent Strength / multi-attack / self-harm scaling (exclude "this turn" temp Strength)
-        if "strength" in desc and "lose" not in desc and not re.search(r"strength\s+this\s+turn", desc):
+        # Permanent Strength / multi-attack / self-harm scaling (exclude "this turn" temp Strength, self-loss Strength, and co-op cards)
+        is_mp_card = any(t in desc for t in ("another player", "teammate", "ally", "allies"))
+        self_lose_str = bool(re.search(r"(?<!enemies\s)(?<!enemy\s)\blose\s+(?:\d+|x)\s+strength\b", desc))
+        if not is_mp_card and "strength" in desc and not self_lose_str and not re.search(r"strength\s+this\s+turn", desc):
             bonus += 6.0
         if "exhaust" in desc and deck_arch.get("synergies") and "IRONCLAD_EXHAUST" in deck_arch["synergies"]:
             bonus += 8.0

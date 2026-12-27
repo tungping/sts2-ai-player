@@ -3296,11 +3296,11 @@ def _armaments_upgrade_preview(card: Dict[str, Any]) -> Tuple[int, int, bool, in
     if cid == "SHRUG_IT_OFF":
         return (3, 0, False, 0)
     if cid == "TRUE_GRIT":
-        return (3, 0, True, 0)
+        return (2, 0, True, 0)
     if cid == "TAUNT":
         return (1, 0, False, 0)
     if cid == "BLOOD_WALL":
-        return (5, 0, False, 0)
+        return (4, 0, False, 0)
     if cid.startswith("STRIKE_") or cid == "STRIKE":
         return (0, 3, False, 0)
     if cid == "POMMEL_STRIKE":
@@ -7323,10 +7323,16 @@ def _expand_sim_beam_candidates(
 
             # Player scaling buffs (Strength / Dexterity / Focus / Rage / Plating / Regent Powers)
             m_str = _RE_GAIN_STR.search(desc_low) if ("gain" in desc_low and "strength" in desc_low) else None
-            if m_str and ("lose" not in desc_low or "end of your turn" in desc_low or cid == "FLEX"):
+            _self_sl_m = re.search(r"(?<!enemies\s)(?<!enemy\s)\blose\s+(\d+)\s+strength\b", desc_low)
+            _self_lose_str = bool(_self_sl_m or re.search(r"(?<!enemies\s)(?<!enemy\s)\blose\s+x\s+strength\b", desc_low))
+            if m_str and (not _self_lose_str or "end of your turn" in desc_low or cid == "FLEX"):
                 new_str += int(m_str.group(1)) * replay_mult
                 is_temp_s = ("end of your turn" in desc_low or cid == "FLEX")
                 util += int(m_str.group(1)) * (2.0 if is_temp_s else 9.0) * replay_mult
+            elif _self_sl_m and not m_str:
+                _sl_amt = int(_self_sl_m.group(1)) * replay_mult
+                new_str -= _sl_amt
+                util -= _sl_amt * 9.0
             # Enemy Strength grants (e.g. Fight Me!: "The enemy gains 1 Strength.")
             if "strength" in desc_low and ("enemy gains" in desc_low or "enemies gain" in desc_low):
                 m_en_str = re.search(r"\b(?:the\s+)?enemy\s+gains?\s+(\d+)\s+strength\b", desc_low)
@@ -7409,8 +7415,18 @@ def _expand_sim_beam_candidates(
                     util += min(12.0, 2.5 * _rem_blk_after_dex)
             m_foc = _RE_GAIN_FOC.search(desc_low) if ("gain" in desc_low and "focus" in desc_low) else None
             if m_foc:
-                new_focus += int(m_foc.group(1)) * replay_mult
-                util += int(m_foc.group(1)) * 10.0 * replay_mult
+                _foc_base = int(m_foc.group(1))
+                if norm_cid == "SYNCHRONIZE" or "for each unique orb" in desc_low:
+                    _uniq_orbs = len({_orb_kind(o) for o in sim.get("orbs", ())})
+                    _foc_base *= _uniq_orbs
+                _is_temp_foc = "focus this turn" in desc_low or norm_cid in ("HOTFIX", "SYNCHRONIZE")
+                new_focus += _foc_base * replay_mult
+                util += _foc_base * (3.0 if _is_temp_foc else 10.0) * replay_mult
+            m_lose_foc = re.search(r"\blose\s+(\d+)\s+focus\b", desc_low) if ("lose" in desc_low and "focus" in desc_low) else None
+            if m_lose_foc:
+                _lf_amt = int(m_lose_foc.group(1)) * replay_mult
+                new_focus -= _lf_amt
+                util -= _lf_amt * (2.5 if "this turn" in desc_low else 10.0)
             if cid == "RAGE":
                 new_rage += (5 if card.get("is_upgraded") else 3) * replay_mult
             m_plat = re.search(r"(?<!enemies\s)\bgain\s+(\d+)\s+plating\b", desc_low) if ("plating" in desc_low and "gain" in desc_low) else None
@@ -7438,7 +7454,7 @@ def _expand_sim_beam_candidates(
             new_parry_amt = int(sim.get("parry_amt", 0))
             new_forge_bonus = int(sim.get("forge_bonus", 0))
             new_conqueror_targets = sim.get("conqueror_targets", frozenset())
-            if ctype != "Power" and "forge" in desc_low and "start of your turn" not in desc_low and "whenever " not in desc_low:
+            if (ctype != "Power" or norm_cid == "SEEKING_EDGE") and "forge" in desc_low and "start of your turn" not in desc_low and "whenever " not in desc_low:
                 _m_fg = re.search(r"\bforge\s+(\d+)\b", desc_low)
                 if _m_fg:
                     new_forge_bonus += int(_m_fg.group(1)) * replay_mult
@@ -8344,7 +8360,11 @@ def _expand_sim_beam_candidates(
             if applies_weak_or_str_down(card) and (cid != "NAIL" or (t_en and t_en.get("impaled", 0) > 0)):
                 is_x_cost_debuff = str(card.get("cost", "")).upper() == "X"
                 x_debuff_val = _card_effective_x_yield(card, sim["energy"], player) if is_x_cost_debuff else 0
-                m_str_loss = _RE_STR_LOSS.search(desc_low) if ("lose" in desc_low and "strength" in desc_low) else None
+                m_str_loss = (
+                    re.search(r"(?:all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength", desc_low)
+                    if ("lose" in desc_low and "strength" in desc_low)
+                    else None
+                )
                 is_lose_x_str = bool(_RE_STR_LOSS_X.search(desc_low)) if ("lose" in desc_low and "strength" in desc_low) else False
                 is_apply_x_weak = bool(_RE_APPLY_WEAK_X.search(desc_low)) if ("apply" in desc_low and "weak" in desc_low) else False
                 for hen in hit_targets:
