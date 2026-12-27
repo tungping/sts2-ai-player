@@ -791,12 +791,10 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
 
 
     if "NEOW" in event_id or (act == 1 and not any(a in event_id for a in ["DARV", "OROBAS", "PAEL", "TEZCATARA", "TANX", "NONUPEIPE", "VAKUU"])):
-        if "ARCANE_SCROLL" in relic_name:
-            score = 132
+        if "LARGE_CAPSULE" in relic_name:
+            score = 130
         elif "SMALL_CAPSULE" in relic_name:
             score = 128
-        elif "LARGE_CAPSULE" in relic_name:
-            score = 126
         elif "NEW_LEAF" in relic_name:
             score = 124
         elif "LEAFY_POULTICE" in relic_name:
@@ -813,14 +811,15 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
             score = 112
         elif "GOLDEN_PEARL" in relic_name:
             score = 110
-        elif "WINGED_BOOTS" in relic_name:
-            score = 108
         elif "POMANDER" in relic_name:
             score = 105
         elif "LEAD_PAPERWEIGHT" in relic_name:
             score = 102
         elif "BOOMING_CONCH" in relic_name:
             score = 100
+        elif "ARCANE_SCROLL" in relic_name:
+            # A10 telemetry (n=739): random Rare underperforms guaranteed Relics/Upgrades (-1.46 dF, 5.8 sigma)
+            score = 98
         elif "FISHING_ROD" in relic_name:
             score = 96
         elif "PRECISE_SCISSORS" in relic_name:
@@ -829,6 +828,9 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
             score = 86 if hp_pct >= 0.75 else -30
         elif "CURSED_PEARL" in relic_name:
             score = 85
+        elif "WINGED_BOOTS" in relic_name:
+            # A10 telemetry (n=290): path-skip utility adds zero Act 1 combat power (-1.62 dF, A1=27.6%)
+            score = 84
         elif "STONE_HUMIDIFIER" in relic_name:
             score = 82
         elif "NUTRITIOUS_OYSTER" in relic_name:

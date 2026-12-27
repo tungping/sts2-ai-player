@@ -636,8 +636,8 @@ def _is_minion_enemy_default(enemy) -> bool:
     return False
 
 
-def _is_reviving_or_fleeing_minion(enemy) -> bool:
-    """True for MINION_POWER (flees on leader death) or ILLUSION_POWER (revives) enemies."""
+def _is_illusion_reviving_enemy(enemy) -> bool:
+    """True for ILLUSION_POWER enemies (e.g., Parafright) that revive at full HP next turn when killed."""
     if not isinstance(enemy, dict):
         return False
     eid_l = str(enemy.get("entity_id") or enemy.get("id") or "").lower()
@@ -647,9 +647,32 @@ def _is_reviving_or_fleeing_minion(enemy) -> bool:
     for st in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
         if isinstance(st, dict):
             sid = str(st.get("id") or st.get("name") or "").upper()
-            if any(w in sid for w in ("MINION_POWER", "ILLUSION_POWER", "ILLUSION")):
+            if "ILLUSION" in sid:
                 return True
-            if sid == "MINION":
+    return False
+
+
+def _is_high_value_minion_override(enemy) -> bool:
+    """True for minions that must stay high-priority despite MINION_POWER (e.g. Kin Follower, Gas Bomb)."""
+    if not isinstance(enemy, dict):
+        return False
+    eid_l = str(enemy.get("entity_id") or enemy.get("id") or "").lower()
+    name_l = str(enemy.get("name") or "").lower()
+    if any(w in eid_l or w in name_l for w in ("kin_follower", "kin follower", "gas_bomb", "gas bomb")):
+        return True
+    return float(enemy.get("focus_priority_bonus", 0.0) or 0.0) > 0.0
+
+
+def _is_reviving_or_fleeing_minion(enemy) -> bool:
+    """True for MINION_POWER (flees on leader death) or ILLUSION_POWER (revives) enemies."""
+    if not isinstance(enemy, dict):
+        return False
+    if _is_illusion_reviving_enemy(enemy):
+        return True
+    for st in (enemy.get("status") or enemy.get("statuses") or enemy.get("powers") or []):
+        if isinstance(st, dict):
+            sid = str(st.get("id") or st.get("name") or "").upper()
+            if sid in ("MINION_POWER", "MINION"):
                 return True
     return False
 
@@ -5031,6 +5054,8 @@ def _init_turn_action_state(
             cand_target_indices.append(_b_idx)
         if _b_en.get("burrowed") and _b_idx not in cand_target_indices:
             cand_target_indices.append(_b_idx)
+        if (not _b_en["is_minion"]) and _b_en["prio"] > -400 and _b_idx not in cand_target_indices:
+            cand_target_indices.append(_b_idx)
 
 
     return {
@@ -5236,7 +5261,17 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                         if en["vuln"] > 0 and get_enemy_status_amount(en["raw_ref"], "VULNERABLE") == 0:
                             vuln_setup_bonus += 12.0
                     else:
-                        minion_dmg_w = 0.25 if (avoid_pen > 0 and other_non_minion_alive) else 0.9
+                        _raw_en_m = en.get("raw_ref") or {}
+                        _other_leader_alive_m = any(
+                            not oe["is_minion"] and oe["id"] != en["id"] and not is_enemy_dead_pre_attack(oe, cur_accel, sim_node=sim)
+                            for oe in sim["enemies"]
+                        )
+                        if _is_illusion_reviving_enemy(_raw_en_m) and _other_leader_alive_m:
+                            minion_dmg_w = 0.20
+                        elif avoid_pen > 0 and other_non_minion_alive:
+                            minion_dmg_w = 0.25
+                        else:
+                            minion_dmg_w = 0.9
                         dmg_score += eff_hp_lost * minion_dmg_w
     # End-of-turn status cards damage / HP loss
     non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
@@ -5630,10 +5665,13 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     if not all_enemies_dead and unblk > 0 and surviving_next_exp > 0 and (hp - unblk) <= surviving_next_exp:
         hp_penalty += (min(float(hp), surviving_next_exp + 1.0) - float(hp - unblk)) * 22.0
     effective_minion_kills = 0 if all_enemies_dead else minion_kills
+    minion_kill_bonus = 0.0
     kin_follower_kill_bonus = 0.0
     if not all_enemies_dead and any(not e["is_minion"] and e["hp"] > 0 for e in sim["enemies"]):
         # Avoid inflating minion kill rewards when a non-minion leader is still alive and minions flee/revive.
-        # Exception: Kin Followers (non-resummoned, +3 Str scaling minions of 199-HP Kin Priest) are always high-value kills!
+        # - ILLUSION_POWER minions revive at full HP next turn -> 0 extra kill bonus (turn damage saved is in hp_penalty).
+        # - Fleeing MINION_POWER allies (e.g. Hatchling) -> threat-scaled bonus instead of flat +65.
+        # - Exception: Kin Followers (non-resummoned, +3 Str scaling minions of 199-HP Kin Priest) and Gas Bomb stay high-value!
         _leader_high_hp_k = any((not e["is_minion"]) and int(e.get("hp") or 0) > 85 for e in sim["enemies"])
         effective_minion_kills = 0
         for en in sim["enemies"]:
@@ -5644,19 +5682,46 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                 and is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
             ):
                 continue
+            _raw_en_k = en.get("raw_ref") or {}
             _is_kf = (
                 "kin_follower" in str(en.get("id") or "").lower()
                 or "kin follower" in str(en.get("name") or "").lower()
             )
             if _is_kf and _leader_high_hp_k:
                 effective_minion_kills += 1
+                minion_kill_bonus += 65.0
                 kin_follower_kill_bonus += 100.0
-            elif int(en.get("threat") or 0) > 0 or not _is_reviving_or_fleeing_minion(en.get("raw_ref") or {}):
+            elif _is_illusion_reviving_enemy(_raw_en_k):
+                continue
+            elif _is_high_value_minion_override(_raw_en_k) or not _is_reviving_or_fleeing_minion(_raw_en_k):
                 effective_minion_kills += 1
+                minion_kill_bonus += 65.0
+            else:
+                _en_thr_k = max(0, int(en.get("threat") or 0))
+                if _en_thr_k > 0:
+                    effective_minion_kills += 1
+                    minion_kill_bonus += min(45.0, float(_en_thr_k) * 3.0)
+    else:
+        minion_kill_bonus = effective_minion_kills * 65.0
+
+    # IMBALANCED_POWER (e.g. Bowlbug Rock): fully blocking its attack with Block stuns it next turn.
+    imbalanced_stun_bonus = 0.0
+    if not all_enemies_dead and not combat_killed_by_player_now and enemy_atk_events and total_blk >= total_inc:
+        _imb_seen = set()
+        for _a_en, _a_dmg in enemy_atk_events:
+            if _a_dmg <= 0 or id(_a_en) in _imb_seen:
+                continue
+            _imb_seen.add(id(_a_en))
+            if get_enemy_status_amount(_a_en.get("raw_ref") or {}, "IMBALANCED") > 0:
+                _imb_thr = sum(hd for ae, hd in enemy_atk_events if id(ae) == id(_a_en))
+                # Full-turn stun prevents an entire incoming attack next turn (comparable to Plow stun valuation).
+                imbalanced_stun_bonus += min(45.0, max(28.0, float(_imb_thr) * 2.5))
+
     total_score = (
         dmg_score
-        + effective_minion_kills * 65.0
+        + minion_kill_bonus
         + kin_follower_kill_bonus
+        + imbalanced_stun_bonus
         + vuln_setup_bonus
         + harvest_adj
         + preservation_bonus
@@ -10953,7 +11018,23 @@ def _handle_combat_stage2_knapsack(
         return enemy_already_doomed_post_attack_fn(e) if enemy_already_doomed_post_attack_fn else False
 
     # Note: If `unblocked == 0` (we have no unblocked incoming attack this turn!), we can ALSO accept a Post-Attack Doom Kill (`allow_post_attack_doom=True`)!
-    if can_attack and not is_lethal_primary and unblocked == 0 and not _will_die(attack_target) and not _is_doomed(attack_target):
+    has_live_non_minion_leader = any(
+        not is_minion_enemy(oe) and not _will_die(oe) and not is_enemy_dying_or_untargetable(oe)
+        for oe in alive_enemies
+    )
+    _primary_is_skippable_minion = (
+        has_live_non_minion_leader
+        and _is_reviving_or_fleeing_minion(attack_target)
+        and not _is_high_value_minion_override(attack_target)
+    )
+    if (
+        can_attack
+        and not is_lethal_primary
+        and not _primary_is_skippable_minion
+        and unblocked == 0
+        and not _will_die(attack_target)
+        and not _is_doomed(attack_target)
+    ):
         is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
             hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
             alive_enemies=alive_enemies, player=player, round_num=round_num, allow_post_attack_doom=True,
@@ -10974,6 +11055,12 @@ def _handle_combat_stage2_knapsack(
         if other_id == target_id or _will_die(other_e) or _is_doomed(other_e):
             continue
         if ((monster_engine.is_slumbering_beetle(other_e) and monster_engine.get_beetle_slumber(other_e) > 0) or is_enemy_asleep(other_e)) and has_awake_enemy:
+            continue
+        if (
+            has_live_non_minion_leader
+            and _is_reviving_or_fleeing_minion(other_e)
+            and not _is_high_value_minion_override(other_e)
+        ):
             continue
         # Eye with Teeth (Fogmog 幻象): 绝不花 1 点能量或 1 颗星去单点它！
         # 仅当 0 费 0 星 低伤单卡 (lethal_dmg_sec <= 8) 能顺手点破时才允许打！
@@ -11594,6 +11681,16 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
 
     has_awake_enemy = any(not is_enemy_asleep(e) for e in alive_enemies)
 
+    def is_minion_enemy(e):
+        return _is_minion_enemy_default(e)
+
+    has_live_non_minion_leader = any(
+        not is_minion_enemy(oe)
+        and not enemy_will_die_before_attack(oe)
+        and not is_enemy_dying_or_untargetable(oe)
+        for oe in alive_enemies
+    )
+
     def enemy_priority(e):
         if enemy_will_die_before_attack(e):
             return -1000
@@ -11644,10 +11741,10 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         if e.get("hp", 0) < e.get("max_hp", 0):
             p += 45
         p += max(0, 120 - ef_hp) * 2
+        if has_live_non_minion_leader and _is_reviving_or_fleeing_minion(e) and not _is_high_value_minion_override(e):
+            # Deprioritize fleeing/reviving minions (e.g. Tough Egg, Parafright) behind live leaders.
+            p -= 250 if (_is_illusion_reviving_enemy(e) or threat <= 0) else 160
         return p
-
-    def is_minion_enemy(e):
-        return _is_minion_enemy_default(e)
 
     if alive_non_thorns:
         attack_target = max(alive_non_thorns, key=enemy_priority)
@@ -11688,8 +11785,15 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             lethal_main_lock = (me, is_l, l_card, l_dmg, l_se, l_ah)
             break
 
+    _skip_preempt_minion_lock = (
+        has_live_non_minion_leader
+        and _is_reviving_or_fleeing_minion(attack_target)
+        and not _is_high_value_minion_override(attack_target)
+    )
     if lethal_main_lock:
         attack_target, is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = lethal_main_lock
+    elif _skip_preempt_minion_lock:
+        is_lethal_primary, lethal_card_primary, lethal_dmg_primary = False, None, 0
     elif not enemy_will_die_before_attack(attack_target) and not enemy_already_doomed_post_attack(attack_target):
         is_lethal_primary, lethal_card_primary, lethal_dmg_primary, lethal_spent_e, lethal_atk_hits = solve_lethal_knapsack(
             hand, energy, stars, attack_target, orbs=orbs, alive_enemy_count=len(alive_enemies),
@@ -12194,6 +12298,16 @@ def build_combat_advisor(
 
     has_awake_enemy = any(not _is_enemy_asleep(e) for e in alive_enemies)
 
+    def _advisor_is_minion(e):
+        return _is_minion_enemy_default(e)
+
+    _adv_has_live_leader = any(
+        not _advisor_is_minion(oe)
+        and not _dies_before_atk(oe)
+        and not is_enemy_dying_or_untargetable(oe)
+        for oe in alive_enemies
+    )
+
     def _advisor_enemy_priority(e):
         if _dies_before_atk(e):
             return -1000
@@ -12244,10 +12358,9 @@ def build_combat_advisor(
         if int(e.get("hp") or 0) < int(e.get("max_hp") or 0):
             p += 45
         p += max(0, 120 - ef_hp) * 2
+        if _adv_has_live_leader and _is_reviving_or_fleeing_minion(e) and not _is_high_value_minion_override(e):
+            p -= 250 if (_is_illusion_reviving_enemy(e) or threat <= 0) else 160
         return p
-
-    def _advisor_is_minion(e):
-        return _is_minion_enemy_default(e)
 
     _begone_skip = _should_skip_begone(hand)
 

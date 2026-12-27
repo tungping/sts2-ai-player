@@ -891,6 +891,8 @@ KNOWN_ENEMY_STATUS_IDS = frozenset(
         "GALVANIC",
         "SLIPPERY",
         "SLOW",
+        "IMBALANCED",
+        "HATCH",
     }
 )
 

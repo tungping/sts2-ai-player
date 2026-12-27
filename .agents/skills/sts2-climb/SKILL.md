@@ -10,6 +10,8 @@ description: >
 
 本技能规范供 AI Agent 驱动本地《杀戮尖塔 2》（Slay the Spire 2）自动化引擎 `autoplay.py` 执行断点协程对局：确定性回合与单行道由本地 Python 快速推进，高维度构筑决策与未消解残余机制通过标准化 JSON 挂起报文交由 Agent 裁决并注回。
 
+> **默认主线定位（快与稳）**：`strategy_params.json` 默认关闭全部 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`），实机仅运行纯规则 + 确定性搜索 + Agent 协程；离线 ML 权重与开关作为 `experimental / toy` 能力保留（按环境变量/参数显式开启），其中 `ancient_ranker` R16（拾取后 `gold`/`hp_pct` 泄漏）与 `R6` 商店删牌建议默认禁用。
+
 ---
 
 ## 1. CLI 协程调用闭环（Coroutine Loop）

@@ -2424,6 +2424,41 @@ def exit_game_to_desktop(
     }
 
 
+def _compute_progress_sig(st: Dict[str, Any]) -> Any:
+    """State fingerprint used by step_autopilot and run_continuous to catch zero-progress loops (incl. combat)."""
+    stype_loc = str(st.get("state_type") or "unknown").lower()
+    if stype_loc in ("monster", "elite", "boss", "combat"):
+        battle = st.get("battle") or {}
+        player = st.get("player") or {}
+        enemies = battle.get("enemies") or []
+        hand = player.get("hand") or ()
+        return (
+            stype_loc,
+            int(battle.get("round") or 0),
+            bool(battle.get("is_play_phase")),
+            int(player.get("hp") or 0),
+            int(player.get("block") or 0),
+            int(player.get("energy") or 0),
+            int(player.get("stars") or 0),
+            tuple(
+                (str(c.get("id") or c.get("name") or ""), bool(c.get("is_upgraded") or c.get("upgraded")))
+                for c in hand
+                if isinstance(c, dict)
+            ),
+            tuple(
+                (e.get("entity_id") or e.get("id"), int(e.get("hp") or 0), int(e.get("block") or 0))
+                for e in enemies
+                if isinstance(e, dict)
+            ),
+        )
+    if stype_loc == "shop":
+        shop = st.get("shop") or {}
+        items = shop.get("items") or shop.get("entries") or []
+        stocked_cnt = sum(1 for it in items if isinstance(it, dict) and it.get("is_stocked", True))
+        return (stype_loc, int((st.get("player") or {}).get("gold") or 0), stocked_cnt)
+    return (stype_loc, (st.get("run") or {}).get("floor"), int((st.get("player") or {}).get("hp") or 0))
+
+
 def step_autopilot(
     mode: Optional[str] = None,
     max_steps: int = 100,
@@ -2727,7 +2762,15 @@ def step_autopilot(
             ly_prev = cache.get_last_yield()
             if isinstance(ly_prev, dict) and ly_prev.get("yield_type") == "USER_IN_COMBAT":
                 cache.clear_last_yield()
-        if stype == last_state_type and (not in_cmb) and autonomy_mode != "combat_only":
+        _is_waiting_for_user = (
+            (autonomy_mode == "combat_only" and not in_cmb)
+            or (autonomy_mode == "ooc_only" and in_cmb)
+        )
+        progress_sig = _compute_progress_sig(state)
+        if _is_waiting_for_user:
+            stuck_counter = 0
+            last_state_type = progress_sig
+        elif progress_sig == last_state_type:
             stuck_counter += 1
             if stuck_counter >= 30:
                 log(f"[CIRCUIT_BREAKER] Stuck loop detected in state '{stype}' (stuck_counter={stuck_counter}). Halting.")
@@ -2739,14 +2782,14 @@ def step_autopilot(
                 }
             elif stuck_counter > 25:
                 post_fn = post_for_dispatch or _default_api_post
-                if stype in ("rewards", "rest_site", "shop", "fake_merchant", "treasure", "overlay"):
+                if (not in_cmb) and stype in ("rewards", "rest_site", "shop", "fake_merchant", "treasure", "overlay"):
                     log(f"[WARNING] Potential soft-lock in {stype} (stuck_counter={stuck_counter}), trying proceed...")
                     post_fn({"action": "proceed"})
                 else:
                     log(f"[WARNING] Potential soft-lock in {stype} (stuck_counter={stuck_counter}), waiting for circuit breaker...")
         else:
             stuck_counter = 0
-            last_state_type = stype
+            last_state_type = progress_sig
 
         eff_char = character or run_history.get("target_character") or None
         if auto_start and not eff_char:
@@ -3721,32 +3764,6 @@ def run_continuous(target_runs: int = 1) -> None:
     shop_err_counter = 0
     last_progress_sig = None
 
-    def _run_continuous_progress_sig(st: Dict[str, Any]) -> Any:
-        stype_loc = str(st.get("state_type") or "unknown").lower()
-        if stype_loc in ("monster", "elite", "boss", "combat"):
-            battle = st.get("battle") or {}
-            player = st.get("player") or {}
-            enemies = battle.get("enemies") or []
-            return (
-                stype_loc,
-                int(battle.get("round") or 0),
-                bool(battle.get("is_play_phase")),
-                int(player.get("hp") or 0),
-                int(player.get("block") or 0),
-                int(player.get("energy") or 0),
-                len(player.get("hand") or ()),
-                tuple(
-                    (e.get("entity_id") or e.get("id"), int(e.get("hp") or 0), int(e.get("block") or 0))
-                    for e in enemies
-                ),
-            )
-        if stype_loc == "shop":
-            shop = st.get("shop") or {}
-            items = shop.get("items") or shop.get("entries") or []
-            stocked_cnt = sum(1 for it in items if isinstance(it, dict) and it.get("is_stocked", True))
-            return (stype_loc, int((st.get("player") or {}).get("gold") or 0), stocked_cnt)
-        return (stype_loc, (st.get("run") or {}).get("floor"), int((st.get("player") or {}).get("hp") or 0))
-
     while True:
         try:
             state = _default_api_get()
@@ -3773,7 +3790,7 @@ def run_continuous(target_runs: int = 1) -> None:
 
         shop_err_counter = 0
         stype = state.get("state_type", "unknown")
-        progress_sig = _run_continuous_progress_sig(state)
+        progress_sig = _compute_progress_sig(state)
         if progress_sig == last_progress_sig:
             stuck_counter += 1
             if stuck_counter >= 30:
