@@ -86,6 +86,28 @@ class TestR24CreateEnablersAndRandomGen(unittest.TestCase):
         # Delayed Power must stay False in combat (R23 contract), True out-of-combat.
         self.assertFalse(ss.sieve_card_text(spec, in_combat=True)["creates_random_card"])
         self.assertTrue(ss.sieve_card_text(spec, in_combat=False)["creates_random_card"])
+        # Non-creation "random" cards must NEVER trigger creates_random_card.
+        non_gen = [
+            _card("DRAIN_POWER", "Drain Power", "Attack", 1, "Deal 10 damage. Upgrade 2 random cards in your Discard Pile."),
+            _card("BEAT_DOWN", "Beat Down", "Skill", 3, "Play 3 random Attacks from your Discard Pile."),
+            _card("CATASTROPHE", "Catastrophe", "Skill", 2, "Play 2 random cards from your Draw Pile."),
+            _card("THRASH", "Thrash", "Attack", 1, "Deal 4 damage twice. Exhaust a random Attack in your Hand and add its damage to this card."),
+            _card("UPROAR", "Uproar", "Attack", 2, "Deal 6 damage twice. Play a random Attack from your Draw Pile."),
+            _card("HIDDEN_GEM", "Hidden Gem", "Skill", 1, "A random card without Replay in your Draw Pile gains Replay 2."),
+        ]
+        for c in non_gen:
+            self.assertFalse(ss.sieve_card_text(c, in_combat=True)["creates_random_card"], msg=f"FP in combat: {c['id']}")
+            self.assertFalse(ss.sieve_card_text(c, in_combat=False)["creates_random_card"], msg=f"FP OOC: {c['id']}")
+
+    def test_unplayable_bloat_creators_excluded_from_panache_gate(self):
+        sad1 = _card("JEST", "Jest", "Skill", 1, "Add 1 Sadness into your Hand.")
+        sad2 = _card("SORROWFUL_STRIKE", "Sorrowful Strike", "Attack", 1, "Deal 10 damage. Add 1 Sadness into your Hand.")
+        sad3 = _card("VITRIOL", "Vitriol", "Skill", 1, "Add 2 Sadness into your Hand.")
+        pan = _card("PANACHE", "Panache", "Power", 0, "Every time you play 5 cards in a single turn, deal 10 damage to ALL enemies.", rarity="Uncommon")
+        arch = de.analyze_deck_archetype([sad1, sad2, sad3], character="FOOL")
+        self.assertEqual(arch["create_enablers"], 3)
+        self.assertEqual(arch["playable_create_enablers"], 0)
+        self.assertEqual(de.evaluate_card(pan, deck=[sad1, sad2, sad3], character="FOOL", player={"floor": 5, "act": 1}), -120.0)
 
 
 if __name__ == "__main__":

@@ -650,6 +650,7 @@ def analyze_deck_archetype(deck, character=""):
         "poison_appliers": 0,
         "discard_enablers": 0,
         "create_enablers": 0,
+        "playable_create_enablers": 0,
         "create_forge_seen": False,
         "create_payoffs": 0,
         "status_creators": 0,
@@ -806,6 +807,11 @@ def analyze_deck_archetype(deck, character=""):
             and "from your discard pile" not in desc
             and "in your discard pile" not in desc
         )
+        _UNPLAYABLE_BLOAT_CREATORS = {
+            "BRIGHTEN_UP", "ENNUI", "JEST", "MOURNING_BLOW", "SORROWFUL_STRIKE", "VITRIOL",
+            "GUNK_UP", "OVERCLOCK", "TURBO", "BOOST_AWAY", "FIGHT_THROUGH",
+            "MIGHTY_SHIELD", "MIGHTY_WEAPON",
+        }
         if card_id in _CREATE_FORGE_IDS:
             if not analysis["create_forge_seen"]:
                 analysis["create_forge_seen"] = True
@@ -816,6 +822,8 @@ def analyze_deck_archetype(deck, character=""):
             and (card_id in _CREATE_EXTRA_IDS or _is_create_text)
         ):
             analysis["create_enablers"] += 1
+            if card_id not in _UNPLAYABLE_BLOAT_CREATORS:
+                analysis["playable_create_enablers"] += 1
 
         if any(w in card_id for w in ["OVERCLOCK", "TURBO", "GUNK_UP", "BOOST_AWAY", "FIGHT_THROUGH"]):
             analysis["status_creators"] += 1
@@ -1218,7 +1226,8 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         score += 26
 
     if not is_reworked and cid in ["PALE_BLUE_DOT", "PANACHE"]:
-        spam_cnt = arch.get("zero_cost_cards", 0) + arch.get("create_enablers", 0)
+        # IL: PALE_BLUE_DOT/PANACHE trigger on AfterCardPlayed (5 cards/turn), not unplayable Status/Sadness bloat creation.
+        spam_cnt = arch.get("zero_cost_cards", 0) + arch.get("playable_create_enablers", 0)
         if spam_cnt < 3:
             return -120
         score += 26
