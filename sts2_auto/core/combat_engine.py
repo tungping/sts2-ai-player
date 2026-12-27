@@ -1850,6 +1850,20 @@ def _player_atk_debuff_mult(player: Optional[Dict[str, Any]]) -> float:
     return weak_m * shrink_m
 
 
+def _calc_vuln_mult(is_vuln: bool, cruelty_pct: float = 0.0, has_debilitate: bool = False) -> float:
+    if not is_vuln:
+        return 1.0
+    base = 2.0 if has_debilitate else 1.5
+    return base + (float(cruelty_pct or 0.0) / 100.0)
+
+
+def _calc_weak_mult(has_krane: bool = False, has_debilitate: bool = False) -> float:
+    if has_debilitate:
+        # DEBILITATE doubles Weak's reduction (25% -> 50%; conservatively leave Paper Krane un-doubled pending IL check).
+        return 0.50
+    return 0.60 if has_krane else 0.75
+
+
 def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, force_weak=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None, slow_override=None, current_stars=None, melodies=None, quietus_bonus_mult=1, dislike_you_pct=0, honing_bonus_pct=0, serrated_arrows_pct=None):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
@@ -2025,11 +2039,9 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         is_tracked_weak = bool(tracking_pct > 0 and (force_weak or enemy_has_status(enemy, "WEAK")))
         atk_mult = 1.0
         if is_vuln:
-            vuln_mult = 1.5
             cruelty = get_player_status_amount(player, "CRUELTY")
-            if cruelty > 0:
-                vuln_mult += cruelty / 100.0
-            atk_mult *= vuln_mult
+            has_deb = bool(enemy is not None and enemy_has_status(enemy, "DEBILITATE"))
+            atk_mult *= _calc_vuln_mult(True, cruelty, has_deb)
         if is_tracked_weak:
             atk_mult *= (1.0 + tracking_pct / 100.0)
         eff_slow = (
@@ -4104,7 +4116,8 @@ def _sim_current_unblocked_threat(sim: Dict[str, Any], player: Dict[str, Any]) -
         p_dmg = compute_poison_turn_damage(int(en.get("poison", 0)), cur_accel, is_intangible=is_intan)
         if int(en.get("hp", 0)) - unblk_eot - p_dmg <= 0:
             continue
-        total_inc += _compute_sim_enemy_threat(en, sim, player, weak_mult)
+        _en_wm = _calc_weak_mult(has_krane, int(en.get("debilitate") or 0) > 0)
+        total_inc += _compute_sim_enemy_threat(en, sim, player, _en_wm)
     osty_pool = int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0
     inc_after_osty = max(0, total_inc - osty_pool)
     eot_auto_blk = compute_sim_eot_auto_block(sim, player)
@@ -4928,6 +4941,7 @@ def _init_turn_action_state(
             "vuln": get_enemy_status_amount(e, "VULNERABLE"),
             "weak": get_enemy_status_amount(e, "WEAK"),
             "init_weak": get_enemy_status_amount(e, "WEAK"),
+            "debilitate": get_enemy_status_amount(e, "DEBILITATE"),
             "artifact": get_enemy_status_amount(e, "ARTIFACT"),
             "poison": get_enemy_status_amount(e, "POISON"),
             "doom": get_enemy_status_amount(e, "DOOM"),
@@ -5166,7 +5180,8 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             # Ravenous (Corpse Slug): when another enemy dies during the player's turn, it eats it, becomes Stunned (0 dmg), and gains Strength.
             ravenous_amt = int(en.get("ravenous") or 0)
             ravenous_stunned = (any_enemy_killed_this_turn and ravenous_amt > 0)
-            en_atk_inc = 0 if ravenous_stunned else _compute_sim_enemy_threat(en, sim, player, weak_mult)
+            _en_wm_ev = _calc_weak_mult(has_krane, int(en.get("debilitate") or 0) > 0)
+            en_atk_inc = 0 if ravenous_stunned else _compute_sim_enemy_threat(en, sim, player, _en_wm_ev)
             if ravenous_stunned and not doomed_post:
                 dmg_score -= float(ravenous_amt) * 1.5
             total_inc += en_atk_inc
@@ -6397,7 +6412,7 @@ def _simulate_shiv_generation_in_beam(
 
         base_hit = max(0, base_shiv_card_dmg + init_str + st["str"] + init_acc + st["accuracy_delta"] + vigor_bonus)
         for hen in hit_list:
-            vuln_m = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+            vuln_m = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
             track_m = (1.0 + track_pct / 100.0) if (track_pct > 0 and hen["weak"] > 0) else 1.0
             slow_m = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
             d_shiv = int(base_hit * p_weak_m * vuln_m * track_m * slow_m)
@@ -7842,20 +7857,20 @@ def _expand_sim_beam_candidates(
                 if _hand_delta != 0:
                     _m_pc = re.search(r"deals?\s+(\d+)\s+less\s+damage\s+for\s+each\s+other\s+card", desc_low)
                     _pc_step = int(_m_pc.group(1)) if _m_pc else 2
-                    _pc_v = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                    _pc_v = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                     _pc_w = _player_atk_debuff_mult(player)
                     dmg_dealt = max(0, dmg_dealt + int(_hand_delta * _pc_step * _pc_w * _pc_v * t_slow_m))
             elif cid == "MAUL":
-                v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                v_mult = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                 dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * _player_atk_debuff_mult(player) * v_mult * t_slow_m)
             if _arm_dmg_bonus > 0 and dmg_dealt > 0:
-                _av_m = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                _av_m = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                 _aw_m = _player_atk_debuff_mult(player)
                 dmg_dealt += int(_arm_dmg_bonus * card_hits * _aw_m * _av_m * t_slow_m) * replay_mult
             if norm_cid == "SOVEREIGN_BLADE" and dmg_dealt > 0:
                 _sb_fg_delta = new_forge_bonus - int(sim.get("forge_bonus", 0))
                 if new_forge_bonus > 0:
-                    _sb_v_m = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                    _sb_v_m = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                     _sb_w_m = _player_atk_debuff_mult(player)
                     dmg_dealt += int(new_forge_bonus * card_hits * _sb_w_m * _sb_v_m * t_slow_m) * replay_mult
                 if t_en and t_en.get("id") in new_conqueror_targets:
@@ -7885,7 +7900,7 @@ def _expand_sim_beam_candidates(
                         new_blk += new_rage
                         new_orichalcum = False
                     if pre_card_str != 0:
-                        v_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                        v_mult = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                         w_mult = _player_atk_debuff_mult(player)
                         if pre_card_str > 0:
                             str_add = int(pre_card_str * card_hits * w_mult * v_mult * t_slow_m) * replay_mult
@@ -7974,7 +7989,7 @@ def _expand_sim_beam_candidates(
                     )
                     _oe_slow_m = (1.0 + 0.10 * int(_oe.get("slow") or 0)) if _oe.get("has_slow") else 1.0
                     if _arm_dmg_bonus > 0 and _tot_oe > 0:
-                        _av_oe = (1.5 + (cruelty_pct / 100.0)) if _oe["vuln"] > 0 else 1.0
+                        _av_oe = _calc_vuln_mult(_oe["vuln"] > 0, cruelty_pct, int(_oe.get("debilitate") or 0) > 0)
                         _tot_oe += int(_arm_dmg_bonus * card_hits * _player_atk_debuff_mult(player) * _av_oe * _oe_slow_m) * replay_mult
                     if ctype == "Attack":
                         if pen_nib_baked_in and pre_pen_nib_consumed and pre_pen_nib_cnt != 9:
@@ -7982,7 +7997,7 @@ def _expand_sim_beam_candidates(
                         if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                             _tot_oe *= 2
                         if pre_card_str != 0:
-                            _ov = (1.5 + (cruelty_pct / 100.0)) if _oe["vuln"] > 0 else 1.0
+                            _ov = _calc_vuln_mult(_oe["vuln"] > 0, cruelty_pct, int(_oe.get("debilitate") or 0) > 0)
                             _ow = _player_atk_debuff_mult(player)
                             _os = int(pre_card_str * card_hits * _ow * _ov * _oe_slow_m) * replay_mult if pre_card_str > 0 else math.floor(pre_card_str * _ow * _ov * _oe_slow_m) * card_hits * replay_mult
                             if pen_nib_active_on_this_card:
@@ -8133,7 +8148,7 @@ def _expand_sim_beam_candidates(
                             hen["dislike_you"] = 0
                         if norm_cid == "SOVEREIGN_BLADE" and eff_d > 0:
                             if new_forge_bonus > 0:
-                                _hs_v = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                                _hs_v = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
                                 _hs_w = _player_atk_debuff_mult(player)
                                 _hs_s = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
                                 eff_d += int(new_forge_bonus * card_hits * _hs_w * _hs_v * _hs_s) * replay_mult
@@ -8141,7 +8156,7 @@ def _expand_sim_beam_candidates(
                                 eff_d *= 2
                         hen_slow_m = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
                         if cid == "MAUL":
-                            hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                            hen_v_mult = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
                             hen_w_mult = _player_atk_debuff_mult(player)
                             eff_d += int(sim.get("maul_bonus", 0) * 2 * replay_mult * hen_w_mult * hen_v_mult * hen_slow_m)
                         if ctype == "Attack":
@@ -8150,7 +8165,7 @@ def _expand_sim_beam_candidates(
                             if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                                 eff_d *= 2
                         if pre_card_str != 0 and ctype == "Attack":
-                            hen_v_mult = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                            hen_v_mult = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
                             hen_w_mult = _player_atk_debuff_mult(player)
                             if pre_card_str > 0:
                                 hen_str_add = int(pre_card_str * card_hits * hen_w_mult * hen_v_mult * hen_slow_m) * replay_mult
@@ -8254,7 +8269,7 @@ def _expand_sim_beam_candidates(
                             if ctype == "Attack" and pen_nib_active_on_this_card:
                                 eff_rep *= 2
                             if pre_card_str != 0 and ctype == "Attack":
-                                _hv = (1.5 + (cruelty_pct / 100.0)) if hen["vuln"] > 0 else 1.0
+                                _hv = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
                                 _hw = _player_atk_debuff_mult(player)
                                 _hsl = (1.0 + 0.10 * int(hen.get("slow") or 0)) if hen.get("has_slow") else 1.0
                                 _hs = int(pre_card_str * card_hits * _hw * _hv * _hsl) * replay_mult if pre_card_str > 0 else math.floor(pre_card_str * _hw * _hv * _hsl) * card_hits * replay_mult
@@ -8331,6 +8346,14 @@ def _expand_sim_beam_candidates(
                         if hen["hp"] <= 0:
                             continue
                         _apply_sim_damage_to_enemy(hen, proc_d, hits=1, blockable=True)
+            # DEBILITATE: Vulnerable and Weak are twice as effective against the target for 2/3 turns
+            if norm_cid == "DEBILITATE" and t_en and t_en.get("hp", 0) > 0:
+                _deb_add = (3 if is_upg else 2) * replay_mult
+                if t_en.get("artifact", 0) > 0:
+                    t_en["artifact"] -= 1
+                else:
+                    t_en["debilitate"] = int(t_en.get("debilitate") or 0) + _deb_add
+                    util += 10.0 * replay_mult
             # Vulnerable / Molten Fist / Dominate / Weak / Strength-Down / Poison / Doom applications
             vuln_applied_cnt_bs = 0
             if applies_vulnerable(card) and (cid not in ("UPROOT", "NAIL") or (t_en and t_en.get("impaled", 0) > 0)):
@@ -9126,7 +9149,7 @@ def _expand_sim_beam_candidates(
                                     if sly_pen_dbl and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                                         sd *= 2
                                     if sd > 0 and new_str != 0:
-                                        _sv = (1.5 + (cruelty_pct / 100.0)) if _sh["vuln"] > 0 else 1.0
+                                        _sv = _calc_vuln_mult(_sh["vuln"] > 0, cruelty_pct, int(_sh.get("debilitate") or 0) > 0)
                                         _sw = _player_atk_debuff_mult(player)
                                         _ssl = (1.0 + 0.10 * int(_sh.get("slow") or 0)) if _sh.get("has_slow") else 1.0
                                         _ss = int(new_str * sly_hits * _sw * _sv * _ssl) if new_str > 0 else math.floor(new_str * _sw * _sv * _ssl) * sly_hits
@@ -9316,7 +9339,7 @@ def _expand_sim_beam_candidates(
                         init_str = get_player_status_amount(player, "STRENGTH") if player else 0
                         base_hit = max(0, (10 if is_upg else 7) + init_str + pre_card_str + vigor_bonus)
                     new_vigor_used = True
-                    ff_vuln_mult = (1.5 + (cruelty_pct / 100.0)) if t_en["vuln"] > 0 else 1.0
+                    ff_vuln_mult = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                     ff_weak_mult = _player_atk_debuff_mult(player)
                     ff_slow_mult = (1.0 + 0.10 * int(t_en.get("slow") or 0)) if (t_en and t_en.get("has_slow")) else 1.0
                     hit_ff = int(base_hit * ff_weak_mult * ff_vuln_mult * ff_slow_mult)

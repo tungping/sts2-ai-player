@@ -275,6 +275,7 @@ def train_and_export(
     seed: int = 42,
     onpolicy_prefix: str = "",
     onpolicy_weight: float = 1.0,
+    cqr_alpha: float = 0.90,
 ) -> Dict[str, Any]:
     import lightgbm as lgb
     import numpy as np
@@ -398,7 +399,7 @@ def train_and_export(
     va_rooms = [va["room_type"][i] for i in va_idx]
 
     global_offset, room_offsets = compute_shrunk_room_conformal_offsets(
-        va_y, va_p90, va_rooms, alpha=0.90
+        va_y, va_p90, va_rooms, alpha=float(cqr_alpha)
     )
 
     # Evaluate on untouched A10 test set (before and after conformal calibration)
@@ -542,6 +543,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--onpolicy-prefix", default="", help="Optional policy_tag prefix to upweight and lock val/CQR calibration onto")
     parser.add_argument("--onpolicy-weight", type=float, default=1.0, help="Additional sample weight multiplier for onpolicy_prefix rows")
+    parser.add_argument("--cqr-alpha", type=float, default=0.90, help="Split conformal P90 coverage alpha (e.g. 0.92 for SI/NB)")
     args = parser.parse_args()
 
     train_and_export(
@@ -557,6 +559,7 @@ def main() -> int:
         seed=args.seed,
         onpolicy_prefix=args.onpolicy_prefix,
         onpolicy_weight=args.onpolicy_weight,
+        cqr_alpha=args.cqr_alpha,
     )
     return 0
 
