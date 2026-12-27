@@ -10676,6 +10676,8 @@ def _beam_search_best_turn_action_impl(
     visited_best = {state_signature(init_sim): init_score}
 
     # Optional Refine 1B Leaf-Node Value Model V_theta(s): zero overhead when disabled/absent
+    _capture_top_k = int(_out_details.get("_capture_top_k") or 0) if isinstance(_out_details, dict) else 0
+    _first_action_best: Optional[Dict[Any, Dict[str, Any]]] = {} if _capture_top_k > 0 else None
     _cv_model = None
     _cv_leaf_pool: Optional[Dict[Any, Dict[str, Any]]] = None
     if combat_state is not None:
@@ -10770,6 +10772,13 @@ def _beam_search_best_turn_action_impl(
                         _prev_leaf = _cv_leaf_pool.get(sig)
                         if _prev_leaf is None or sc > float(_prev_leaf.get("_score", -1e18)):
                             _cv_leaf_pool[sig] = child_sim
+                    if _first_action_best is not None and sc > -50000.0:
+                        _fc_cap = child_sim.get("first_card")
+                        if _fc_cap is not None:
+                            _fa_key = (int(_fc_cap.get("index", -1)), child_sim.get("first_target"))
+                            _prev_fa = _first_action_best.get(_fa_key)
+                            if _prev_fa is None or sc > float(_prev_fa.get("_score", -1e18)):
+                                _first_action_best[_fa_key] = child_sim
 
                     if sc > best_overall_score + 0.2:
                         best_overall = child_sim
@@ -10848,6 +10857,31 @@ def _beam_search_best_turn_action_impl(
             "harvest_ctx": dict(harvest_ctx),
             "combat_value_diag": _cv_diag,
         })
+        if _first_action_best is not None:
+            _ranked_fa = sorted(
+                _first_action_best.values(),
+                key=lambda nd: (bool(nd.get("_is_lethal", False)), float(nd.get("_score", -1e18))),
+                reverse=True,
+            )
+            _top_cands = []
+            for _nd in _ranked_fa[:_capture_top_k]:
+                _fc = _nd.get("first_card") or {}
+                _top_cands.append({
+                    "card_index": int(_fc.get("index", -1)),
+                    "card_id": _norm_card_id(_fc.get("id")),
+                    "card_name": str(_fc.get("name") or ""),
+                    "upgraded": bool(_fc.get("upgraded")),
+                    "cost": _fc.get("cost"),
+                    "card_type": str(_fc.get("type") or ""),
+                    "target_type": str(_fc.get("target_type") or ""),
+                    "target": _nd.get("first_target"),
+                    "beam_score": round(float(_nd.get("_score", 0.0)), 2),
+                    "est_unblk": int(_nd.get("_unblk") or 0),
+                    "is_lethal": bool(_nd.get("_is_lethal", False)),
+                    "plan_steps": list(_nd.get("plan_steps") or []),
+                    "trace": list(_nd.get("trace") or []),
+                })
+            _out_details["top_candidates"] = _top_cands
 
     if best_overall["first_card"] is not None:
         return (
@@ -11495,7 +11529,7 @@ def _handle_combat_stage4_fallback(
 
 
 
-def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=False, allow_proactive_potions=True):
+def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=False, allow_proactive_potions=True, beam_details=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
 
@@ -12124,6 +12158,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         state_bucket=state_bucket,
         max_cards_to_play=_rem_card_plays,
         combat_state=state,
+        _out_details=beam_details,
     )
     if (
         (_harvest_suppressed_kill or (_harvest_guard.get("active") and _harvest_guard.get("has_harvest_card") and bs_card is None))

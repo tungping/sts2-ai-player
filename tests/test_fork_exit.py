@@ -1,0 +1,111 @@
+import os
+import sys
+import unittest
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
+
+from scripts import fork_exit as fe
+from scripts import fork_rollout as fr
+from sts2_auto.core import combat_engine as ce
+
+
+class TestForkExit(unittest.TestCase):
+    def test_derive_crn_seeds_deterministic_and_turn_sensitive(self):
+        s1 = fe._derive_crn_seeds("sc_1", 2, 1, 8)
+        s2 = fe._derive_crn_seeds("sc_1", 2, 1, 8)
+        s3 = fe._derive_crn_seeds("sc_1", 3, 1, 8)
+        self.assertEqual(s1, s2)
+        self.assertEqual(len(set(s1)), 8)
+        self.assertNotEqual(s1, s3)
+        self.assertTrue(all(x > 0 for x in s1))
+
+    def test_choose_best_candidate_conservative_gate_and_decensored_won_loss(self):
+        cands = [
+            {"card_index": 0, "card_id": "STRIKE_IRONCLAD", "beam_score": 10.0, "est_unblk": 5},
+            {"card_index": 1, "card_id": "DEFEND_IRONCLAD", "beam_score": 9.5, "est_unblk": 0},
+            {"card_index": 2, "card_id": "BAD_PLAY", "beam_score": 8.0, "est_unblk": 10},
+        ]
+        # Candidate 1 has tiny HP win (-0.5) < min_hp_margin=1.0 -> must NOT flip
+        outs_noise = [
+            [
+                fr.RolloutOutcome(0, 1, 10, "won", hp_start=50, hp_end=40),
+                fr.RolloutOutcome(1, 2, 20, "wiped", hp_start=50, hp_end=0),
+            ],
+            [
+                fr.RolloutOutcome(0, 3, 10, "won", hp_start=50, hp_end=41),
+                fr.RolloutOutcome(1, 4, 20, "wiped", hp_start=50, hp_end=0),
+            ],
+            [
+                fr.RolloutOutcome(0, 5, 10, "error", hp_start=50, hp_end=50),
+                fr.RolloutOutcome(1, 6, 20, "won", hp_start=50, hp_end=50),
+            ],
+        ]
+        r_noise = fe.choose_best_candidate_from_rollouts(cands, outs_noise, min_hp_margin=1.0)
+        self.assertEqual(r_noise["chosen_idx"], 0)
+        self.assertFalse(r_noise["flipped_from_beam0"])
+        self.assertEqual(r_noise["summaries"][0]["mean_hp_loss_if_won"], 10.0)
+        self.assertEqual(r_noise["summaries"][1]["mean_hp_loss_if_won"], 9.0)
+
+        # Candidate 1 wins an extra fight -> MUST flip (ignoring errored candidate 2)
+        outs_win = [
+            [
+                fr.RolloutOutcome(0, 1, 10, "won", hp_start=50, hp_end=40),
+                fr.RolloutOutcome(1, 2, 20, "wiped", hp_start=50, hp_end=0),
+            ],
+            [
+                fr.RolloutOutcome(0, 3, 10, "won", hp_start=50, hp_end=35),
+                fr.RolloutOutcome(1, 4, 20, "won", hp_start=50, hp_end=20),
+            ],
+            [
+                fr.RolloutOutcome(0, 5, 10, "won", hp_start=50, hp_end=50),
+                fr.RolloutOutcome(1, 6, 20, "error", hp_start=50, hp_end=50),
+            ],
+        ]
+        r_win = fe.choose_best_candidate_from_rollouts(cands, outs_win, min_hp_margin=1.0)
+        self.assertEqual(r_win["chosen_idx"], 1)
+        self.assertTrue(r_win["flipped_from_beam0"])
+        self.assertEqual(r_win["best_crn_idx"], 1)
+
+    def test_beam_search_captures_top_k_distinct_first_actions(self):
+        hand = [
+            {"index": 0, "id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "damage": 6, "description": "Deal 6 damage."},
+            {"index": 1, "id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": 1, "can_play": True, "target_type": "Self", "block": 5, "description": "Gain 5 Block."},
+            {"index": 2, "id": "BASH", "name": "Bash", "type": "Attack", "cost": 2, "can_play": True, "target_type": "AnyEnemy", "damage": 8, "description": "Deal 8 damage. Apply 2 Vulnerable."},
+        ]
+        enemies = [
+            {"index": 0, "entity_id": "E0", "id": "SLIME", "name": "Slime", "hp": 40, "max_hp": 40, "block": 0, "intents": [{"type": "Attack", "damage": 10, "hits": 1, "label": "10"}], "powers": []},
+        ]
+        state = {
+            "state_type": "monster",
+            "in_combat": True,
+            "run": {"act": 1, "floor": 2, "ascension": 10, "build_id": "v0.115.0"},
+            "player": {"character": "IRONCLAD", "hp": 60, "max_hp": 80, "block": 0, "energy": 3, "stars": 0, "hand": hand, "draw_pile": [], "discard_pile": [], "relics": [], "potions": [], "powers": []},
+            "battle": {"is_play_phase": True, "round": 1, "room_type": "monster", "enemies": enemies, "hand": hand},
+        }
+        details = {"_capture_top_k": 4}
+        posted = []
+        ce.handle_combat(state, api_post_fn=lambda p: (posted.append(p) or {"status": "ok"}), yield_for_agent=False, allow_proactive_potions=False, beam_details=details)
+        top_cands = details.get("top_candidates") or []
+        self.assertGreaterEqual(len(top_cands), 2)
+        keys = [(c["card_index"], c["target"]) for c in top_cands]
+        self.assertEqual(len(keys), len(set(keys)))
+
+    def test_summarize_paired_eval(self):
+        rows = [
+            {"scenario_id": "a", "mode": "baseline", "died": True, "hp_loss": 60},
+            {"scenario_id": "a", "mode": "exit_topk", "died": False, "hp_loss": 20, "forked_turns": 4, "flipped_turns": 1},
+            {"scenario_id": "b", "mode": "baseline", "died": False, "hp_loss": 15},
+            {"scenario_id": "b", "mode": "exit_topk", "died": False, "hp_loss": 15, "forked_turns": 2, "flipped_turns": 0},
+        ]
+        s = fe.summarize_paired_eval(rows)
+        self.assertEqual(s["n"], 2)
+        self.assertEqual(s["win_delta_pp"], 50.0)
+        self.assertEqual(s["hp_loss_delta"], -20.0)
+        self.assertEqual(s["wlt"], "1W/0L/1T")
+        self.assertEqual(s["flip_rate"], round(1 / 6, 3))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,979 @@
+#!/usr/bin/env python3
+"""
+ExIt Top-K Beam Lookahead Solver & CRN Combat Label Collector (`scripts/fork_exit.py`).
+
+Uses `Sts2Headless` Linux `fork(2)` + fair-play `CombatResampler` (`scripts/fork_rollout.py`)
+to evaluate the Top-K distinct first actions surfaced by `combat_engine.beam_search_best_turn_action`
+using Common Random Numbers (CRN) across reshuffled unknown draw-pile worlds.
+
+Two modes share the exact same candidate extraction, fair-play gate, and rollout engine:
+  - `eval`   (Route A): Paired comparison on `combat_bench*.jsonl` between pure heuristic Beam #1
+                        and ExIt Top-K CRN lookahead (0 training). Optionally emits CRN labels too.
+  - `labels` (Route B): Runs pure-heuristic baseline fights and forks CRN comparisons at up to
+                        `--max-turns-per-fight` non-lethal branch points, emitting de-censored
+                        JSONL labels (`win_rate`, `mean_hp_loss`, `mean_hp_loss_if_won`,
+                        `paired_vs_beam0`, `turn_snapshot`).
+
+Strict fair-play invariant:
+  - Every forked child uses `mode="resample"` (canonical sort + UnstableShuffle + RNG reseed).
+  - Never reads hidden draw order or future RNG state; skips guaranteed-lethal turns and
+    single-candidate turns to conserve CPU.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import select
+import signal
+import socket
+import sys
+import tempfile
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
+
+# Force pure-heuristic combat rollouts (zero ML bias, maximum speed)
+for _env_k in (
+    "STS2_RISK_GATE_ENABLED",
+    "STS2_COMBAT_VALUE_ENABLED",
+    "STS2_SYNERGY_HEAD_ENABLED",
+    "STS2_DRAFT_RANKER_ENABLED",
+    "STS2_ANCIENT_RANKER_ENABLED",
+):
+    os.environ.setdefault(_env_k, "0")
+
+from scripts import fork_rollout as fr  # noqa: E402
+from scripts import headless_sampler as hs  # noqa: E402
+from sts2_auto.core import combat_engine as ce  # noqa: E402
+from sts2_auto.core import combat_value as cv  # noqa: E402
+
+DEFAULT_BENCH = os.path.join(PROJECT_DIR, ".local", "benchmarks", "combat_bench_v0.115.0.jsonl")
+DEFAULT_CATALOG = os.path.join(PROJECT_DIR, ".local", "catalog_v0.115.0.json")
+
+
+def _derive_crn_seeds(scenario_id: str, round_num: int, decision_idx: int, n: int, salt: str = "exit_v1") -> List[int]:
+    """Deterministic uint64 CRN seeds derived solely from public scenario/turn identity."""
+    seeds: List[int] = []
+    for i in range(n):
+        h = hashlib.sha256(f"{salt}|{scenario_id}|r{round_num}|d{decision_idx}|{i}".encode("utf-8")).digest()
+        seeds.append(int.from_bytes(h[:8], "little") & 0x7FFFFFFFFFFFFFFF or (i + 1))
+    return seeds
+
+
+def _resolve_action_to_sim_cmd(
+    payload: Dict[str, Any],
+    hand_list: Sequence[Dict[str, Any]],
+    ent_to_idx: Dict[str, int],
+) -> Dict[str, Any]:
+    act = str(payload.get("action") or "")
+    if act == "play_card":
+        c_idx = int(payload.get("card_index", 0))
+        sim_args: Dict[str, Any] = {"card_index": c_idx}
+        tgt = payload.get("target")
+        if tgt is not None and tgt in ent_to_idx:
+            sim_args["target_index"] = int(ent_to_idx[tgt])
+        elif ent_to_idx:
+            co = next((c for c in hand_list if int(c.get("index", -1)) == c_idx), None)
+            if co and co.get("target_type") == "AnyEnemy":
+                sim_args["target_index"] = 0
+        return {"cmd": "action", "action": "play_card", "args": sim_args}
+    if act == "end_turn":
+        return {"cmd": "action", "action": "end_turn"}
+    extra = {k: v for k, v in payload.items() if k != "action"}
+    return {"cmd": "action", "action": act, "args": extra} if extra else {"cmd": "action", "action": act}
+
+
+def _candidate_to_sim_cmd(
+    cand: Dict[str, Any],
+    ent_to_idx: Dict[str, int],
+) -> Dict[str, Any]:
+    sim_args: Dict[str, Any] = {"card_index": int(cand["card_index"])}
+    tgt = cand.get("target")
+    if tgt is not None and tgt in ent_to_idx:
+        sim_args["target_index"] = int(ent_to_idx[tgt])
+    elif cand.get("target_type") == "AnyEnemy" and ent_to_idx:
+        sim_args["target_index"] = 0
+    return {"cmd": "action", "action": "play_card", "args": sim_args}
+
+
+def choose_best_candidate_from_rollouts(
+    candidates: Sequence[Dict[str, Any]],
+    outcomes_by_cand: Sequence[Sequence[fr.RolloutOutcome]],
+    *,
+    min_win_margin: float = 0.0,
+    min_hp_margin: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Summarize CRN rollouts per candidate and pick winner with conservative flip gating.
+
+    Priority:
+      1. Strictly higher win_rate (by > `min_win_margin`) vs beam #0;
+      2. On tied win_rate, lower paired `hp_loss` (by <= -`min_hp_margin`) vs beam #0;
+      3. Otherwise retain beam #0 (prevents noisy flips on near-ties).
+    """
+    if not candidates or len(candidates) != len(outcomes_by_cand):
+        raise ValueError("candidates and outcomes_by_cand must be non-empty and equal length")
+
+    summaries: List[Dict[str, Any]] = []
+    paired_vs_0: List[Dict[str, Any]] = []
+    for k, (cand, outs) in enumerate(zip(candidates, outcomes_by_cand)):
+        s = fr.summarize_rollouts(outs)
+        won_losses = [float(o.hp_loss) for o in outs if o.outcome == "won"]
+        mean_loss_won = round(sum(won_losses) / len(won_losses), 3) if won_losses else None
+        summaries.append({
+            "rank_beam": k,
+            "card_index": int(cand["card_index"]),
+            "card_id": str(cand.get("card_id") or ""),
+            "card_name": str(cand.get("card_name") or ""),
+            "upgraded": bool(cand.get("upgraded")),
+            "cost": cand.get("cost"),
+            "card_type": str(cand.get("card_type") or ""),
+            "target_type": str(cand.get("target_type") or ""),
+            "target": cand.get("target"),
+            "beam_score": float(cand.get("beam_score", 0.0)),
+            "est_unblk": int(cand.get("est_unblk", 0)),
+            "trace": list(cand.get("trace") or []),
+            "n": s["n"],
+            "wins": s["wins"],
+            "wiped": s["wiped"],
+            "aborted": s["aborted"],
+            "errors": s["errors"],
+            "win_rate": s["win_rate"],
+            "win_se": s["win_se"],
+            "mean_hp_loss": s["mean_hp_loss"],
+            "hp_loss_se": s["hp_loss_se"],
+            "mean_hp_loss_if_won": mean_loss_won,
+            "mean_rounds": s["mean_rounds"],
+        })
+        if k == 0:
+            paired_vs_0.append({"cand_idx": 0, "n": s["n"], "win_delta": 0.0, "hp_loss_delta": 0.0, "hp_loss_se": 0.0, "t": 0.0})
+        else:
+            d = fr.paired_delta(outcomes_by_cand[0], outs)
+            d["cand_idx"] = k
+            paired_vs_0.append(d)
+
+    # Best raw CRN candidate (for Route B labels, without conservative flip margin)
+    best_raw_idx = max(
+        range(len(summaries)),
+        key=lambda k: (summaries[k]["win_rate"], -summaries[k]["mean_hp_loss"], -k),
+    )
+
+    # Conservative ExIt selection (for Route A online evaluation)
+    b0 = summaries[0]
+    chosen_idx = 0
+    for k in range(1, len(summaries)):
+        ck = summaries[k]
+        if ck["errors"] > 0 or ck["aborted"] > 0:
+            continue
+        best_c = summaries[chosen_idx]
+        if ck["win_rate"] > best_c["win_rate"] + 1e-9:
+            if ck["win_rate"] > b0["win_rate"] + min_win_margin + 1e-9:
+                chosen_idx = k
+        elif abs(ck["win_rate"] - b0["win_rate"]) <= 1e-9 and abs(ck["win_rate"] - best_c["win_rate"]) <= 1e-9:
+            if paired_vs_0[k]["hp_loss_delta"] <= -min_hp_margin:
+                if chosen_idx == 0 or ck["mean_hp_loss"] < best_c["mean_hp_loss"] - 1e-9:
+                    chosen_idx = k
+
+    return {
+        "summaries": summaries,
+        "paired_vs_beam0": paired_vs_0,
+        "best_crn_idx": best_raw_idx,
+        "chosen_idx": chosen_idx,
+        "flipped_from_beam0": chosen_idx != 0,
+    }
+
+
+def _extract_turn_decision_and_candidates(
+    raw_state: Dict[str, Any],
+    hydrator: hs.CatalogHydrator,
+    ch_title: str,
+    ascension: int,
+    seed: str,
+    *,
+    cards_played_this_turn: int,
+    attacks_played_this_turn: int,
+    top_k: int,
+) -> Tuple[Dict[str, Any], Dict[str, int], Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
+    """Run pure-heuristic `handle_combat` in dry-run intercept mode to get fallback action + Top-K Beam candidates."""
+    adapted, ent_to_idx = hs.adapt_combat_state(
+        raw_state,
+        hydrator,
+        ch_title,
+        ascension,
+        seed,
+        "v0.115.0",
+        cards_played_this_turn=cards_played_this_turn,
+        attacks_played_this_turn=attacks_played_this_turn,
+    )
+    hand_list = adapted["player"].get("hand") or []
+    captured: Dict[str, Any] = {"payload": None}
+
+    def _intercept(payload: Dict[str, Any]) -> Dict[str, Any]:
+        captured["payload"] = dict(payload)
+        return {"status": "ok"}
+
+    beam_details: Dict[str, Any] = {"_capture_top_k": int(top_k)} if top_k >= 2 else {}
+    orig_log = ce.log
+    ce.log = lambda *_a, **_kw: None
+    try:
+        ce.handle_combat(
+            adapted,
+            api_post_fn=_intercept,
+            yield_for_agent=False,
+            allow_proactive_potions=False,
+            beam_details=beam_details if top_k >= 2 else None,
+        )
+    finally:
+        ce.log = orig_log
+    payload = captured["payload"] or {"action": "end_turn"}
+    fallback_cmd = _resolve_action_to_sim_cmd(payload, hand_list, ent_to_idx)
+    return adapted, ent_to_idx, payload, fallback_cmd, beam_details
+
+
+def _make_child_controller(
+    first_cmd: Dict[str, Any],
+    hydrator: hs.CatalogHydrator,
+    ch_title: str,
+    ascension: int,
+    seed: str,
+    init_cards_played: int,
+    init_attacks_played: int,
+    init_last_card_id: str,
+    init_last_hand_ids: List[str],
+    init_last_adapted: Optional[Dict[str, Any]],
+) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
+    """Create a stateful per-child controller: play candidate first action, then pure heuristic to end."""
+    mem: Dict[str, Any] = {
+        "sent_first": False,
+        "last_round": -1,
+        "cards_played": init_cards_played,
+        "attacks_played": init_attacks_played,
+        "last_card_id": init_last_card_id,
+        "last_hand_ids": list(init_last_hand_ids),
+        "last_adapted": init_last_adapted,
+    }
+
+    def _step(state: Dict[str, Any]) -> Dict[str, Any]:
+        dec = state.get("decision", "")
+        if not mem["sent_first"]:
+            mem["sent_first"] = True
+            mem["last_round"] = int(state.get("round") or 1)
+            if first_cmd.get("cmd") == "action" and first_cmd.get("action") == "play_card":
+                c_idx = int((first_cmd.get("args") or {}).get("card_index", -1))
+                hand = state.get("hand") or []
+                if 0 <= c_idx < len(hand):
+                    raw_c = hand[c_idx]
+                    mem["cards_played"] += 1
+                    mem["last_card_id"] = hs.norm_id(raw_c.get("id") or "")
+                    if str(raw_c.get("type") or "") == "Attack":
+                        mem["attacks_played"] += 1
+            return first_cmd
+
+        if dec == "game_over":
+            return {"cmd": "quit"}
+        if dec == "card_reward":
+            alive = [e for e in (state.get("enemies") or []) if int(e.get("hp") or 0) > 0]
+            if not alive:
+                return {"cmd": "quit"}
+            return {"cmd": "action", "action": "skip_card_reward"}
+        if dec == "card_select":
+            sel_act, sel_indices = hs.choose_card_select_indices(
+                state,
+                hydrator,
+                character=ch_title,
+                last_played_card_id=mem["last_card_id"],
+                last_hand_ids=mem["last_hand_ids"],
+                last_combat_adapted_state=mem["last_adapted"],
+            )
+            if sel_act == "select_cards" and sel_indices:
+                return {"cmd": "action", "action": "select_cards", "args": {"indices": ",".join(str(i) for i in sel_indices)}}
+            return {"cmd": "action", "action": "skip_select"}
+        if dec == "bundle_select":
+            return {"cmd": "action", "action": "select_bundle", "args": {"bundle_index": 0}}
+        if dec != "combat_play":
+            return {"cmd": "quit"}
+
+        r_num = int(state.get("round") or 1)
+        if r_num != mem["last_round"]:
+            mem["last_round"] = r_num
+            mem["cards_played"] = 0
+            mem["attacks_played"] = 0
+
+        adapted, ent_to_idx, payload, sim_cmd, _ = _extract_turn_decision_and_candidates(
+            state,
+            hydrator,
+            ch_title,
+            ascension,
+            seed,
+            cards_played_this_turn=mem["cards_played"],
+            attacks_played_this_turn=mem["attacks_played"],
+            top_k=0,
+        )
+        hand_list = adapted["player"].get("hand") or []
+        mem["last_hand_ids"] = [str(c.get("id") or "") for c in hand_list]
+        mem["last_adapted"] = adapted
+        if payload.get("action") == "play_card":
+            c_idx = int(payload.get("card_index", -1))
+            co = next((c for c in hand_list if int(c.get("index", -1)) == c_idx), None)
+            mem["cards_played"] += 1
+            if co:
+                mem["last_card_id"] = str(co.get("id") or "")
+                if co.get("type") == "Attack":
+                    mem["attacks_played"] += 1
+        return sim_cmd
+
+    return _step
+
+
+def _run_fork_batch(
+    cli: fr.ForkHeadlessClient,
+    seeds: Sequence[int],
+    controller_factory: Callable[[int, int], Callable[[Dict[str, Any]], Dict[str, Any]]],
+    *,
+    tag: int,
+    max_steps_per_child: int = 240,
+    io_timeout_sec: float = 45.0,
+) -> Tuple[List[fr.RolloutOutcome], Dict[str, Any]]:
+    """Run one wave of OS-forked children with independent per-child stateful controllers."""
+    t0 = time.perf_counter()
+    n = len(seeds)
+    if n == 0:
+        return [], {"n": 0, "fork_ms": 0.0, "total_ms": 0.0}
+
+    with tempfile.TemporaryDirectory(prefix="sts2_ex_") as tmpdir:
+        sock_path = os.path.join(tmpdir, "s.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            srv.bind(sock_path)
+            srv.listen(min(256, max(16, n * 2)))
+            srv.setblocking(False)
+
+            fork_resp = cli.send({
+                "cmd": "fork_serve",
+                "socket_path": sock_path,
+                "seeds": [int(s) for s in seeds],
+                "mode": "resample",
+                "known_top": 0,
+                "known_bottom": 0,
+                "die_with_parent": True,
+                "tag": int(tag),
+            })
+            if fork_resp.get("type") != "forked":
+                raise RuntimeError(f"fork_serve failed: {fork_resp}")
+            t_forked = time.perf_counter()
+            child_pids: List[int] = list(fork_resp.get("child_pids") or [])
+
+            conns: Dict[socket.socket, Dict[str, Any]] = {}
+            outcomes: Dict[int, fr.RolloutOutcome] = {}
+            deadline = time.monotonic() + io_timeout_sec
+
+            try:
+                while len(outcomes) < n:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    wait_fds: List[socket.socket] = list(conns.keys())
+                    if len(conns) + len(outcomes) < n:
+                        wait_fds.append(srv)
+                    if not wait_fds:
+                        break
+                    readable, _, _ = select.select(wait_fds, [], [], min(rem, 0.5))
+                    for s in readable:
+                        if s is srv:
+                            while True:
+                                try:
+                                    conn, _ = srv.accept()
+                                except BlockingIOError:
+                                    break
+                                conn.setblocking(False)
+                                conns[conn] = {"buf": bytearray(), "index": -1, "seed": 0, "pid": 0, "steps": 0, "ctrl": None, "last_err": ""}
+                            continue
+
+                        meta = conns.get(s)
+                        if meta is None:
+                            continue
+                        try:
+                            chunk = s.recv(65536)
+                        except BlockingIOError:
+                            continue
+                        except OSError as exc:
+                            idx = meta["index"]
+                            if idx >= 0 and idx not in outcomes:
+                                outcomes[idx] = fr.RolloutOutcome(
+                                    index=idx, child_pid=meta["pid"], seed=meta["seed"],
+                                    outcome="error", steps=meta["steps"], error=str(exc),
+                                )
+                            conns.pop(s, None)
+                            s.close()
+                            continue
+                        if not chunk:
+                            idx = meta["index"]
+                            if idx >= 0 and idx not in outcomes:
+                                outcomes[idx] = fr.RolloutOutcome(
+                                    index=idx, child_pid=meta["pid"], seed=meta["seed"],
+                                    outcome="error", steps=meta["steps"], error=meta["last_err"] or "unexpected EOF",
+                                )
+                            conns.pop(s, None)
+                            s.close()
+                            continue
+
+                        meta["buf"].extend(chunk)
+                        while True:
+                            nl = meta["buf"].find(b"\n")
+                            if nl < 0:
+                                break
+                            line = bytes(meta["buf"][:nl])
+                            del meta["buf"][: nl + 1]
+                            msg = json.loads(line.decode("utf-8"))
+                            mtype = msg.get("type", "")
+                            if mtype == "fork_hello":
+                                meta["index"] = int(msg["index"])
+                                meta["seed"] = int(msg["seed"])
+                                meta["pid"] = int(msg["child_pid"])
+                                meta["ctrl"] = controller_factory(meta["index"], meta["seed"])
+                                state = msg.get("state") or {}
+                            elif mtype == "fight_end":
+                                idx = int(msg.get("index", meta["index"]))
+                                out_name = str(msg.get("outcome", "error"))
+                                if meta["last_err"] and out_name == "aborted":
+                                    out_name = "error"
+                                outcomes[idx] = fr.RolloutOutcome(
+                                    index=idx,
+                                    child_pid=meta["pid"],
+                                    seed=meta["seed"],
+                                    outcome=out_name,
+                                    hp_start=int(msg.get("hp_start", 0)),
+                                    hp_end=int(msg.get("hp_end", 0)),
+                                    hp_delta=int(msg.get("hp_delta", 0)),
+                                    rounds=int(msg.get("rounds", 0)),
+                                    steps=meta["steps"],
+                                    error=meta["last_err"],
+                                )
+                                conns.pop(s, None)
+                                s.close()
+                                break
+                            elif mtype == "error":
+                                meta["last_err"] = str(msg.get("message", ""))
+                                s.sendall(b'{"cmd":"quit"}\n')
+                                break
+                            else:
+                                state = msg
+
+                            if meta["steps"] >= max_steps_per_child:
+                                cmd = {"cmd": "quit"}
+                            else:
+                                meta["steps"] += 1
+                                try:
+                                    cmd = meta["ctrl"](state)
+                                except Exception as exc:
+                                    meta["last_err"] = f"ctrl:{type(exc).__name__}: {exc}"
+                                    cmd = {"cmd": "quit"}
+                            s.sendall((json.dumps(cmd, separators=(",", ":")) + "\n").encode("utf-8"))
+            finally:
+                for c in list(conns.keys()):
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                for pid in child_pids:
+                    if any(o.child_pid == pid for o in outcomes.values()):
+                        continue
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+            for i, s_val in enumerate(seeds):
+                if i not in outcomes:
+                    pid = child_pids[i] if i < len(child_pids) else 0
+                    outcomes[i] = fr.RolloutOutcome(index=i, child_pid=pid, seed=int(s_val), outcome="truncated", error="timeout")
+        finally:
+            srv.close()
+
+    t_end = time.perf_counter()
+    return [outcomes[i] for i in range(n)], {
+        "n": n,
+        "fork_ms": round((t_forked - t0) * 1000.0, 2),
+        "total_ms": round((t_end - t0) * 1000.0, 2),
+        "abnormal_exits": int(fork_resp.get("abnormal_exits") or 0),
+    }
+
+
+def _evaluate_candidates_crn(
+    cli: fr.ForkHeadlessClient,
+    candidates: Sequence[Dict[str, Any]],
+    seeds: Sequence[int],
+    *,
+    batch_size: int,
+    ent_to_idx: Dict[str, int],
+    hydrator: hs.CatalogHydrator,
+    ch_title: str,
+    ascension: int,
+    scenario_seed: str,
+    cards_played_this_turn: int,
+    attacks_played_this_turn: int,
+    last_played_card_id: str,
+    last_hand_ids: List[str],
+    last_adapted: Optional[Dict[str, Any]],
+    tag_counter: List[int],
+    min_win_margin: float,
+    min_hp_margin: float,
+) -> Tuple[Dict[str, Any], float, int]:
+    """Fork CRN rollouts in `batch_size` waves for every candidate and return decision + timing."""
+    outcomes_by_cand: List[List[fr.RolloutOutcome]] = []
+    tot_ms = 0.0
+    total_fights = 0
+    for cand in candidates:
+        first_cmd = _candidate_to_sim_cmd(cand, ent_to_idx)
+        cand_outs: List[fr.RolloutOutcome] = []
+        for off in range(0, len(seeds), batch_size):
+            wave = seeds[off : off + batch_size]
+            tag_counter[0] += 1
+
+            def _mk_ctrl(_idx: int, _sd: int, _fc: Dict[str, Any] = first_cmd) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
+                return _make_child_controller(
+                    _fc,
+                    hydrator,
+                    ch_title,
+                    ascension,
+                    scenario_seed,
+                    cards_played_this_turn,
+                    attacks_played_this_turn,
+                    last_played_card_id,
+                    last_hand_ids,
+                    last_adapted,
+                )
+
+            wave_outs, wave_meta = _run_fork_batch(cli, wave, _mk_ctrl, tag=tag_counter[0])
+            cand_outs.extend(wave_outs)
+            tot_ms += float(wave_meta.get("total_ms") or 0.0)
+            total_fights += len(wave)
+        outcomes_by_cand.append(cand_outs)
+
+    decision = choose_best_candidate_from_rollouts(
+        candidates,
+        outcomes_by_cand,
+        min_win_margin=min_win_margin,
+        min_hp_margin=min_hp_margin,
+    )
+    return decision, tot_ms, total_fights
+
+
+def _enter_scenario(cli: fr.ForkHeadlessClient, sc: Dict[str, Any]) -> Dict[str, Any]:
+    ch = str(sc["character"]).lower()
+    r0 = cli.send({"cmd": "start_run", "character": ch, "ascension": int(sc["ascension"]), "seed": sc["seed"]})
+    if r0.get("type") == "error":
+        raise RuntimeError(f"start_run: {r0.get('message')}")
+    sp = cli.send({
+        "cmd": "set_player",
+        "hp": int(sc["hp_before"]),
+        "max_hp": int(sc["max_hp"]),
+        "gold": int(sc.get("gold") or 0),
+        "relics": list(sc.get("relics") or []),
+        "deck": list(sc.get("deck") or []),
+        "potions": [],
+    })
+    if sp.get("type") == "error":
+        raise RuntimeError(f"set_player: {sp.get('message')}")
+    st = cli.send({"cmd": "enter_room", "type": sc["room_type"], "encounter": sc["encounter_id"]})
+    if st.get("type") == "error":
+        raise RuntimeError(f"enter_room: {st.get('message')}")
+    return st
+
+
+def run_scenario(
+    cli: fr.ForkHeadlessClient,
+    sc: Dict[str, Any],
+    hydrator: hs.CatalogHydrator,
+    *,
+    mode: str,  # "baseline" | "exit_topk" | "labels"
+    top_k: int,
+    rollouts: int,
+    batch_size: int,
+    min_win_margin: float,
+    min_hp_margin: float,
+    max_turns_per_fight: int,
+    tag_counter: List[int],
+    label_fp: Optional[Any] = None,
+) -> Dict[str, Any]:
+    t0 = time.monotonic()
+    ch = str(sc["character"]).lower()
+    ch_title = ch.capitalize()
+    asc = int(sc["ascension"])
+    state = _enter_scenario(cli, sc)
+
+    last_round = -1
+    cards_played = 0
+    attacks_played = 0
+    last_card_id = ""
+    last_hand_ids: List[str] = []
+    last_adapted: Optional[Dict[str, Any]] = None
+    died = False
+    won = False
+    steps = 0
+    decision_idx = 0
+    forked_turns = 0
+    flipped_turns = 0
+    fork_total_ms = 0.0
+    fork_fights = 0
+    labels_written = 0
+
+    while steps < 240:
+        steps += 1
+        dec = state.get("decision")
+        if dec == "game_over":
+            died = True
+            break
+        if dec in ("rewards", "map_select", "rest_site", "shop", "event_choice"):
+            won = True
+            break
+        if dec == "card_reward":
+            alive = [e for e in (state.get("enemies") or []) if int(e.get("hp") or 0) > 0]
+            if not alive:
+                won = True
+                break
+            state = cli.send({"cmd": "action", "action": "skip_card_reward"})
+            continue
+        if dec == "card_select":
+            sel_act, sel_indices = hs.choose_card_select_indices(
+                state,
+                hydrator,
+                character=ch_title,
+                last_played_card_id=last_card_id,
+                last_hand_ids=last_hand_ids,
+                last_combat_adapted_state=last_adapted,
+            )
+            if sel_act == "select_cards" and sel_indices:
+                state = cli.send({"cmd": "action", "action": "select_cards", "args": {"indices": ",".join(str(i) for i in sel_indices)}})
+            else:
+                state = cli.send({"cmd": "action", "action": "skip_select"})
+            continue
+        if dec == "bundle_select":
+            state = cli.send({"cmd": "action", "action": "select_bundle", "args": {"bundle_index": 0}})
+            continue
+        if dec != "combat_play":
+            state = cli.send({"cmd": "action", "action": "proceed"})
+            continue
+
+        r_num = int(state.get("round") or 1)
+        if r_num != last_round:
+            last_round = r_num
+            cards_played = 0
+            attacks_played = 0
+
+        use_beam_cap = top_k if mode in ("exit_topk", "labels") else 0
+        adapted, ent_to_idx, payload, fallback_cmd, b_details = _extract_turn_decision_and_candidates(
+            state,
+            hydrator,
+            ch_title,
+            asc,
+            sc["seed"],
+            cards_played_this_turn=cards_played,
+            attacks_played_this_turn=attacks_played,
+            top_k=use_beam_cap,
+        )
+        hand_list = adapted["player"].get("hand") or []
+        last_hand_ids = [str(c.get("id") or "") for c in hand_list]
+        last_adapted = adapted
+        chosen_cmd = fallback_cmd
+        chosen_card_idx: Optional[int] = int(payload["card_index"]) if payload.get("action") == "play_card" else None
+
+        cands = list(b_details.get("top_candidates") or [])
+        can_fork = (
+            mode in ("exit_topk", "labels")
+            and len(cands) >= 2
+            and not bool(b_details.get("has_guaranteed_lethal"))
+            and (max_turns_per_fight <= 0 or forked_turns < max_turns_per_fight)
+        )
+        if can_fork:
+            decision_idx += 1
+            forked_turns += 1
+            seeds = _derive_crn_seeds(sc["scenario_id"], r_num, decision_idx, rollouts)
+            crn_res, f_ms, n_fights = _evaluate_candidates_crn(
+                cli,
+                cands,
+                seeds,
+                batch_size=batch_size,
+                ent_to_idx=ent_to_idx,
+                hydrator=hydrator,
+                ch_title=ch_title,
+                ascension=asc,
+                scenario_seed=sc["seed"],
+                cards_played_this_turn=cards_played,
+                attacks_played_this_turn=attacks_played,
+                last_played_card_id=last_card_id,
+                last_hand_ids=last_hand_ids,
+                last_adapted=last_adapted,
+                tag_counter=tag_counter,
+                min_win_margin=min_win_margin,
+                min_hp_margin=min_hp_margin,
+            )
+            fork_total_ms += f_ms
+            fork_fights += n_fights
+
+            if label_fp is not None:
+                snap = cv.extract_turn_snapshot_from_adapted_state(adapted)
+                rec = {
+                    "record_type": "fork_crn_turn_labels",
+                    "build_id": "v0.115.0",
+                    "scenario_id": sc["scenario_id"],
+                    "character": ch.upper(),
+                    "act": int(sc["act"]),
+                    "room_type": str(sc["room_type"]),
+                    "encounter_id": str(sc["encounter_id"]),
+                    "round": r_num,
+                    "decision_idx": decision_idx,
+                    "hp_before_turn": int((state.get("player") or {}).get("hp") or 0),
+                    "max_hp": int((state.get("player") or {}).get("max_hp") or sc["max_hp"]),
+                    "energy": int(state.get("energy") or 0),
+                    "stars": int(state.get("stars") or 0),
+                    "seeds": seeds,
+                    "turn_snapshot": snap,
+                    "candidates": crn_res["summaries"],
+                    "paired_vs_beam0": crn_res["paired_vs_beam0"],
+                    "best_crn_idx": crn_res["best_crn_idx"],
+                    "chosen_idx": crn_res["chosen_idx"],
+                    "flipped_from_beam0": crn_res["flipped_from_beam0"],
+                }
+                label_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                label_fp.flush()
+                labels_written += 1
+
+            if mode == "exit_topk" and crn_res["flipped_from_beam0"]:
+                flipped_turns += 1
+                win_cand = cands[crn_res["chosen_idx"]]
+                chosen_cmd = _candidate_to_sim_cmd(win_cand, ent_to_idx)
+                chosen_card_idx = int(win_cand["card_index"])
+
+        resp = cli.send(chosen_cmd)
+        if resp.get("type") == "error":
+            if chosen_cmd != fallback_cmd:
+                resp = cli.send(fallback_cmd)
+                chosen_card_idx = int(payload["card_index"]) if payload.get("action") == "play_card" else None
+            if resp.get("type") == "error":
+                raise RuntimeError(f"action error ({chosen_cmd}): {resp.get('message')}")
+        if chosen_cmd.get("action") == "play_card" and chosen_card_idx is not None:
+            co = next((c for c in hand_list if int(c.get("index", -1)) == chosen_card_idx), None)
+            cards_played += 1
+            if co:
+                last_card_id = str(co.get("id") or "")
+                if co.get("type") == "Attack":
+                    attacks_played += 1
+        state = resp
+
+    if not died and not won:
+        raise RuntimeError(f"max_steps_exceeded(last_dec={state.get('decision')})")
+
+    hp_after = 0 if died else max(0, int((state.get("player") or {}).get("hp") or 0))
+    hp_loss = int(sc["hp_before"]) if died else max(0, int(sc["hp_before"]) - hp_after)
+    return {
+        "scenario_id": sc["scenario_id"],
+        "mode": mode,
+        "character": ch,
+        "act": int(sc["act"]),
+        "room_type": str(sc["room_type"]),
+        "encounter_id": str(sc["encounter_id"]),
+        "hp_before": int(sc["hp_before"]),
+        "died": died,
+        "hp_loss": hp_loss,
+        "turns": last_round,
+        "forked_turns": forked_turns,
+        "flipped_turns": flipped_turns,
+        "fork_fights": fork_fights,
+        "fork_ms": round(fork_total_ms, 1),
+        "labels_written": labels_written,
+        "wall_sec": round(time.monotonic() - t0, 2),
+        "human_died": bool(sc.get("human_died")),
+        "human_hp_loss": int(sc.get("human_hp_loss") or 0),
+        "human_used_potion": bool(sc.get("human_used_potion")),
+    }
+
+
+def _load_scenarios(bench_path: str, room_types: str, characters: str, limit: int, done_ids: set[str]) -> List[Dict[str, Any]]:
+    want_rooms = {r.strip().lower() for r in room_types.split(",") if r.strip()}
+    want_chars = {c.strip().lower() for c in characters.split(",") if c.strip()} if characters.upper() != "ALL" else set()
+    rows: List[Dict[str, Any]] = []
+    with open(bench_path, "r", encoding="utf-8") as fp:
+        for line in fp:
+            line = line.strip()
+            if not line:
+                continue
+            sc = json.loads(line)
+            if want_rooms and str(sc.get("room_type") or "").lower() not in want_rooms:
+                continue
+            if want_chars and str(sc.get("character") or "").lower() not in want_chars:
+                continue
+            if sc["scenario_id"] in done_ids:
+                continue
+            rows.append(sc)
+            if limit > 0 and len(rows) >= limit:
+                break
+    return rows
+
+
+def summarize_paired_eval(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    by_id_b = {r["scenario_id"]: r for r in rows if r.get("mode") == "baseline" and not r.get("error")}
+    by_id_e = {r["scenario_id"]: r for r in rows if r.get("mode") == "exit_topk" and not r.get("error")}
+    shared = sorted(set(by_id_b.keys()) & set(by_id_e.keys()))
+    n = len(shared)
+    if n == 0:
+        return {"n": 0}
+    w_b = sum(0 if by_id_b[s]["died"] else 1 for s in shared)
+    w_e = sum(0 if by_id_e[s]["died"] else 1 for s in shared)
+    diffs = [float(by_id_e[s]["hp_loss"] - by_id_b[s]["hp_loss"]) for s in shared]
+    mean_d = sum(diffs) / float(n)
+    var_d = sum((x - mean_d) ** 2 for x in diffs) / float(n - 1) if n > 1 else 0.0
+    se_d = math.sqrt(var_d / float(n)) if n > 1 else 0.0
+    wins_vs = sum(1 for s in shared if (not by_id_e[s]["died"] and by_id_b[s]["died"]) or (by_id_e[s]["died"] == by_id_b[s]["died"] and by_id_e[s]["hp_loss"] < by_id_b[s]["hp_loss"]))
+    loss_vs = sum(1 for s in shared if (by_id_e[s]["died"] and not by_id_b[s]["died"]) or (by_id_e[s]["died"] == by_id_b[s]["died"] and by_id_e[s]["hp_loss"] > by_id_b[s]["hp_loss"]))
+    forked_t = sum(int(by_id_e[s].get("forked_turns") or 0) for s in shared)
+    flipped_t = sum(int(by_id_e[s].get("flipped_turns") or 0) for s in shared)
+    return {
+        "n": n,
+        "base_win_rate": round(w_b / float(n), 4),
+        "exit_win_rate": round(w_e / float(n), 4),
+        "win_delta_pp": round((w_e - w_b) * 100.0 / float(n), 2),
+        "base_mean_hp_loss": round(sum(by_id_b[s]["hp_loss"] for s in shared) / float(n), 2),
+        "exit_mean_hp_loss": round(sum(by_id_e[s]["hp_loss"] for s in shared) / float(n), 2),
+        "hp_loss_delta": round(mean_d, 2),
+        "hp_loss_se": round(se_d, 2),
+        "t": round(mean_d / se_d, 2) if se_d > 1e-9 else 0.0,
+        "wlt": f"{wins_vs}W/{loss_vs}L/{n - wins_vs - loss_vs}T",
+        "forked_turns": forked_t,
+        "flipped_turns": flipped_t,
+        "flip_rate": round(flipped_t / float(forked_t), 3) if forked_t else 0.0,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="ExIt Top-K Beam lookahead & CRN combat label collector")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def _common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--bench", default=DEFAULT_BENCH)
+        p.add_argument("--catalog", default=DEFAULT_CATALOG)
+        p.add_argument("--room-types", default="elite,boss", help="Comma-separated room types")
+        p.add_argument("--characters", default="ALL", help="Comma-separated characters or ALL")
+        p.add_argument("--limit", type=int, default=0, help="Max scenarios to run (0=all)")
+        p.add_argument("--top-k", type=int, default=4, help="Top-K distinct first actions from Beam")
+        p.add_argument("--rollouts", type=int, default=8, help="CRN reshuffled worlds per candidate")
+        p.add_argument("--batch-size", type=int, default=4, help="Concurrent forked children per wave (4 vCPU sweet spot: 4-8)")
+        p.add_argument("--min-win-margin", type=float, default=0.0)
+        p.add_argument("--min-hp-margin", type=float, default=1.0)
+        p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked turns per fight (0=unlimited)")
+        p.add_argument("--dotnet-bin", default="dotnet")
+        p.add_argument("--out", required=True, help="Output JSONL path")
+
+    p_eval = sub.add_parser("eval", help="Paired baseline vs ExIt Top-K CRN evaluation")
+    _common(p_eval)
+    p_eval.add_argument("--dump-labels", default="", help="Optional JSONL path to emit CRN labels simultaneously")
+
+    p_lbl = sub.add_parser("labels", help="Collect de-censored CRN paired labels under baseline play")
+    _common(p_lbl)
+
+    args = ap.parse_args()
+    if platform.system() != "Linux":
+        print(f"[fork_exit] ERROR: OS fork(2) requires Linux (current OS: {platform.system()})", file=sys.stderr)
+        return 2
+
+    hydrator = hs.CatalogHydrator(args.catalog)
+    scenarios = _load_scenarios(args.bench, args.room_types, args.characters, args.limit, set())
+    print(f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size}")
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    label_path = args.out if args.cmd == "labels" else args.dump_labels
+    if label_path:
+        os.makedirs(os.path.dirname(os.path.abspath(label_path)), exist_ok=True)
+
+    tag_counter = [0]
+    eval_rows: List[Dict[str, Any]] = []
+    with fr.ForkHeadlessClient(dotnet_bin=args.dotnet_bin, fork_env=True, timeout_sec=30.0) as cli:
+        init_res = cli.send({"cmd": "fork_init"})
+        if not init_res.get("ok"):
+            raise RuntimeError(f"fork_init failed: {init_res}")
+
+        label_fp = open(label_path, "a", encoding="utf-8") if label_path else None
+        out_fp = open(args.out, "w", encoding="utf-8") if args.cmd == "eval" else None
+        try:
+            for i, sc in enumerate(scenarios, start=1):
+                if args.cmd == "labels":
+                    try:
+                        res = run_scenario(
+                            cli, sc, hydrator,
+                            mode="labels",
+                            top_k=args.top_k,
+                            rollouts=args.rollouts,
+                            batch_size=args.batch_size,
+                            min_win_margin=args.min_win_margin,
+                            min_hp_margin=args.min_hp_margin,
+                            max_turns_per_fight=args.max_turns_per_fight,
+                            tag_counter=tag_counter,
+                            label_fp=label_fp,
+                        )
+                        print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} forked={res['forked_turns']} fights={res['fork_fights']} labels={res['labels_written']} wall={res['wall_sec']}s")
+                    except Exception as exc:
+                        print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} ERROR: {exc}", file=sys.stderr)
+                else:
+                    try:
+                        rb = run_scenario(
+                            cli, sc, hydrator,
+                            mode="baseline",
+                            top_k=0,
+                            rollouts=0,
+                            batch_size=args.batch_size,
+                            min_win_margin=args.min_win_margin,
+                            min_hp_margin=args.min_hp_margin,
+                            max_turns_per_fight=0,
+                            tag_counter=tag_counter,
+                        )
+                        re_ = run_scenario(
+                            cli, sc, hydrator,
+                            mode="exit_topk",
+                            top_k=args.top_k,
+                            rollouts=args.rollouts,
+                            batch_size=args.batch_size,
+                            min_win_margin=args.min_win_margin,
+                            min_hp_margin=args.min_hp_margin,
+                            max_turns_per_fight=args.max_turns_per_fight,
+                            tag_counter=tag_counter,
+                            label_fp=label_fp,
+                        )
+                        for r in (rb, re_):
+                            eval_rows.append(r)
+                            if out_fp is not None:
+                                out_fp.write(json.dumps(r, ensure_ascii=False) + "\n")
+                                out_fp.flush()
+                        print(
+                            f"[{i}/{len(scenarios)}] {sc['scenario_id']} "
+                            f"base={'DEAD' if rb['died'] else rb['hp_loss']} vs "
+                            f"exit={'DEAD' if re_['died'] else re_['hp_loss']} "
+                            f"flips={re_['flipped_turns']}/{re_['forked_turns']} "
+                            f"fights={re_['fork_fights']} wall={re_['wall_sec']}s"
+                        )
+                    except Exception as exc:
+                        print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} ERROR: {exc}", file=sys.stderr)
+                        err_row = {"scenario_id": sc["scenario_id"], "error": str(exc)}
+                        if out_fp is not None:
+                            out_fp.write(json.dumps(err_row, ensure_ascii=False) + "\n")
+                            out_fp.flush()
+        finally:
+            if label_fp is not None:
+                label_fp.close()
+            if out_fp is not None:
+                out_fp.close()
+
+    if args.cmd == "eval":
+        summ = summarize_paired_eval(eval_rows)
+        print(f"[fork_exit] PAIRED SUMMARY: {json.dumps(summ, ensure_ascii=False)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

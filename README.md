@@ -137,6 +137,7 @@ python3 -u autoplay.py 10
 ├── scripts/
 │   ├── combat_bench.py                      # Act 1–3 均衡纯战斗空降基准构建与评测器（复用 Spire Codex 逐层重构与 Sts2Headless `set_player` + `enter_room`，零触碰局外 ML）
 │   ├── fork_rollout.py                      # Sts2Headless Linux `fork(2)` + 公平重洗牌 `CombatResampler` 客户端与自检器（AF_UNIX 多子进程并发 CRN rollout，复用 `SpireHost.Search` 方案）
+│   ├── fork_exit.py                         # 基于 `fork_serve` 的 ExIt Top-K Beam 前瞻求解器（`eval`）与去删失 CRN 战斗标签采集器（`labels`）
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
 │   ├── export_catalog.py                    # 从 /api/v1/catalog 导出当前版本全量 ModelDb 静态真值
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
@@ -148,7 +149,7 @@ python3 -u autoplay.py 10
 │   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（6 职业含 Fool、解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3）
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
 │   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
-├── tests/                                   # 离线全链路回归测试套件（657 项通过 / 5 项因归档非战斗 ML 权重跳过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（661 项通过 / 5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓（含 `scripts/`）STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
