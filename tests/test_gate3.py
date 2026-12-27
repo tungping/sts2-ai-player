@@ -221,14 +221,16 @@ class TestGate3(unittest.TestCase):
         iron_shackles = evaluate_card(shackles, character="Ironclad")
         self.assertGreater(silent_shackles, iron_shackles)
 
-        # VAKUU -> DISTINGUISHED_CAPE
-        opt_cape = {"relic_name": "DISTINGUISHED_CAPE", "title": "Distinguished Cape", "description": "Lose 9 Max HP. Add 3 Apparitions to your deck."}
-
-        score_66_hp = evaluate_ancient_option(opt_cape, "VAKUU", act=3, character="Necrobinder", player={"max_hp": 66, "hp": 55})
+        # VAKUU -> SERE_TALON (v0.115.0 catalog: lose 9 Max HP, add 3 Wishes) & DISTINGUISHED_CAPE (2 random Curses + 3 Apparitions)
+        opt_talon = {"relic_name": "SERE_TALON", "title": "Sere Talon", "description": "Upon pickup, lose 9 Max HP. Add 3 Wishes to your Deck."}
+        score_66_hp = evaluate_ancient_option(opt_talon, "VAKUU", act=3, character="Necrobinder", player={"max_hp": 66, "hp": 55})
         self.assertGreaterEqual(score_66_hp, 115.0)
 
-        score_42_hp = evaluate_ancient_option(opt_cape, "VAKUU", act=3, character="Necrobinder", player={"max_hp": 42, "hp": 30})
+        score_42_hp = evaluate_ancient_option(opt_talon, "VAKUU", act=3, character="Necrobinder", player={"max_hp": 42, "hp": 30})
         self.assertLess(score_42_hp, 0.0)
+
+        opt_cape = {"relic_name": "DISTINGUISHED_CAPE", "title": "Distinguished Cape", "description": "Upon pickup, add 2 random Curses and 3 Apparitions to your Deck."}
+        self.assertEqual(evaluate_ancient_option(opt_cape, "VAKUU", act=3, character="Necrobinder", player={"max_hp": 42, "hp": 30}), 65)
 
     def test_5_thieving_hopper_purge_closure(self):
         """

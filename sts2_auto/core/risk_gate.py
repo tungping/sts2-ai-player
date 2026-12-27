@@ -503,6 +503,20 @@ class RiskGateModel:
             if gkey in seen_keys:
                 continue
             seen_keys.add(gkey)
+            # Skip unremovable cards (e.g. Eternal / Ascender's Bane / Quest / Guilty) so shop removal never targets them.
+            _c_desc_l = str(c.get("description") or "").lower()
+            _c_kws_l = " ".join(
+                str(k.get("name") or k.get("id") or "" if isinstance(k, dict) else k).lower()
+                for k in (c.get("keywords") or [])
+            )
+            if (
+                cid in ("ASCENDERS_BANE", "GUILTY")
+                or "eternal" in _c_desc_l
+                or "eternal" in _c_kws_l
+                or "cannot be removed" in _c_desc_l
+                or ctype.strip().lower() == "quest"
+            ):
+                continue
             # Lower priority number evaluated first
             if fe.is_status_or_curse_id(cid, ctype):
                 prio = 0
@@ -851,7 +865,14 @@ def evaluate_rest_vs_smith(
         for c in smith_deck:
             if not (c.get("is_upgraded") or c.get("upgraded")):
                 cid = str(c.get("id") or "").upper()
-                if not cid.startswith("STRIKE_") and not cid.startswith("DEFEND_"):
+                ctype = str(c.get("type") or "").strip().lower()
+                if (
+                    not cid.startswith("STRIKE_")
+                    and not cid.startswith("DEFEND_")
+                    and ctype not in ("curse", "status", "quest")
+                    and cid != "ASCENDERS_BANE"
+                    and c.get("is_upgradable", True) is not False
+                ):
                     c["is_upgraded"] = True
                     c["upgraded"] = True
                     upgraded_name = str(c.get("name") or cid)

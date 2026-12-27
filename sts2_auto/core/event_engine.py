@@ -1009,9 +1009,11 @@ def evaluate_ancient_option(opt, event_id, act, character, player):
             score = 100
         elif "BLOOD_SOAKED_ROSE" in relic_name:
             score = 95 if hp_pct >= 0.70 else 40
-        elif "SERE_TALON" in relic_name:
-            score = 65
         elif "DISTINGUISHED_CAPE" in relic_name:
+            # Catalog v0.115.0: add 2 random Curses and 3 Apparitions (no Max HP loss)
+            score = 65
+        elif "SERE_TALON" in relic_name:
+            # Catalog v0.115.0: lose 9 Max HP, add 3 Wishes
             cur_max_hp = int(player.get("max_hp", 66)) if isinstance(player, dict) else 66
             post_max_hp = cur_max_hp - 9
             if post_max_hp < 36:
