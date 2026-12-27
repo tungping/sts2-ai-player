@@ -6958,6 +6958,12 @@ def _expand_sim_beam_candidates(
                 new_orbit_energy_spent += _e_spent_orbit
             if norm_cid == "ORBIT":
                 new_orbit_amt += 1 * replay_mult
+            # SubroutinePower (STS2 v0.115.0): whenever you play a Power, gain +Amount Energy.
+            new_subroutine_amt = int(sim.get("subroutine_amt") or 0)
+            if ctype == "Power" and new_subroutine_amt > 0:
+                rem_e += new_subroutine_amt
+            if norm_cid == "SUBROUTINE":
+                new_subroutine_amt += 1 * replay_mult
             new_reflect_turns = int(sim.get("reflect_turns") or 0)
             if norm_cid == "REFLECT":
                 new_reflect_turns += 1 * replay_mult
@@ -7558,6 +7564,33 @@ def _expand_sim_beam_candidates(
                 )
                 if _rem_nm_hp_bm >= 40:
                     util += min(110.0, _rem_nm_hp_bm * 0.45) * replay_mult
+            # Long-fight persistent Power engines (zero immediate dmg/blk in 1-turn Beam Search otherwise)
+            if norm_cid in ("SUBROUTINE", "ORBIT", "TYRANNY", "SPECTRUM_SHIFT"):
+                _rem_nm_hp_pow = sum(
+                    max(0, int(hen.get("hp") or 0))
+                    for hen in new_enemies
+                    if not hen.get("is_minion")
+                )
+                if norm_cid == "SUBROUTINE" and _rem_nm_hp_pow >= 40:
+                    _rem_p_hand = sum(
+                        1 for idx2 in sim["remaining"]
+                        if idx2 != c_idx and str(playable_cards[idx2].get("type") or "") == "Power"
+                    )
+                    _other_p_pile = sum(
+                        1 for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict) and str(dc.get("type") or "") == "Power"
+                    )
+                    util += (min(26.0, 6.0 * (_rem_p_hand + _other_p_pile)) + (8.0 if _rem_p_hand > 0 else 0.0)) * replay_mult
+                elif norm_cid == "ORBIT" and _rem_nm_hp_pow >= 40:
+                    util += min(34.0, _rem_nm_hp_pow * 0.22) * replay_mult
+                elif norm_cid == "TYRANNY" and _rem_nm_hp_pow >= 40:
+                    util += min(36.0, _rem_nm_hp_pow * 0.25) * replay_mult
+                elif (
+                    norm_cid == "SPECTRUM_SHIFT"
+                    and _rem_nm_hp_pow >= 50
+                    and not (player_has_relic(player, "RUNIC_PYRAMID") or get_player_status_amount(player, "WELL_LAID_PLANS") > 0)
+                ):
+                    util += min(26.0, _rem_nm_hp_pow * 0.16) * replay_mult
             # Beat Down: plays up to 3 random Attacks from discard pile
             if norm_cid == "BEAT_DOWN" or ("play 3 random attacks" in desc_low and "discard pile" in desc_low):
                 _disc_atks = [
@@ -9725,6 +9758,7 @@ def _expand_sim_beam_candidates(
                 "ki_verse_charges": new_ki_verse_charges,
                 "orbit_amt": new_orbit_amt,
                 "orbit_energy_spent": new_orbit_energy_spent,
+                "subroutine_amt": new_subroutine_amt,
                 "reflect_turns": new_reflect_turns,
                 "pw_plays": new_pw_plays,
                 "quietus_bonus_mult": new_quietus_mult,
@@ -10481,6 +10515,7 @@ def _beam_search_best_turn_action_impl(
         "ki_verse_charges": get_player_status_amount(player, "KI_VERSE") if player else 0,
         "orbit_amt": get_player_status_amount(player, "ORBIT") if player else 0,
         "orbit_energy_spent": 0,
+        "subroutine_amt": get_player_status_amount(player, "SUBROUTINE") if player else 0,
         "reflect_turns": get_player_status_amount(player, "REFLECT") if player else 0,
         "pw_plays": 0,
         "quietus_bonus_mult": 1,

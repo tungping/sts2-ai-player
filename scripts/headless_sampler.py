@@ -95,6 +95,7 @@ _TRANSFORM_TRIGGER_CARDS = frozenset({
 _TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
     "HEADBUTT",
     "HOLOGRAM",
+    "PHOTON_CUT",
     "THINKING_AHEAD",
 })
 
@@ -1338,7 +1339,12 @@ def choose_card_select_indices(
                 return ("select_cards", chosen) if chosen else ("skip_select", [])
             return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
 
-        if trig in _DISCARD_TRIGGER_CARDS or (looks_like_hand and trig not in _TO_DRAW_PILE_TRIGGER_CARDS and len(cards) != 3):
+        _is_opening_optional_discard = (not trig and min_sel == 0 and max_sel >= len(cards))
+        if (
+            trig in _DISCARD_TRIGGER_CARDS
+            or _is_opening_optional_discard
+            or (looks_like_hand and trig not in _TO_DRAW_PILE_TRIGGER_CARDS and len(cards) != 3)
+        ):
             def _discard_prio(c: Dict[str, Any]) -> float:
                 cid = c["id"]
                 ctype = str(c.get("type") or "")
