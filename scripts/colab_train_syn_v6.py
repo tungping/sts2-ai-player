@@ -544,7 +544,7 @@ def main() -> int:
     ap.add_argument("--dataset-tar", required=True)
     ap.add_argument("--out-root", default="/content/r19_syn6_out")
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--preset", default="v6", choices=("v6", "v6e"))
+    ap.add_argument("--preset", default="v6", choices=("v6", "v6e", "v6f"))
     args = ap.parse_args()
 
     work_dir = "/content/r19_syn6_data"
@@ -552,7 +552,14 @@ def main() -> int:
     with tarfile.open(args.dataset_tar, "r:gz") as tf:
         tf.extractall(work_dir)
 
-    if args.preset == "v6e":
+    if args.preset == "v6f":
+        # Smooth lr=1e-3 cosine targeting the ep=03..06 peak discovered in v6e learning curves
+        arms = [
+            ("v6fa_pol3_lr1e3_e6_awr0", dict(w_explore=3.0, bal_power=0.35, a0_boost=1.4, lambda_awr=0.0, emb_wd=0.06, syn_wd=0.03, lr=1e-3, max_ep_adv=6, sel_mode="corr_exp", target_pred_std=1.15)),
+            ("v6fb_pol3_lr1e3_e6_awr005", dict(w_explore=3.0, bal_power=0.35, a0_boost=1.4, lambda_awr=0.05, emb_wd=0.06, syn_wd=0.03, lr=1e-3, max_ep_adv=6, sel_mode="corr_exp", target_pred_std=1.15)),
+            ("v6fc_pol3_lr1e3_e5_awr015", dict(w_explore=3.0, bal_power=0.30, a0_boost=1.0, lambda_awr=0.15, emb_wd=0.05, syn_wd=0.02, lr=1e-3, max_ep_adv=5, sel_mode="corr_exp", target_pred_std=1.15)),
+        ]
+    elif args.preset == "v6e":
         # Fixed pol_oh(3) + explore-only early stop + calibrated adv_scale + A0 rebalance
         arms = [
             ("v6ea_pol3_hexp_awr0", dict(w_explore=3.0, bal_power=0.35, a0_boost=1.4, lambda_awr=0.0, emb_wd=0.06, syn_wd=0.03, sel_mode="huber_exp", target_pred_std=1.25)),
