@@ -139,6 +139,7 @@ python3 -u autoplay.py 10
 │   └── colab_train_combat_value.ipynb       # Refine 1B Google Colab AI Pro 战斗叶节点价值模型 V_theta(s) 训练 Notebook
 ├── scripts/
 │   ├── combat_bench.py                      # Act 1–3 均衡纯战斗空降基准构建与评测器（复用 Spire Codex 逐层重构与 Sts2Headless `set_player` + `enter_room`，零触碰局外 ML）
+│   ├── fork_rollout.py                      # Sts2Headless Linux `fork(2)` + 公平重洗牌 `CombatResampler` 客户端与自检器（AF_UNIX 多子进程并发 CRN rollout，复用 `SpireHost.Search` 方案）
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
 │   ├── export_catalog.py                    # 从 /api/v1/catalog 导出当前版本全量 ModelDb 静态真值
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
@@ -158,7 +159,7 @@ python3 -u autoplay.py 10
 │   ├── colab_train_synergy_head.py          # Colab GPU 两阶段去混淆 Set-Attention + PMA 上尾联动模型 PyTorch 训练与 JSON 导出器
 │   ├── colab_train_r26_batch.py             # R26 全 6 职业 RG + CV + Synergy R6 + Syn v6 单会话 Colab T4 批量训练编排器
 │   └── colab_train_r2_batch.py              # 基于 google-colab-cli 的历史多职业云端批量训练编排脚本
-├── tests/                                   # 离线全链路回归测试套件（669 项全量通过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（672 项全量通过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓（含 `scripts/`）STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
