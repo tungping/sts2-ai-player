@@ -650,6 +650,8 @@ def analyze_deck_archetype(deck, character=""):
         "poison_appliers": 0,
         "discard_enablers": 0,
         "create_enablers": 0,
+        "create_forge_seen": False,
+        "create_payoffs": 0,
         "status_creators": 0,
         "status_payoffs": 0,
         "non_starter_orb_cards": 0,
@@ -704,7 +706,7 @@ def analyze_deck_archetype(deck, character=""):
             analysis["numeric_cost_cnt"] += 1
         if c_cost >= 2:
             analysis["high_cost_cards"] += 1
-        elif raw_c_str == "0":
+        elif raw_c_str == "0" and not is_status_or_curse_id(card_id, card_type) and "unplayable" not in desc:
             analysis["zero_cost_cards"] += 1
         if (
             bool(re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc))
@@ -754,14 +756,65 @@ def analyze_deck_archetype(deck, character=""):
             if analysis["discard_enablers"] >= 3:
                 analysis["synergies"].add("SILENT_DISCARD")
 
-        # True Card Creation enablers
-        if any(w in card_id for w in [
+        # True Card Creation enablers (IL-verified against sts2.dll AfterCardGeneratedForCombat / CardCmd.Transform).
+        # Excludes pure payoffs ("Whenever you create..."), BLADE_SYMPHONY (creator=null), and draw/discard tutors.
+        _CREATE_PAYOFF_IDS = {
+            "ARSENAL", "PILLAR_OF_CREATION", "ROCKET_PUNCH",
+            "SMOKESTACK", "TRASH_TO_TREASURE", "ALL_IS_WELL",
+        }
+        _CREATE_FORGE_IDS = {
+            "BEAT_INTO_SHAPE", "BIG_BANG", "BULWARK", "CONQUEROR",
+            "FURNACE", "HAMMER_TIME", "REFINE_BLADE", "SEEKING_EDGE",
+            "SPOILS_OF_BATTLE", "SUMMON_FORTH", "THE_SMITH", "WROUGHT_IN_WAR",
+        }
+        _CREATE_EXTRA_IDS = {
+            # Silent Shivs (excludes BLADE_SYMPHONY whose creator=null)
             "BLADE_DANCE", "CLOAK_AND_DAGGER", "INFINITE_BLADES", "STORM_OF_STEEL",
-            "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "LEADING_STRIKE", "SEVERANCE",
-            "CAPTURE_SPIRIT", "GRAVE_WARDEN", "DIRGE", "QUASAR", "MANIFEST_AUTHORITY",
-            "SPECTRUM_SHIFT", "CALL_OF_THE_VOID", "WHITE_NOISE", "CREATIVE_AI",
-            "INFERNAL_BLADE", "STOKE", "ANGER"
-        ]) or "add a " in desc or "create " in desc:
+            "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "LEADING_STRIKE", "BLADE_OF_INK",
+            "UP_MY_SLEEVE", "NIGHTMARE",
+            # Necrobinder Souls / generators
+            "CAPTURE_SPIRIT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE", "REAVE", "UNDEATH",
+            "GLIMPSE_BEYOND", "SEANCE", "SENTRY_MODE", "SOULBOUND", "CALL_OF_THE_VOID",
+            # Regent / Colorless / Event / Token
+            "QUASAR", "MANIFEST_AUTHORITY", "SPECTRUM_SHIFT", "BUNDLE_OF_JOY",
+            "COLLISION_COURSE", "CRASH_LANDING", "HEIRLOOM_HAMMER", "LARGESSE",
+            "DISCOVERY", "SPLASH", "JACKPOT", "JACK_OF_ALL_TRADES", "CALAMITY", "ENTROPY",
+            "ABUNDANCE", "DISTRACTION", "DUAL_WIELD", "HELLO_WORLD",
+            "METAMORPHOSIS", "MIGHTY_SHIELD", "MIGHTY_WEAPON",
+            "BEGONE", "CHARGE", "GUARDS",
+            "THE_HIEROPHANT", "THE_LOVERS", "THE_MOON",
+            # Defect
+            "WHITE_NOISE", "CREATIVE_AI", "ADAPTIVE_STRIKE", "BOOST_AWAY",
+            "GUNK_UP", "OVERCLOCK", "TURBO", "FIGHT_THROUGH", "COMPACT",
+            # Ironclad
+            "INFERNAL_BLADE", "STOKE", "ANGER", "OUTRAGE", "JUGGLING", "PRIMAL_FORCE",
+            # Fool
+            "BLOT_OUT_THE_SKY", "MYTHIC_FORM", "RUMMAGE", "SELF_DEPRECATE",
+            "BRIGHTEN_UP", "ECSTASY", "ENNUI", "FLORESCENCE", "GROWTH", "JEST",
+            "MOURNING_BLOW", "PUNCH_OF_JOY", "SORROWFUL_STRIKE", "VITRIOL",
+        }
+        if card_id in {"ARSENAL", "PILLAR_OF_CREATION", "SUPERMASSIVE"}:
+            analysis["create_payoffs"] += 1
+        _is_create_text = (
+            not ("whenever you create" in desc or "for each card you created" in desc)
+            and bool(re.search(
+                r"\b(?:add|adds)\s+(?:\d+|a|an)\b|\bfill\s+your\s+hand\s+with\b|\btransform\b|\bchoose\s+1\s+of\s+3\b.{0,40}\bto\s+add\b",
+                desc,
+            ))
+            and "from your" not in desc
+            and "in your draw pile to add" not in desc
+            and "from your discard pile" not in desc
+            and "in your discard pile" not in desc
+        )
+        if card_id in _CREATE_FORGE_IDS:
+            if not analysis["create_forge_seen"]:
+                analysis["create_forge_seen"] = True
+                analysis["create_enablers"] += 1
+        elif (
+            card_id not in _CREATE_PAYOFF_IDS
+            and card_id not in {"BLADE_SYMPHONY", "SEEKER_STRIKE", "TUTOR"}
+            and (card_id in _CREATE_EXTRA_IDS or _is_create_text)
+        ):
             analysis["create_enablers"] += 1
 
         if any(w in card_id for w in ["OVERCLOCK", "TURBO", "GUNK_UP", "BOOST_AWAY", "FIGHT_THROUGH"]):

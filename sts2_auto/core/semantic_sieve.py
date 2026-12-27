@@ -36,7 +36,8 @@ CONDITIONAL_TOKENS = (
 
 # Cards/mechanics in STS2 known to generate/discover random cards
 RANDOM_GENERATION_PATTERNS = (
-    r"\brandom\s+(?:card|attack|skill|power)\b",
+    r"\brandom\s+(?:upgraded\s+)?(?:colorless\s+)?(?:cards?|attacks?|skills?|powers?)\b",
+    r"\brandom\s+(?:upgraded\s+)?0\[[^\]]*energy[^\]]*\]\s+cards?\b",
     r"\badd\s+a\s+random\b",
     r"\bcreate\s+a\s+random\b",
     r"\bdiscovery\b",
