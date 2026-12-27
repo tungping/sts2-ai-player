@@ -98,17 +98,17 @@
   ],
   "trained_at_utc": "2026-12-26T17:31:01Z",
   "calibration": {
-    "alpha": 0.9,
-    "target_exceedance": 0.1,
-    "conformal_p90_offset_all": 1.2449,
+    "alpha": 0.92,
+    "target_exceedance": 0.08,
+    "conformal_p90_offset_all": 1.6926,
     "conformal_p90_offset_by_room": {
-      "monster": 1.3129,
-      "elite": 0.7499,
-      "boss": 1.3155
+      "monster": 1.62,
+      "elite": 2.8176,
+      "boss": 1.6535
     },
-    "val_a10_rows": 780,
+    "val_a10_rows": 1869,
     "test_a10_p90_exceedance_before": 0.1329,
-    "test_a10_p90_exceedance_after": 0.0934
+    "test_a10_p90_exceedance_after": 0.0837
   },
   "training_summary": {
     "train_sec": 4.29,
