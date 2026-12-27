@@ -21,15 +21,11 @@ class TestR25Wave4LeakFix(unittest.TestCase):
                 st.run_history["tracked_deck"] = prev
 
     def test_headless_sampler_snapshots_pre_pick_deck_and_stamps_run_won(self):
-        src = open("scripts/headless_sampler.py", encoding="utf-8").read()
+        with open("scripts/headless_sampler.py", encoding="utf-8") as fp:
+            src = fp.read()
         self.assertIn("pre_pick_player = dict(adapted_cr[\"player\"])", src)
         self.assertIn('_cr_rec["deck_is_pre_pick"] = True', src)
         self.assertIn('_rec["run_won"] = victory', src)
-
-    def test_build_syn_v6_dataset_strips_legacy_post_pick_deck(self):
-        src = open("scripts/build_syn_v6_dataset.py", encoding="utf-8").read()
-        self.assertIn('not rec.get("deck_is_pre_pick")', src)
-        self.assertIn("deck = deck[:-1]", src)
 
 
 if __name__ == "__main__":

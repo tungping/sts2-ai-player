@@ -84,12 +84,8 @@ class TestDraftRanker(unittest.TestCase):
             self.assertEqual(dr.get_draft_ranker_alpha(default=0.0, act=2, floor=19), 8.0)
             self.assertEqual(dr.get_draft_ranker_alpha(default=0.0, act=3, floor=35), 8.0)
 
-        model = dr.load_draft_ranker("v0.115.0")
-        self.assertIsNotNone(model, "Shipped draft_ranker_v0.115.0.json missing or schema mismatch")
-        from sts2_auto.core import risk_gate as rg
-        fool_rg = rg.load_risk_gate("FOOL", build_id="v0.115.0")
-        self.assertIsNotNone(fool_rg, "Shipped risk_gate_v0.115.0_fool.json missing or schema mismatch")
         self.assertTrue(os.path.isfile(os.path.join(dr.DATA_DIR, "mechanisms_v0.115.0_fool.json")))
+        self.assertIsNone(dr.load_draft_ranker("v0.115.0"))
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ python3 -u autoplay.py 10
 │   ├── cards.py / combat.py / navigation.py / events.py  # 核心门面导出
 │   ├── profiles/                            # 6 角色静态与机制档案（Ironclad/Silent/Defect/Regent/Necrobinder/Fool）
 │   ├── params/                              # 分职业宏观参数与共享经验基线
-│   ├── data/                                # STS2 原生闭合机制因果 Schema、全 6 职业机制表（含 144+ 遗物与 `FOOL`）、6 职业分位数风险闸门、6 职业 67 维战斗价值（含 `FOOL`）、Set-Attention 联动与 R13 人类先验选牌排序器权重包（v0.115.0）
+│   ├── data/                                # STS2 原生闭合机制因果 Schema、全 6 职业机制表（含 144+ 遗物与 `FOOL`）、遭遇池及 6 职业 67 维战斗价值权重包（v0.115.0；非战斗 ML 权重已移至废纸篓）
 │   └── core/
 │       ├── semantic_sieve.py                # 原子正则 Span 剥离器与 Wiki 升级骨架差分
 │       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
@@ -134,9 +134,6 @@ python3 -u autoplay.py 10
 │       ├── synergy_head.py                  # 纯标准库零依赖 59 维实体 Token Set-Attention 联动与上尾潜力模型（三层解耦「战未来」层）
 │       ├── draft_ranker.py                  # 纯标准库零依赖 6 职业（含 FOOL）人类先验 Listwise 选牌排序器（支持 Act/Floor 分段 alpha 调度）
 │       └── telemetry_logger.py              # 结构化 JSONL 战斗、逐回合快照与局外决策遥测采集器（单测严格隔离）
-├── notebooks/
-│   ├── colab_train_risk_gate.ipynb          # Phase 4 Google Colab AI Pro 分位数风险闸门离线训练 Notebook（含 Drive 落盘与自动 runtime.unassign()）
-│   └── colab_train_combat_value.ipynb       # Refine 1B Google Colab AI Pro 战斗叶节点价值模型 V_theta(s) 训练 Notebook
 ├── scripts/
 │   ├── combat_bench.py                      # Act 1–3 均衡纯战斗空降基准构建与评测器（复用 Spire Codex 逐层重构与 Sts2Headless `set_player` + `enter_room`，零触碰局外 ML）
 │   ├── fork_rollout.py                      # Sts2Headless Linux `fork(2)` + 公平重洗牌 `CombatResampler` 客户端与自检器（AF_UNIX 多子进程并发 CRN rollout，复用 `SpireHost.Search` 方案）
@@ -145,21 +142,13 @@ python3 -u autoplay.py 10
 │   ├── compile_mechanisms.py                # STS2 离线词条因果 JSON 编译器（支持残余批次导出与精编合并）
 │   ├── build_silent_curated_patch.py        # Silent v0.115.0 非原子卡牌机制精编补丁生成器
 │   ├── validate_mechanisms.py               # 机制表确定性防幻觉校验器（Schema/元数据/sieve/STS1 合规）
-│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主、常驻 worker 进程复用 --recycle-every 与 --risk-gate / --combat-value / --synergy-head / --draft-ranker / --record-turns）
-│   ├── convert_spire_codex.py               # Spire Codex v0.115.0 公开单人导出流清洗转换器（严格剔除联机/弃局/自定义/Mod，99.95% 精确牌组重构）
-│   ├── build_draft_ranker_dataset.py        # 6 职业（含 FOOL）按种子分组 80/10/10 Listwise 选牌数据集打包器
-│   ├── colab_train_draft_ranker.py          # Colab GPU PyTorch 选牌排序器训练器（A10/胜局加权、纯 Python JSON 导出）
+│   ├── headless_sampler.py                  # 本地/云端无头自博弈多进程采样器（支持 .NET 9/10 仅 Runtime 宿主、常驻 worker 进程复用 --recycle-every 与 --combat-value / --record-turns）
+│   ├── convert_spire_codex.py               # Spire Codex v0.115.0 公开单人导出流清洗转换器（被 `combat_bench.py` 复用）
 │   ├── pack_cloud_runtime.py                # 最小私有云端运行时打包/校验器（产出 ~5 MB .local/export/sts2_cloud_runtime_*.tar.gz，含纯 IL PE 架构自动对齐与 .NET 10 Harmony 适配，绝不进 Git）
-│   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（6 职业含 Fool、透传 --draft-ranker/--recycle-every、解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3 并打包纯遥测 .tar.gz）
-│   ├── build_dataset.py                     # 按种子分组 80/10/10 风险闸门数据集构建与 Colab 无二进制 .tar.gz 打包器
+│   ├── cloud_sample.sh                      # 通用 Linux 云端一键采样入口（6 职业含 Fool、解包私有运行时、自动对齐 x64/ARM64 纯 IL 头、无 sudo 安装 .NET 10 Runtime + Harmony 2.4.3）
 │   ├── build_combat_value_dataset.py        # 按种子分组 80/10/10 逐回合战斗价值数据集构建与打包器
-│   ├── build_synergy_dataset.py             # 5 职业长程轨迹与 59 维去重实体 Token 数据集构建与打包器
-│   ├── colab_train_risk_gate.py             # LightGBM P50/P90/Lethal 训练、A10 Conformal 校准（支持 `--cqr-alpha`）与扁平 JSON 树导出器
-│   ├── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
-│   ├── colab_train_synergy_head.py          # Colab GPU 两阶段去混淆 Set-Attention + PMA 上尾联动模型 PyTorch 训练与 JSON 导出器
-│   ├── colab_train_r26_batch.py             # R26 全 6 职业 RG + CV + Synergy R6 + Syn v6 单会话 Colab T4 批量训练编排器
-│   └── colab_train_r2_batch.py              # 基于 google-colab-cli 的历史多职业云端批量训练编排脚本
-├── tests/                                   # 离线全链路回归测试套件（672 项全量通过，严格隔离）
+│   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
+├── tests/                                   # 离线全链路回归测试套件（657 项通过 / 5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # 全仓（含 `scripts/`）STS1 词条静态合规快速扫描器
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
