@@ -106,6 +106,25 @@ class TestForkExit(unittest.TestCase):
         self.assertEqual(s["wlt"], "1W/0L/1T")
         self.assertEqual(s["flip_rate"], round(1 / 6, 3))
 
+    def test_load_scenarios_per_char_and_resume(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            bp = os.path.join(td, "bench.jsonl")
+            outp = os.path.join(td, "eval.jsonl")
+            with open(bp, "w", encoding="utf-8") as fp:
+                for ch in ("ironclad", "silent", "defect"):
+                    for i in range(4):
+                        fp.write(json.dumps({"scenario_id": f"{ch}_{i}", "character": ch, "room_type": "elite"}) + "\n")
+            with open(outp, "w", encoding="utf-8") as fp:
+                fp.write(json.dumps({"scenario_id": "ironclad_0", "mode": "baseline"}) + "\n")
+                fp.write(json.dumps({"scenario_id": "ironclad_0", "mode": "exit_topk"}) + "\n")
+                fp.write(json.dumps({"scenario_id": "silent_0", "mode": "baseline"}) + "\n")
+            done, existing = fe._load_completed_eval_ids(outp)
+            self.assertEqual(done, {"ironclad_0"})
+            self.assertEqual(len(existing), 3)
+            picked = fe._load_scenarios(bp, "elite", "ALL", 0, done, per_char=2, per_char_offset=0)
+            self.assertEqual([r["scenario_id"] for r in picked], ["defect_0", "defect_1", "ironclad_1", "silent_0", "silent_1"])
+
 
 if __name__ == "__main__":
     unittest.main()

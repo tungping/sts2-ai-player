@@ -797,10 +797,20 @@ def run_scenario(
     }
 
 
-def _load_scenarios(bench_path: str, room_types: str, characters: str, limit: int, done_ids: set[str]) -> List[Dict[str, Any]]:
+def _load_scenarios(
+    bench_path: str,
+    room_types: str,
+    characters: str,
+    limit: int,
+    done_ids: set[str],
+    *,
+    offset: int = 0,
+    per_char: int = 0,
+    per_char_offset: int = 0,
+) -> List[Dict[str, Any]]:
     want_rooms = {r.strip().lower() for r in room_types.split(",") if r.strip()}
     want_chars = {c.strip().lower() for c in characters.split(",") if c.strip()} if characters.upper() != "ALL" else set()
-    rows: List[Dict[str, Any]] = []
+    all_rows: List[Dict[str, Any]] = []
     with open(bench_path, "r", encoding="utf-8") as fp:
         for line in fp:
             line = line.strip()
@@ -811,12 +821,51 @@ def _load_scenarios(bench_path: str, room_types: str, characters: str, limit: in
                 continue
             if want_chars and str(sc.get("character") or "").lower() not in want_chars:
                 continue
-            if sc["scenario_id"] in done_ids:
-                continue
-            rows.append(sc)
-            if limit > 0 and len(rows) >= limit:
-                break
+            all_rows.append(sc)
+
+    if per_char > 0:
+        by_char: Dict[str, List[Dict[str, Any]]] = {}
+        for sc in all_rows:
+            ch = str(sc.get("character") or "").lower()
+            by_char.setdefault(ch, []).append(sc)
+        selected: List[Dict[str, Any]] = []
+        for ch in sorted(by_char.keys()):
+            slice_rows = by_char[ch][per_char_offset : per_char_offset + per_char]
+            selected.extend(r for r in slice_rows if r["scenario_id"] not in done_ids)
+        return selected[:limit] if limit > 0 else selected
+
+    sliced = all_rows[offset:]
+    rows: List[Dict[str, Any]] = []
+    for sc in sliced:
+        if sc["scenario_id"] in done_ids:
+            continue
+        rows.append(sc)
+        if limit > 0 and len(rows) >= limit:
+            break
     return rows
+
+
+def _load_completed_eval_ids(out_path: str) -> Tuple[set[str], List[Dict[str, Any]]]:
+    """Return scenario_ids with BOTH baseline & exit_topk completed, plus existing valid rows."""
+    if not out_path or not os.path.isfile(out_path):
+        return set(), []
+    rows: List[Dict[str, Any]] = []
+    modes: Dict[str, set[str]] = {}
+    with open(out_path, "r", encoding="utf-8") as fp:
+        for line in fp:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            rows.append(r)
+            sid = str(r.get("scenario_id") or "")
+            if sid and not r.get("error") and r.get("mode") in ("baseline", "exit_topk"):
+                modes.setdefault(sid, set()).add(r["mode"])
+    done = {sid for sid, ms in modes.items() if "baseline" in ms and "exit_topk" in ms}
+    return done, rows
 
 
 def summarize_paired_eval(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -863,6 +912,10 @@ def main() -> int:
         p.add_argument("--room-types", default="elite,boss", help="Comma-separated room types")
         p.add_argument("--characters", default="ALL", help="Comma-separated characters or ALL")
         p.add_argument("--limit", type=int, default=0, help="Max scenarios to run (0=all)")
+        p.add_argument("--offset", type=int, default=0, help="Skip first N filtered scenarios")
+        p.add_argument("--per-char", type=int, default=0, help="Balanced slice: take N scenarios per character (0=off)")
+        p.add_argument("--per-char-offset", type=int, default=0, help="Skip first N scenarios per character")
+        p.add_argument("--resume", action="store_true", help="Append and skip already-completed scenario_ids in --out")
         p.add_argument("--top-k", type=int, default=4, help="Top-K distinct first actions from Beam")
         p.add_argument("--rollouts", type=int, default=8, help="CRN reshuffled worlds per candidate")
         p.add_argument("--batch-size", type=int, default=4, help="Concurrent forked children per wave (4 vCPU sweet spot: 4-8)")
@@ -885,22 +938,29 @@ def main() -> int:
         return 2
 
     hydrator = hs.CatalogHydrator(args.catalog)
-    scenarios = _load_scenarios(args.bench, args.room_types, args.characters, args.limit, set())
-    print(f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size}")
+    done_ids: set[str] = set()
+    eval_rows: List[Dict[str, Any]] = []
+    if args.resume and args.cmd == "eval":
+        done_ids, eval_rows = _load_completed_eval_ids(args.out)
+    scenarios = _load_scenarios(
+        args.bench, args.room_types, args.characters, args.limit, done_ids,
+        offset=args.offset, per_char=args.per_char, per_char_offset=args.per_char_offset,
+    )
+    print(f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size}")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     label_path = args.out if args.cmd == "labels" else args.dump_labels
     if label_path:
         os.makedirs(os.path.dirname(os.path.abspath(label_path)), exist_ok=True)
 
     tag_counter = [0]
-    eval_rows: List[Dict[str, Any]] = []
     with fr.ForkHeadlessClient(dotnet_bin=args.dotnet_bin, fork_env=True, timeout_sec=30.0) as cli:
         init_res = cli.send({"cmd": "fork_init"})
         if not init_res.get("ok"):
             raise RuntimeError(f"fork_init failed: {init_res}")
 
         label_fp = open(label_path, "a", encoding="utf-8") if label_path else None
-        out_fp = open(args.out, "w", encoding="utf-8") if args.cmd == "eval" else None
+        out_mode = "a" if args.resume else "w"
+        out_fp = open(args.out, out_mode, encoding="utf-8") if args.cmd == "eval" else None
         try:
             for i, sc in enumerate(scenarios, start=1):
                 if args.cmd == "labels":
