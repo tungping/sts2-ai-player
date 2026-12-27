@@ -615,6 +615,86 @@ def evaluate_card_dynamic_semantics(c, arch=None, character=""):
 _ARCHETYPE_CACHE = {}
 
 
+_CREATE_PAYOFF_IDS = {
+    "ARSENAL", "PILLAR_OF_CREATION", "ROCKET_PUNCH",
+    "SMOKESTACK", "TRASH_TO_TREASURE", "ALL_IS_WELL",
+}
+_CREATE_FORGE_IDS = {
+    "BEAT_INTO_SHAPE", "BIG_BANG", "BULWARK", "CONQUEROR",
+    "FURNACE", "HAMMER_TIME", "REFINE_BLADE", "SEEKING_EDGE",
+    "SPOILS_OF_BATTLE", "SUMMON_FORTH", "THE_SMITH", "WROUGHT_IN_WAR",
+}
+_CREATE_EXTRA_IDS = {
+    # Silent Shivs (excludes BLADE_SYMPHONY whose creator=null)
+    "BLADE_DANCE", "CLOAK_AND_DAGGER", "INFINITE_BLADES", "STORM_OF_STEEL",
+    "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "LEADING_STRIKE", "BLADE_OF_INK",
+    "UP_MY_SLEEVE", "NIGHTMARE",
+    # Necrobinder Souls / generators
+    "CAPTURE_SPIRIT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE", "REAVE", "UNDEATH",
+    "GLIMPSE_BEYOND", "SEANCE", "SENTRY_MODE", "SOULBOUND", "CALL_OF_THE_VOID",
+    # Regent / Colorless / Event / Token (excludes multiplayer-only LARGESSE)
+    "QUASAR", "MANIFEST_AUTHORITY", "SPECTRUM_SHIFT", "BUNDLE_OF_JOY",
+    "COLLISION_COURSE", "CRASH_LANDING", "HEIRLOOM_HAMMER",
+    "DISCOVERY", "SPLASH", "JACKPOT", "JACK_OF_ALL_TRADES", "CALAMITY", "ENTROPY",
+    "ABUNDANCE", "DISTRACTION", "DUAL_WIELD", "HELLO_WORLD",
+    "METAMORPHOSIS", "MIGHTY_SHIELD", "MIGHTY_WEAPON",
+    "BEGONE", "CHARGE", "GUARDS",
+    "THE_HIEROPHANT", "THE_LOVERS", "THE_MOON",
+    # Defect
+    "WHITE_NOISE", "CREATIVE_AI", "ADAPTIVE_STRIKE", "BOOST_AWAY",
+    "GUNK_UP", "OVERCLOCK", "TURBO", "FIGHT_THROUGH", "COMPACT",
+    # Ironclad
+    "INFERNAL_BLADE", "STOKE", "ANGER", "OUTRAGE", "JUGGLING", "PRIMAL_FORCE",
+    # Fool
+    "BLOT_OUT_THE_SKY", "MYTHIC_FORM", "RUMMAGE", "SELF_DEPRECATE",
+    "BRIGHTEN_UP", "ECSTASY", "ENNUI", "FLORESCENCE", "GROWTH", "JEST",
+    "MOURNING_BLOW", "PUNCH_OF_JOY", "SORROWFUL_STRIKE", "VITRIOL",
+}
+_CREATE_EXCLUDED_IDS = {"BLADE_SYMPHONY", "SEEKER_STRIKE", "TUTOR", "LARGESSE"}
+_UNPLAYABLE_BLOAT_CREATORS = {
+    "BRIGHTEN_UP", "ENNUI", "JEST", "MOURNING_BLOW", "SORROWFUL_STRIKE", "VITRIOL",
+    "GUNK_UP", "OVERCLOCK", "TURBO", "BOOST_AWAY", "FIGHT_THROUGH",
+    "MIGHTY_SHIELD", "MIGHTY_WEAPON",
+}
+
+
+def _is_create_enabler_text(desc: str) -> bool:
+    return (
+        not ("whenever you create" in desc or "for each card you created" in desc)
+        and bool(re.search(
+            r"\b(?:add|adds)\s+(?:\d+|a|an)\b|\bfill\s+your\s+hand\s+with\b|\btransform\b|\bchoose\s+1\s+of\s+3\b.{0,40}\bto\s+add\b",
+            desc,
+        ))
+        and "from your" not in desc
+        and "in your draw pile to add" not in desc
+        and "from your discard pile" not in desc
+        and "in your discard pile" not in desc
+        and "another player" not in desc
+    )
+
+
+def _create_trigger_weight(card_id: str, card: dict) -> int:
+    """IL-verified per-play / recurring AfterCardGeneratedForCombat trigger weight for Regent/Colorless create payoffs."""
+    upg = bool(card.get("is_upgraded")) or "+" in str(card.get("name") or "")
+    if card_id == "BUNDLE_OF_JOY":
+        return 4 if upg else 3
+    if card_id == "JACKPOT":
+        return 3
+    if card_id == "CRASH_LANDING":
+        return 3
+    if card_id == "SPECTRUM_SHIFT":
+        return 2
+    if card_id == "JACK_OF_ALL_TRADES":
+        return 2 if upg else 1
+    return 1
+
+
+def _is_solo_create_enabler(card_id: str, desc: str) -> bool:
+    if card_id in _CREATE_PAYOFF_IDS or card_id in _CREATE_EXCLUDED_IDS:
+        return False
+    return card_id in _CREATE_EXTRA_IDS or _is_create_enabler_text(desc)
+
+
 def analyze_deck_archetype(deck, character=""):
     ckey = None
     if deck:
@@ -650,6 +730,7 @@ def analyze_deck_archetype(deck, character=""):
         "poison_appliers": 0,
         "discard_enablers": 0,
         "create_enablers": 0,
+        "create_triggers": 0,
         "playable_create_enablers": 0,
         "create_forge_seen": False,
         "create_payoffs": 0,
@@ -758,70 +839,17 @@ def analyze_deck_archetype(deck, character=""):
                 analysis["synergies"].add("SILENT_DISCARD")
 
         # True Card Creation enablers (IL-verified against sts2.dll AfterCardGeneratedForCombat / CardCmd.Transform).
-        # Excludes pure payoffs ("Whenever you create..."), BLADE_SYMPHONY (creator=null), and draw/discard tutors.
-        _CREATE_PAYOFF_IDS = {
-            "ARSENAL", "PILLAR_OF_CREATION", "ROCKET_PUNCH",
-            "SMOKESTACK", "TRASH_TO_TREASURE", "ALL_IS_WELL",
-        }
-        _CREATE_FORGE_IDS = {
-            "BEAT_INTO_SHAPE", "BIG_BANG", "BULWARK", "CONQUEROR",
-            "FURNACE", "HAMMER_TIME", "REFINE_BLADE", "SEEKING_EDGE",
-            "SPOILS_OF_BATTLE", "SUMMON_FORTH", "THE_SMITH", "WROUGHT_IN_WAR",
-        }
-        _CREATE_EXTRA_IDS = {
-            # Silent Shivs (excludes BLADE_SYMPHONY whose creator=null)
-            "BLADE_DANCE", "CLOAK_AND_DAGGER", "INFINITE_BLADES", "STORM_OF_STEEL",
-            "HIDDEN_DAGGERS", "FAN_OF_KNIVES", "LEADING_STRIKE", "BLADE_OF_INK",
-            "UP_MY_SLEEVE", "NIGHTMARE",
-            # Necrobinder Souls / generators
-            "CAPTURE_SPIRIT", "GRAVE_WARDEN", "DIRGE", "SEVERANCE", "REAVE", "UNDEATH",
-            "GLIMPSE_BEYOND", "SEANCE", "SENTRY_MODE", "SOULBOUND", "CALL_OF_THE_VOID",
-            # Regent / Colorless / Event / Token
-            "QUASAR", "MANIFEST_AUTHORITY", "SPECTRUM_SHIFT", "BUNDLE_OF_JOY",
-            "COLLISION_COURSE", "CRASH_LANDING", "HEIRLOOM_HAMMER", "LARGESSE",
-            "DISCOVERY", "SPLASH", "JACKPOT", "JACK_OF_ALL_TRADES", "CALAMITY", "ENTROPY",
-            "ABUNDANCE", "DISTRACTION", "DUAL_WIELD", "HELLO_WORLD",
-            "METAMORPHOSIS", "MIGHTY_SHIELD", "MIGHTY_WEAPON",
-            "BEGONE", "CHARGE", "GUARDS",
-            "THE_HIEROPHANT", "THE_LOVERS", "THE_MOON",
-            # Defect
-            "WHITE_NOISE", "CREATIVE_AI", "ADAPTIVE_STRIKE", "BOOST_AWAY",
-            "GUNK_UP", "OVERCLOCK", "TURBO", "FIGHT_THROUGH", "COMPACT",
-            # Ironclad
-            "INFERNAL_BLADE", "STOKE", "ANGER", "OUTRAGE", "JUGGLING", "PRIMAL_FORCE",
-            # Fool
-            "BLOT_OUT_THE_SKY", "MYTHIC_FORM", "RUMMAGE", "SELF_DEPRECATE",
-            "BRIGHTEN_UP", "ECSTASY", "ENNUI", "FLORESCENCE", "GROWTH", "JEST",
-            "MOURNING_BLOW", "PUNCH_OF_JOY", "SORROWFUL_STRIKE", "VITRIOL",
-        }
+        # Excludes pure payoffs ("Whenever you create..."), BLADE_SYMPHONY (creator=null), draw/discard tutors, and co-op LARGESSE.
         if card_id in {"ARSENAL", "PILLAR_OF_CREATION", "SUPERMASSIVE"}:
             analysis["create_payoffs"] += 1
-        _is_create_text = (
-            not ("whenever you create" in desc or "for each card you created" in desc)
-            and bool(re.search(
-                r"\b(?:add|adds)\s+(?:\d+|a|an)\b|\bfill\s+your\s+hand\s+with\b|\btransform\b|\bchoose\s+1\s+of\s+3\b.{0,40}\bto\s+add\b",
-                desc,
-            ))
-            and "from your" not in desc
-            and "in your draw pile to add" not in desc
-            and "from your discard pile" not in desc
-            and "in your discard pile" not in desc
-        )
-        _UNPLAYABLE_BLOAT_CREATORS = {
-            "BRIGHTEN_UP", "ENNUI", "JEST", "MOURNING_BLOW", "SORROWFUL_STRIKE", "VITRIOL",
-            "GUNK_UP", "OVERCLOCK", "TURBO", "BOOST_AWAY", "FIGHT_THROUGH",
-            "MIGHTY_SHIELD", "MIGHTY_WEAPON",
-        }
         if card_id in _CREATE_FORGE_IDS:
             if not analysis["create_forge_seen"]:
                 analysis["create_forge_seen"] = True
                 analysis["create_enablers"] += 1
-        elif (
-            card_id not in _CREATE_PAYOFF_IDS
-            and card_id not in {"BLADE_SYMPHONY", "SEEKER_STRIKE", "TUTOR"}
-            and (card_id in _CREATE_EXTRA_IDS or _is_create_text)
-        ):
+                analysis["create_triggers"] += 1
+        elif _is_solo_create_enabler(card_id, desc):
             analysis["create_enablers"] += 1
+            analysis["create_triggers"] += _create_trigger_weight(card_id, card)
             if card_id not in _UNPLAYABLE_BLOAT_CREATORS:
                 analysis["playable_create_enablers"] += 1
 
@@ -1195,9 +1223,16 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         score += 28
 
     if not is_reworked and cid in ["PILLAR_OF_CREATION", "ARSENAL", "SUPERMASSIVE"]:
-        if arch.get("create_enablers", 0) < 2:
+        if arch.get("create_triggers", arch.get("create_enablers", 0)) < 2:
             return -150
         score += 28
+
+    if arch.get("create_payoffs", 0) >= 1 and cid not in _CREATE_PAYOFF_IDS and cid not in _CREATE_EXCLUDED_IDS:
+        if cid in _CREATE_FORGE_IDS:
+            if not arch.get("create_forge_seen", False):
+                score += 10
+        elif _is_solo_create_enabler(cid, desc):
+            score += min(28, 10 * _create_trigger_weight(cid, c))
 
     if not is_reworked and cid in ["SMOKESTACK", "TRASH_TO_TREASURE", "ROCKET_PUNCH", "ITERATION"]:
         min_sc = 1 if cid == "ITERATION" else 2

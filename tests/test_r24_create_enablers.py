@@ -109,6 +109,47 @@ class TestR24CreateEnablersAndRandomGen(unittest.TestCase):
         self.assertEqual(arch["playable_create_enablers"], 0)
         self.assertEqual(de.evaluate_card(pan, deck=[sad1, sad2, sad3], character="FOOL", player={"floor": 5, "act": 1}), -120.0)
 
+    def test_wave_b_weighted_create_triggers_and_reverse_payoff_synergy(self):
+        boj = _card("BUNDLE_OF_JOY", "Bundle of Joy", "Skill", 1, "Add 3 random Colorless cards into your Hand. Exhaust.", rarity="Rare")
+        spec = _card("SPECTRUM_SHIFT", "Spectrum Shift", "Power", 2, "At the start of your turn, add 1 random Colorless card into your Hand.", rarity="Uncommon")
+        ma = _card("MANIFEST_AUTHORITY", "Manifest Authority", "Skill", 1, "Gain 7 Block. Add 1 random Colorless card into your Hand.", rarity="Uncommon")
+        ars = _card("ARSENAL", "Arsenal", "Power", 1, "Whenever you create a card, gain 1 Strength.", rarity="Rare")
+        pbd = _card("PALE_BLUE_DOT", "Pale Blue Dot", "Power", 1, "If you play 5 cards in a turn, draw 1 additional card next turn.", rarity="Uncommon")
+        larg = _card("LARGESSE", "Largesse", "Skill", 0, "Another player adds 1 random Colorless card to their Hand.", rarity="Uncommon")
+
+        # Multi-trigger creator unlocks ARSENAL/PILLAR_OF_CREATION/SUPERMASSIVE via create_triggers >= 2,
+        # while keeping create_enablers=1 so AfterCardPlayed-based PALE_BLUE_DOT stays gated.
+        arch_boj = de.analyze_deck_archetype([boj], character="REGENT")
+        self.assertEqual(arch_boj["create_enablers"], 1)
+        self.assertEqual(arch_boj["create_triggers"], 3)
+        self.assertGreater(de.evaluate_card(ars, deck=[boj], character="REGENT", player={"floor": 5, "act": 1}), 0.0)
+        self.assertEqual(de.evaluate_card(pbd, deck=[boj], character="REGENT", player={"floor": 5, "act": 1}), -120.0)
+
+        arch_ss = de.analyze_deck_archetype([spec], character="REGENT")
+        self.assertEqual(arch_ss["create_triggers"], 2)
+        self.assertGreater(de.evaluate_card(ars, deck=[spec], character="REGENT", player={"floor": 5, "act": 1}), 0.0)
+
+        # Single-trigger creator still keeps ARSENAL gated.
+        arch_ma = de.analyze_deck_archetype([ma], character="REGENT")
+        self.assertEqual(arch_ma["create_triggers"], 1)
+        self.assertEqual(de.evaluate_card(ars, deck=[ma], character="REGENT", player={"floor": 5, "act": 1}), -150.0)
+
+        # Reverse synergy: holding ARSENAL boosts true solo creators by IL trigger weight (capped at +28).
+        d_base = [_card("DEFEND_REGENT", "Defend", "Skill", 1, "Gain 5 Block.")]
+        base_ma = de.evaluate_card(ma, deck=d_base, character="REGENT", player={"floor": 5, "act": 1})
+        ars_ma = de.evaluate_card(ma, deck=d_base + [ars], character="REGENT", player={"floor": 5, "act": 1})
+        self.assertAlmostEqual(ars_ma - base_ma, 10.0, delta=0.1)
+
+        base_boj = de.evaluate_card(boj, deck=d_base, character="REGENT", player={"floor": 5, "act": 1})
+        ars_boj = de.evaluate_card(boj, deck=d_base + [ars], character="REGENT", player={"floor": 5, "act": 1})
+        self.assertAlmostEqual(ars_boj - base_boj, 28.0, delta=0.1)
+
+        # Co-op LARGESSE is excluded from solo create_enablers and reverse synergy.
+        self.assertEqual(de.analyze_deck_archetype([larg], character="REGENT")["create_enablers"], 0)
+        base_larg = de.evaluate_card(larg, deck=d_base, character="REGENT", player={"floor": 5, "act": 1})
+        ars_larg = de.evaluate_card(larg, deck=d_base + [ars], character="REGENT", player={"floor": 5, "act": 1})
+        self.assertAlmostEqual(ars_larg - base_larg, 0.0, delta=0.1)
+
 
 if __name__ == "__main__":
     unittest.main()
