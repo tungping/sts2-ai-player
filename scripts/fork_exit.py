@@ -499,7 +499,7 @@ def _run_fork_batch(
     *,
     tag: int,
     max_steps_per_child: int = 240,
-    io_timeout_sec: float = 45.0,
+    io_timeout_sec: float = 120.0,
     slim_state: bool = True,
 ) -> Tuple[List[fr.RolloutOutcome], Dict[str, Any]]:
     """Run one wave of OS-forked children with independent per-child stateful controllers."""
@@ -689,6 +689,7 @@ def _evaluate_candidates_crn(
     min_hp_margin: float,
     use_batch: bool = True,
     slim_state: bool = True,
+    wave_timeout: float = 120.0,
 ) -> Tuple[Dict[str, Any], float, int]:
     """Fork CRN rollouts in `batch_size` waves for every candidate and return decision + timing."""
     outcomes_by_cand: List[List[fr.RolloutOutcome]] = []
@@ -716,7 +717,18 @@ def _evaluate_candidates_crn(
                     use_batch=use_batch,
                 )
 
-            wave_outs, wave_meta = _run_fork_batch(cli, wave, _mk_ctrl, tag=tag_counter[0], slim_state=slim_state)
+            wave_outs, wave_meta = _run_fork_batch(
+                cli, wave, _mk_ctrl, tag=tag_counter[0], io_timeout_sec=wave_timeout, slim_state=slim_state
+            )
+            _w_err = [o.error for o in wave_outs if o.outcome == "error" and o.error]
+            _w_trunc = sum(1 for o in wave_outs if o.outcome == "truncated")
+            if _w_err or _w_trunc:
+                _sample = (_w_err[0] if _w_err else "timeout")[:160]
+                print(
+                    f"[fork_exit] wave_diag cid={cand.get('card_id')} n={len(wave_outs)} "
+                    f"err={len(_w_err)} trunc={_w_trunc} ms={wave_meta.get('total_ms')} sample={_sample}",
+                    file=sys.stderr,
+                )
             cand_outs.extend(wave_outs)
             tot_ms += float(wave_meta.get("total_ms") or 0.0)
             total_fights += len(wave)
@@ -769,6 +781,7 @@ def run_scenario(
     label_fp: Optional[Any] = None,
     use_batch: bool = True,
     slim_state: bool = True,
+    wave_timeout: float = 120.0,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     ch = str(sc["character"]).lower()
@@ -883,6 +896,7 @@ def run_scenario(
                 min_hp_margin=min_hp_margin,
                 use_batch=use_batch,
                 slim_state=slim_state,
+                wave_timeout=wave_timeout,
             )
             fork_total_ms += f_ms
             fork_fights += n_fights
@@ -1127,6 +1141,7 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                     "--top-k", str(args.top_k),
                     "--rollouts", str(args.rollouts),
                     "--batch-size", str(args.batch_size),
+                    "--wave-timeout", str(args.wave_timeout),
                     "--min-win-margin", str(args.min_win_margin),
                     "--min-hp-margin", str(args.min_hp_margin),
                     "--max-turns-per-fight", str(args.max_turns_per_fight),
@@ -1216,7 +1231,8 @@ def main() -> int:
         p.add_argument("--top-k", type=int, default=4, help="Top-K distinct first actions from Beam")
         p.add_argument("--rollouts", type=int, default=8, help="CRN reshuffled worlds per candidate")
         p.add_argument("--batch-size", type=int, default=4, help="Concurrent forked children per wave (per worker)")
-        p.add_argument("--workers", type=int, default=1, help="Parallel Python worker subprocesses (A3; 4 vCPU sweet spot: 4)")
+        p.add_argument("--wave-timeout", type=float, default=120.0, help="Per-wave I/O timeout seconds before marking truncated")
+        p.add_argument("--workers", type=int, default=1, help="Parallel Python worker subprocesses (A3; 4 vCPU sweet spot: --workers 4 --batch-size 1)")
         p.add_argument("--no-batch", action="store_true", help="Disable A1 exec_batch turn-plan batching")
         p.add_argument("--no-slim", action="store_true", help="Disable A1 slim_state card description deduplication")
         p.add_argument("--min-win-margin", type=float, default=0.0)
@@ -1253,7 +1269,7 @@ def main() -> int:
     print(
         f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} "
         f"workers={args.workers} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size} "
-        f"exec_batch={use_batch} slim_state={slim_state}"
+        f"wave_timeout={args.wave_timeout} exec_batch={use_batch} slim_state={slim_state}"
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     label_path = args.out if args.cmd == "labels" else args.dump_labels
@@ -1294,6 +1310,7 @@ def main() -> int:
                             label_fp=label_fp,
                             use_batch=use_batch,
                             slim_state=slim_state,
+                            wave_timeout=args.wave_timeout,
                         )
                         _append_done_id(args.out, sc["scenario_id"])
                         print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} forked={res['forked_turns']} fights={res['fork_fights']} labels={res['labels_written']} wall={res['wall_sec']}s")
@@ -1313,6 +1330,7 @@ def main() -> int:
                             tag_counter=tag_counter,
                             use_batch=use_batch,
                             slim_state=slim_state,
+                            wave_timeout=args.wave_timeout,
                         )
                         re_ = run_scenario(
                             cli, sc, hydrator,
@@ -1327,6 +1345,7 @@ def main() -> int:
                             label_fp=label_fp,
                             use_batch=use_batch,
                             slim_state=slim_state,
+                            wave_timeout=args.wave_timeout,
                         )
                         for r in (rb, re_):
                             eval_rows.append(r)
