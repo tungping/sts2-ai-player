@@ -28,9 +28,11 @@ import json
 import math
 import os
 import platform
+import re
 import select
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -204,6 +206,126 @@ def choose_best_candidate_from_rollouts(
     }
 
 
+_UNSAFE_BATCH_RE = re.compile(
+    r"\b(draw|create|discover|choose|put\b|shuffle|search|discard|exhaust|random|shiv|"
+    r"transform|upgrade|double|replay|additional time|copy|scry|seek|bounce|return|"
+    r"steal|summon|kill|energy|star)\b|into your hand|play the top|add\s+\d+|add\s+a\b"
+)
+
+_UNSAFE_BATCH_CARD_IDS = frozenset({
+    "FIEND_FIRE", "SECOND_WIND", "CALCULATED_GAMBLE", "REBOOT", "HAVOC", "MAYHEM",
+    "BEGONE", "ARMAMENTS", "APOTHEOSIS", "SHIV", "BLADE_DANCE", "CLOAK_AND_DAGGER",
+    "BURST", "SIGNAL_BOOST", "DOUBLE_ENERGY", "BORROWED_TIME", "UNLEASH", "SACRIFICE",
+    "DREDGE", "DISCOVERY", "KI_CHANT", "NEUROSURGE", "OFFERING", "BLOODLETTING",
+    "THE_GAMBIT", "ABUNDANCE", "HEIRLOOM_HAMMER", "BEAT_DOWN", "STORM_OF_STEEL",
+    "HIDDEN_DAGGERS", "LEADING_STRIKE", "CRUSH_UNDER", "ACCURACY", "ORBIT", "SUBROUTINE",
+})
+
+_UNSAFE_BATCH_RELICS = frozenset({
+    "MUMMIFIED_HAND", "SNECKO_EYE", "DEAD_BRANCH", "INK_BOTTLE",
+    "ORNAMENTAL_FAN", "PEN_NIB", "UNCEASING_TOP", "NUNCHAKU",
+    "SHURIKEN", "KUNAI", "ART_OF_WAR",
+})
+
+
+def _hydrate_slim_state(state: Dict[str, Any], desc_cache: Dict[str, str]) -> Dict[str, Any]:
+    """Restore card description strings omitted by `fork_serve(slim_state=True)`."""
+    if not isinstance(state, dict):
+        return state
+    for pile_key in ("hand", "draw_pile", "discard_pile"):
+        cards = state.get(pile_key)
+        if not isinstance(cards, list):
+            continue
+        for c in cards:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id") or "")
+            if not cid:
+                continue
+            key = f"{cid}|{1 if c.get('upgraded') else 0}"
+            desc = c.get("description")
+            if isinstance(desc, str) and desc:
+                desc_cache[key] = desc
+            elif key in desc_cache:
+                c["description"] = desc_cache[key]
+    return state
+
+
+def _is_batch_safe_card(card: Dict[str, Any]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if card.get("enchantment") or card.get("affliction") or card.get("costs_x"):
+        return False
+    cid = hs.norm_id(str(card.get("id") or ""))
+    if cid in _UNSAFE_BATCH_CARD_IDS:
+        return False
+    desc = str(card.get("description") or "").lower()
+    if _UNSAFE_BATCH_RE.search(desc):
+        return False
+    for kw in (card.get("keywords") or []):
+        kname = (kw.get("name") or kw.get("id") or "") if isinstance(kw, dict) else str(kw)
+        if str(kname).strip().lower() in ("exhaust", "sly", "bound", "retain"):
+            return False
+    return True
+
+
+def _player_has_unsafe_batch_relic(raw_state: Dict[str, Any]) -> bool:
+    player = raw_state.get("player") or {}
+    for rel in (player.get("relics") or []):
+        rid = (rel.get("id") or rel.get("name") or "") if isinstance(rel, dict) else str(rel)
+        if hs.norm_id(str(rid)) in _UNSAFE_BATCH_RELICS:
+            return True
+    return False
+
+
+def _build_safe_batch_cmd(
+    plan_steps: Sequence[Dict[str, Any]],
+    hand_list: Sequence[Dict[str, Any]],
+    ent_to_idx: Dict[str, int],
+    raw_state: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Build an `exec_batch` command from the longest deterministic safe prefix of Beam's plan."""
+    if len(plan_steps) < 2 or _player_has_unsafe_batch_relic(raw_state):
+        return None
+    # Map (card_id, upgraded) -> candidate hand cards to verify every card in the prefix is safe.
+    by_key: Dict[Tuple[str, bool], List[Dict[str, Any]]] = {}
+    for c in hand_list:
+        k = (hs.norm_id(str(c.get("id") or "")), bool(c.get("upgraded")))
+        by_key.setdefault(k, []).append(c)
+
+    actions: List[Dict[str, Any]] = []
+    used_indices: set[int] = set()
+    for step in plan_steps:
+        if step.get("action") != "play_card":
+            break
+        cid = hs.norm_id(str(step.get("card_id") or ""))
+        upg = bool(step.get("upgraded"))
+        cands = [c for c in by_key.get((cid, upg), []) if int(c.get("index", -1)) not in used_indices]
+        if not cands:
+            break
+        card = cands[0]
+        if not _is_batch_safe_card(card):
+            break
+        used_indices.add(int(card.get("index", -1)))
+        entry: Dict[str, Any] = {
+            "action": "play_card",
+            "match_id": f"CARD.{cid}",
+            "upgraded": upg,
+        }
+        if step.get("current_cost") is not None:
+            entry["cost"] = int(step["current_cost"])
+        t_id = step.get("target_id")
+        if t_id is not None and str(t_id) in ent_to_idx:
+            entry["target_index"] = int(ent_to_idx[str(t_id)])
+        elif str(card.get("target_type") or "") == "AnyEnemy":
+            break  # Require resolved target index for targeted cards.
+        actions.append(entry)
+
+    if len(actions) < 2:
+        return None
+    return {"cmd": "exec_batch", "actions": actions}
+
+
 def _extract_turn_decision_and_candidates(
     raw_state: Dict[str, Any],
     hydrator: hs.CatalogHydrator,
@@ -214,7 +336,8 @@ def _extract_turn_decision_and_candidates(
     cards_played_this_turn: int,
     attacks_played_this_turn: int,
     top_k: int,
-) -> Tuple[Dict[str, Any], Dict[str, int], Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
+    capture_plan: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, int], Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     """Run pure-heuristic `handle_combat` in dry-run intercept mode to get fallback action + Top-K Beam candidates."""
     adapted, ent_to_idx = hs.adapt_combat_state(
         raw_state,
@@ -233,6 +356,7 @@ def _extract_turn_decision_and_candidates(
         captured["payload"] = dict(payload)
         return {"status": "ok"}
 
+    use_details = (top_k >= 2) or capture_plan
     beam_details: Dict[str, Any] = {"_capture_top_k": int(top_k)} if top_k >= 2 else {}
     orig_log = ce.log
     ce.log = lambda *_a, **_kw: None
@@ -242,7 +366,7 @@ def _extract_turn_decision_and_candidates(
             api_post_fn=_intercept,
             yield_for_agent=False,
             allow_proactive_potions=False,
-            beam_details=beam_details if top_k >= 2 else None,
+            beam_details=beam_details if use_details else None,
         )
     finally:
         ce.log = orig_log
@@ -262,6 +386,8 @@ def _make_child_controller(
     init_last_card_id: str,
     init_last_hand_ids: List[str],
     init_last_adapted: Optional[Dict[str, Any]],
+    *,
+    use_batch: bool = True,
 ) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Create a stateful per-child controller: play candidate first action, then pure heuristic to end."""
     mem: Dict[str, Any] = {
@@ -272,6 +398,8 @@ def _make_child_controller(
         "last_card_id": init_last_card_id,
         "last_hand_ids": list(init_last_hand_ids),
         "last_adapted": init_last_adapted,
+        "last_was_batch": False,
+        "skip_batch_once": False,
     }
 
     def _step(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -319,8 +447,18 @@ def _make_child_controller(
             mem["last_round"] = r_num
             mem["cards_played"] = 0
             mem["attacks_played"] = 0
+            mem["last_was_batch"] = False
+        elif mem["last_was_batch"]:
+            mem["last_was_batch"] = False
+            if int(state.get("batch_executed", -1)) == 0:
+                mem["skip_batch_once"] = True
+            for bp in (state.get("batch_played_cards") or []):
+                mem["cards_played"] += 1
+                mem["last_card_id"] = hs.norm_id(str(bp.get("id") or ""))
+                if str(bp.get("type") or "") == "Attack":
+                    mem["attacks_played"] += 1
 
-        adapted, ent_to_idx, payload, sim_cmd, _ = _extract_turn_decision_and_candidates(
+        adapted, ent_to_idx, payload, sim_cmd, b_details = _extract_turn_decision_and_candidates(
             state,
             hydrator,
             ch_title,
@@ -329,10 +467,18 @@ def _make_child_controller(
             cards_played_this_turn=mem["cards_played"],
             attacks_played_this_turn=mem["attacks_played"],
             top_k=0,
+            capture_plan=use_batch and not mem["skip_batch_once"],
         )
         hand_list = adapted["player"].get("hand") or []
         mem["last_hand_ids"] = [str(c.get("id") or "") for c in hand_list]
         mem["last_adapted"] = adapted
+        batch_cmd = None
+        if use_batch and not mem["skip_batch_once"] and payload.get("action") == "play_card":
+            batch_cmd = _build_safe_batch_cmd(b_details.get("best_plan_steps") or [], hand_list, ent_to_idx, state)
+        mem["skip_batch_once"] = False
+        if batch_cmd is not None:
+            mem["last_was_batch"] = True
+            return batch_cmd
         if payload.get("action") == "play_card":
             c_idx = int(payload.get("card_index", -1))
             co = next((c for c in hand_list if int(c.get("index", -1)) == c_idx), None)
@@ -354,6 +500,7 @@ def _run_fork_batch(
     tag: int,
     max_steps_per_child: int = 240,
     io_timeout_sec: float = 45.0,
+    slim_state: bool = True,
 ) -> Tuple[List[fr.RolloutOutcome], Dict[str, Any]]:
     """Run one wave of OS-forked children with independent per-child stateful controllers."""
     t0 = time.perf_counter()
@@ -378,6 +525,7 @@ def _run_fork_batch(
                 "known_bottom": 0,
                 "die_with_parent": True,
                 "tag": int(tag),
+                "slim_state": bool(slim_state),
             })
             if fork_resp.get("type") != "forked":
                 raise RuntimeError(f"fork_serve failed: {fork_resp}")
@@ -407,7 +555,7 @@ def _run_fork_batch(
                                 except BlockingIOError:
                                     break
                                 conn.setblocking(False)
-                                conns[conn] = {"buf": bytearray(), "index": -1, "seed": 0, "pid": 0, "steps": 0, "ctrl": None, "last_err": ""}
+                                conns[conn] = {"buf": bytearray(), "index": -1, "seed": 0, "pid": 0, "steps": 0, "ctrl": None, "last_err": "", "desc_cache": {}}
                             continue
 
                         meta = conns.get(s)
@@ -452,7 +600,7 @@ def _run_fork_batch(
                                 meta["seed"] = int(msg["seed"])
                                 meta["pid"] = int(msg["child_pid"])
                                 meta["ctrl"] = controller_factory(meta["index"], meta["seed"])
-                                state = msg.get("state") or {}
+                                state = _hydrate_slim_state(msg.get("state") or {}, meta["desc_cache"])
                             elif mtype == "fight_end":
                                 idx = int(msg.get("index", meta["index"]))
                                 out_name = str(msg.get("outcome", "error"))
@@ -478,7 +626,7 @@ def _run_fork_batch(
                                 s.sendall(b'{"cmd":"quit"}\n')
                                 break
                             else:
-                                state = msg
+                                state = _hydrate_slim_state(msg, meta["desc_cache"])
 
                             if meta["steps"] >= max_steps_per_child:
                                 cmd = {"cmd": "quit"}
@@ -539,6 +687,8 @@ def _evaluate_candidates_crn(
     tag_counter: List[int],
     min_win_margin: float,
     min_hp_margin: float,
+    use_batch: bool = True,
+    slim_state: bool = True,
 ) -> Tuple[Dict[str, Any], float, int]:
     """Fork CRN rollouts in `batch_size` waves for every candidate and return decision + timing."""
     outcomes_by_cand: List[List[fr.RolloutOutcome]] = []
@@ -563,9 +713,10 @@ def _evaluate_candidates_crn(
                     last_played_card_id,
                     last_hand_ids,
                     last_adapted,
+                    use_batch=use_batch,
                 )
 
-            wave_outs, wave_meta = _run_fork_batch(cli, wave, _mk_ctrl, tag=tag_counter[0])
+            wave_outs, wave_meta = _run_fork_batch(cli, wave, _mk_ctrl, tag=tag_counter[0], slim_state=slim_state)
             cand_outs.extend(wave_outs)
             tot_ms += float(wave_meta.get("total_ms") or 0.0)
             total_fights += len(wave)
@@ -616,6 +767,8 @@ def run_scenario(
     max_turns_per_fight: int,
     tag_counter: List[int],
     label_fp: Optional[Any] = None,
+    use_batch: bool = True,
+    slim_state: bool = True,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     ch = str(sc["character"]).lower()
@@ -728,6 +881,8 @@ def run_scenario(
                 tag_counter=tag_counter,
                 min_win_margin=min_win_margin,
                 min_hp_margin=min_hp_margin,
+                use_batch=use_batch,
+                slim_state=slim_state,
             )
             fork_total_ms += f_ms
             fork_fights += n_fights
@@ -915,6 +1070,135 @@ def summarize_paired_eval(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _done_sidecar_path(out_path: str) -> str:
+    return f"{out_path}.done"
+
+
+def _load_completed_label_ids(out_path: str) -> set[str]:
+    done: set[str] = set()
+    sidecar = _done_sidecar_path(out_path)
+    if os.path.isfile(sidecar):
+        with open(sidecar, "r", encoding="utf-8") as fp:
+            for line in fp:
+                sid = line.strip()
+                if sid:
+                    done.add(sid)
+    return done
+
+
+def _append_done_id(out_path: str, scenario_id: str) -> None:
+    with open(_done_sidecar_path(out_path), "a", encoding="utf-8") as fp:
+        fp.write(f"{scenario_id}\n")
+        fp.flush()
+
+
+def _partition_scenarios(scenarios: Sequence[Dict[str, Any]], workers: int) -> List[List[Dict[str, Any]]]:
+    w = max(1, min(int(workers), len(scenarios)))
+    return [list(scenarios[i::w]) for i in range(w)]
+
+
+def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str, Any]]) -> int:
+    """Fan out independent single-worker `fork_exit.py` subprocesses across CPU cores."""
+    chunks = _partition_scenarios(scenarios, args.workers)
+    w_cnt = len(chunks)
+    use_label_out = args.cmd == "labels"
+    merged_label_path = args.out if use_label_out else args.dump_labels
+
+    with tempfile.TemporaryDirectory(prefix="sts2_ex_w_") as tmpdir:
+        procs: List[Tuple[int, subprocess.Popen[bytes], str, str]] = []
+        try:
+            for wi, chunk in enumerate(chunks):
+                bench_w = os.path.join(tmpdir, f"bench_{wi}.jsonl")
+                with open(bench_w, "w", encoding="utf-8") as bf:
+                    for sc in chunk:
+                        bf.write(json.dumps(sc, ensure_ascii=False) + "\n")
+                out_w = os.path.join(tmpdir, f"out_{wi}.jsonl")
+                lbl_w = out_w if use_label_out else (os.path.join(tmpdir, f"lbl_{wi}.jsonl") if args.dump_labels else "")
+                cmd = [
+                    sys.executable,
+                    "-u",
+                    os.path.abspath(__file__),
+                    args.cmd,
+                    "--bench", bench_w,
+                    "--catalog", args.catalog,
+                    "--room-types", args.room_types,
+                    "--characters", "ALL",
+                    "--workers", "1",
+                    "--top-k", str(args.top_k),
+                    "--rollouts", str(args.rollouts),
+                    "--batch-size", str(args.batch_size),
+                    "--min-win-margin", str(args.min_win_margin),
+                    "--min-hp-margin", str(args.min_hp_margin),
+                    "--max-turns-per-fight", str(args.max_turns_per_fight),
+                    "--dotnet-bin", args.dotnet_bin,
+                    "--out", out_w,
+                ]
+                if not use_label_out and lbl_w:
+                    cmd.extend(["--dump-labels", lbl_w])
+                if args.no_batch:
+                    cmd.append("--no-batch")
+                if args.no_slim:
+                    cmd.append("--no-slim")
+                print(f"[fork_exit] spawning worker {wi + 1}/{w_cnt} (scenarios={len(chunk)}, batch={args.batch_size})")
+                procs.append((wi, subprocess.Popen(cmd), out_w, lbl_w))
+
+            rc_any = 0
+            for wi, proc, _out_w, _lbl_w in procs:
+                rc = proc.wait()
+                if rc != 0:
+                    print(f"[fork_exit] worker {wi + 1} exited rc={rc}", file=sys.stderr)
+                    rc_any = rc
+        except BaseException:
+            for _wi, proc, _out_w, _lbl_w in procs:
+                if proc.poll() is None:
+                    proc.terminate()
+            for _wi, proc, _out_w, _lbl_w in procs:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            raise
+
+        # Merge worker outputs into target files as workers complete (append when resuming).
+        out_mode = "a" if args.resume else "w"
+        if args.cmd == "eval":
+            with open(args.out, out_mode, encoding="utf-8") as dst:
+                for _wi, _proc, out_w, _lbl_w in procs:
+                    if os.path.isfile(out_w):
+                        with open(out_w, "r", encoding="utf-8") as src:
+                            for line in src:
+                                dst.write(line)
+            if merged_label_path:
+                with open(merged_label_path, out_mode, encoding="utf-8") as ldst:
+                    for _wi, _proc, _out_w, lbl_w in procs:
+                        if lbl_w and os.path.isfile(lbl_w):
+                            with open(lbl_w, "r", encoding="utf-8") as src:
+                                for line in src:
+                                    ldst.write(line)
+            _done_all, eval_rows = _load_completed_eval_ids(args.out)
+            print(f"[fork_exit] PAIRED SUMMARY: {json.dumps(summarize_paired_eval(eval_rows), ensure_ascii=False)}")
+        else:
+            merged_rows = 0
+            with open(args.out, out_mode, encoding="utf-8") as dst:
+                for _wi, _proc, out_w, _lbl_w in procs:
+                    if os.path.isfile(out_w):
+                        with open(out_w, "r", encoding="utf-8") as src:
+                            for line in src:
+                                if line.strip():
+                                    dst.write(line)
+                                    merged_rows += 1
+            for _wi, _proc, out_w, _lbl_w in procs:
+                done_w = _done_sidecar_path(out_w)
+                if os.path.isfile(done_w):
+                    with open(done_w, "r", encoding="utf-8") as dsrc:
+                        for line in dsrc:
+                            sid = line.strip()
+                            if sid:
+                                _append_done_id(args.out, sid)
+            print(f"[fork_exit] MERGED labels={merged_rows} across workers={w_cnt} -> {args.out}")
+        return rc_any
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="ExIt Top-K Beam lookahead & CRN combat label collector")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -928,10 +1212,13 @@ def main() -> int:
         p.add_argument("--offset", type=int, default=0, help="Skip first N filtered scenarios")
         p.add_argument("--per-char", type=int, default=0, help="Balanced slice: take N scenarios per character (0=off)")
         p.add_argument("--per-char-offset", type=int, default=0, help="Skip first N scenarios per character")
-        p.add_argument("--resume", action="store_true", help="Append and skip already-completed scenario_ids in --out")
+        p.add_argument("--resume", action="store_true", help="Append and skip already-completed scenario_ids in --out (eval & labels)")
         p.add_argument("--top-k", type=int, default=4, help="Top-K distinct first actions from Beam")
         p.add_argument("--rollouts", type=int, default=8, help="CRN reshuffled worlds per candidate")
-        p.add_argument("--batch-size", type=int, default=4, help="Concurrent forked children per wave (4 vCPU sweet spot: 4-8)")
+        p.add_argument("--batch-size", type=int, default=4, help="Concurrent forked children per wave (per worker)")
+        p.add_argument("--workers", type=int, default=1, help="Parallel Python worker subprocesses (A3; 4 vCPU sweet spot: 4)")
+        p.add_argument("--no-batch", action="store_true", help="Disable A1 exec_batch turn-plan batching")
+        p.add_argument("--no-slim", action="store_true", help="Disable A1 slim_state card description deduplication")
         p.add_argument("--min-win-margin", type=float, default=0.0)
         p.add_argument("--min-hp-margin", type=float, default=1.0)
         p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked turns per fight (0=unlimited)")
@@ -950,21 +1237,37 @@ def main() -> int:
         print(f"[fork_exit] ERROR: OS fork(2) requires Linux (current OS: {platform.system()})", file=sys.stderr)
         return 2
 
-    hydrator = hs.CatalogHydrator(args.catalog)
     done_ids: set[str] = set()
     eval_rows: List[Dict[str, Any]] = []
-    if args.resume and args.cmd == "eval":
-        done_ids, eval_rows = _load_completed_eval_ids(args.out)
+    if args.resume:
+        if args.cmd == "eval":
+            done_ids, eval_rows = _load_completed_eval_ids(args.out)
+        else:
+            done_ids = _load_completed_label_ids(args.out)
     scenarios = _load_scenarios(
         args.bench, args.room_types, args.characters, args.limit, done_ids,
         offset=args.offset, per_char=args.per_char, per_char_offset=args.per_char_offset,
     )
-    print(f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size}")
+    use_batch = not args.no_batch
+    slim_state = not args.no_slim
+    print(
+        f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} "
+        f"workers={args.workers} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size} "
+        f"exec_batch={use_batch} slim_state={slim_state}"
+    )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     label_path = args.out if args.cmd == "labels" else args.dump_labels
     if label_path:
         os.makedirs(os.path.dirname(os.path.abspath(label_path)), exist_ok=True)
 
+    if args.workers > 1 and len(scenarios) > 1:
+        return _run_parallel_workers(args, scenarios)
+    if not scenarios:
+        if args.cmd == "eval":
+            print(f"[fork_exit] PAIRED SUMMARY: {json.dumps(summarize_paired_eval(eval_rows), ensure_ascii=False)}")
+        return 0
+
+    hydrator = hs.CatalogHydrator(args.catalog)
     tag_counter = [0]
     with fr.ForkHeadlessClient(dotnet_bin=args.dotnet_bin, fork_env=True, timeout_sec=30.0) as cli:
         init_res = cli.send({"cmd": "fork_init"})
@@ -989,7 +1292,10 @@ def main() -> int:
                             max_turns_per_fight=args.max_turns_per_fight,
                             tag_counter=tag_counter,
                             label_fp=label_fp,
+                            use_batch=use_batch,
+                            slim_state=slim_state,
                         )
+                        _append_done_id(args.out, sc["scenario_id"])
                         print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} forked={res['forked_turns']} fights={res['fork_fights']} labels={res['labels_written']} wall={res['wall_sec']}s")
                     except Exception as exc:
                         print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} ERROR: {exc}", file=sys.stderr)
@@ -1005,6 +1311,8 @@ def main() -> int:
                             min_hp_margin=args.min_hp_margin,
                             max_turns_per_fight=0,
                             tag_counter=tag_counter,
+                            use_batch=use_batch,
+                            slim_state=slim_state,
                         )
                         re_ = run_scenario(
                             cli, sc, hydrator,
@@ -1017,6 +1325,8 @@ def main() -> int:
                             max_turns_per_fight=args.max_turns_per_fight,
                             tag_counter=tag_counter,
                             label_fp=label_fp,
+                            use_batch=use_batch,
+                            slim_state=slim_state,
                         )
                         for r in (rb, re_):
                             eval_rows.append(r)

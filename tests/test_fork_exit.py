@@ -133,6 +133,63 @@ class TestForkExit(unittest.TestCase):
         )
         self.assertEqual(cmd, {"cmd": "action", "action": "use_potion", "args": {"potion_index": 1, "target_index": 0}})
 
+    def test_hydrate_slim_state_keys_by_id_and_upgraded(self):
+        cache = {}
+        s1 = {
+            "hand": [
+                {"id": "CARD.STRIKE_IRONCLAD", "upgraded": False, "description": "Deal 6 damage."},
+                {"id": "CARD.STRIKE_IRONCLAD", "upgraded": True, "description": "Deal 9 damage."},
+            ],
+            "draw_pile": [
+                {"id": "CARD.STRIKE_IRONCLAD", "upgraded": False},
+            ],
+        }
+        fe._hydrate_slim_state(s1, cache)
+        self.assertEqual(s1["draw_pile"][0]["description"], "Deal 6 damage.")
+        s2 = {
+            "hand": [
+                {"id": "CARD.STRIKE_IRONCLAD", "upgraded": True},
+                {"id": "CARD.STRIKE_IRONCLAD", "upgraded": False},
+            ]
+        }
+        fe._hydrate_slim_state(s2, cache)
+        self.assertEqual(s2["hand"][0]["description"], "Deal 9 damage.")
+        self.assertEqual(s2["hand"][1]["description"], "Deal 6 damage.")
+
+    def test_build_safe_batch_cmd_stops_at_unsafe_card_or_relic(self):
+        hand = [
+            {"index": 0, "id": "STRIKE_IRONCLAD", "upgraded": False, "cost": 1, "target_type": "AnyEnemy", "description": "Deal 6 damage.", "keywords": []},
+            {"index": 1, "id": "DEFEND_IRONCLAD", "upgraded": False, "cost": 1, "target_type": "Self", "description": "Gain 5 Block.", "keywords": []},
+            {"index": 2, "id": "POMMEL_STRIKE", "upgraded": False, "cost": 1, "target_type": "AnyEnemy", "description": "Deal 9 damage. Draw 1 card.", "keywords": []},
+        ]
+        plan = [
+            {"action": "play_card", "card_id": "STRIKE_IRONCLAD", "upgraded": False, "current_cost": 1, "target_id": "E0"},
+            {"action": "play_card", "card_id": "DEFEND_IRONCLAD", "upgraded": False, "current_cost": 1, "target_id": None},
+            {"action": "play_card", "card_id": "POMMEL_STRIKE", "upgraded": False, "current_cost": 1, "target_id": "E0"},
+        ]
+        cmd = fe._build_safe_batch_cmd(plan, hand, {"E0": 0}, {"player": {"relics": []}})
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd["cmd"], "exec_batch")
+        self.assertEqual([a["match_id"] for a in cmd["actions"]], ["CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"])
+        self.assertEqual(cmd["actions"][0]["target_index"], 0)
+        # Unsafe relic disables batching completely
+        self.assertIsNone(fe._build_safe_batch_cmd(plan, hand, {"E0": 0}, {"player": {"relics": [{"id": "MUMMIFIED_HAND"}]}}))
+        # Unsafe first card yields None
+        self.assertIsNone(fe._build_safe_batch_cmd([plan[2], plan[0]], hand, {"E0": 0}, {"player": {"relics": []}}))
+
+    def test_partition_scenarios_and_label_done_sidecar(self):
+        import tempfile
+        scs = [{"scenario_id": f"s{i}"} for i in range(10)]
+        chunks = fe._partition_scenarios(scs, 4)
+        self.assertEqual([len(c) for c in chunks], [3, 3, 2, 2])
+        flat = [r["scenario_id"] for c in chunks for r in c]
+        self.assertEqual(sorted(flat), sorted(f"s{i}" for i in range(10)))
+        with tempfile.TemporaryDirectory() as td:
+            outp = os.path.join(td, "labels.jsonl")
+            fe._append_done_id(outp, "s0")
+            fe._append_done_id(outp, "s3")
+            self.assertEqual(fe._load_completed_label_ids(outp), {"s0", "s3"})
+
 
 if __name__ == "__main__":
     unittest.main()
