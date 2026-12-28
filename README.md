@@ -136,7 +136,7 @@ python3 -u autoplay.py 10
 │       └── telemetry_logger.py              # 结构化 JSONL 战斗、逐回合快照与局外决策遥测采集器（单测严格隔离）
 ├── scripts/
 │   ├── combat_bench.py                      # Act 1–3 均衡纯战斗空降基准构建与评测器（复用 Spire Codex 逐层重构与 Sts2Headless `set_player` + `enter_room`，零触碰局外 ML）
-│   ├── fork_rollout.py                      # Sts2Headless Linux `fork(2)` + 公平重洗牌 `CombatResampler` 客户端与自检器（AF_UNIX 多子进程并发 CRN rollout，复用 `SpireHost.Search` 方案，默认设 `DOTNET_gcConcurrent=0`/`DOTNET_gcServer=0` 规避后台 GC `fork` 死锁）
+│   ├── fork_rollout.py                      # Sts2Headless Linux `fork(2)` + 公平重洗牌 `CombatResampler` 客户端与自检器（AF_UNIX 多子进程并发 CRN rollout，复用 `SpireHost.Search` 方案，默认设 `DOTNET_gcConcurrent=0`/`DOTNET_gcServer=0` 规避后台 GC `fork` 死锁，并透传 Harmony/CoreCLR 补丁失败告警）
 │   ├── fork_exit.py                         # 基于 `fork_serve` 的 ExIt Top-K Beam 前瞻求解器（`eval`）与去删失 CRN 战斗标签采集器（`labels`；支持 `--workers` 多进程、`slim_state` 描述去重、超时 `/proc/<pid>/wchan` 诊断及 `.done` 断点续跑；`exec_batch` 因实测破坏 Beam 逐步重规划等价性，默认关闭仅 `--enable-batch` 可选开启）
 │   ├── train_crn_reranker.py                # 纯标准库轻量成对 CRN 重排器训练与 5 折 GroupKFold 验证器（自动剔除 `truncated/error/aborted` 并带离线显著性门控）
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本

@@ -355,6 +355,29 @@ def _extract_harmony_net10_dll(nupkg_bytes: bytes, version: str) -> bytes:
     return dll_bytes
 
 
+def _marker_matches_target(marker_path: str, target_path: str, version: str) -> bool:
+    """Return True only when the marker records matching version, byte size, and SHA-256."""
+    try:
+        with open(marker_path, "r", encoding="utf-8") as fp:
+            meta = json.load(fp)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("version") != version:
+        return False
+    expected_sha = meta.get("sha256")
+    expected_bytes = meta.get("bytes")
+    if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        return False
+    try:
+        if not isinstance(expected_bytes, int) or os.path.getsize(target_path) != expected_bytes:
+            return False
+        return sha256_file(target_path) == expected_sha
+    except OSError:
+        return False
+
+
 def ensure_harmony_for_net10(
     lib_dir: str,
     version: str = DEFAULT_HARMONY_NET10_VERSION,
@@ -366,7 +389,7 @@ def ensure_harmony_for_net10(
     """Ensure `<lib_dir>/0Harmony.dll` supports CoreCLR 10 (`Lib.Harmony >= 2.4.3`)."""
     target = os.path.join(os.path.abspath(lib_dir), "0Harmony.dll")
     marker = os.path.join(os.path.abspath(lib_dir), f".harmony_net10_{version}.ok")
-    if os.path.isfile(marker) and os.path.isfile(target):
+    if os.path.isfile(marker) and os.path.isfile(target) and _marker_matches_target(marker, target, version):
         return {"updated": False, "version": version, "path": target, "reason": "cached"}
     if os.path.isfile(target):
         with open(target, "rb") as fp:
@@ -414,12 +437,16 @@ def ensure_harmony_for_net10(
     with open(tmp, "wb") as fp:
         fp.write(dll_bytes)
     os.replace(tmp, target)
+    digest = hashlib.sha256(dll_bytes).hexdigest()
+    marker_payload = {"version": version, "bytes": len(dll_bytes), "sha256": digest}
     with open(marker, "w", encoding="utf-8") as fp:
-        fp.write(f"{version}\n")
+        json.dump(marker_payload, fp)
+        fp.write("\n")
     return {
         "updated": True,
         "version": version,
         "bytes": len(dll_bytes),
+        "sha256": digest,
         "path": target,
         "transport": transport,
     }

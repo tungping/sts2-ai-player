@@ -283,6 +283,27 @@ class TestPackCloudRuntime(unittest.TestCase):
             self.assertFalse(res_cached["updated"])
             self.assertEqual(res_cached["reason"], "cached")
 
+            # Simulate tar -xzf overwriting 0Harmony.dll with an older build while leaving marker behind
+            with open(os.path.join(tmp, "0Harmony.dll"), "wb") as fp:
+                fp.write(b"MZ_OLD_NET9_HARMONY")
+            responses.append(_FakeResp([nupkg], content_length=len(nupkg)))
+            with mock.patch.object(pack_cloud_runtime.urllib.request, "urlopen", side_effect=fake_urlopen):
+                res_repaired = pack_cloud_runtime.ensure_harmony_for_net10(tmp, retry_delay=0.0)
+            self.assertTrue(res_repaired["updated"])
+            with open(os.path.join(tmp, "0Harmony.dll"), "rb") as fp:
+                self.assertEqual(fp.read(), payload)
+
+            # Simulate legacy plain-text marker file without SHA-256
+            marker = os.path.join(tmp, f".harmony_net10_{pack_cloud_runtime.DEFAULT_HARMONY_NET10_VERSION}.ok")
+            with open(os.path.join(tmp, "0Harmony.dll"), "wb") as fp:
+                fp.write(b"MZ_OLD_NET9_HARMONY")
+            with open(marker, "w", encoding="utf-8") as fp:
+                fp.write(f"{pack_cloud_runtime.DEFAULT_HARMONY_NET10_VERSION}\n")
+            responses.append(_FakeResp([nupkg], content_length=len(nupkg)))
+            with mock.patch.object(pack_cloud_runtime.urllib.request, "urlopen", side_effect=fake_urlopen):
+                res_legacy = pack_cloud_runtime.ensure_harmony_for_net10(tmp, retry_delay=0.0)
+            self.assertTrue(res_legacy["updated"])
+
     def test_ensure_harmony_falls_back_to_curl_after_urllib_failures(self):
         payload = b"MZ_CURL_FALLBACK_2.4.3_net10.0"
         nupkg = self._make_synthetic_harmony_nupkg(payload)

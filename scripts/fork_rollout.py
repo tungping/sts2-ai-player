@@ -31,6 +31,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -181,6 +182,30 @@ class ForkHeadlessClient:
         self.timeout_sec = timeout_sec
         self.proc: Optional[subprocess.Popen[bytes]] = None
         self._buf = bytearray()
+        self._stderr_thread: Optional[threading.Thread] = None
+        self.startup_warnings: List[str] = []
+
+    def _drain_stderr(self) -> None:
+        proc = self.proc
+        if proc is None or proc.stderr is None:
+            return
+        emitted = 0
+        try:
+            for raw in proc.stderr:
+                if not isinstance(raw, (bytes, bytearray)):
+                    break
+                line = raw.decode("utf-8", errors="replace").rstrip("\n")
+                if any(
+                    tok in line
+                    for tok in ("Failed to patch", "CoreCLR version", "InitLocManager failed", "[FATAL]")
+                ):
+                    if len(self.startup_warnings) < 20:
+                        self.startup_warnings.append(line)
+                    if emitted < 10:
+                        emitted += 1
+                        print(f"[fork_host_warn] {line}", file=sys.stderr, flush=True)
+        except Exception:
+            pass
 
     def start(self) -> Dict[str, Any]:
         env = os.environ.copy()
@@ -193,13 +218,17 @@ class ForkHeadlessClient:
             env["DOTNET_gcServer"] = "0"
         if self.allow_exact_fork:
             env["STS2_ALLOW_EXACT_FORK"] = "1"
+        self.startup_warnings = []
         self.proc = subprocess.Popen(
             [self.dotnet_bin, self.dll_path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             env=env,
         )
+        if self.proc.stderr is not None:
+            self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+            self._stderr_thread.start()
         return self._read_json()
 
     def close(self) -> None:
@@ -216,6 +245,9 @@ class ForkHeadlessClient:
             except Exception:
                 pass
         finally:
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=0.5)
+                self._stderr_thread = None
             self.proc = None
 
     def __enter__(self) -> "ForkHeadlessClient":
