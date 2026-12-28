@@ -7577,7 +7577,12 @@ def _expand_sim_beam_candidates(
                 if _rem_nm_hp_bm >= 40:
                     util += min(110.0, _rem_nm_hp_bm * 0.45) * replay_mult
             # Long-fight persistent Power engines (zero immediate dmg/blk in 1-turn Beam Search otherwise)
-            if norm_cid in ("SUBROUTINE", "ORBIT", "TYRANNY", "SPECTRUM_SHIFT", "DEMESNE"):
+            if norm_cid in (
+                "SUBROUTINE", "ORBIT", "TYRANNY", "SPECTRUM_SHIFT", "DEMESNE",
+                "FRIENDSHIP", "PYRE", "DEMON_FORM", "MACHINE_LEARNING",
+                "WELL_LAID_PLANS", "DANSE_MACABRE", "ACCURACY", "FEEL_NO_PAIN",
+                "APOTHEOSIS",
+            ):
                 _rem_nm_hp_pow = sum(
                     max(0, int(hen.get("hp") or 0))
                     for hen in new_enemies
@@ -7585,6 +7590,91 @@ def _expand_sim_beam_candidates(
                 )
                 if norm_cid == "DEMESNE" and _rem_nm_hp_pow >= 40:
                     util += min(68.0, _rem_nm_hp_pow * 0.38) * replay_mult
+                elif norm_cid == "FRIENDSHIP" and _rem_nm_hp_pow >= 40:
+                    # 1E for +1E/turn (line above already applies Str-loss penalty for -2/-1 Str)
+                    util += min(64.0, _rem_nm_hp_pow * 0.36) * replay_mult
+                elif norm_cid == "PYRE" and _rem_nm_hp_pow >= 40:
+                    util += min(52.0, _rem_nm_hp_pow * 0.30) * replay_mult
+                elif norm_cid == "DEMON_FORM" and _rem_nm_hp_pow >= 40:
+                    # Additional future-turn Strength scaling on top of 1-turn m_str credit
+                    _df_cap = 74.0 if is_upg else 58.0
+                    _df_slope = 0.30 if is_upg else 0.24
+                    util += min(_df_cap, _rem_nm_hp_pow * _df_slope) * replay_mult
+                elif norm_cid == "MACHINE_LEARNING" and _rem_nm_hp_pow >= 40:
+                    util += min(42.0, _rem_nm_hp_pow * 0.25) * replay_mult
+                elif (
+                    norm_cid == "WELL_LAID_PLANS"
+                    and _rem_nm_hp_pow >= 40
+                    and not (player_has_relic(player, "RUNIC_PYRAMID") or get_player_status_amount(player, "WELL_LAID_PLANS") > 0)
+                ):
+                    util += min(42.0, _rem_nm_hp_pow * 0.22) * replay_mult
+                elif norm_cid == "APOTHEOSIS" and _rem_nm_hp_pow >= 35:
+                    _apo_pool = [
+                        playable_cards[idx2]
+                        for idx2 in sim["remaining"]
+                        if idx2 != c_idx
+                    ] + [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _unupg_all = sum(
+                        1 for dc in _apo_pool
+                        if not bool(dc.get("is_upgraded"))
+                        and not str(dc.get("name") or "").endswith("+")
+                        and str(dc.get("type") or "").strip().lower() not in ("status", "curse")
+                        and _norm_card_id(dc.get("id")) != "APOTHEOSIS"
+                    )
+                    if _unupg_all > 0:
+                        util += min(80.0, _unupg_all * 5.0) * replay_mult
+                elif norm_cid == "DANSE_MACABRE" and _rem_nm_hp_pow >= 40:
+                    _dm_pool = [
+                        playable_cards[idx2]
+                        for idx2 in sim["remaining"]
+                        if idx2 != c_idx
+                    ] + [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _big_cnt = sum(
+                        1 for dc in _dm_pool
+                        if get_card_energy_cost(dc, int(player.get("max_energy") or 3)) >= 2
+                        and _norm_card_id(dc.get("id")) != "DANSE_MACABRE"
+                    )
+                    if _big_cnt > 0:
+                        util += min(44.0, _big_cnt * (6.0 if is_upg else 4.0) * 1.6) * replay_mult
+                elif norm_cid == "ACCURACY" and _rem_nm_hp_pow >= 35:
+                    _acc_piles = [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _shiv_src = 0
+                    for dc in _acc_piles:
+                        _dcid = _norm_card_id(dc.get("id"))
+                        if _dcid == "INFINITE_BLADES":
+                            _shiv_src += 2
+                        elif _dcid in ("BLADE_DANCE", "CLOAK_AND_DAGGER", "STORM_OF_STEEL", "HIDDEN_DAGGERS", "LEADING_STRIKE") or "shiv" in str(dc.get("description") or "").lower():
+                            _shiv_src += 1
+                    if _shiv_src > 0:
+                        util += min(48.0, _shiv_src * (12.0 if is_upg else 8.0)) * replay_mult
+                elif norm_cid == "FEEL_NO_PAIN" and _rem_nm_hp_pow >= 40:
+                    _fnp_pool = [
+                        playable_cards[idx2]
+                        for idx2 in sim["remaining"]
+                        if idx2 != c_idx
+                    ] + [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _exh_src = sum(
+                        1 for dc in _fnp_pool
+                        if _norm_card_id(dc.get("id")) != "FEEL_NO_PAIN"
+                        and (
+                            _card_has_keyword(dc, "exhaust")
+                            or "exhaust" in str(dc.get("description") or "").lower()
+                        )
+                    )
+                    if _exh_src > 0:
+                        util += min(38.0, _exh_src * (4.5 if is_upg else 3.2)) * replay_mult
                 elif norm_cid == "SUBROUTINE" and _rem_nm_hp_pow >= 40:
                     _rem_p_hand = sum(
                         1 for idx2 in sim["remaining"]
@@ -7595,8 +7685,8 @@ def _expand_sim_beam_candidates(
                         if isinstance(dc, dict) and str(dc.get("type") or "") == "Power"
                     )
                     util += (min(26.0, 6.0 * (_rem_p_hand + _other_p_pile)) + (8.0 if _rem_p_hand > 0 else 0.0)) * replay_mult
-                elif norm_cid == "ORBIT" and _rem_nm_hp_pow >= 40:
-                    util += min(34.0, _rem_nm_hp_pow * 0.22) * replay_mult
+                elif norm_cid == "ORBIT" and _rem_nm_hp_pow >= 40 and int(sim.get("orbit_amt") or 0) == 0:
+                    util += min(22.0, _rem_nm_hp_pow * 0.14) * replay_mult
                 elif norm_cid == "TYRANNY" and _rem_nm_hp_pow >= 40:
                     util += min(36.0, _rem_nm_hp_pow * 0.25) * replay_mult
                 elif (

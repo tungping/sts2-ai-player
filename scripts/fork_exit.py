@@ -157,6 +157,7 @@ def choose_best_candidate_from_rollouts(
             "wins": s["wins"],
             "wiped": s["wiped"],
             "aborted": s["aborted"],
+            "truncated": s.get("truncated", 0),
             "errors": s["errors"],
             "win_rate": s["win_rate"],
             "win_se": s["win_se"],
@@ -183,7 +184,7 @@ def choose_best_candidate_from_rollouts(
     chosen_idx = 0
     for k in range(1, len(summaries)):
         ck = summaries[k]
-        if ck["errors"] > 0 or ck["aborted"] > 0:
+        if ck["errors"] > 0 or ck["aborted"] > 0 or ck.get("truncated", 0) > 0:
             continue
         best_c = summaries[chosen_idx]
         if ck["win_rate"] > best_c["win_rate"] + 1e-9:

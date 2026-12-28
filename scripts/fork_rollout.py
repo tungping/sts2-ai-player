@@ -77,7 +77,8 @@ def summarize_rollouts(outcomes: Sequence[RolloutOutcome]) -> Dict[str, Any]:
     wins = sum(1 for o in outcomes if o.outcome == "won")
     wiped = sum(1 for o in outcomes if o.outcome == "wiped")
     aborted = sum(1 for o in outcomes if o.outcome == "aborted")
-    errs = sum(1 for o in outcomes if o.outcome in ("error", "truncated"))
+    truncated = sum(1 for o in outcomes if o.outcome == "truncated")
+    errs = sum(1 for o in outcomes if o.outcome == "error")
     losses = [float(o.hp_loss) for o in outcomes]
     rounds = [float(o.rounds) for o in outcomes]
     p = wins / float(n)
@@ -94,6 +95,7 @@ def summarize_rollouts(outcomes: Sequence[RolloutOutcome]) -> Dict[str, Any]:
         "wins": wins,
         "wiped": wiped,
         "aborted": aborted,
+        "truncated": truncated,
         "errors": errs,
         "win_rate": round(p, 4),
         "win_se": round(win_se, 4),

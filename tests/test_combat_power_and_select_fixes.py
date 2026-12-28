@@ -275,6 +275,120 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
         self.assertGreater(me.get_monster_combat_focus_bonus(g_str, 2, [g_plain, g_buff, g_str]), me.get_monster_combat_focus_bonus(g_buff, 2, [g_plain, g_buff, g_str]))
         self.assertEqual(me.get_monster_combat_focus_bonus(g_buff, 1, [g_buff]), 0.0)
 
+    def test_persistent_powers_and_apotheosis_long_fight_valuation(self):
+        boss = {
+            "entity_id": "AEONGLASS_0",
+            "id": "AEONGLASS_0",
+            "name": "Aeonglass",
+            "hp": 500,
+            "max_hp": 500,
+            "block": 0,
+            "intents": [{"type": "Attack", "damage": 12, "hits": 1, "label": "12"}],
+            "statuses": [],
+        }
+        # Friendship (1E, Lose 2 Str, +1E/turn) must beat basic Strike on high-HP Boss
+        necro_state = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "Necrobinder",
+                "hp": 60,
+                "max_hp": 80,
+                "block": 0,
+                "energy": 1,
+                "hand": [
+                    _card("FRIENDSHIP", "Friendship", ctype="Power", cost=1, desc="Lose 2 Strength. Gain [necrobinder_energy_icon.png] at the start of each turn.", idx=0, target_type="Self"),
+                    _card("STRIKE_NECROBINDER", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+                ],
+            },
+        }
+        adv_n = ce.build_combat_advisor(necro_state)
+        self.assertEqual([s.get("card_id") for s in adv_n["recommended_sequence"] if s.get("action") == "play_card"], ["FRIENDSHIP"])
+
+        # Demon Form+ (3E, +4 Str/turn) must beat Defend on 500-HP Boss
+        regent_df = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "Regent",
+                "hp": 83,
+                "max_hp": 85,
+                "block": 0,
+                "energy": 3,
+                "hand": [
+                    _card("DEMON_FORM", "Demon Form+", ctype="Power", cost=3, desc="At the start of your turn, gain 4 Strength.", idx=0, target_type="Self", is_upgraded=True),
+                    _card("DEFEND_REGENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+                ],
+            },
+        }
+        adv_df = ce.build_combat_advisor(regent_df)
+        self.assertEqual([s.get("card_id") for s in adv_df["recommended_sequence"] if s.get("action") == "play_card"], ["DEMON_FORM"])
+
+        # Apotheosis+ (1E) must beat Strike when deck has unupgraded cards
+        ic_apo = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "Ironclad",
+                "hp": 80,
+                "max_hp": 90,
+                "block": 0,
+                "energy": 1,
+                "draw_pile": [_card("STRIKE_IRONCLAD", "Strike", idx=10 + i) for i in range(10)],
+                "hand": [
+                    _card("APOTHEOSIS", "Apotheosis+", ctype="Skill", cost=1, desc="Innate. Upgrade ALL your cards. Exhaust.", idx=0, target_type="Self", is_upgraded=True),
+                    _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+                ],
+            },
+        }
+        adv_apo = ce.build_combat_advisor(ic_apo)
+        self.assertEqual([s.get("card_id") for s in adv_apo["recommended_sequence"] if s.get("action") == "play_card"], ["APOTHEOSIS"])
+
+        # Already-active ORBIT must not receive duplicate long-fight bonus over Hegemony+
+        regent_orb = {
+            "state_type": "boss",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+            "player": {
+                "character": "Regent",
+                "hp": 80,
+                "max_hp": 90,
+                "block": 0,
+                "energy": 2,
+                "statuses": [{"id": "ORBIT_POWER", "amount": 1}],
+                "hand": [
+                    _card("ORBIT", "Orbit+", ctype="Power", cost=1, desc="Every [regent_energy_icon.png][regent_energy_icon.png][regent_energy_icon.png][regent_energy_icon.png] you spend, gain [regent_energy_icon.png].", idx=0, target_type="Self", is_upgraded=True),
+                    _card("HEGEMONY", "Hegemony+", ctype="Attack", cost=2, desc="Deal 18 damage. Next turn, gain [regent_energy_icon.png][regent_energy_icon.png][regent_energy_icon.png].", idx=1, is_upgraded=True),
+                ],
+            },
+        }
+        adv_orb = ce.build_combat_advisor(regent_orb)
+        self.assertEqual([s.get("card_id") for s in adv_orb["recommended_sequence"] if s.get("action") == "play_card"], ["HEGEMONY"])
+
+        # Danse Macabre+, Accuracy+, Feel No Pain, Machine Learning, Well-Laid Plans all beat basic Strike on long fights
+        cases = [
+            ("Necrobinder", _card("DANSE_MACABRE", "Danse Macabre+", ctype="Power", cost=1, desc="Whenever you play a card that costs [necrobinder_energy_icon.png][necrobinder_energy_icon.png] or more, gain 6 Block.", idx=0, target_type="Self", is_upgraded=True), [_card("BLUDGEON", "Bludgeon", cost=3, idx=10 + i) for i in range(4)], "DANSE_MACABRE"),
+            ("Silent", _card("ACCURACY", "Accuracy+", ctype="Power", cost=1, desc="Shivs deal 6 additional damage.", idx=0, target_type="Self", is_upgraded=True), [_card("BLADE_DANCE", "Blade Dance", ctype="Skill", cost=1, desc="Add 3 Shivs into your Hand.", idx=10 + i) for i in range(3)], "ACCURACY"),
+            ("Ironclad", _card("FEEL_NO_PAIN", "Feel No Pain", ctype="Power", cost=1, desc="Whenever a card is Exhausted, gain 3 Block.", idx=0, target_type="Self"), [_card("SECOND_WIND", "Second Wind", ctype="Skill", cost=1, desc="Exhaust all non-Attack cards in your Hand.", idx=10 + i) for i in range(4)], "FEEL_NO_PAIN"),
+            ("Defect", _card("MACHINE_LEARNING", "Machine Learning", ctype="Power", cost=1, desc="At the start of your turn, draw 1 additional card.", idx=0, target_type="Self"), [], "MACHINE_LEARNING"),
+            ("Silent", _card("WELL_LAID_PLANS", "Well-Laid Plans", ctype="Power", cost=2, desc="At the end of your turn, you no longer discard your Hand.", idx=0, target_type="Self"), [], "WELL_LAID_PLANS"),
+        ]
+        for char_name, pcard, dpile, exp_id in cases:
+            st = {
+                "state_type": "boss",
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+                "player": {
+                    "character": char_name,
+                    "hp": 70,
+                    "max_hp": 80,
+                    "block": 0,
+                    "energy": int(pcard["cost"]),
+                    "draw_pile": dpile,
+                    "hand": [pcard, _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=int(pcard["cost"]), desc="Deal 6 damage.", idx=1)],
+                },
+            }
+            adv = ce.build_combat_advisor(st)
+            self.assertEqual([s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"], [exp_id], f"failed for {exp_id}")
+
 
 if __name__ == "__main__":
     unittest.main()

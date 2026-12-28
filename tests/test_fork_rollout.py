@@ -22,16 +22,18 @@ class TestForkRolloutHelpers(unittest.TestCase):
             RolloutOutcome(index=1, child_pid=102, seed=2, outcome="wiped", hp_start=70, hp_end=0, hp_delta=-70, rounds=8),
             RolloutOutcome(index=2, child_pid=103, seed=3, outcome="won", hp_start=70, hp_end=70, hp_delta=0, rounds=4),
             RolloutOutcome(index=3, child_pid=104, seed=4, outcome="error", hp_start=70, hp_end=70, hp_delta=0, rounds=0),
+            RolloutOutcome(index=4, child_pid=105, seed=5, outcome="truncated", hp_start=70, hp_end=65, hp_delta=-5, rounds=30),
         ]
         s = summarize_rollouts(outs)
-        self.assertEqual(s["n"], 4)
+        self.assertEqual(s["n"], 5)
         self.assertEqual(s["wins"], 2)
         self.assertEqual(s["wiped"], 1)
         self.assertEqual(s["aborted"], 0)
+        self.assertEqual(s["truncated"], 1)
         self.assertEqual(s["errors"], 1)
-        self.assertAlmostEqual(s["win_rate"], 0.5, places=4)
-        self.assertAlmostEqual(s["mean_hp_loss"], 20.0, places=3)
-        self.assertAlmostEqual(s["mean_rounds"], 4.25, places=2)
+        self.assertAlmostEqual(s["win_rate"], 0.4, places=4)
+        self.assertAlmostEqual(s["mean_hp_loss"], 17.0, places=3)
+        self.assertAlmostEqual(s["mean_rounds"], 9.4, places=2)
 
     def test_paired_delta_matches_common_random_numbers(self):
         base = [
