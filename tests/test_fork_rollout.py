@@ -7,6 +7,7 @@ if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
 from scripts.fork_rollout import (
+    ForkHeadlessClient,
     RolloutOutcome,
     _default_simple_policy,
     paired_delta,
@@ -84,6 +85,26 @@ class TestForkRolloutHelpers(unittest.TestCase):
             "enemies": [{"hp": 10}],
         })
         self.assertEqual(p_end["action"], "end_turn")
+
+    def test_fork_headless_client_sets_non_concurrent_gc_env(self):
+        from unittest.mock import MagicMock, patch
+        import io
+        captured = {}
+        fake_proc = MagicMock()
+        fake_proc.stdout.fileno.return_value = 99
+        def fake_popen(_cmd, **kw):
+            captured["env"] = kw["env"]
+            return fake_proc
+        with patch("scripts.fork_rollout.subprocess.Popen", side_effect=fake_popen), \
+             patch("scripts.fork_rollout.select.select", return_value=([99], [], [])), \
+             patch("scripts.fork_rollout.os.read", return_value=b'{"type":"ready"}\n'):
+            cli = ForkHeadlessClient(fork_env=True)
+            res = cli.start()
+        self.assertEqual(res["type"], "ready")
+        self.assertEqual(captured["env"]["DOTNET_EnableWriteXorExecute"], "0")
+        self.assertEqual(captured["env"]["DOTNET_TieredCompilation"], "0")
+        self.assertEqual(captured["env"]["DOTNET_gcConcurrent"], "0")
+        self.assertEqual(captured["env"]["DOTNET_gcServer"], "0")
 
 
 if __name__ == "__main__":

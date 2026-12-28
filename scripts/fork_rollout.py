@@ -188,6 +188,9 @@ class ForkHeadlessClient:
         if self.fork_env:
             env["DOTNET_EnableWriteXorExecute"] = "0"
             env["DOTNET_TieredCompilation"] = "0"
+            # Disable background/server GC so Linux fork(2) cannot inherit a dead BGC thread or futex lock.
+            env["DOTNET_gcConcurrent"] = "0"
+            env["DOTNET_gcServer"] = "0"
         if self.allow_exact_fork:
             env["STS2_ALLOW_EXACT_FORK"] = "1"
         self.proc = subprocess.Popen(
