@@ -190,6 +190,39 @@ class TestForkExit(unittest.TestCase):
             fe._append_done_id(outp, "s3")
             self.assertEqual(fe._load_completed_label_ids(outp), {"s0", "s3"})
 
+    def test_probe_linux_proc_and_compact_cmd_label(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            pdir = os.path.join(td, "4242")
+            os.makedirs(pdir)
+            with open(os.path.join(pdir, "wchan"), "w", encoding="utf-8") as fp:
+                fp.write("futex_wait_queue\n")
+            # Minimal /proc/<pid>/stat format: pid (comm) state ppid pgrp session tty_nr tpgid flags minflt cminflt majflt cmajflt utime stime
+            stat_tail = "S 1 1 1 0 -1 0 0 0 0 0 85 15 0 0"
+            with open(os.path.join(pdir, "stat"), "w", encoding="utf-8") as fp:
+                fp.write(f"4242 (dotnet (x)) {stat_tail}\n")
+            diag = fe._probe_linux_proc(
+                4242,
+                {"steps": 17, "last_round": 3, "last_dec": "combat_play", "last_cmd": fe._compact_cmd_label({"cmd": "action", "action": "play_card", "args": {"card_index": 2, "target_index": 1}})},
+                proc_root=td,
+            )
+            self.assertIn("pid=4242", diag)
+            self.assertIn("steps=17", diag)
+            self.assertIn("r=3", diag)
+            self.assertIn("dec=combat_play", diag)
+            self.assertIn("last=play_card(i=2,t=1)", diag)
+            self.assertIn("wchan=futex_wait_queue", diag)
+            self.assertIn("st=S", diag)
+            self.assertIn("ticks=85+15", diag)
+        self.assertEqual(fe._compact_cmd_label({"cmd": "action", "action": "end_turn"}), "action:end_turn")
+        self.assertEqual(fe._compact_cmd_label({"cmd": "exec_batch", "actions": [{}, {}]}), "exec_batch(n=2)")
+
+    def test_default_use_batch_is_false_for_beam_parity(self):
+        import inspect
+        self.assertFalse(inspect.signature(fe._make_child_controller).parameters["use_batch"].default)
+        self.assertFalse(inspect.signature(fe._evaluate_candidates_crn).parameters["use_batch"].default)
+        self.assertFalse(inspect.signature(fe.run_scenario).parameters["use_batch"].default)
+
 
 if __name__ == "__main__":
     unittest.main()

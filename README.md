@@ -137,7 +137,7 @@ python3 -u autoplay.py 10
 ├── scripts/
 │   ├── combat_bench.py                      # Act 1–3 均衡纯战斗空降基准构建与评测器（复用 Spire Codex 逐层重构与 Sts2Headless `set_player` + `enter_room`，零触碰局外 ML）
 │   ├── fork_rollout.py                      # Sts2Headless Linux `fork(2)` + 公平重洗牌 `CombatResampler` 客户端与自检器（AF_UNIX 多子进程并发 CRN rollout，复用 `SpireHost.Search` 方案）
-│   ├── fork_exit.py                         # 基于 `fork_serve` 的 ExIt Top-K Beam 前瞻求解器（`eval`）与去删失 CRN 战斗标签采集器（`labels`；支持 `--workers` 多进程、`exec_batch` 回合批处理、`slim_state` 描述去重及 `.done` 断点续跑）
+│   ├── fork_exit.py                         # 基于 `fork_serve` 的 ExIt Top-K Beam 前瞻求解器（`eval`）与去删失 CRN 战斗标签采集器（`labels`；支持 `--workers` 多进程、`slim_state` 描述去重、超时 `/proc/<pid>/wchan` 诊断及 `.done` 断点续跑；`exec_batch` 因实测破坏 Beam 逐步重规划等价性，默认关闭仅 `--enable-batch` 可选开启）
 │   ├── train_crn_reranker.py                # 纯标准库轻量成对 CRN 重排器训练与 5 折 GroupKFold 验证器（自动剔除 `truncated/error/aborted` 并带离线显著性门控）
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
 │   ├── export_catalog.py                    # 从 /api/v1/catalog 导出当前版本全量 ModelDb 静态真值

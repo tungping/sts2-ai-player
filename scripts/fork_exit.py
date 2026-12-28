@@ -387,7 +387,7 @@ def _make_child_controller(
     init_last_hand_ids: List[str],
     init_last_adapted: Optional[Dict[str, Any]],
     *,
-    use_batch: bool = True,
+    use_batch: bool = False,
 ) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Create a stateful per-child controller: play candidate first action, then pure heuristic to end."""
     mem: Dict[str, Any] = {
@@ -492,6 +492,58 @@ def _make_child_controller(
     return _step
 
 
+def _compact_cmd_label(cmd: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(cmd, dict):
+        return "none"
+    ctype = str(cmd.get("cmd") or "")
+    if ctype == "action":
+        act = str(cmd.get("action") or "")
+        args = cmd.get("args") or {}
+        if act == "play_card":
+            return f"play_card(i={args.get('card_index')},t={args.get('target_index')})"
+        return f"action:{act}"
+    if ctype == "exec_batch":
+        return f"exec_batch(n={len(cmd.get('actions') or [])})"
+    return ctype or "unknown"
+
+
+def _probe_linux_proc(
+    pid: int,
+    meta: Optional[Dict[str, Any]] = None,
+    *,
+    proc_root: str = "/proc",
+) -> str:
+    """Best-effort Linux hang snapshot (wchan, state, CPU ticks, last IPC step) before SIGKILL."""
+    parts = [f"pid={pid}"]
+    if isinstance(meta, dict):
+        parts.append(f"steps={meta.get('steps', 0)}")
+        parts.append(f"r={meta.get('last_round', -1)}")
+        parts.append(f"dec={meta.get('last_dec', '?')}")
+        parts.append(f"last={meta.get('last_cmd', 'none')}")
+    if pid > 0 and os.path.isdir(proc_root):
+        pdir = os.path.join(proc_root, str(pid))
+        try:
+            with open(os.path.join(pdir, "wchan"), "r", encoding="utf-8", errors="replace") as wf:
+                wchan = wf.read().strip()
+            if wchan:
+                parts.append(f"wchan={wchan}")
+        except OSError:
+            parts.append("wchan=?")
+        try:
+            with open(os.path.join(pdir, "stat"), "r", encoding="utf-8", errors="replace") as sf:
+                raw = sf.read().strip()
+            rp = raw.rfind(")")
+            if rp >= 0:
+                fields = raw[rp + 2 :].split()
+                if fields:
+                    parts.append(f"st={fields[0]}")
+                if len(fields) > 12:
+                    parts.append(f"ticks={fields[11]}+{fields[12]}")
+        except OSError:
+            pass
+    return " ".join(parts)
+
+
 def _run_fork_batch(
     cli: fr.ForkHeadlessClient,
     seeds: Sequence[int],
@@ -508,6 +560,7 @@ def _run_fork_batch(
     if n == 0:
         return [], {"n": 0, "fork_ms": 0.0, "total_ms": 0.0}
 
+    timeout_diags: List[str] = []
     with tempfile.TemporaryDirectory(prefix="sts2_ex_") as tmpdir:
         sock_path = os.path.join(tmpdir, "s.sock")
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -555,7 +608,11 @@ def _run_fork_batch(
                                 except BlockingIOError:
                                     break
                                 conn.setblocking(False)
-                                conns[conn] = {"buf": bytearray(), "index": -1, "seed": 0, "pid": 0, "steps": 0, "ctrl": None, "last_err": "", "desc_cache": {}}
+                                conns[conn] = {
+                                    "buf": bytearray(), "index": -1, "seed": 0, "pid": 0,
+                                    "steps": 0, "ctrl": None, "last_err": "", "desc_cache": {},
+                                    "last_round": -1, "last_dec": "pre_hello", "last_cmd": "none",
+                                }
                             continue
 
                         meta = conns.get(s)
@@ -623,11 +680,14 @@ def _run_fork_batch(
                                 break
                             elif mtype == "error":
                                 meta["last_err"] = str(msg.get("message", ""))
+                                meta["last_cmd"] = "quit(err)"
                                 s.sendall(b'{"cmd":"quit"}\n')
                                 break
                             else:
                                 state = _hydrate_slim_state(msg, meta["desc_cache"])
 
+                            meta["last_round"] = int(state.get("round") or meta["last_round"])
+                            meta["last_dec"] = str(state.get("decision") or mtype or "?")
                             if meta["steps"] >= max_steps_per_child:
                                 cmd = {"cmd": "quit"}
                             else:
@@ -637,19 +697,22 @@ def _run_fork_batch(
                                 except Exception as exc:
                                     meta["last_err"] = f"ctrl:{type(exc).__name__}: {exc}"
                                     cmd = {"cmd": "quit"}
+                            meta["last_cmd"] = _compact_cmd_label(cmd)
                             s.sendall((json.dumps(cmd, separators=(",", ":")) + "\n").encode("utf-8"))
             finally:
+                meta_by_pid = {int(m.get("pid") or 0): m for m in conns.values() if int(m.get("pid") or 0) > 0}
+                for pid in child_pids:
+                    if any(o.child_pid == pid for o in outcomes.values()):
+                        continue
+                    timeout_diags.append(_probe_linux_proc(pid, meta_by_pid.get(pid)))
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
                 for c in list(conns.keys()):
                     try:
                         c.close()
                     except Exception:
-                        pass
-                for pid in child_pids:
-                    if any(o.child_pid == pid for o in outcomes.values()):
-                        continue
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except OSError:
                         pass
 
             for i, s_val in enumerate(seeds):
@@ -665,6 +728,7 @@ def _run_fork_batch(
         "fork_ms": round((t_forked - t0) * 1000.0, 2),
         "total_ms": round((t_end - t0) * 1000.0, 2),
         "abnormal_exits": int(fork_resp.get("abnormal_exits") or 0),
+        "timeout_diags": timeout_diags,
     }
 
 
@@ -687,7 +751,7 @@ def _evaluate_candidates_crn(
     tag_counter: List[int],
     min_win_margin: float,
     min_hp_margin: float,
-    use_batch: bool = True,
+    use_batch: bool = False,
     slim_state: bool = True,
     wave_timeout: float = 120.0,
 ) -> Tuple[Dict[str, Any], float, int]:
@@ -723,7 +787,8 @@ def _evaluate_candidates_crn(
             _w_err = [o.error for o in wave_outs if o.outcome == "error" and o.error]
             _w_trunc = sum(1 for o in wave_outs if o.outcome == "truncated")
             if _w_err or _w_trunc:
-                _sample = (_w_err[0] if _w_err else "timeout")[:160]
+                _t_diags = wave_meta.get("timeout_diags") or []
+                _sample = (_w_err[0] if _w_err else ("; ".join(_t_diags) if _t_diags else "timeout"))[:260]
                 print(
                     f"[fork_exit] wave_diag cid={cand.get('card_id')} n={len(wave_outs)} "
                     f"err={len(_w_err)} trunc={_w_trunc} ms={wave_meta.get('total_ms')} sample={_sample}",
@@ -779,7 +844,7 @@ def run_scenario(
     max_turns_per_fight: int,
     tag_counter: List[int],
     label_fp: Optional[Any] = None,
-    use_batch: bool = True,
+    use_batch: bool = False,
     slim_state: bool = True,
     wave_timeout: float = 120.0,
 ) -> Dict[str, Any]:
@@ -1150,8 +1215,8 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                 ]
                 if not use_label_out and lbl_w:
                     cmd.extend(["--dump-labels", lbl_w])
-                if args.no_batch:
-                    cmd.append("--no-batch")
+                if bool(getattr(args, "enable_batch", False) and not getattr(args, "no_batch", False)):
+                    cmd.append("--enable-batch")
                 if args.no_slim:
                     cmd.append("--no-slim")
                 print(f"[fork_exit] spawning worker {wi + 1}/{w_cnt} (scenarios={len(chunk)}, batch={args.batch_size})")
@@ -1233,7 +1298,8 @@ def main() -> int:
         p.add_argument("--batch-size", type=int, default=4, help="Concurrent forked children per wave (per worker)")
         p.add_argument("--wave-timeout", type=float, default=120.0, help="Per-wave I/O timeout seconds before marking truncated")
         p.add_argument("--workers", type=int, default=1, help="Parallel Python worker subprocesses (A3; 4 vCPU sweet spot: --workers 4 --batch-size 1)")
-        p.add_argument("--no-batch", action="store_true", help="Disable A1 exec_batch turn-plan batching")
+        p.add_argument("--enable-batch", action="store_true", help="Opt-in experimental A1 exec_batch turn-plan batching (NOT step-equivalent to Beam)")
+        p.add_argument("--no-batch", action="store_true", help="Deprecated no-op (exec_batch is disabled by default for exact Beam parity)")
         p.add_argument("--no-slim", action="store_true", help="Disable A1 slim_state card description deduplication")
         p.add_argument("--min-win-margin", type=float, default=0.0)
         p.add_argument("--min-hp-margin", type=float, default=1.0)
@@ -1264,7 +1330,7 @@ def main() -> int:
         args.bench, args.room_types, args.characters, args.limit, done_ids,
         offset=args.offset, per_char=args.per_char, per_char_offset=args.per_char_offset,
     )
-    use_batch = not args.no_batch
+    use_batch = bool(args.enable_batch and not args.no_batch)
     slim_state = not args.no_slim
     print(
         f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} "
