@@ -68,6 +68,28 @@ def _load_valid_ids(catalog_path: str) -> Tuple[set, set]:
     return valid_cards, valid_relics
 
 
+def _load_valid_ench_and_enc(catalog_path: str) -> Tuple[set, set]:
+    with open(catalog_path, "r", encoding="utf-8") as fp:
+        cat = json.load(fp)
+    valid_ench = {
+        str(e["id"]).upper()
+        for e in (cat.get("enchantments") or [])
+        if isinstance(e, dict) and e.get("id")
+    }
+    valid_enc = set()
+    for act in (cat.get("acts") or []):
+        if not isinstance(act, dict):
+            continue
+        for pv in (act.get("pools") or {}).values():
+            if not isinstance(pv, list):
+                continue
+            for item in pv:
+                eid = item.get("id") if isinstance(item, dict) else item
+                if eid:
+                    valid_enc.add(str(eid).replace("ENCOUNTER.", "").upper())
+    return valid_ench, valid_enc
+
+
 def _deck_for_airdrop(deck: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for c in deck:
@@ -84,6 +106,7 @@ def _deck_for_airdrop(deck: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def cmd_build(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     valid_cards, valid_relics = _load_valid_ids(args.catalog)
+    valid_ench, valid_enc = _load_valid_ench_and_enc(args.catalog)
     quotas = {
         "monster": int(args.monster_per_cell),
         "elite": int(args.elite_per_cell),
@@ -183,7 +206,13 @@ def cmd_build(args: argparse.Namespace) -> int:
                     if rm_type in quotas:
                         enc_id = csc._strip_prefix(rm0.get("model_id"), "ENCOUNTER.")
                         scen_id = f"{ch.lower()}_a{act_num}_{rm_type[:3]}_f{floor_idx}_{rhash[:8]}"
-                        if enc_id and "-" not in enc_id and scen_id not in excluded_sids and len(buckets[(ch, act_num, rm_type)]) < quotas[rm_type] * 4:
+                        if (
+                            enc_id
+                            and "-" not in enc_id
+                            and (not valid_enc or enc_id.upper() in valid_enc)
+                            and scen_id not in excluded_sids
+                            and len(buckets[(ch, act_num, rm_type)]) < quotas[rm_type] * 4
+                        ):
                             run_candidates.append({
                                 "scenario_id": scen_id,
                                 "seed": f"bench_{rhash[:10]}_f{floor_idx}",
@@ -242,7 +271,12 @@ def cmd_build(args: argparse.Namespace) -> int:
                             eid = csc._strip_prefix(ench_raw, "ENCHANTMENT.")
                             amt = int((ce_ev["card"].get("enchantment") or {}).get("amount") or 1)
                             if eid and "-" not in eid:
+                                if valid_ench and eid.upper() not in valid_ench:
+                                    modded = True
+                                    break
                                 csc._enchant_one_card(deck, c_id, eid, amt)
+                    if modded:
+                        break
                     for rc in (ps.get("relic_choices") or []):
                         if isinstance(rc, dict) and rc.get("was_picked"):
                             rid = csc._strip_prefix(rc.get("choice"), "RELIC.")
