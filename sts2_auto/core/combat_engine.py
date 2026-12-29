@@ -11037,6 +11037,13 @@ def _beam_search_best_turn_action_impl(
                         for hen in (alive_enemies or [])
                         if not is_minion_enemy(hen)
                     )
+                    _rr_snap = None
+                    if getattr(_crn_model, "trees", None):
+                        try:
+                            from . import combat_value as _cv_snap_mod
+                            _rr_snap = _cv_snap_mod.extract_turn_snapshot_from_adapted_state(combat_state)
+                        except Exception:
+                            _rr_snap = None
                     _rr_idx, _rr_pred = _crn_model.pick_best_index(
                         _top_cands_all,
                         hand=hand,
@@ -11046,6 +11053,10 @@ def _beam_search_best_turn_action_impl(
                         room_type=_rr_room,
                         act=int((combat_state.get("run") or {}).get("act") or 1),
                         round_num=round_num,
+                        character=str((player or {}).get("character") or ""),
+                        energy=float((player or {}).get("energy") or 0.0),
+                        stars=float((player or {}).get("stars") or 0.0),
+                        turn_snapshot=_rr_snap,
                     )
                     if 0 < _rr_idx < len(_ranked_fa):
                         _rr_nd = _ranked_fa[_rr_idx]

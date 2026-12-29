@@ -124,6 +124,51 @@ class TestCrnReranker(unittest.TestCase):
             cr._CACHE.pop(art_path, None)
             os.unlink(art_path)
 
+    def test_gbdt_schema_eb_only_and_default_artifact(self):
+        # Verify compact GBDT tree evaluator, eb_only gating, and shipped default artifact.
+        art = {
+            "schema": "crn_pairwise_gbdt_v1",
+            "feature_names": cr.build_rich_feature_names(include_te=True),
+            "use_te": True,
+            "te_global": 0.0,
+            "te_c0": {"STRIKE_IRONCLAD": -0.5},
+            "te_ck": {"APOTHEOSIS": 1.5},
+            "tau": 0.25,
+            "eb_only": True,
+            "base_score": 0.0,
+            # Split on last feature (te_diff = ck - c0 = 2.0 > 0.5 -> +1.1)
+            "trees": [[len(cr.build_rich_feature_names(include_te=True)) - 1, 0.5, -0.5, 1.1]],
+        }
+        mdl = cr.CrnPairwiseGbdtReranker(art)
+        hand = [
+            {"index": 0, "id": "STRIKE_IRONCLAD", "description": "Deal 6 damage."},
+            {"index": 1, "id": "APOTHEOSIS", "description": "Upgrade all cards."},
+        ]
+        cands = [
+            {"card_index": 0, "card_id": "STRIKE_IRONCLAD", "upgraded": False, "card_type": "Attack", "beam_score": 50.0, "est_unblk": 0},
+            {"card_index": 1, "card_id": "APOTHEOSIS", "upgraded": False, "card_type": "Skill", "beam_score": 40.0, "est_unblk": 2},
+        ]
+        # Monster room must be skipped when eb_only=True
+        idx_m, _ = mdl.pick_best_index(cands, hand=hand, hp_before=50, max_hp=80, rem_non_minion_hp=40.0, room_type="monster", act=1, round_num=1)
+        self.assertEqual(idx_m, 0)
+        # Elite room applies GBDT + TE and flips to APOTHEOSIS
+        idx_e, pred_e = mdl.pick_best_index(cands, hand=hand, hp_before=50, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
+        self.assertEqual(idx_e, 1)
+        self.assertAlmostEqual(pred_e, 1.1, places=6)
+        # Suicide candidate (est_unblk >= hp_before) must still be skipped
+        idx_s, _ = mdl.pick_best_index(cands, hand=hand, hp_before=2, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
+        self.assertEqual(idx_s, 0)
+
+        # Shipped default artifact loads cleanly as R18 GBDT eb_only=True
+        cr._CACHE.clear()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
+            os.environ.pop("STS2_CRN_RERANKER_PATH", None)
+            default_mdl = cr.load_active_crn_reranker()
+        self.assertIsInstance(default_mdl, cr.CrnPairwiseGbdtReranker)
+        self.assertTrue(default_mdl.eb_only)
+        self.assertGreater(len(default_mdl.trees), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

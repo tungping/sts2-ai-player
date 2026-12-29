@@ -1,4 +1,8 @@
-"""Runtime pure-stdlib loader & scorer for `crn_pairwise_ridge_v1` CRN reranker artifacts.
+"""Runtime pure-stdlib loader & scorer for CRN reranker artifacts.
+
+Supports two pure-JSON schemas (zero numpy/lightgbm runtime dependencies):
+  - `crn_pairwise_ridge_v1` (R17 default linear ridge)
+  - `crn_pairwise_gbdt_v1`  (R18 nonlinear GBDT + smoothed OOF card_id target encoding)
 
 Controlled by environment variables (enabled by default after R17 OOF + 432-fight gates;
 set `STS2_CRN_RERANKER_ENABLED=0` to disable):
@@ -10,7 +14,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 _DEFAULT_ARTIFACT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -18,63 +22,214 @@ _DEFAULT_ARTIFACT = os.path.join(
     "crn_reranker_v0.115.0.json",
 )
 
-_CACHE: Dict[str, Optional["CrnPairwiseReranker"]] = {}
+_CACHE: Dict[str, Optional[Union["CrnPairwiseReranker", "CrnPairwiseGbdtReranker"]]] = {}
+
+CHAR_MAP: Dict[str, float] = {
+    "IRONCLAD": 0.0,
+    "SILENT": 1.0,
+    "DEFECT": 2.0,
+    "REGENT": 3.0,
+    "NECROBINDER": 4.0,
+    "FOOL": 5.0,
+}
+ROOM_MAP: Dict[str, float] = {"monster": 0.0, "elite": 1.0, "boss": 2.0}
+
+RICH_FLAGS: Tuple[str, ...] = (
+    "is_draw", "is_egen", "is_sgen", "is_vuln", "is_weak", "is_str", "is_blk", "is_exh", "is_aoe",
+    "is_poison", "is_doom", "is_dex", "is_focus", "is_orb", "is_shiv", "is_forge", "is_osty",
+    "is_arrow", "is_ethereal", "is_discard",
+)
 
 
-def _card_flags_from_live(card: Optional[Dict[str, Any]]) -> Dict[str, float]:
-    if not isinstance(card, dict):
-        return {
-            "is_draw": 0.0, "is_egen": 0.0, "is_sgen": 0.0,
-            "is_vuln": 0.0, "is_weak": 0.0, "is_str": 0.0,
-            "is_blk": 0.0, "is_exh": 0.0, "is_aoe": 0.0,
-        }
-    desc = str(card.get("description") or "").lower()
+def extract_card_flags(desc: str, keywords: Sequence[Any] = ()) -> Dict[str, float]:
+    d = str(desc or "").lower()
     kws = set()
-    for k in (card.get("keywords") or []):
+    for k in (keywords or ()):
         if isinstance(k, dict):
             kws.add(str(k.get("name") or k.get("id") or "").strip().lower())
         else:
             kws.add(str(k or "").strip().lower())
     return {
-        "is_draw": 1.0 if ("draw " in desc and "at the start" not in desc) else 0.0,
-        "is_egen": 1.0 if (("energy_icon" in desc or "energy" in desc) and "costs" not in desc) else 0.0,
-        "is_sgen": 1.0 if "star_icon" in desc else 0.0,
-        "is_vuln": 1.0 if "vulnerable" in desc else 0.0,
-        "is_weak": 1.0 if "weak" in desc else 0.0,
-        "is_str": 1.0 if ("strength" in desc and "lose" not in desc) else 0.0,
-        "is_blk": 1.0 if "block" in desc else 0.0,
-        "is_exh": 1.0 if ("exhaust" in kws or "exhaust." in desc) else 0.0,
-        "is_aoe": 1.0 if "all enemies" in desc else 0.0,
+        "is_draw": 1.0 if ("draw " in d and "at the start" not in d) else 0.0,
+        "is_egen": 1.0 if (("energy_icon" in d or "energy" in d) and "costs" not in d) else 0.0,
+        "is_sgen": 1.0 if "star_icon" in d else 0.0,
+        "is_vuln": 1.0 if "vulnerable" in d else 0.0,
+        "is_weak": 1.0 if "weak" in d else 0.0,
+        "is_str": 1.0 if ("strength" in d and "lose" not in d) else 0.0,
+        "is_blk": 1.0 if "block" in d else 0.0,
+        "is_exh": 1.0 if ("exhaust" in kws or "exhaust." in d) else 0.0,
+        "is_aoe": 1.0 if "all enemies" in d else 0.0,
+        "is_poison": 1.0 if "poison" in d else 0.0,
+        "is_doom": 1.0 if "doom" in d else 0.0,
+        "is_dex": 1.0 if ("dexterity" in d and "lose" not in d) else 0.0,
+        "is_focus": 1.0 if ("focus" in d and "lose" not in d) else 0.0,
+        "is_orb": 1.0 if ("channel" in d or "evoke" in d) else 0.0,
+        "is_shiv": 1.0 if "shiv" in d else 0.0,
+        "is_forge": 1.0 if "forge" in d else 0.0,
+        "is_osty": 1.0 if ("osty" in d or "summon" in d) else 0.0,
+        "is_arrow": 1.0 if ("arrow" in d or "shoot" in d) else 0.0,
+        "is_ethereal": 1.0 if any("ethereal" in kw for kw in kws) else 0.0,
+        "is_discard": 1.0 if "discard" in d else 0.0,
     }
 
 
-def _cand_attrs(cand: Dict[str, Any], hand_by_idx: Dict[int, Dict[str, Any]]) -> Dict[str, float]:
-    cid = str(cand.get("card_id") or "").upper()
-    if cid.startswith("CARD."):
-        cid = cid[5:]
-    ct = str(cand.get("card_type") or "")
-    raw_cost = cand.get("cost")
+def _card_flags_from_live(card: Optional[Dict[str, Any]]) -> Dict[str, float]:
+    if not isinstance(card, dict):
+        return {k: 0.0 for k in RICH_FLAGS}
+    return extract_card_flags(str(card.get("description") or ""), card.get("keywords") or ())
+
+
+def _norm_cid(raw: Any) -> str:
+    cid = str(raw or "").upper()
+    return cid[5:] if cid.startswith("CARD.") else cid
+
+
+def _parse_cost(raw_cost: Any, fallback: float = 1.0) -> float:
     if isinstance(raw_cost, (int, float)):
-        cost_f = float(raw_cost)
-    elif str(raw_cost or "").upper() == "X":
-        cost_f = 0.0
-    elif str(raw_cost or "").isdigit():
-        cost_f = float(str(raw_cost))
-    else:
-        cost_f = 1.0
+        return max(0.0, min(4.0, float(raw_cost)))
+    s = str(raw_cost or "").strip().upper()
+    if s == "X":
+        return 0.0
+    if s.isdigit():
+        return max(0.0, min(4.0, float(s)))
+    return max(0.0, min(4.0, float(fallback)))
+
+
+def _cand_attrs(cand: Dict[str, Any], hand_by_idx: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
+    cid = _norm_cid(cand.get("card_id"))
+    ct = str(cand.get("card_type") or "")
     card_obj = hand_by_idx.get(int(cand.get("card_index", -1)))
     fl = _card_flags_from_live(card_obj)
     return {
+        "cid": cid,
         "beam_score": float(cand.get("beam_score") or 0.0),
         "est_unblk": float(cand.get("est_unblk") or 0.0),
         "is_atk": 1.0 if ct == "Attack" else 0.0,
+        "is_skl": 1.0 if ct == "Skill" else 0.0,
         "is_pow": 1.0 if ct == "Power" else 0.0,
         "is_defend": 1.0 if cid.startswith("DEFEND_") else 0.0,
         "is_strike": 1.0 if cid.startswith("STRIKE_") else 0.0,
-        "cost": max(0.0, min(4.0, cost_f)),
+        "cost": _parse_cost(cand.get("cost"), 1.0),
         "upg": 1.0 if bool(cand.get("upgraded")) else 0.0,
+        "trace_len": float(len(cand.get("trace") or ())),
         **fl,
     }
+
+
+def build_rich_feature_names(include_te: bool = True) -> List[str]:
+    names = [
+        "bs_diff", "unb_diff", "unb_diff_frac_mhp",
+        "unb_c0", "unb_ck", "unb_ck_frac_hp", "unb_c0_frac_hp",
+        "rank_beam",
+        "tlen_diff", "tlen_c0", "tlen_ck",
+        "c0_atk", "c0_skl", "c0_pow", "c0_def", "c0_stk", "c0_cost", "c0_upg",
+        "ck_atk", "ck_skl", "ck_pow", "ck_def", "ck_stk", "ck_cost", "ck_upg",
+        "d_pow", "d_def", "d_stk", "d_cost",
+        "char_id", "room_id", "act", "round_num", "hp", "max_hp", "hp_pct", "energy", "stars",
+        "rem_hp", "en_cnt", "en_blk_sum", "en_str_sum", "en_vuln_cnt", "en_weak_cnt",
+        "orb_cnt", "orb_frost", "orb_dark_evoke", "osty_hp",
+        "p_str", "p_dex", "p_focus",
+        "deck_size", "deck_upg_ratio", "deck_atk_ratio", "deck_skl_ratio", "deck_pow_cnt", "deck_blk_cnt",
+    ]
+    for fl in RICH_FLAGS:
+        names.extend([f"c0_{fl}", f"ck_{fl}", f"d_{fl}"])
+    if include_te:
+        names.extend(["te_c0", "te_ck", "te_diff"])
+    return names
+
+
+def extract_rich_pair_features(
+    c0_attr: Dict[str, Any],
+    ck_attr: Dict[str, Any],
+    *,
+    rank_beam: int,
+    character: str,
+    room_type: str,
+    act: int,
+    round_num: int,
+    hp_before: float,
+    max_hp: float,
+    energy: float,
+    stars: float,
+    turn_snapshot: Optional[Dict[str, Any]],
+) -> List[float]:
+    snap = turn_snapshot if isinstance(turn_snapshot, dict) else {}
+    mhp = max(1.0, float(max_hp or snap.get("max_hp") or 80.0))
+    hp = float(hp_before if hp_before is not None else (snap.get("hp") or 50.0))
+    hp_pct = max(0.05, min(1.0, hp / mhp))
+    enemies = [e for e in (snap.get("enemies") or []) if isinstance(e, dict)]
+    rem_hp = sum(max(0.0, float(e.get("hp") or 0.0)) for e in enemies if not e.get("is_minion"))
+    en_cnt = float(len(enemies))
+    en_blk_sum = sum(max(0.0, float(e.get("block") or 0.0)) for e in enemies)
+    en_str_sum = sum(float(e.get("strength") or 0.0) for e in enemies)
+    en_vuln_cnt = float(sum(1 for e in enemies if float(e.get("vuln") or 0.0) > 0.0))
+    en_weak_cnt = float(sum(1 for e in enemies if float(e.get("weak") or 0.0) > 0.0))
+    pp = snap.get("player_powers") if isinstance(snap.get("player_powers"), dict) else {}
+    ds = snap.get("deck_summary") if isinstance(snap.get("deck_summary"), dict) else {}
+    feats = [
+        float(ck_attr["beam_score"]) - float(c0_attr["beam_score"]),
+        float(ck_attr["est_unblk"]) - float(c0_attr["est_unblk"]),
+        (float(ck_attr["est_unblk"]) - float(c0_attr["est_unblk"])) / mhp,
+        float(c0_attr["est_unblk"]),
+        float(ck_attr["est_unblk"]),
+        float(ck_attr["est_unblk"]) / max(1.0, hp),
+        float(c0_attr["est_unblk"]) / max(1.0, hp),
+        float(rank_beam),
+        float(ck_attr["trace_len"]) - float(c0_attr["trace_len"]),
+        float(c0_attr["trace_len"]),
+        float(ck_attr["trace_len"]),
+        float(c0_attr["is_atk"]), float(c0_attr["is_skl"]), float(c0_attr["is_pow"]),
+        float(c0_attr["is_defend"]), float(c0_attr["is_strike"]), float(c0_attr["cost"]), float(c0_attr["upg"]),
+        float(ck_attr["is_atk"]), float(ck_attr["is_skl"]), float(ck_attr["is_pow"]),
+        float(ck_attr["is_defend"]), float(ck_attr["is_strike"]), float(ck_attr["cost"]), float(ck_attr["upg"]),
+        float(ck_attr["is_pow"]) - float(c0_attr["is_pow"]),
+        float(ck_attr["is_defend"]) - float(c0_attr["is_defend"]),
+        float(ck_attr["is_strike"]) - float(c0_attr["is_strike"]),
+        float(ck_attr["cost"]) - float(c0_attr["cost"]),
+        CHAR_MAP.get(str(character or "").upper(), -1.0),
+        ROOM_MAP.get(str(room_type or snap.get("room_type") or "").lower(), 0.0),
+        float(act or snap.get("act") or 1),
+        float(round_num or snap.get("round_num") or 1),
+        hp,
+        mhp,
+        hp_pct,
+        float(energy or 0.0),
+        float(stars if stars is not None else (snap.get("player_stars") or 0.0)),
+        rem_hp,
+        en_cnt,
+        en_blk_sum,
+        en_str_sum,
+        en_vuln_cnt,
+        en_weak_cnt,
+        float(snap.get("orb_count") or 0.0),
+        float(snap.get("orb_frost_count") or 0.0),
+        float(snap.get("orb_dark_max_evoke") or 0.0),
+        float(snap.get("osty_hp") or 0.0),
+        float(pp.get("STRENGTH") or 0.0),
+        float(pp.get("DEXTERITY") or 0.0),
+        float(pp.get("FOCUS") or 0.0),
+        float(ds.get("deck_size") or 0.0),
+        float(ds.get("deck_upgraded_ratio") or 0.0),
+        float(ds.get("deck_attack_ratio") or 0.0),
+        float(ds.get("deck_skill_ratio") or 0.0),
+        float(ds.get("deck_power_count") or 0.0),
+        float(ds.get("deck_block_cards") or 0.0),
+    ]
+    for fl in RICH_FLAGS:
+        v0 = float(c0_attr.get(fl, 0.0))
+        vk = float(ck_attr.get(fl, 0.0))
+        feats.extend([v0, vk, vk - v0])
+    return feats
+
+
+def _eval_compact_tree(node: Any, feats: Sequence[float]) -> float:
+    cur = node
+    while isinstance(cur, list):
+        if feats[cur[0]] <= cur[1]:
+            cur = cur[2]
+        else:
+            cur = cur[3]
+    return float(cur)
 
 
 class CrnPairwiseReranker:
@@ -92,6 +247,7 @@ class CrnPairwiseReranker:
         if not self.feature_names or len(self.weights) != len(self.feature_names):
             raise ValueError("CRN reranker artifact weights mismatch feature_names")
         self.tau: float = float(artifact.get("tau", 0.5))
+        self.eb_only: bool = bool(artifact.get("eb_only", False))
 
     @classmethod
     def from_file(cls, path: str) -> "CrnPairwiseReranker":
@@ -164,9 +320,12 @@ class CrnPairwiseReranker:
         act: int,
         round_num: int,
         tau_override: Optional[float] = None,
+        **_extra: Any,
     ) -> Tuple[int, float]:
         """Return `(chosen_idx, best_delta_pred)` over top-K distinct first actions."""
         if len(candidates) < 2:
+            return 0, 0.0
+        if self.eb_only and str(room_type or "").lower() not in ("elite", "boss"):
             return 0, 0.0
         c0 = candidates[0]
         if c0.get("is_lethal"):
@@ -181,7 +340,6 @@ class CrnPairwiseReranker:
                 return k, 999.0
             if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
                 continue
-            # Preserve Beam's enemy targeting on identical card/upgrade swaps (CRN target swaps hurt +1.06 HP).
             if str(ck.get("card_id") or "") == str(c0.get("card_id") or "") and bool(ck.get("upgraded")) == bool(c0.get("upgraded")):
                 continue
             feats = self.extract_pair_features(
@@ -202,7 +360,102 @@ class CrnPairwiseReranker:
         return best_k, (0.0 if best_k == 0 else best_pred)
 
 
-def load_active_crn_reranker() -> Optional[CrnPairwiseReranker]:
+class CrnPairwiseGbdtReranker:
+    """Pure-stdlib GBDT pairwise CRN reranker with optional smoothed card_id TE."""
+
+    def __init__(self, artifact: Dict[str, Any]) -> None:
+        if artifact.get("schema") != "crn_pairwise_gbdt_v1":
+            raise ValueError(f"Unsupported GBDT reranker schema: {artifact.get('schema')}")
+        self.feature_names: Tuple[str, ...] = tuple(artifact.get("feature_names") or ())
+        self.trees: List[Any] = list(artifact.get("trees") or ())
+        self.base_score: float = float(artifact.get("base_score", 0.0))
+        self.tau: float = float(artifact.get("tau", 0.25))
+        self.eb_only: bool = bool(artifact.get("eb_only", False))
+        self.use_te: bool = bool(artifact.get("use_te", False))
+        self.te_global: float = float(artifact.get("te_global", 0.0))
+        self.te_c0: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("te_c0") or {}).items()}
+        self.te_ck: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("te_ck") or {}).items()}
+
+    def predict_features(self, feats: Sequence[float]) -> float:
+        s = self.base_score
+        for tree in self.trees:
+            s += _eval_compact_tree(tree, feats)
+        return s
+
+    def pick_best_index(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        hand: Sequence[Dict[str, Any]],
+        hp_before: int,
+        max_hp: int,
+        rem_non_minion_hp: float,
+        room_type: str,
+        act: int,
+        round_num: int,
+        tau_override: Optional[float] = None,
+        character: str = "",
+        energy: float = 0.0,
+        stars: float = 0.0,
+        turn_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, float]:
+        if len(candidates) < 2:
+            return 0, 0.0
+        if self.eb_only and str(room_type or "").lower() not in ("elite", "boss"):
+            return 0, 0.0
+        c0 = candidates[0]
+        if c0.get("is_lethal"):
+            return 0, 0.0
+        hand_by_idx = {int(c.get("index", -1)): c for c in hand if isinstance(c, dict)}
+        a0 = _cand_attrs(c0, hand_by_idx)
+        tau = self.tau if tau_override is None else float(tau_override)
+        best_k = 0
+        best_pred = tau
+        for k in range(1, len(candidates)):
+            ck = candidates[k]
+            if ck.get("is_lethal"):
+                return k, 999.0
+            if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
+                continue
+            ak = _cand_attrs(ck, hand_by_idx)
+            if ak["cid"] == a0["cid"] and ak["upg"] == a0["upg"]:
+                continue
+            feats = extract_rich_pair_features(
+                a0, ak,
+                rank_beam=k,
+                character=character,
+                room_type=room_type,
+                act=act,
+                round_num=round_num,
+                hp_before=hp_before,
+                max_hp=max_hp,
+                energy=energy,
+                stars=stars,
+                turn_snapshot=turn_snapshot,
+            )
+            if self.use_te:
+                t0 = self.te_c0.get(a0["cid"], self.te_global)
+                tk = self.te_ck.get(ak["cid"], self.te_global)
+                feats.extend([t0, tk, tk - t0])
+            pred = self.predict_features(feats)
+            if pred > best_pred:
+                best_pred = pred
+                best_k = k
+        return best_k, (0.0 if best_k == 0 else best_pred)
+
+
+def load_crn_reranker_from_file(path: str) -> Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker]:
+    with open(path, "r", encoding="utf-8") as fp:
+        artifact = json.load(fp)
+    schema = artifact.get("schema")
+    if schema == "crn_pairwise_ridge_v1":
+        return CrnPairwiseReranker(artifact)
+    if schema == "crn_pairwise_gbdt_v1":
+        return CrnPairwiseGbdtReranker(artifact)
+    raise ValueError(f"Unsupported CRN reranker schema: {schema}")
+
+
+def load_active_crn_reranker() -> Optional[Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker]]:
     """Load configured CRN reranker (enabled by default; set `STS2_CRN_RERANKER_ENABLED=0` to disable)."""
     if os.environ.get("STS2_CRN_RERANKER_ENABLED", "1") != "1":
         return None
@@ -213,7 +466,7 @@ def load_active_crn_reranker() -> Optional[CrnPairwiseReranker]:
         _CACHE[path] = None
         return None
     try:
-        model = CrnPairwiseReranker.from_file(path)
+        model = load_crn_reranker_from_file(path)
     except Exception:
         model = None
     _CACHE[path] = model
