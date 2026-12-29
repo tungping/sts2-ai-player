@@ -7847,6 +7847,7 @@ def _expand_sim_beam_candidates(
 
             # Defect Orb queue progression
             new_orbs = sim["orbs"]
+            _dc_pre_orb = new_orbs[0] if (norm_cid == "DUALCAST" and new_orbs) else None
             _dark_squeezed_val = 0
             if (
                 ("channel" in desc_low or cid == "ZAP")
@@ -7882,6 +7883,13 @@ def _expand_sim_beam_candidates(
                 _post_alive_cnt = sum(1 for hen in new_enemies if hen.get("hp", 0) > 0)
                 if _post_alive_cnt >= _prev_alive_cnt and _dark_squeezed_val < _prev_min_alive_ehp:
                     util -= _dark_squeezed_val * 4.5
+            if _dc_pre_orb is not None:
+                _rem_nm_dc = sum(max(0, int(hen.get("hp") or 0)) for hen in new_enemies if not hen.get("is_minion"))
+                if _rem_nm_dc >= 35:
+                    _dc_kind = _orb_kind(_dc_pre_orb)
+                    _dc_pass = max(0, int(_dc_pre_orb.get("passive_val") or _dc_pre_orb.get("passive_amount") or 0))
+                    if _dc_pass > 0:
+                        util -= _dc_pass * (4.0 if _dc_kind == "frost" else 2.2)
 
             # Block gain (includes dynamic Dexterity, Unmovable doubling, and Orichalcum cancellation!)
             new_stretch = int(sim.get("stretch", 0))
@@ -8158,6 +8166,12 @@ def _expand_sim_beam_candidates(
                     dmg_dealt += int(new_forge_bonus * card_hits * _sb_w_m * _sb_v_m * t_slow_m) * replay_mult
                 if t_en and t_en.get("id") in new_conqueror_targets:
                     dmg_dealt *= 2
+                # Retain scaling: hold Sovereign Blade on non-lethal turns when Forge sources remain in deck/hand
+                _rem_nm_sb = sum(max(0, int(hen.get("hp") or 0)) for hen in new_enemies if not hen.get("is_minion"))
+                if _rem_nm_sb >= 40 and dmg_dealt < int(t_en.get("hp") or 0) + int(t_en.get("block") or 0):
+                    _sb_pool = [playable_cards[i2] for i2 in sim["remaining"] if i2 != c_idx] + list(player.get("draw_pile") or []) + list(player.get("discard_pile") or [])
+                    if any(isinstance(dc, dict) and "forge" in str(dc.get("description") or "").lower() for dc in _sb_pool):
+                        util -= 18.0
 
             _is_osty_atk_bs = is_osty_attack(card)
             new_pen_nib = sim.get("pen_nib_cnt", -1)
@@ -11104,6 +11118,21 @@ def _beam_search_best_turn_action_impl(
                         obs_state=(combat_state if getattr(_crn_model, "needs_obs_state", False) else None),
                     )
                     _rr_flipped = 0 < _rr_idx < len(_ranked_fa)
+                    # Deterministic SLOW ordering guard: never let CRN reorder an Attack ahead of a Skill/Power
+                    # when both plans play the exact same card multiset with equal/worse unblocked damage.
+                    if _rr_flipped and any(enemy_has_status_present(hen, "SLOW") for hen in (alive_enemies or [])):
+                        _c0_nd = _ranked_fa[0]
+                        _ck_nd = _ranked_fa[_rr_idx]
+                        if (
+                            str((_c0_nd.get("first_card") or {}).get("type") or "") != "Attack"
+                            and str((_ck_nd.get("first_card") or {}).get("type") or "") == "Attack"
+                            and int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0)
+                        ):
+                            _c0_sig = sorted(str(st.get("card_id") or "") for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                            _ck_sig = sorted(str(st.get("card_id") or "") for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                            if _c0_sig and _c0_sig == _ck_sig:
+                                _rr_flipped = False
+                                _rr_idx = 0
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
                     _crn_diag = {
                         "applied": True,
