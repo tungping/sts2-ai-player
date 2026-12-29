@@ -1,6 +1,8 @@
 import io
+import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sts2_auto.core.combat_engine import (
     _is_colorless_card,
@@ -229,6 +231,7 @@ class TestHandoverRegentFixes(unittest.TestCase):
         r_f2 = execute_turn_plan_step(state_forge_after, session_cache=cache2, combat_mode="smart", api_post_fn=lambda p: {"status": "ok"})
         self.assertEqual(r_f2, {"kind": "STEP"})
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_3_shriek_threshold_stun_with_kusarigama(self):
         eel = _make_enemy(
             "TERROR_EEL_0", "Terror Eel", hp=129, max_hp=150, dmg=24,

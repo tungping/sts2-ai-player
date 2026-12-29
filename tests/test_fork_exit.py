@@ -375,6 +375,153 @@ class TestForkExit(unittest.TestCase):
                 )
         self.assertEqual(buf.getvalue(), "")
 
+    def test_import_does_not_leak_env_and_apply_helper_sets_defaults(self):
+        import subprocess
+        code = (
+            "import os; "
+            "os.environ.pop('STS2_CRN_RERANKER_ENABLED', None); "
+            "from scripts import fork_exit as fe; "
+            "assert 'STS2_CRN_RERANKER_ENABLED' not in os.environ; "
+            "fe._apply_pure_heuristic_env(); "
+            "assert os.environ['STS2_CRN_RERANKER_ENABLED'] == '0'"
+        )
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+    def test_extract_full_obs_state_is_order_blind_and_preserves_rich_fields(self):
+        adapted = {
+            "state_type": "elite",
+            "run": {"act": 2, "floor": 24, "ascension": 10},
+            "player": {
+                "character": "SILENT",
+                "hp": 45, "max_hp": 70, "block": 6, "energy": 3, "max_energy": 3, "stars": 0,
+                "powers": [{"id": "DEXTERITY", "amount": 2}, {"id": "AFTERIMAGE", "amount": 1}],
+                "relics": [{"id": "PEN_NIB", "counter": 9}, {"id": "LIZARD_TAIL", "used_up": True}],
+                "potions": [{"id": "BLOCK_POTION", "slot": 0}],
+                "hand": [
+                    {
+                        "index": 0, "id": "NEUTRALIZE", "upgraded": True, "cost": 0, "type": "Attack",
+                        "rarity": "Starter", "target_type": "AnyEnemy", "can_play": True,
+                        "keywords": [{"name": "Weak"}], "stats": {"damage": 4, "weak": 2},
+                        "damage_by_target": [{"target_index": 0, "name": "Gremlin", "damage": 4}],
+                    },
+                    {
+                        "index": 1, "id": "MAD_SCIENCE", "upgraded": False, "cost": 1, "type": "Skill",
+                        "rarity": "Event", "target_type": "Self", "can_play": True,
+                        "props": {"ints": [{"name": "TinkerTimeType", "value": 2}, {"name": "TinkerTimeRider", "value": 4}]},
+                    },
+                ],
+                "draw_pile": [
+                    {"id": "STRIKE_SILENT", "upgraded": False, "cost": 1, "type": "Attack"},
+                    {"id": "BACKFLIP", "upgraded": True, "cost": 1, "type": "Skill"},
+                ],
+                "discard_pile": [
+                    {"id": "SURVIVOR", "upgraded": False, "cost": 1, "type": "Skill"},
+                ],
+                "exhaust_pile": [
+                    {"id": "ADRENALINE", "upgraded": False, "cost": 0, "type": "Skill"},
+                ],
+            },
+            "battle": {
+                "round": 3, "room_type": "elite", "encounter_id": "KNIGHTS_ELITE",
+                "enemies": [
+                    {
+                        "index": 0, "entity_id": "KNIGHT_0", "id": "KNIGHT", "hp": 90, "max_hp": 110, "block": 10,
+                        "intents": [{"type": "Attack", "damage": 12, "hits": 2, "total_damage": 24}],
+                        "powers": [{"id": "VULNERABLE", "amount": 2}],
+                    }
+                ],
+            },
+        }
+        obs1 = fe.extract_full_obs_state(adapted, cards_played_this_turn=1, attacks_played_this_turn=1)
+        adapted_rev = dict(adapted, player=dict(adapted["player"], draw_pile=list(reversed(adapted["player"]["draw_pile"]))))
+        obs2 = fe.extract_full_obs_state(adapted_rev, cards_played_this_turn=1, attacks_played_this_turn=1)
+        self.assertEqual(obs1["draw_pile"], obs2["draw_pile"])
+        self.assertEqual([c["id"] for c in obs1["draw_pile"]], ["BACKFLIP", "STRIKE_SILENT"])
+        self.assertEqual([c["id"] for c in obs1["hand"]], ["NEUTRALIZE", "MAD_SCIENCE"])
+        self.assertEqual(obs1["hand"][0]["damage_by_target"][0]["damage"], 4)
+        self.assertEqual(obs1["hand"][1]["props"]["ints"][0]["value"], 2)
+        self.assertEqual(obs1["relics"], [{"id": "PEN_NIB", "counter": 9}, {"id": "LIZARD_TAIL", "used_up": True}])
+        self.assertEqual(obs1["exhaust_pile"][0]["id"], "ADRENALINE")
+        self.assertEqual(obs1["enemies"][0]["entity_id"], "KNIGHT_0")
+        self.assertEqual(obs1["enemies"][0]["intents"][0]["total_damage"], 24)
+        self.assertEqual(obs1["player"]["cards_played_this_turn"], 1)
+        self.assertEqual(obs1["player"]["attacks_played_this_turn"], 1)
+
+    def test_run_scenario_emits_obs_state_and_turn_starts_sidecar(self):
+        import io, json
+        from unittest import mock
+
+        raw_r1 = {
+            "decision": "combat_play",
+            "round": 1,
+            "energy": 3,
+            "context": {"act": 1, "floor": 1, "room_type": "Elite", "encounter_id": "KNIGHTS_ELITE"},
+            "player": {"hp": 50, "max_hp": 80, "block": 0, "relics": [{"id": "HAPPY_FLOWER", "counter": 1}]},
+            "hand": [
+                {"index": 0, "id": "CARD.STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "damage": 6, "description": "Deal 6 damage."},
+                {"index": 1, "id": "CARD.DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": 1, "can_play": True, "target_type": "Self", "block": 5, "description": "Gain 5 Block."},
+            ],
+            "draw_pile": [],
+            "discard_pile": [],
+            "exhaust_pile": [],
+            "enemies": [{"index": 0, "id": "FLAIL_KNIGHT", "name": "Flail Knight", "hp": 100, "max_hp": 100, "block": 0, "intents": [{"type": "Attack", "damage": 10, "hits": 1}], "powers": []}],
+        }
+        raw_r2 = {
+            "decision": "combat_play",
+            "round": 2,
+            "energy": 3,
+            "context": {"act": 1, "floor": 1, "room_type": "Elite", "encounter_id": "KNIGHTS_ELITE"},
+            "player": {"hp": 42, "max_hp": 80, "block": 0, "relics": [{"id": "HAPPY_FLOWER", "counter": 2}]},
+            "hand": [
+                {"index": 0, "id": "CARD.STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "damage": 6, "description": "Deal 6 damage."},
+            ],
+            "draw_pile": [],
+            "discard_pile": [],
+            "exhaust_pile": [],
+            "enemies": [{"index": 0, "id": "FLAIL_KNIGHT", "name": "Flail Knight", "hp": 70, "max_hp": 100, "block": 0, "intents": [{"type": "Attack", "damage": 10, "hits": 1}], "powers": []}],
+        }
+        raw_win = {"decision": "rewards", "player": {"hp": 38, "max_hp": 80}}
+
+        class _SeqCli:
+            def __init__(self):
+                self.seq = [raw_r2, raw_win]
+
+            def send(self, _req):
+                return self.seq.pop(0)
+
+        lbl_buf = io.StringIO()
+        ts_buf = io.StringIO()
+        sc = {"scenario_id": "ironclad_a2_eli_f22_xyz", "character": "ironclad", "ascension": 10, "act": 2, "floor": 22, "room_type": "elite", "encounter_id": "KNIGHTS_ELITE", "seed": "S", "hp_before": 50, "max_hp": 80, "relics": [], "deck": []}
+        fake_crn = {
+            "summaries": [{"n": 8, "wins": 6, "wiped": 2, "aborted": 0, "truncated": 0, "errors": 0}],
+            "paired_vs_beam0": [],
+            "best_crn_idx": 0,
+            "chosen_idx": 0,
+            "flipped_from_beam0": False,
+        }
+        with (
+            mock.patch.object(fe, "_enter_scenario", return_value=raw_r1),
+            mock.patch.object(fe, "_evaluate_candidates_crn", return_value=(fake_crn, 10.0, 8)),
+        ):
+            res = fe.run_scenario(
+                _SeqCli(), sc, fe.hs.CatalogHydrator({}),
+                mode="labels", top_k=3, rollouts=8, batch_size=1,
+                min_win_margin=0.0, min_hp_margin=1.0, max_turns_per_fight=1,
+                tag_counter=[0], label_fp=lbl_buf, turn_start_fp=ts_buf,
+            )
+        self.assertEqual(res["labels_written"], 1)
+        lbl = json.loads(lbl_buf.getvalue().strip())
+        self.assertIn("obs_state", lbl)
+        self.assertEqual(lbl["obs_state"]["act"], 2)
+        self.assertEqual(lbl["obs_state"]["floor"], 22)
+        self.assertEqual(lbl["obs_state"]["relics"], [{"id": "HAPPY_FLOWER", "counter": 1}])
+        self.assertEqual(lbl["obs_state"]["exhaust_pile"], [])
+        ts = json.loads(ts_buf.getvalue().strip())
+        self.assertEqual(ts["record_type"], "fight_turn_starts")
+        self.assertFalse(ts["died"])
+        self.assertEqual([(t["round"], t["hp"], t["rem_hp_loss"]) for t in ts["turns"]], [(1, 50, 12), (2, 42, 4)])
+
 
 if __name__ == "__main__":
     unittest.main()

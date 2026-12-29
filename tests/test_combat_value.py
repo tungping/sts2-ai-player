@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_DIR not in sys.path:
@@ -121,6 +122,7 @@ class TestCombatValueModel(unittest.TestCase):
             if old_env is not None:
                 os.environ["STS2_COMBAT_VALUE_ENABLED"] = old_env
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_beam_leaf_reranking_flips_defend_to_footwork_and_preserves_lethal_anticheat(self):
         with tempfile.TemporaryDirectory() as td:
             bpath = os.path.join(td, "combat_value_v0.115.0_silent.json")

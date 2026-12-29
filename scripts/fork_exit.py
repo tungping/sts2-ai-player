@@ -42,16 +42,20 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
-# Force pure-heuristic combat rollouts (zero ML bias, maximum speed)
-for _env_k in (
+_PURE_HEURISTIC_ENV_VARS: Tuple[str, ...] = (
     "STS2_RISK_GATE_ENABLED",
     "STS2_COMBAT_VALUE_ENABLED",
     "STS2_CRN_RERANKER_ENABLED",
     "STS2_SYNERGY_HEAD_ENABLED",
     "STS2_DRAFT_RANKER_ENABLED",
     "STS2_ANCIENT_RANKER_ENABLED",
-):
-    os.environ.setdefault(_env_k, "0")
+)
+
+
+def _apply_pure_heuristic_env() -> None:
+    """Force pure-heuristic combat rollouts (called from CLI `main()`, never on import)."""
+    for env_k in _PURE_HEURISTIC_ENV_VARS:
+        os.environ.setdefault(env_k, "0")
 
 from scripts import fork_rollout as fr  # noqa: E402
 from scripts import headless_sampler as hs  # noqa: E402
@@ -325,6 +329,238 @@ def _build_safe_batch_cmd(
     if len(actions) < 2:
         return None
     return {"cmd": "exec_batch", "actions": actions}
+
+
+def _compact_card_for_obs(card: Dict[str, Any], *, include_hand_fields: bool) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "id": str(card.get("id") or ""),
+        "upgraded": bool(card.get("upgraded") or card.get("is_upgraded")),
+        "cost": card.get("cost"),
+        "type": str(card.get("type") or ""),
+    }
+    if card.get("star_cost") is not None:
+        out["star_cost"] = card.get("star_cost")
+    ench = card.get("enchantment")
+    if isinstance(ench, dict) and ench.get("id"):
+        out["enchantment"] = {
+            "id": str(ench.get("id") or ""),
+            "amount": int(ench.get("amount") or 1),
+        }
+    if isinstance(card.get("props"), dict) and card["props"].get("ints"):
+        out["props"] = card["props"]
+    if not include_hand_fields:
+        return out
+
+    out["index"] = int(card.get("index", 0))
+    out["rarity"] = str(card.get("rarity") or "")
+    out["target_type"] = str(card.get("target_type") or "")
+    out["can_play"] = bool(card.get("can_play", True))
+    if card.get("affliction"):
+        out["affliction"] = str(card.get("affliction"))
+        if card.get("affliction_amount"):
+            out["affliction_amount"] = int(card.get("affliction_amount") or 0)
+    kws = [
+        str(k.get("name") or k.get("id") or "") if isinstance(k, dict) else str(k or "")
+        for k in (card.get("keywords") or [])
+    ]
+    kws = [k for k in kws if k]
+    if kws:
+        out["keywords"] = kws
+    if isinstance(card.get("stats"), dict) and card["stats"]:
+        out["stats"] = dict(card["stats"])
+    dbt_in = card.get("damage_by_target")
+    if isinstance(dbt_in, list) and dbt_in:
+        dbt_out: List[Dict[str, Any]] = []
+        for row in dbt_in:
+            if not isinstance(row, dict):
+                continue
+            item: Dict[str, Any] = {"target_index": int(row.get("target_index", 0))}
+            if row.get("damage") is not None:
+                item["damage"] = int(row["damage"])
+            if row.get("repeat") is not None:
+                item["repeat"] = int(row["repeat"])
+            if row.get("total_damage") is not None:
+                item["total_damage"] = int(row["total_damage"])
+            dbt_out.append(item)
+        if dbt_out:
+            out["damage_by_target"] = dbt_out
+    return out
+
+
+def _pile_sort_key(card: Dict[str, Any]) -> Tuple[str, int, str, str, int, str]:
+    ench = card.get("enchantment") if isinstance(card.get("enchantment"), dict) else {}
+    props_ints = (card.get("props") or {}).get("ints") if isinstance(card.get("props"), dict) else None
+    props_key = json.dumps(props_ints, sort_keys=True, separators=(",", ":")) if props_ints else ""
+    return (
+        str(card.get("id") or ""),
+        1 if card.get("upgraded") else 0,
+        str(card.get("cost") if card.get("cost") is not None else ""),
+        str(ench.get("id") or ""),
+        int(ench.get("amount") or 0),
+        props_key,
+    )
+
+
+def _compact_powers_list(raw_powers: Sequence[Any]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for pw in (raw_powers or ()):
+        if not isinstance(pw, dict):
+            continue
+        pid = str(pw.get("id") or pw.get("name") or "")
+        if not pid:
+            continue
+        item: Dict[str, Any] = {"id": pid, "amount": int(pw.get("amount") or 0)}
+        if pw.get("facing"):
+            item["facing"] = str(pw["facing"]).lower()
+        out.append(item)
+    out.sort(key=lambda x: (x["id"], x["amount"], x.get("facing", "")))
+    return out
+
+
+def extract_full_obs_state(
+    adapted_state: Dict[str, Any],
+    *,
+    cards_played_this_turn: int = 0,
+    attacks_played_this_turn: int = 0,
+) -> Dict[str, Any]:
+    """Extract a complete, compact, order-blind observable combat state for neural/GBDT training.
+
+    `draw_pile`, `discard_pile`, and `exhaust_pile` are canonically sorted so hidden draw order
+    can never leak into downstream models. Descriptions are omitted because offline training
+    resolves static card text via `catalog_v0.115.0.json` while live resolved `stats`,
+    `damage_by_target`, `cost`, `can_play`, `enchantment`, `affliction`, and `props` are kept.
+    """
+    run = adapted_state.get("run") or {}
+    player = adapted_state.get("player") or {}
+    battle = adapted_state.get("battle") or {}
+
+    hand_out = [
+        _compact_card_for_obs(c, include_hand_fields=True)
+        for c in (player.get("hand") or [])
+        if isinstance(c, dict)
+    ]
+    draw_out = sorted(
+        (_compact_card_for_obs(c, include_hand_fields=False) for c in (player.get("draw_pile") or []) if isinstance(c, dict)),
+        key=_pile_sort_key,
+    )
+    discard_out = sorted(
+        (_compact_card_for_obs(c, include_hand_fields=False) for c in (player.get("discard_pile") or []) if isinstance(c, dict)),
+        key=_pile_sort_key,
+    )
+    relics_out: List[Dict[str, Any]] = []
+    for r in (player.get("relics") or []):
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "")
+        if not rid:
+            continue
+        ro: Dict[str, Any] = {"id": rid}
+        if r.get("counter") is not None:
+            ro["counter"] = int(r["counter"])
+        if r.get("used_up"):
+            ro["used_up"] = True
+        if isinstance(r.get("vars"), dict) and r["vars"]:
+            ro["vars"] = dict(r["vars"])
+        relics_out.append(ro)
+    potions_out = [
+        {"id": str(p.get("id") or ""), "slot": int(p.get("slot", i))}
+        for i, p in enumerate(player.get("potions") or [])
+        if isinstance(p, dict) and p.get("id")
+    ]
+    enemies_out: List[Dict[str, Any]] = []
+    for e in (battle.get("enemies") or []):
+        if not isinstance(e, dict) or e.get("is_dead") or int(e.get("hp") or 0) <= 0:
+            continue
+        epowers = _compact_powers_list(e.get("powers") or e.get("status") or [])
+        is_m = any(pw["id"] in ("MINION", "ILLUSION", "SUMMON") for pw in epowers)
+        intents_out: List[Dict[str, Any]] = []
+        for it in (e.get("intents") or []):
+            if not isinstance(it, dict):
+                continue
+            io: Dict[str, Any] = {"type": str(it.get("type") or "")}
+            if it.get("damage") is not None:
+                io["damage"] = int(it["damage"])
+            if it.get("hits") is not None:
+                io["hits"] = int(it["hits"])
+            if it.get("total_damage") is not None:
+                io["total_damage"] = int(it["total_damage"])
+            intents_out.append(io)
+        enemies_out.append({
+            "index": int(e.get("index", len(enemies_out))),
+            "entity_id": str(e.get("entity_id") or ""),
+            "id": str(e.get("id") or ""),
+            "hp": int(e.get("hp") or 0),
+            "max_hp": max(1, int(e.get("max_hp") or e.get("hp") or 1)),
+            "block": int(e.get("block") or 0),
+            "is_minion": is_m,
+            "intends_attack": any("attack" in it["type"].lower() for it in intents_out),
+            "intents": intents_out,
+            "powers": epowers,
+        })
+
+    p_out: Dict[str, Any] = {
+        "character": str(player.get("character") or "").upper(),
+        "hp": int(player.get("hp") or 0),
+        "max_hp": max(1, int(player.get("max_hp") or 70)),
+        "block": int(player.get("block") or 0),
+        "energy": int(player.get("energy") or 0),
+        "max_energy": int(player.get("max_energy") or 3),
+        "stars": int(player.get("stars") or 0),
+        "cards_played_this_turn": int(cards_played_this_turn),
+        "attacks_played_this_turn": int(attacks_played_this_turn),
+        "powers": _compact_powers_list(player.get("powers") or player.get("status") or []),
+    }
+    if player.get("facing"):
+        p_out["facing"] = str(player["facing"]).lower()
+    if player.get("orbs") is not None or player.get("orb_slots") is not None:
+        p_out["orb_slots"] = int(player.get("orb_slots") or 0)
+        p_out["orbs"] = [
+            {
+                "type": str(o.get("type") or o.get("id") or ""),
+                "passive_val": int(o.get("passive_val") or 0),
+                "evoke_val": int(o.get("evoke_val") or 0),
+            }
+            for o in (player.get("orbs") or [])
+            if isinstance(o, dict)
+        ]
+    pets = player.get("pets") or []
+    for pet in pets:
+        if isinstance(pet, dict) and "osty" in str(pet.get("id") or pet.get("name") or "").lower():
+            p_out["osty"] = {
+                "alive": bool(pet.get("alive")),
+                "hp": int(pet.get("hp") or 0),
+                "max_hp": int(pet.get("max_hp") or 0),
+                "block": int(pet.get("block") or 0),
+            }
+            break
+    if player.get("arrows") is not None or player.get("total_arrows") is not None:
+        p_out["arrows"] = int(player.get("arrows") or 0)
+        p_out["total_arrows"] = int(player.get("total_arrows") or 0)
+    if player.get("melodies_this_turn") is not None or player.get("melodies_played_this_turn") is not None:
+        p_out["melodies_this_turn"] = int(player.get("melodies_this_turn") or 0)
+        p_out["melodies_played_this_turn"] = list(player.get("melodies_played_this_turn") or [])
+
+    obs: Dict[str, Any] = {
+        "act": int(run.get("act") or 1),
+        "floor": int(run.get("floor") or 1),
+        "ascension": int(run.get("ascension") if run.get("ascension") is not None else 10),
+        "round": max(1, int(battle.get("round") or 1)),
+        "room_type": str(battle.get("room_type") or adapted_state.get("state_type") or "monster").lower(),
+        "encounter_id": str(battle.get("encounter_id") or ""),
+        "player": p_out,
+        "hand": hand_out,
+        "draw_pile": draw_out,
+        "discard_pile": discard_out,
+        "relics": relics_out,
+        "potions": potions_out,
+        "enemies": enemies_out,
+    }
+    if "exhaust_pile" in player:
+        obs["exhaust_pile"] = sorted(
+            (_compact_card_for_obs(c, include_hand_fields=False) for c in (player.get("exhaust_pile") or []) if isinstance(c, dict)),
+            key=_pile_sort_key,
+        )
+    return obs
 
 
 def _scenario_floor(sc: Dict[str, Any]) -> int:
@@ -938,6 +1174,7 @@ def run_scenario(
     max_turns_per_fight: int,
     tag_counter: List[int],
     label_fp: Optional[Any] = None,
+    turn_start_fp: Optional[Any] = None,
     use_batch: bool = False,
     slim_state: bool = True,
     wave_timeout: float = 120.0,
@@ -966,6 +1203,8 @@ def run_scenario(
     fork_total_ms = 0.0
     fork_fights = 0
     labels_written = 0
+    recorded_rounds: set[int] = set()
+    turn_starts: List[Dict[str, Any]] = []
 
     while steps < 240:
         steps += 1
@@ -1028,6 +1267,13 @@ def run_scenario(
         hand_list = adapted["player"].get("hand") or []
         last_hand_ids = [str(c.get("id") or "") for c in hand_list]
         last_adapted = adapted
+        if turn_start_fp is not None and r_num not in recorded_rounds:
+            recorded_rounds.add(r_num)
+            turn_starts.append({
+                "round": r_num,
+                "hp": int((state.get("player") or {}).get("hp") or 0),
+                "turn_snapshot": cv.extract_turn_snapshot_from_adapted_state(adapted),
+            })
         chosen_cmd = fallback_cmd
         chosen_card_idx: Optional[int] = int(payload["card_index"]) if payload.get("action") == "play_card" else None
         pending_label_rec: Optional[Dict[str, Any]] = None
@@ -1076,6 +1322,11 @@ def run_scenario(
             )
             if label_fp is not None and not all_bad:
                 snap = cv.extract_turn_snapshot_from_adapted_state(adapted)
+                obs = extract_full_obs_state(
+                    adapted,
+                    cards_played_this_turn=cards_played,
+                    attacks_played_this_turn=attacks_played,
+                )
                 pending_label_rec = {
                     "record_type": "fork_crn_turn_labels",
                     "build_id": "v0.115.0",
@@ -1093,6 +1344,7 @@ def run_scenario(
                     "stars": int(state.get("stars") or 0),
                     "seeds": seeds,
                     "turn_snapshot": snap,
+                    "obs_state": obs,
                     "candidates": crn_res["summaries"],
                     "paired_vs_beam0": crn_res["paired_vs_beam0"],
                     "best_crn_idx": crn_res["best_crn_idx"],
@@ -1131,6 +1383,34 @@ def run_scenario(
 
     hp_after = 0 if died else max(0, int((state.get("player") or {}).get("hp") or 0))
     hp_loss = int(sc["hp_before"]) if died else max(0, int(sc["hp_before"]) - hp_after)
+    if turn_start_fp is not None and turn_starts:
+        ts_turns = [
+            {
+                "round": int(item["round"]),
+                "hp": int(item["hp"]),
+                "rem_hp_loss": int(item["hp"]) if died else max(0, int(item["hp"]) - hp_after),
+                "died": bool(died),
+                "turn_snapshot": item["turn_snapshot"],
+            }
+            for item in turn_starts
+        ]
+        turn_start_fp.write(json.dumps({
+            "record_type": "fight_turn_starts",
+            "build_id": "v0.115.0",
+            "scenario_id": sc["scenario_id"],
+            "character": ch.upper(),
+            "act": int(sc["act"]),
+            "floor": _scenario_floor(sc),
+            "room_type": str(sc["room_type"]),
+            "encounter_id": str(sc["encounter_id"]),
+            "hp_before": int(sc["hp_before"]),
+            "hp_after": hp_after,
+            "hp_loss": hp_loss,
+            "died": bool(died),
+            "total_rounds": int(last_round),
+            "turns": ts_turns,
+        }, ensure_ascii=False) + "\n")
+        turn_start_fp.flush()
     return {
         "scenario_id": sc["scenario_id"],
         "mode": mode,
@@ -1264,6 +1544,10 @@ def _done_sidecar_path(out_path: str) -> str:
     return f"{out_path}.done"
 
 
+def _turn_starts_sidecar_path(out_path: str) -> str:
+    return f"{out_path}.turn_starts.jsonl"
+
+
 def _load_completed_label_ids(out_path: str) -> set[str]:
     done: set[str] = set()
     sidecar = _done_sidecar_path(out_path)
@@ -1392,11 +1676,23 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                             sid = line.strip()
                             if sid:
                                 _append_done_id(args.out, sid)
-            print(f"[fork_exit] MERGED labels={merged_rows} across workers={w_cnt} -> {args.out}")
+            ts_dst_path = _turn_starts_sidecar_path(args.out)
+            ts_rows = 0
+            with open(ts_dst_path, out_mode, encoding="utf-8") as tsdst:
+                for _wi, _proc, out_w, _lbl_w in procs:
+                    ts_w = _turn_starts_sidecar_path(out_w)
+                    if os.path.isfile(ts_w):
+                        with open(ts_w, "r", encoding="utf-8") as tssrc:
+                            for line in tssrc:
+                                if line.strip():
+                                    tsdst.write(line)
+                                    ts_rows += 1
+            print(f"[fork_exit] MERGED labels={merged_rows} turn_starts={ts_rows} across workers={w_cnt} -> {args.out}")
         return rc_any
 
 
 def main() -> int:
+    _apply_pure_heuristic_env()
     ap = argparse.ArgumentParser(description="ExIt Top-K Beam lookahead & CRN combat label collector")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -1481,6 +1777,7 @@ def main() -> int:
 
         label_fp = open(label_path, "a", encoding="utf-8") if label_path else None
         out_mode = "a" if args.resume else "w"
+        turn_start_fp = open(_turn_starts_sidecar_path(args.out), out_mode, encoding="utf-8") if args.cmd == "labels" else None
         out_fp = open(args.out, out_mode, encoding="utf-8") if args.cmd == "eval" else None
         try:
             for i, sc in enumerate(scenarios, start=1):
@@ -1497,6 +1794,7 @@ def main() -> int:
                             max_turns_per_fight=args.max_turns_per_fight,
                             tag_counter=tag_counter,
                             label_fp=label_fp,
+                            turn_start_fp=turn_start_fp,
                             use_batch=use_batch,
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
@@ -1570,6 +1868,8 @@ def main() -> int:
         finally:
             if label_fp is not None:
                 label_fp.close()
+            if turn_start_fp is not None:
+                turn_start_fp.close()
             if out_fp is not None:
                 out_fp.close()
 

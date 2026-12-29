@@ -99,8 +99,23 @@ def _deck_for_airdrop(deck: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "id": str(c["enchantment"]["id"]).upper(),
                 "amount": int(c["enchantment"].get("amount") or 1),
             }
+        if isinstance(c.get("props"), dict) and c["props"].get("ints"):
+            entry["props"] = c["props"]
         out.append(entry)
     return out
+
+
+def _deck_has_valid_mad_science_props(deck: List[Dict[str, Any]]) -> bool:
+    for c in deck:
+        if c.get("id") != "MAD_SCIENCE":
+            continue
+        ints = (c.get("props") or {}).get("ints") if isinstance(c.get("props"), dict) else None
+        if not isinstance(ints, list):
+            return False
+        pmap = {x.get("name"): x.get("value") for x in ints if isinstance(x, dict)}
+        if pmap.get("TinkerTimeType") not in (1, 2, 3):
+            return False
+    return True
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -203,7 +218,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                     hp_before = min(max_hp, max(1, hp_after + dmg_taken - hp_healed))
                     pots_used = [csc._strip_prefix(x, "POTION.") for x in (ps.get("potion_used") or []) if isinstance(x, str)]
 
-                    if rm_type in quotas:
+                    if quotas.get(rm_type, 0) > 0:
                         enc_id = csc._strip_prefix(rm0.get("model_id"), "ENCOUNTER.")
                         scen_id = f"{ch.lower()}_a{act_num}_{rm_type[:3]}_f{floor_idx}_{rhash[:8]}"
                         if (
@@ -211,6 +226,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                             and "-" not in enc_id
                             and (not valid_enc or enc_id.upper() in valid_enc)
                             and scen_id not in excluded_sids
+                            and _deck_has_valid_mad_science_props(deck)
                             and len(buckets[(ch, act_num, rm_type)]) < quotas[rm_type] * 4
                         ):
                             run_candidates.append({

@@ -2,6 +2,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import sts2_auto.state as state_mod
 from sts2_auto.core import monster_engine
@@ -593,6 +594,7 @@ class TestV28Bugfixes(unittest.TestCase):
     # ------------------------------------------------------------------
     # #6: Kaiser Crab Surrounded / Back Attack facing & AoE & Weak & death
     # ------------------------------------------------------------------
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_6_kaiser_crab_surrounded_facing_aoe_weak_and_ally_death(self):
         crusher = _make_enemy(
             "CRUSHER_0", "Crusher", hp=100, max_hp=120, dmg=0,

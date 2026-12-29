@@ -3,6 +3,7 @@
 Strictly uses synthetic in-memory states and STS2-native mechanics only.
 Does NOT write to real logs/, STS2 Recap/, or .session_cache.json.
 """
+import os
 import unittest
 from unittest.mock import patch
 
@@ -241,6 +242,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
         played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertEqual(played[0], "ABUNDANCE")
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_05_dex_buffs_ordered_before_block_and_toric_toughness_snapshot(self):
         anticipate = _card(
             "ANTICIPATE",
@@ -422,6 +424,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
         autoplay.dispatch_state(hs_state, yield_for_agent=True, session_cache=cache, api_post_fn=lambda p: {"status": "ok"})
         self.assertIsNone(cache.get_combat_decision("combat_turn_plan_meta", "popup_interrupt"))
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_09_burst_plus_synergy_and_zero_cost_played(self):
         burst = _card(
             "BURST",

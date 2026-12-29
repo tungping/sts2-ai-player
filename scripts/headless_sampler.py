@@ -531,6 +531,12 @@ class CatalogHydrator:
             out["target_type"] = str(cat.get("target_type"))
         if enc_obj is not None:
             out["enchantment"] = enc_obj
+        if raw.get("affliction"):
+            out["affliction"] = str(raw.get("affliction"))
+            if raw.get("affliction_amount"):
+                out["affliction_amount"] = int(raw.get("affliction_amount") or 0)
+        if isinstance(raw.get("props"), dict) and raw["props"].get("ints"):
+            out["props"] = raw["props"]
         if stats:
             out["stats"] = stats
         if raw.get("damage_by_target"):
@@ -552,12 +558,19 @@ class CatalogHydrator:
         desc = str(cat.get("description") or "") or self.render_smart_text(
             str(raw.get("description") or ""), stats=raw.get("vars")
         )
-        return {
+        out: Dict[str, Any] = {
             "id": rid,
             "name": rname or str(cat.get("name") or rid),
             "description": desc,
             "rarity": str(cat.get("rarity") or raw.get("rarity") or ""),
         }
+        if raw.get("counter") is not None:
+            out["counter"] = int(raw["counter"])
+        if raw.get("used_up"):
+            out["used_up"] = True
+        if isinstance(raw.get("vars"), dict) and raw["vars"]:
+            out["vars"] = dict(raw["vars"])
+        return out
 
     def hydrate_potion(self, raw: Dict[str, Any], default_slot: int = 0) -> Dict[str, Any]:
         pid = norm_id(raw.get("id") or raw.get("potion_id") or "")
@@ -678,6 +691,10 @@ def adapt_player(
         player["discard_pile"] = discard_pile
         player["draw_pile_count"] = int(raw_resp.get("draw_pile_count") or len(draw_pile))
         player["discard_pile_count"] = int(raw_resp.get("discard_pile_count") or len(discard_pile))
+        if raw_resp.get("exhaust_pile") is not None or raw_resp.get("exhaust_pile_count") is not None:
+            exhaust_pile = [hydrator.hydrate_card(c, in_combat=False) for c in (raw_resp.get("exhaust_pile") or []) if isinstance(c, dict)]
+            player["exhaust_pile"] = exhaust_pile
+            player["exhaust_pile_count"] = int(raw_resp.get("exhaust_pile_count") or len(exhaust_pile))
         player["status"] = powers
         player["powers"] = powers
         raw_facing = raw_resp.get("facing")

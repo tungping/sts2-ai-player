@@ -253,6 +253,7 @@ class TestAct2Act3LiveBugfixes(unittest.TestCase):
         self.assertTrue(adv["has_guaranteed_lethal"])
         self.assertEqual(adv["est_unblocked"], 0)
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_04_survivor_sly_flick_flack_free_discard_synergy(self):
         """Bug #4: Survivor should discard Flick-Flack (Sly) for free AOE instead of spending 1E to play Flick-Flack."""
         enemy = _make_enemy("DECIMILLIPEDE_0", "Decimillipede", hp=80, max_hp=160, dmg=22)

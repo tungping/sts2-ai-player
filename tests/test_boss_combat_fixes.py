@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_DIR not in sys.path:
@@ -107,6 +108,7 @@ class TestBossCombatFixes(unittest.TestCase):
         cids3 = [s.get("card_id") for s in adv3["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertIn("FRANTIC_ESCAPE", cids3)
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_ceremonial_beast_plow_threshold_triggers_stun_over_defends(self):
         # Exact repro of Ceremonial Beast at 183 HP, Plow=160, Strength=6, attacking for 26:
         # Playing Dagger Throw+ (12) + Dagger Spray+ (12) pushes HP to 159 <= 160 -> Stuns (0 dmg) & wipes +6 Str!
@@ -263,6 +265,7 @@ class TestBossCombatFixes(unittest.TestCase):
         self.assertIn("PRECISE_CUT", played)
         self.assertEqual(played[-1], "PRECISE_CUT", f"Expected PRECISE_CUT last for max hand-shrink damage, got {played}")
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_vantom_slippery_orders_strip_before_bludgeon_and_maximizes_hits(self):
         # 1. With SLIPPERY=1, Strike (1 cost) must be played BEFORE Bludgeon (3 cost) to break Slippery first
         vantom_1 = _enemy(

@@ -1,6 +1,8 @@
 import io
+import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sts2_auto.core.combat_engine import (
     _is_bound_card,
@@ -71,6 +73,7 @@ class TestCombatBoundVambraceRegentPowers(unittest.TestCase):
     def tearDown(self):
         self._tmpdir.cleanup()
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_1_bound_duplicate_card_distinction_and_execution(self):
         """
         F48 Queen R2 repro:

@@ -74,6 +74,20 @@ def _norm_card_obj(raw: Any) -> Optional[Dict[str, Any]]:
         eid = _strip_prefix(ench.get("id"), "ENCHANTMENT.")
         if eid and "-" not in eid:
             out["enchantment"] = {"id": eid, "amount": int(ench.get("amount") or 1)}
+    if cid == "MAD_SCIENCE" and isinstance(raw.get("props"), dict):
+        raw_ints = raw["props"].get("ints")
+        if isinstance(raw_ints, list):
+            clean_ints = []
+            for item in raw_ints:
+                if (
+                    isinstance(item, dict)
+                    and item.get("name") in ("TinkerTimeType", "TinkerTimeRider")
+                    and isinstance(item.get("value"), int)
+                    and not isinstance(item.get("value"), bool)
+                ):
+                    clean_ints.append({"name": item["name"], "value": int(item["value"])})
+            if clean_ints:
+                out["props"] = {"ints": clean_ints}
     return out
 
 

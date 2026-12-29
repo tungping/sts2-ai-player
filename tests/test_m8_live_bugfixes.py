@@ -2432,6 +2432,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         })
         self.assertFalse(adv_str_weak["has_guaranteed_lethal"])
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_30_transient_500_wrest_steady_aim_skittish_hive_and_fruit_juice(self):
         reset_run_history()
         from sts2_auto.core.event_engine import handle_rewards
