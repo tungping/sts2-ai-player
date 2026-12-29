@@ -80,7 +80,11 @@ class TestCrnReranker(unittest.TestCase):
             cands, hand=hand, hp_before=5, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1,
         )
         self.assertEqual(idx_safe, 0)
-        # Disabled by default
+        # Enabled by default when env var unset; disabled when explicitly "0"
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
+            os.environ.pop("STS2_CRN_RERANKER_PATH", None)
+            self.assertIsNotNone(cr.load_active_crn_reranker())
         with mock.patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"}):
             self.assertIsNone(cr.load_active_crn_reranker())
 

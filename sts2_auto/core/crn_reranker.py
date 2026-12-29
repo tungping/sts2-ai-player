@@ -1,7 +1,8 @@
 """Runtime pure-stdlib loader & scorer for `crn_pairwise_ridge_v1` CRN reranker artifacts.
 
-Controlled by environment variables (disabled by default):
-  - `STS2_CRN_RERANKER_ENABLED=1`
+Controlled by environment variables (enabled by default after R17 OOF + 432-fight gates;
+set `STS2_CRN_RERANKER_ENABLED=0` to disable):
+  - `STS2_CRN_RERANKER_ENABLED=0|1`
   - `STS2_CRN_RERANKER_PATH=<path to JSON artifact>`
 """
 
@@ -202,8 +203,8 @@ class CrnPairwiseReranker:
 
 
 def load_active_crn_reranker() -> Optional[CrnPairwiseReranker]:
-    """Load configured CRN reranker iff `STS2_CRN_RERANKER_ENABLED=1`."""
-    if os.environ.get("STS2_CRN_RERANKER_ENABLED", "0") != "1":
+    """Load configured CRN reranker (enabled by default; set `STS2_CRN_RERANKER_ENABLED=0` to disable)."""
+    if os.environ.get("STS2_CRN_RERANKER_ENABLED", "1") != "1":
         return None
     path = os.environ.get("STS2_CRN_RERANKER_PATH") or _DEFAULT_ARTIFACT
     if path in _CACHE:
