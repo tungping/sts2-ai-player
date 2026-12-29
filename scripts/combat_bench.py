@@ -589,11 +589,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     env_overrides = {
         "STS2_RISK_GATE_ENABLED": "1" if args.risk_gate else "0",
         "STS2_COMBAT_VALUE_ENABLED": "1" if args.combat_value else "0",
+        "STS2_CRN_RERANKER_ENABLED": "1" if args.crn_reranker else "0",
+        "STS2_CRN_RERANKER_ELITE_BOSS_ONLY": "1" if args.crn_reranker_eb_only else "0",
         "STS2_SYNERGY_HEAD_ENABLED": "0",
         "STS2_DRAFT_RANKER_ENABLED": "0",
         "STS2_ANCIENT_RANKER_ENABLED": "0",
         "STS2_TELEMETRY_ENABLED": "0",
     }
+    if args.crn_reranker_path:
+        env_overrides["STS2_CRN_RERANKER_PATH"] = args.crn_reranker_path
 
     ok_rows: List[Dict[str, Any]] = []
     errs: List[Dict[str, Any]] = []
@@ -668,6 +672,9 @@ def main() -> int:
     pr.add_argument("--limit", type=int, default=0)
     pr.add_argument("--combat-value", action="store_true")
     pr.add_argument("--risk-gate", action="store_true")
+    pr.add_argument("--crn-reranker", action="store_true")
+    pr.add_argument("--crn-reranker-path", default="")
+    pr.add_argument("--crn-reranker-eb-only", action="store_true")
     pr.add_argument("--output-jsonl", default="")
 
     args = ap.parse_args()

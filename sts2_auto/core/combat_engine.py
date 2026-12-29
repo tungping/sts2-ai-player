@@ -7537,7 +7537,15 @@ def _expand_sim_beam_candidates(
             if plat_gain > 0:
                 new_plating_delta += plat_gain
                 new_orichalcum = False
-                util += plat_gain * 2.5
+                _rem_hp_pl = sum(
+                    max(0, int(hen.get("hp") or 0))
+                    for hen in new_enemies
+                    if not hen.get("is_minion")
+                )
+                if norm_cid == "ETERNAL_ARMOR" and _rem_hp_pl >= 40:
+                    util += min(plat_gain * 4.8, _rem_hp_pl * (0.42 if is_upg else 0.35))
+                else:
+                    util += plat_gain * 2.5
             if norm_cid == "BUFFER" or "prevent the next" in desc_low and "lose hp" in desc_low:
                 m_buf = re.search(r"prevent\s+the\s+next\s+(\d+)\s+times?\s+you\s+would\s+lose\s+hp", desc_low)
                 buf_gain = int(m_buf.group(1)) if m_buf else (2 if (norm_cid == "BUFFER" and is_upg) else 1)
@@ -7581,7 +7589,7 @@ def _expand_sim_beam_candidates(
                 "SUBROUTINE", "ORBIT", "TYRANNY", "SPECTRUM_SHIFT", "DEMESNE",
                 "FRIENDSHIP", "PYRE", "DEMON_FORM", "MACHINE_LEARNING",
                 "WELL_LAID_PLANS", "DANSE_MACABRE", "ACCURACY", "FEEL_NO_PAIN",
-                "APOTHEOSIS",
+                "APOTHEOSIS", "LOOP", "SPINNER", "AFTERIMAGE", "PALE_BLUE_DOT",
             ):
                 _rem_nm_hp_pow = sum(
                     max(0, int(hen.get("hp") or 0))
@@ -7688,13 +7696,27 @@ def _expand_sim_beam_candidates(
                 elif norm_cid == "ORBIT" and _rem_nm_hp_pow >= 40 and int(sim.get("orbit_amt") or 0) == 0:
                     util += min(22.0, _rem_nm_hp_pow * 0.14) * replay_mult
                 elif norm_cid == "TYRANNY" and _rem_nm_hp_pow >= 40:
-                    util += min(36.0, _rem_nm_hp_pow * 0.25) * replay_mult
+                    util += min(18.0, _rem_nm_hp_pow * 0.11) * replay_mult
                 elif (
                     norm_cid == "SPECTRUM_SHIFT"
                     and _rem_nm_hp_pow >= 50
                     and not (player_has_relic(player, "RUNIC_PYRAMID") or get_player_status_amount(player, "WELL_LAID_PLANS") > 0)
                 ):
                     util += min(26.0, _rem_nm_hp_pow * 0.16) * replay_mult
+                elif norm_cid == "LOOP" and _rem_nm_hp_pow >= 40:
+                    _has_orb_src = bool(sim.get("orbs")) or any(
+                        "channel" in str(dc.get("description") or "").lower()
+                        for dc in ([playable_cards[i2] for i2 in sim["remaining"] if i2 != c_idx] + list(player.get("draw_pile") or []) + list(player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    )
+                    if _has_orb_src:
+                        util += min(48.0 if is_upg else 32.0, _rem_nm_hp_pow * (0.28 if is_upg else 0.20)) * replay_mult
+                elif norm_cid == "SPINNER" and _rem_nm_hp_pow >= 40:
+                    util += min(38.0, _rem_nm_hp_pow * 0.22) * replay_mult
+                elif norm_cid == "AFTERIMAGE" and _rem_nm_hp_pow >= 40:
+                    util += min(44.0, _rem_nm_hp_pow * 0.24) * replay_mult
+                elif norm_cid == "PALE_BLUE_DOT" and _rem_nm_hp_pow >= 40:
+                    util += min(42.0 if is_upg else 28.0, _rem_nm_hp_pow * (0.24 if is_upg else 0.16)) * replay_mult
             # Hidden Cache (STS2 v0.115.0): +1 Star now, +3(4) Stars next turn.
             if norm_cid == "HIDDEN_CACHE":
                 _rem_nm_hp_hc = sum(
@@ -7703,7 +7725,14 @@ def _expand_sim_beam_candidates(
                     if not hen.get("is_minion")
                 )
                 if _rem_nm_hp_hc >= 35:
-                    util += (14.0 if is_upg else 10.5) * replay_mult
+                    _hc_pool = [
+                        playable_cards[i2] for i2 in sim["remaining"] if i2 != c_idx
+                    ] + [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _hc_sc = sum(max(0, int(dc.get("star_cost") or 0)) for dc in _hc_pool)
+                    util += ((22.0 if is_upg else 16.0) + min(24.0, _hc_sc * 3.0)) * replay_mult
             # Beat Down: plays up to 3 random Attacks from discard pile
             if norm_cid == "BEAT_DOWN" or ("play 3 random attacks" in desc_low and "discard pile" in desc_low):
                 _disc_atks = [
@@ -10790,7 +10819,15 @@ def _beam_search_best_turn_action_impl(
 
     # Optional Refine 1B Leaf-Node Value Model V_theta(s): zero overhead when disabled/absent
     _capture_top_k = int(_out_details.get("_capture_top_k") or 0) if isinstance(_out_details, dict) else 0
-    _first_action_best: Optional[Dict[Any, Dict[str, Any]]] = {} if _capture_top_k > 0 else None
+    _crn_model = None
+    if combat_state is not None:
+        try:
+            from . import crn_reranker as _crn_mod
+            _crn_model = _crn_mod.load_active_crn_reranker()
+        except Exception:
+            _crn_model = None
+    _capture_top_k_eff = max(_capture_top_k, 3) if _crn_model is not None else _capture_top_k
+    _first_action_best: Optional[Dict[Any, Dict[str, Any]]] = {} if _capture_top_k_eff > 0 else None
     _cv_model = None
     _cv_leaf_pool: Optional[Dict[Any, Dict[str, Any]]] = None
     if combat_state is not None:
@@ -10958,6 +10995,66 @@ def _beam_search_best_turn_action_impl(
             except Exception:
                 _cv_diag = None
 
+    _ranked_fa: List[Dict[str, Any]] = []
+    _top_cands_all: List[Dict[str, Any]] = []
+    if _first_action_best is not None:
+        _ranked_fa = sorted(
+            _first_action_best.values(),
+            key=lambda nd: (bool(nd.get("_is_lethal", False)), float(nd.get("_score", -1e18))),
+            reverse=True,
+        )
+        for _nd in _ranked_fa[:_capture_top_k_eff]:
+            _fc = _nd.get("first_card") or {}
+            _top_cands_all.append({
+                "card_index": int(_fc.get("index", -1)),
+                "card_id": _norm_card_id(_fc.get("id")),
+                "card_name": str(_fc.get("name") or ""),
+                "upgraded": bool(_fc.get("upgraded")),
+                "cost": _fc.get("cost"),
+                "card_type": str(_fc.get("type") or ""),
+                "target_type": str(_fc.get("target_type") or ""),
+                "target": _nd.get("first_target"),
+                "beam_score": round(float(_nd.get("_score", 0.0)), 2),
+                "est_unblk": int(_nd.get("_unblk") or 0),
+                "is_lethal": bool(_nd.get("_is_lethal", False)),
+                "plan_steps": list(_nd.get("plan_steps") or []),
+                "trace": list(_nd.get("trace") or []),
+            })
+        if (
+            _crn_model is not None
+            and best_lethal_node is None
+            and best_overall.get("first_card") is not None
+            and best_overall_score > -50000.0
+            and len(_top_cands_all) >= 2
+        ):
+            try:
+                import os as _rr_os
+                _rr_room = str((combat_state.get("battle") or {}).get("room_type") or combat_state.get("state_type") or "").lower()
+                _rr_elite_only = _rr_os.environ.get("STS2_CRN_RERANKER_ELITE_BOSS_ONLY", "0") == "1"
+                if (not _rr_elite_only) or (_rr_room in ("elite", "boss")):
+                    _rr_rem_hp = sum(
+                        max(0.0, float(hen.get("hp") or 0.0))
+                        for hen in (alive_enemies or [])
+                        if not is_minion_enemy(hen)
+                    )
+                    _rr_idx, _rr_pred = _crn_model.pick_best_index(
+                        _top_cands_all,
+                        hand=hand,
+                        hp_before=int((player or {}).get("hp") or 50),
+                        max_hp=int((player or {}).get("max_hp") or 80),
+                        rem_non_minion_hp=_rr_rem_hp,
+                        room_type=_rr_room,
+                        act=int((combat_state.get("run") or {}).get("act") or 1),
+                        round_num=round_num,
+                    )
+                    if 0 < _rr_idx < len(_ranked_fa):
+                        _rr_nd = _ranked_fa[_rr_idx]
+                        best_overall = _rr_nd
+                        best_overall_score = float(_rr_nd.get("_score", best_overall_score))
+                        best_overall_unblk = int(_rr_nd.get("_unblk") or 0)
+            except Exception:
+                pass
+
     if isinstance(_out_details, dict):
         _out_details.clear()
         _out_details.update({
@@ -10970,31 +11067,8 @@ def _beam_search_best_turn_action_impl(
             "harvest_ctx": dict(harvest_ctx),
             "combat_value_diag": _cv_diag,
         })
-        if _first_action_best is not None:
-            _ranked_fa = sorted(
-                _first_action_best.values(),
-                key=lambda nd: (bool(nd.get("_is_lethal", False)), float(nd.get("_score", -1e18))),
-                reverse=True,
-            )
-            _top_cands = []
-            for _nd in _ranked_fa[:_capture_top_k]:
-                _fc = _nd.get("first_card") or {}
-                _top_cands.append({
-                    "card_index": int(_fc.get("index", -1)),
-                    "card_id": _norm_card_id(_fc.get("id")),
-                    "card_name": str(_fc.get("name") or ""),
-                    "upgraded": bool(_fc.get("upgraded")),
-                    "cost": _fc.get("cost"),
-                    "card_type": str(_fc.get("type") or ""),
-                    "target_type": str(_fc.get("target_type") or ""),
-                    "target": _nd.get("first_target"),
-                    "beam_score": round(float(_nd.get("_score", 0.0)), 2),
-                    "est_unblk": int(_nd.get("_unblk") or 0),
-                    "is_lethal": bool(_nd.get("_is_lethal", False)),
-                    "plan_steps": list(_nd.get("plan_steps") or []),
-                    "trace": list(_nd.get("trace") or []),
-                })
-            _out_details["top_candidates"] = _top_cands
+        if _capture_top_k > 0:
+            _out_details["top_candidates"] = _top_cands_all[:_capture_top_k]
 
     if best_overall["first_card"] is not None:
         return (

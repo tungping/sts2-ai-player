@@ -222,6 +222,57 @@ class TestForkExit(unittest.TestCase):
         self.assertFalse(inspect.signature(fe._make_child_controller).parameters["use_batch"].default)
         self.assertFalse(inspect.signature(fe._evaluate_candidates_crn).parameters["use_batch"].default)
         self.assertFalse(inspect.signature(fe.run_scenario).parameters["use_batch"].default)
+        self.assertFalse(inspect.signature(fe.run_scenario).parameters["fast_greedy"].default)
+
+    def test_run_fork_batch_fast_greedy_handles_direct_fight_end(self):
+        import json, socket, threading
+        from unittest import mock
+
+        captured_req = {}
+
+        class _FakeCli:
+            def send(self, req):
+                captured_req.update(req)
+                sock_path = req["socket_path"]
+
+                def _child():
+                    cs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    cs.connect(sock_path)
+                    msg = {
+                        "type": "fight_end",
+                        "tag": req["tag"],
+                        "index": 0,
+                        "child_pid": 999999,
+                        "seed": str(req["seeds"][0]),
+                        "outcome": "won",
+                        "hp_start": 60,
+                        "hp_end": 48,
+                        "hp_delta": -12,
+                        "rounds": 5,
+                        "steps": 22,
+                    }
+                    cs.sendall((json.dumps(msg) + "\n").encode("utf-8"))
+                    cs.close()
+
+                threading.Thread(target=_child, daemon=True).start()
+                return {"type": "forked", "child_pids": [999999], "abnormal_exits": 0}
+
+        outs, meta = fe._run_fork_batch(
+            _FakeCli(),
+            [12345],
+            lambda _i, _s: (lambda _st: {"cmd": "quit"}),
+            tag=7,
+            rollout_policy="fast_greedy",
+            first_cmd={"cmd": "action", "action": "play_card", "args": {"card_index": 0}},
+        )
+        self.assertEqual(captured_req["rollout_policy"], "fast_greedy")
+        self.assertEqual(captured_req["first_cmd"]["action"], "play_card")
+        self.assertEqual(len(outs), 1)
+        self.assertEqual(outs[0].outcome, "won")
+        self.assertEqual(outs[0].hp_loss, 12)
+        self.assertEqual(outs[0].steps, 22)
+        self.assertEqual(outs[0].rounds, 5)
+        self.assertEqual(meta["n"], 1)
 
 
 if __name__ == "__main__":

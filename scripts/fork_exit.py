@@ -553,6 +553,8 @@ def _run_fork_batch(
     max_steps_per_child: int = 240,
     io_timeout_sec: float = 120.0,
     slim_state: bool = True,
+    rollout_policy: str = "external",
+    first_cmd: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[fr.RolloutOutcome], Dict[str, Any]]:
     """Run one wave of OS-forked children with independent per-child stateful controllers."""
     t0 = time.perf_counter()
@@ -569,7 +571,7 @@ def _run_fork_batch(
             srv.listen(min(256, max(16, n * 2)))
             srv.setblocking(False)
 
-            fork_resp = cli.send({
+            serve_req: Dict[str, Any] = {
                 "cmd": "fork_serve",
                 "socket_path": sock_path,
                 "seeds": [int(s) for s in seeds],
@@ -579,7 +581,12 @@ def _run_fork_batch(
                 "die_with_parent": True,
                 "tag": int(tag),
                 "slim_state": bool(slim_state),
-            })
+                "rollout_policy": rollout_policy,
+                "max_steps": int(max_steps_per_child),
+            }
+            if rollout_policy == "fast_greedy" and first_cmd is not None:
+                serve_req["first_cmd"] = first_cmd
+            fork_resp = cli.send(serve_req)
             if fork_resp.get("type") != "forked":
                 raise RuntimeError(f"fork_serve failed: {fork_resp}")
             t_forked = time.perf_counter()
@@ -660,20 +667,24 @@ def _run_fork_batch(
                                 state = _hydrate_slim_state(msg.get("state") or {}, meta["desc_cache"])
                             elif mtype == "fight_end":
                                 idx = int(msg.get("index", meta["index"]))
+                                pid = int(msg.get("child_pid") or meta["pid"] or 0)
+                                sd_val = int(msg.get("seed") or meta["seed"] or 0)
+                                steps_val = int(msg.get("steps") if msg.get("steps") is not None else meta["steps"])
+                                err_val = str(msg.get("error") or meta["last_err"] or "")
                                 out_name = str(msg.get("outcome", "error"))
-                                if meta["last_err"] and out_name == "aborted":
+                                if err_val and out_name == "aborted":
                                     out_name = "error"
                                 outcomes[idx] = fr.RolloutOutcome(
                                     index=idx,
-                                    child_pid=meta["pid"],
-                                    seed=meta["seed"],
+                                    child_pid=pid,
+                                    seed=sd_val,
                                     outcome=out_name,
                                     hp_start=int(msg.get("hp_start", 0)),
                                     hp_end=int(msg.get("hp_end", 0)),
                                     hp_delta=int(msg.get("hp_delta", 0)),
                                     rounds=int(msg.get("rounds", 0)),
-                                    steps=meta["steps"],
-                                    error=meta["last_err"],
+                                    steps=steps_val,
+                                    error=err_val,
                                 )
                                 conns.pop(s, None)
                                 s.close()
@@ -754,6 +765,7 @@ def _evaluate_candidates_crn(
     use_batch: bool = False,
     slim_state: bool = True,
     wave_timeout: float = 120.0,
+    fast_greedy: bool = False,
 ) -> Tuple[Dict[str, Any], float, int]:
     """Fork CRN rollouts in `batch_size` waves for every candidate and return decision + timing."""
     outcomes_by_cand: List[List[fr.RolloutOutcome]] = []
@@ -782,7 +794,14 @@ def _evaluate_candidates_crn(
                 )
 
             wave_outs, wave_meta = _run_fork_batch(
-                cli, wave, _mk_ctrl, tag=tag_counter[0], io_timeout_sec=wave_timeout, slim_state=slim_state
+                cli,
+                wave,
+                _mk_ctrl,
+                tag=tag_counter[0],
+                io_timeout_sec=wave_timeout,
+                slim_state=slim_state,
+                rollout_policy=("fast_greedy" if fast_greedy else "external"),
+                first_cmd=(first_cmd if fast_greedy else None),
             )
             _w_err = [o.error for o in wave_outs if o.outcome == "error" and o.error]
             _w_trunc = sum(1 for o in wave_outs if o.outcome == "truncated")
@@ -847,6 +866,7 @@ def run_scenario(
     use_batch: bool = False,
     slim_state: bool = True,
     wave_timeout: float = 120.0,
+    fast_greedy: bool = False,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     ch = str(sc["character"]).lower()
@@ -962,6 +982,7 @@ def run_scenario(
                 use_batch=use_batch,
                 slim_state=slim_state,
                 wave_timeout=wave_timeout,
+                fast_greedy=fast_greedy,
             )
             fork_total_ms += f_ms
             fork_fights += n_fights
@@ -1219,6 +1240,8 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                     cmd.append("--enable-batch")
                 if args.no_slim:
                     cmd.append("--no-slim")
+                if getattr(args, "fast_greedy", False):
+                    cmd.append("--fast-greedy")
                 print(f"[fork_exit] spawning worker {wi + 1}/{w_cnt} (scenarios={len(chunk)}, batch={args.batch_size})")
                 procs.append((wi, subprocess.Popen(cmd), out_w, lbl_w))
 
@@ -1301,6 +1324,7 @@ def main() -> int:
         p.add_argument("--enable-batch", action="store_true", help="Opt-in experimental A1 exec_batch turn-plan batching (NOT step-equivalent to Beam)")
         p.add_argument("--no-batch", action="store_true", help="Deprecated no-op (exec_batch is disabled by default for exact Beam parity)")
         p.add_argument("--no-slim", action="store_true", help="Disable A1 slim_state card description deduplication")
+        p.add_argument("--fast-greedy", action="store_true", help="Use in-process C# A2 fast_greedy rollout policy (skips Python/IPC inside child fights)")
         p.add_argument("--min-win-margin", type=float, default=0.0)
         p.add_argument("--min-hp-margin", type=float, default=1.0)
         p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked turns per fight (0=unlimited)")
@@ -1332,10 +1356,11 @@ def main() -> int:
     )
     use_batch = bool(args.enable_batch and not args.no_batch)
     slim_state = not args.no_slim
+    fast_greedy = bool(args.fast_greedy)
     print(
         f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} "
         f"workers={args.workers} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size} "
-        f"wave_timeout={args.wave_timeout} exec_batch={use_batch} slim_state={slim_state}"
+        f"wave_timeout={args.wave_timeout} exec_batch={use_batch} slim_state={slim_state} fast_greedy={fast_greedy}"
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     label_path = args.out if args.cmd == "labels" else args.dump_labels
@@ -1377,6 +1402,7 @@ def main() -> int:
                             use_batch=use_batch,
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
+                            fast_greedy=fast_greedy,
                         )
                         _append_done_id(args.out, sc["scenario_id"])
                         print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} forked={res['forked_turns']} fights={res['fork_fights']} labels={res['labels_written']} wall={res['wall_sec']}s")
@@ -1397,6 +1423,7 @@ def main() -> int:
                             use_batch=use_batch,
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
+                            fast_greedy=fast_greedy,
                         )
                         re_ = run_scenario(
                             cli, sc, hydrator,
@@ -1412,6 +1439,7 @@ def main() -> int:
                             use_batch=use_batch,
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
+                            fast_greedy=fast_greedy,
                         )
                         for r in (rb, re_):
                             eval_rows.append(r)
