@@ -91,6 +91,22 @@ def cmd_build(args: argparse.Namespace) -> int:
     }
     buckets: Dict[Tuple[str, int, str], List[Tuple[str, Dict[str, Any]]]] = collections.defaultdict(list)
     seen_hashes = set()
+    excluded_sids = set()
+    for ex_path in (getattr(args, "exclude_bench", None) or []):
+        if ex_path and os.path.isfile(ex_path):
+            with open(ex_path, "r", encoding="utf-8") as efp:
+                for el in efp:
+                    el = el.strip()
+                    if not el:
+                        continue
+                    er = json.loads(el)
+                    eh = str(er.get("run_hash") or "")
+                    if eh:
+                        seen_hashes.add(eh)
+                        seen_hashes.add(eh[:12])
+                    esid = str(er.get("scenario_id") or "")
+                    if esid:
+                        excluded_sids.add(esid)
     scanned = 0
     exact_runs = 0
 
@@ -124,7 +140,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             if ch not in CHAR_ORDER:
                 continue
             rhash = str(run.get("run_hash") or run.get("seed") or scanned)
-            if rhash in seen_hashes:
+            if rhash in seen_hashes or rhash[:12] in seen_hashes:
                 continue
             seen_hashes.add(rhash)
 
@@ -166,9 +182,10 @@ def cmd_build(args: argparse.Namespace) -> int:
 
                     if rm_type in quotas:
                         enc_id = csc._strip_prefix(rm0.get("model_id"), "ENCOUNTER.")
-                        if enc_id and "-" not in enc_id and len(buckets[(ch, act_num, rm_type)]) < quotas[rm_type] * 4:
+                        scen_id = f"{ch.lower()}_a{act_num}_{rm_type[:3]}_f{floor_idx}_{rhash[:8]}"
+                        if enc_id and "-" not in enc_id and scen_id not in excluded_sids and len(buckets[(ch, act_num, rm_type)]) < quotas[rm_type] * 4:
                             run_candidates.append({
-                                "scenario_id": f"{ch.lower()}_a{act_num}_{rm_type[:3]}_f{floor_idx}_{rhash[:8]}",
+                                "scenario_id": scen_id,
                                 "seed": f"bench_{rhash[:10]}_f{floor_idx}",
                                 "run_hash": rhash[:12],
                                 "character": ch,
@@ -662,6 +679,7 @@ def main() -> int:
     pb.add_argument("--elite-per-cell", type=int, default=ROOM_QUOTAS["elite"])
     pb.add_argument("--boss-per-cell", type=int, default=ROOM_QUOTAS["boss"])
     pb.add_argument("--salt", default="bench_v1")
+    pb.add_argument("--exclude-bench", action="append", default=[], help="Repeatable JSONL benchmark path(s) whose run_hash/scenario_id must be excluded")
 
     pr = sub.add_parser("run", help="Run combat benchmark via Sts2Headless airdrop.")
     pr.add_argument("--bench", default=DEFAULT_BENCH)
