@@ -5246,10 +5246,20 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                     _new_v_en = int(en["vuln"] or 0)
                     if _new_v_en > _init_v_en:
                         _gain_v_now = 10.0 if (_init_v_en == 0 and _new_v_en > 0) else 0.0
-                        _init_fut_v = min(3, max(0, _init_v_en - 1))
-                        _new_fut_v = min(3, max(0, _new_v_en - 1))
-                        _v_hp_scale = min(1.0, max(0.25, int(en["hp"]) / 40.0))
+                        _init_fut_v = min(4, max(0, _init_v_en - 1))
+                        _new_fut_v = min(4, max(0, _new_v_en - 1))
+                        _v_hp_scale = min(1.8, max(0.25, int(en["hp"]) / 50.0))
                         vuln_setup_bonus += _gain_v_now + max(0, _new_fut_v - _init_fut_v) * 14.0 * _v_hp_scale
+                    # Credit future-turn Poison ticks (t+2..t+4) on living non-minion enemies; t+1 is in pre_loss.
+                    if en["hp"] > pre_loss and not enemy_has_status(en["raw_ref"], "INTANGIBLE"):
+                        _init_p_en = get_enemy_status_amount(en["raw_ref"], "POISON")
+                        _new_p_en = int(en.get("poison") or 0)
+                        if _new_p_en > _init_p_en:
+                            _rem_after_t1 = max(0, en["hp"] - pre_loss)
+                            _p_fut_new = sum(max(0, _new_p_en - _pt) for _pt in (1, 2, 3))
+                            _p_fut_old = sum(max(0, _init_p_en - _pt) for _pt in (1, 2, 3))
+                            _p_fut_eff = min(_rem_after_t1, max(0, _p_fut_new - _p_fut_old))
+                            vuln_setup_bonus += _p_fut_eff * 1.45 * prio_mult
                 elif not en["is_eye"]:
                     _eid_l = str(en.get("id") or "").lower()
                     _ename_l = str(en.get("name") or "").lower()
@@ -5268,9 +5278,9 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
                         _new_v_kf = int(en["vuln"] or 0)
                         if _new_v_kf > _init_v_kf:
                             _gain_vk_now = 12.0 if (_init_v_kf == 0 and _new_v_kf > 0) else 0.0
-                            _init_fut_vk = min(3, max(0, _init_v_kf - 1))
-                            _new_fut_vk = min(3, max(0, _new_v_kf - 1))
-                            _vk_hp_scale = min(1.0, max(0.25, int(en["hp"]) / 40.0))
+                            _init_fut_vk = min(4, max(0, _init_v_kf - 1))
+                            _new_fut_vk = min(4, max(0, _new_v_kf - 1))
+                            _vk_hp_scale = min(1.8, max(0.25, int(en["hp"]) / 30.0))
                             vuln_setup_bonus += _gain_vk_now + max(0, _new_fut_vk - _init_fut_vk) * 14.0 * _vk_hp_scale
                     else:
                         _raw_en_m = en.get("raw_ref") or {}
@@ -7590,6 +7600,7 @@ def _expand_sim_beam_candidates(
                 "FRIENDSHIP", "PYRE", "DEMON_FORM", "MACHINE_LEARNING",
                 "WELL_LAID_PLANS", "DANSE_MACABRE", "ACCURACY", "FEEL_NO_PAIN",
                 "APOTHEOSIS", "LOOP", "SPINNER", "AFTERIMAGE", "PALE_BLUE_DOT",
+                "LETHALITY", "ARSENAL", "NOXIOUS_FUMES",
             ):
                 _rem_nm_hp_pow = sum(
                     max(0, int(hen.get("hp") or 0))
@@ -7633,7 +7644,10 @@ def _expand_sim_beam_candidates(
                         and _norm_card_id(dc.get("id")) != "APOTHEOSIS"
                     )
                     if _unupg_all > 0:
-                        util += min(80.0, _unupg_all * 5.0) * replay_mult
+                        if _rem_nm_hp_pow >= 60:
+                            util += min(150.0, _unupg_all * 8.0) * replay_mult
+                        else:
+                            util += min(80.0, _unupg_all * 5.0) * replay_mult
                 elif norm_cid == "DANSE_MACABRE" and _rem_nm_hp_pow >= 40:
                     _dm_pool = [
                         playable_cards[idx2]
@@ -7717,6 +7731,35 @@ def _expand_sim_beam_candidates(
                     util += min(44.0, _rem_nm_hp_pow * 0.24) * replay_mult
                 elif norm_cid == "PALE_BLUE_DOT" and _rem_nm_hp_pow >= 40:
                     util += min(42.0 if is_upg else 28.0, _rem_nm_hp_pow * (0.24 if is_upg else 0.16)) * replay_mult
+                elif norm_cid == "LETHALITY" and _rem_nm_hp_pow >= 40:
+                    util += min(46.0 if is_upg else 34.0, _rem_nm_hp_pow * (0.28 if is_upg else 0.22)) * replay_mult
+                elif norm_cid == "ARSENAL" and _rem_nm_hp_pow >= 40:
+                    _ars_pool = [
+                        playable_cards[idx2] for idx2 in sim["remaining"] if idx2 != c_idx
+                    ] + [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _ars_src = sum(
+                        1 for dc in _ars_pool
+                        if _norm_card_id(dc.get("id")) != "ARSENAL"
+                        and (
+                            _norm_card_id(dc.get("id")) in (
+                                "MANIFEST_AUTHORITY", "BUNDLE_OF_JOY", "SPECTRUM_SHIFT", "CALAMITY",
+                                "HEIRLOOM_HAMMER", "JACKPOT", "JACK_OF_ALL_TRADES", "COLLISION_COURSE",
+                                "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "STORM_OF_STEEL",
+                                "LEADING_STRIKE", "INFINITE_BLADES", "FURNACE",
+                            )
+                            or "forge" in str(dc.get("description") or "").lower()
+                            or "shiv" in str(dc.get("description") or "").lower()
+                            or "into your hand" in str(dc.get("description") or "").lower()
+                        )
+                    )
+                    if _ars_src > 0:
+                        util += min(58.0, _ars_src * 9.0) * replay_mult
+                elif norm_cid == "NOXIOUS_FUMES" and _rem_nm_hp_pow >= 40:
+                    _nf_cnt = max(1, sum(1 for hen in new_enemies if not hen.get("is_minion") and int(hen.get("hp") or 0) > 0))
+                    util += min(58.0 if is_upg else 42.0, _nf_cnt * (3.0 if is_upg else 2.0) * 14.0) * replay_mult
             # Hidden Cache (STS2 v0.115.0): +1 Star now, +3(4) Stars next turn.
             if norm_cid == "HIDDEN_CACHE":
                 _rem_nm_hp_hc = sum(

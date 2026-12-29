@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from scripts import headless_sampler as hs
 from sts2_auto.core import combat_engine as ce
@@ -151,7 +152,8 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
                 "discard_pile": [],
             },
         }
-        adv = ce.build_combat_advisor(state)
+        with mock.patch.dict("os.environ", {"STS2_CRN_RERANKER_ENABLED": "0"}):
+            adv = ce.build_combat_advisor(state)
         played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertIn("SUBROUTINE", played)
         self.assertIn("BULK_UP", played)
@@ -180,7 +182,8 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
             "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
             "player": {"character": "Regent", "hp": 64, "max_hp": 75, "block": 0, "energy": 2, "stars": 0, "hand": hand},
         }
-        adv = ce.build_combat_advisor(state)
+        with mock.patch.dict("os.environ", {"STS2_CRN_RERANKER_ENABLED": "0"}):
+            adv = ce.build_combat_advisor(state)
         played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertEqual(set(played), {"TYRANNY", "ORBIT"})
 
@@ -386,7 +389,34 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
                     "hand": [pcard, _card("STRIKE_IRONCLAD", "Strike", ctype="Attack", cost=int(pcard["cost"]), desc="Deal 6 damage.", idx=1)],
                 },
             }
-            adv = ce.build_combat_advisor(st)
+            with mock.patch.dict("os.environ", {"STS2_CRN_RERANKER_ENABLED": "0"}):
+                adv = ce.build_combat_advisor(st)
+            self.assertEqual([s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"], [exp_id], f"failed for {exp_id}")
+
+    def test_r20_power_poison_vuln_apo_scoring(self):
+        boss = {
+            "index": 0, "id": "VANTOM", "entity_id": "VANTOM_0", "name": "Vantom",
+            "hp": 180, "max_hp": 180, "block": 0, "intents": [{"type": "Attack", "damage": 12, "hits": 1}], "powers": [],
+        }
+        cases = [
+            ("Necrobinder", _card("LETHALITY", "Lethality", ctype="Power", cost=1, desc="Ethereal. The first Attack each turn deals 50% additional damage.", idx=0, target_type="Self"), [], "LETHALITY"),
+            ("Regent", _card("ARSENAL", "Arsenal", ctype="Power", cost=1, desc="Whenever you create a card, gain 1 Strength.", idx=0, target_type="Self"), [_card("SPECTRUM_SHIFT", "Spectrum Shift", ctype="Power", cost=2, desc="At the start of your turn, add 1 random Colorless card into your Hand.", idx=10 + i) for i in range(3)], "ARSENAL"),
+            ("Silent", _card("NOXIOUS_FUMES", "Noxious Fumes", ctype="Power", cost=1, desc="At the start of your turn, apply 2 Poison to ALL enemies.", idx=0, target_type="Self"), [], "NOXIOUS_FUMES"),
+            ("Silent", _card("SNAKEBITE", "Snakebite", ctype="Skill", cost=2, desc="Retain. Apply 7 Poison.", idx=0, target_type="AnyEnemy"), [], "SNAKEBITE"),
+            ("Ironclad", _card("TREMBLE", "Tremble", ctype="Skill", cost=1, desc="Apply 3 Vulnerable. Exhaust.", idx=0, target_type="AnyEnemy"), [], "TREMBLE"),
+        ]
+        for char_name, pcard, dpile, exp_id in cases:
+            st = {
+                "state_type": "boss",
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [boss]},
+                "player": {
+                    "character": char_name, "hp": 70, "max_hp": 80, "block": 0,
+                    "energy": int(pcard["cost"]), "draw_pile": dpile,
+                    "hand": [pcard, _card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=int(pcard["cost"]), desc="Gain 5 Block.", idx=1, target_type="Self")],
+                },
+            }
+            with mock.patch.dict("os.environ", {"STS2_CRN_RERANKER_ENABLED": "0"}):
+                adv = ce.build_combat_advisor(st)
             self.assertEqual([s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"], [exp_id], f"failed for {exp_id}")
 
 
