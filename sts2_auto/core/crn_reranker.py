@@ -22,7 +22,7 @@ _DEFAULT_ARTIFACT = os.path.join(
     "crn_reranker_v0.115.0.json",
 )
 
-_CACHE: Dict[str, Optional[Union["CrnPairwiseReranker", "CrnPairwiseGbdtReranker", "CrnPairwiseTwoHeadGbdtReranker"]]] = {}
+_CACHE: Dict[str, Optional[Any]] = {}
 
 CHAR_MAP: Dict[str, float] = {
     "IRONCLAD": 0.0,
@@ -882,7 +882,7 @@ class CrnPairwiseTwoHeadGbdtReranker:
         return best_k, (0.0 if best_k == 0 else best_pred)
 
 
-def load_crn_reranker_from_file(path: str) -> Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker, CrnPairwiseTwoHeadGbdtReranker]:
+def load_crn_reranker_from_file(path: str) -> Any:
     with open(path, "r", encoding="utf-8") as fp:
         artifact = json.load(fp)
     schema = artifact.get("schema")
@@ -892,10 +892,13 @@ def load_crn_reranker_from_file(path: str) -> Union[CrnPairwiseReranker, CrnPair
         return CrnPairwiseGbdtReranker(artifact)
     if schema == "crn_pairwise_twohead_gbdt_v1":
         return CrnPairwiseTwoHeadGbdtReranker(artifact)
+    if schema == "crn_pairwise_set_attn_v1":
+        from .crn_set_attn import CrnPairwiseSetAttnReranker
+        return CrnPairwiseSetAttnReranker(artifact)
     raise ValueError(f"Unsupported CRN reranker schema: {schema}")
 
 
-def load_active_crn_reranker() -> Optional[Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker, CrnPairwiseTwoHeadGbdtReranker]]:
+def load_active_crn_reranker() -> Optional[Any]:
     """Load configured CRN reranker (enabled by default; set `STS2_CRN_RERANKER_ENABLED=0` to disable)."""
     if os.environ.get("STS2_CRN_RERANKER_ENABLED", "1") != "1":
         return None

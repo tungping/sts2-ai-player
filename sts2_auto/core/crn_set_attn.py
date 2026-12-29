@@ -1,0 +1,1074 @@
+"""Pure-stdlib Set-Attention pairwise two-head CRN reranker (`crn_pairwise_set_attn_v1`).
+
+Zero third-party runtime dependencies (uses C-accelerated `math.sumprod` on Python 3.12+).
+Encodes the full order-blind observable combat state into typed tokens:
+  - `[CTX]`: global run/combat context + explicit player power scalars + learned power bag
+  - `HAND`: one token per card instance (57-dim STS2 mechanism vector + 14 live hand features)
+  - `DRAW` / `DISC` / `EXH`: losslessly grouped multiset tokens (57-dim mech + 3 multiset features;
+    strictly order-blind so hidden draw order can never leak)
+  - `RELIC`: one token per relic (57-dim mech + 6 live counter/flag features)
+  - `ORB`: grouped by orb type (5-dim type one-hot + 3 count/value features)
+  - `ENEMY`: one token per alive enemy (30-dim HP/intent/power features + learned power bag)
+
+Runs a shared Pre-LN Self-Attention Transformer encoder ONCE per decision state `s`, then
+evaluates every Beam candidate `c_k` by plucking its contextual post-attention hand token
+`h_card_k`, target enemy token `h_tgt_k`, interaction `h_card_k * h_tgt_k`, global `h_ctx`,
+and live action vector `a_k`, producing strictly antisymmetric, transitive pairwise deltas:
+  - `ΔP_win(c_k - c_0) = u_win(c_k) - u_win(c_0)`
+  - `Δhp_loss(c_k - c_0) = u_hp(c_k) - u_hp(c_0)`
+with optional learned card embeddings and optional symmetric card-level TE residual.
+
+Works identically on offline `obs_state` (from `scripts/fork_exit.py`) and live `combat_state`
+(from `combat_engine.py`) to guarantee zero train/serve skew.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from . import synergy_head as sh
+
+SCHEMA_NAME = "crn_pairwise_set_attn_v1"
+SCHEMA_VERSION = "1.0.0"
+
+CHAR_VOCAB: Tuple[str, ...] = (
+    "IRONCLAD",
+    "SILENT",
+    "DEFECT",
+    "REGENT",
+    "NECROBINDER",
+    "FOOL",
+)
+ORB_VOCAB: Tuple[str, ...] = ("Dark", "Frost", "Glass", "Lightning", "Plasma")
+ZONE_NAMES: Tuple[str, ...] = ("CTX", "HAND", "DRAW", "DISC", "EXH", "RELIC", "ORB", "ENEMY")
+ZONE_CTX, ZONE_HAND, ZONE_DRAW, ZONE_DISC, ZONE_EXH, ZONE_RELIC, ZONE_ORB, ZONE_ENEMY = range(8)
+
+# Core player powers exposed explicitly in CTX (in addition to the learned power bag).
+CTX_POWER_IDS: Tuple[str, ...] = (
+    "STRENGTH", "DEXTERITY", "FOCUS", "PLATING", "THORNS",
+    "WEAK", "VULNERABLE", "FRAIL", "INTANGIBLE", "BLUR",
+    "AFTERIMAGE", "NOXIOUS_FUMES", "ENVENOM",
+    "BLOCK_NEXT_TURN", "ENERGY_NEXT_TURN", "DRAW_CARDS_NEXT_TURN",
+)
+
+CTX_DIM = 56
+HAND_DIM = 57 + 14    # 71
+PILE_DIM = 57 + 3     # 60
+RELIC_DIM = 57 + 6    # 63
+ORB_DIM = 8
+ENEMY_DIM = 30
+ACT_DIM = 22
+
+_INV_SQRT_2 = 1.0 / math.sqrt(2.0)
+_dot = math.sumprod if hasattr(math, "sumprod") else (lambda a, b: sum(x * y for x, y in zip(a, b)))
+
+_REL_MECH_CACHE: Dict[str, Dict[str, Tuple[float, ...]]] = {}
+
+
+def compute_schema_hash() -> str:
+    payload = json.dumps(
+        {
+            "schema": SCHEMA_NAME,
+            "version": SCHEMA_VERSION,
+            "chars": list(CHAR_VOCAB),
+            "orbs": list(ORB_VOCAB),
+            "zones": list(ZONE_NAMES),
+            "ctx_powers": list(CTX_POWER_IDS),
+            "dims": {
+                "ctx": CTX_DIM,
+                "hand": HAND_DIM,
+                "pile": PILE_DIM,
+                "relic": RELIC_DIM,
+                "orb": ORB_DIM,
+                "enemy": ENEMY_DIM,
+                "act": ACT_DIM,
+            },
+        },
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _norm_id(raw: Any) -> str:
+    s = str(raw or "").strip().upper()
+    for pfx in ("CARD.", "RELIC.", "POWER.", "MONSTER.", "POTION."):
+        if s.startswith(pfx):
+            s = s[len(pfx):]
+    return s
+
+
+def _norm_power_id(raw: Any) -> str:
+    s = _norm_id(raw)
+    return s[:-6] if s.endswith("_POWER") else s
+
+
+def _parse_cost_num(raw_cost: Any) -> Tuple[float, float, float]:
+    """Returns `(cost_norm_div4, is_zero, is_x)`."""
+    if isinstance(raw_cost, (int, float)):
+        cv = max(0.0, float(raw_cost))
+        return min(cv, 6.0) / 4.0, (1.0 if cv == 0.0 else 0.0), 0.0
+    s = str(raw_cost or "").strip().upper()
+    if s == "X":
+        return 0.25, 0.0, 1.0
+    if s.lstrip("-").isdigit():
+        cv = max(0.0, float(int(s)))
+        return min(cv, 6.0) / 4.0, (1.0 if cv == 0.0 else 0.0), 0.0
+    return 0.25, 0.0, 0.0
+
+
+def _powers_to_dict(raw_powers: Any) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    if isinstance(raw_powers, dict):
+        for k, v in raw_powers.items():
+            pid = _norm_power_id(k)
+            if pid:
+                try:
+                    out[pid] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        return out
+    for pw in (raw_powers or ()):
+        if not isinstance(pw, dict):
+            continue
+        pid = _norm_power_id(pw.get("id") or pw.get("raw_id") or pw.get("name"))
+        if pid:
+            try:
+                out[pid] = out.get(pid, 0.0) + float(pw.get("amount") or 0.0)
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def _powers_to_pairs(raw_powers: Any, vocab: Dict[str, int]) -> List[Tuple[int, float]]:
+    pmap = _powers_to_dict(raw_powers)
+    pairs: List[Tuple[int, float]] = []
+    for pid, amt in pmap.items():
+        if amt == 0.0:
+            continue
+        idx = vocab.get(pid)
+        if idx is None:
+            continue
+        mag = math.log1p(abs(amt)) / 3.0
+        pairs.append((idx, mag if amt > 0.0 else -mag))
+    return pairs
+
+
+def _enemy_intent_features(enemy: Dict[str, Any]) -> Tuple[float, float, float, List[float]]:
+    atk_dmg = 0.0
+    atk_hits = 0.0
+    max_single = 0.0
+    flags = [0.0] * 9  # atk, def, buff, debuff, debuff_strong, status_card, sleep, stun, heal
+    for it in (enemy.get("intents") or ()):
+        if not isinstance(it, dict):
+            continue
+        tp = str(it.get("type") or "").lower()
+        if "attack" in tp:
+            flags[0] = 1.0
+            h = float(max(1, int(it.get("hits") or 1)))
+            if it.get("damage") is not None:
+                d_single = float(max(0, int(it.get("damage") or 0)))
+                d_tot = float(max(0, int(it["total_damage"]))) if it.get("total_damage") is not None else d_single * h
+            else:
+                d_tot = float(max(0, int(it.get("total_damage") or 0)))
+                d_single = d_tot / max(1.0, h)
+            atk_dmg += d_tot
+            atk_hits += h
+            if d_single > max_single:
+                max_single = d_single
+        elif "defend" in tp:
+            flags[1] = 1.0
+        elif "buff" in tp and "debuff" not in tp:
+            flags[2] = 1.0
+        elif "debuffstrong" in tp or "strongdebuff" in tp:
+            flags[4] = 1.0
+        elif "debuff" in tp:
+            flags[3] = 1.0
+        elif "statuscard" in tp or "carddebuff" in tp:
+            flags[5] = 1.0
+        elif "sleep" in tp:
+            flags[6] = 1.0
+        elif "stun" in tp:
+            flags[7] = 1.0
+        elif "heal" in tp:
+            flags[8] = 1.0
+    return atk_dmg, atk_hits, max_single, flags
+
+
+def _card_live_dmg_range_blk(card: Optional[Dict[str, Any]]) -> Tuple[float, float, float]:
+    if not isinstance(card, dict):
+        return 0.0, 0.0, 0.0
+    stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    blk = max(0.0, float(stats.get("calculatedblock") or stats.get("block") or 0.0))
+    dbt = card.get("damage_by_target")
+    if isinstance(dbt, list) and dbt:
+        vals: List[float] = []
+        for row in dbt:
+            if not isinstance(row, dict):
+                continue
+            v = row.get("total_damage") if row.get("total_damage") is not None else (row.get("damage") or 0.0)
+            vals.append(max(0.0, float(v)))
+        if vals:
+            return max(vals), min(vals), blk
+    dmg = max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+    return dmg, dmg, blk
+
+
+def _card_target_dmg(card: Optional[Dict[str, Any]], target_idx: Optional[int]) -> float:
+    if not isinstance(card, dict):
+        return 0.0
+    dbt = card.get("damage_by_target")
+    if isinstance(dbt, list) and dbt:
+        if target_idx is not None:
+            for row in dbt:
+                if isinstance(row, dict) and int(row.get("target_index", -1)) == target_idx:
+                    v = row.get("total_damage") if row.get("total_damage") is not None else (row.get("damage") or 0.0)
+                    return max(0.0, float(v))
+        vals = [
+            max(0.0, float(r.get("total_damage") if r.get("total_damage") is not None else (r.get("damage") or 0.0)))
+            for r in dbt if isinstance(r, dict)
+        ]
+        if vals:
+            return max(vals)
+    stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    return max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+
+
+def _resolve_card_base_cached(
+    card: Dict[str, Any],
+    char_l: str,
+    mech_table: Optional[Dict[str, Any]],
+    build_id: str,
+) -> Tuple[float, ...]:
+    cid = _norm_id(card.get("id") or card.get("card_id"))
+    is_upg = bool(card.get("upgraded") or card.get("is_upgraded") or "+" in str(card.get("name") or ""))
+    raw_enc = card.get("enchantment")
+    enc_id = _norm_id(raw_enc.get("id") if isinstance(raw_enc, dict) else raw_enc)
+    cache = _REL_MECH_CACHE.setdefault(f"{build_id}::{char_l}", {})
+    ckey = f"C::{cid}::{1 if is_upg else 0}::{enc_id}"
+    got = cache.get(ckey)
+    if got is not None:
+        return got
+    base = sh.encode_card_base_token(card, mech_table=mech_table)
+    if cid:
+        cache[ckey] = base
+    return base
+
+
+def _resolve_relic_base_cached(
+    relic: Dict[str, Any],
+    char_l: str,
+    mech_table: Optional[Dict[str, Any]],
+    build_id: str,
+) -> Tuple[float, ...]:
+    rid = _norm_id(relic.get("relic_id") or relic.get("id") or relic.get("name"))
+    cache = _REL_MECH_CACHE.setdefault(f"{build_id}::{char_l}", {})
+    rkey = f"R::{rid}"
+    got = cache.get(rkey)
+    if got is not None:
+        return got
+    base = sh.encode_relic_base_token(relic, mech_table=mech_table)
+    if rid:
+        cache[rkey] = base
+    return base
+
+
+def _unpack_state_views(
+    state: Dict[str, Any],
+    *,
+    character: str = "",
+    room_type: str = "",
+    act: int = 0,
+    floor: int = 0,
+    round_num: int = 0,
+    energy: Optional[float] = None,
+    stars: Optional[float] = None,
+    hp_before: Optional[float] = None,
+    max_hp: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Normalize offline `obs_state` and live `combat_state` into one identical view dict."""
+    player = state.get("player") if isinstance(state.get("player"), dict) else {}
+    battle = state.get("battle") if isinstance(state.get("battle"), dict) else {}
+    run = state.get("run") if isinstance(state.get("run"), dict) else {}
+
+    hand_src = state["hand"] if "hand" in state else (player.get("hand") or ())
+    draw_src = state["draw_pile"] if "draw_pile" in state else (player.get("draw_pile") or ())
+    disc_src = state["discard_pile"] if "discard_pile" in state else (player.get("discard_pile") or ())
+    exh_src = state["exhaust_pile"] if "exhaust_pile" in state else (player.get("exhaust_pile") or ())
+    relics_src = state["relics"] if "relics" in state else (player.get("relics") or ())
+    potions_src = state["potions"] if "potions" in state else (player.get("potions") or ())
+    enemies_src = state["enemies"] if "enemies" in state else (battle.get("enemies") or ())
+
+    ch = _norm_id(character or player.get("character") or "")
+    rt = str(room_type or state.get("room_type") or battle.get("room_type") or "").strip().lower()
+    act_v = int(act or state.get("act") or run.get("act") or 1)
+    floor_v = int(floor or state.get("floor") or run.get("floor") or 1)
+    rnd_v = int(round_num or state.get("round") or battle.get("round") or 1)
+    hp_v = float(hp_before if hp_before is not None else (player.get("hp") or 0))
+    mhp_v = max(1.0, float(max_hp if max_hp is not None else (player.get("max_hp") or 70)))
+    blk_v = max(0.0, float(player.get("block") or 0))
+    ene_v = float(energy if energy is not None else (player.get("energy") or 0))
+    max_ene_v = max(1.0, float(player.get("max_energy") or 3))
+    stars_v = float(stars if stars is not None else (player.get("stars") or 0))
+    cards_pl = float(player.get("cards_played_this_turn") or battle.get("cards_played_this_turn") or 0)
+    atks_pl = float(player.get("attacks_played_this_turn") or 0)
+    orb_slots = float(player.get("orb_slots") or 0)
+    arrows = float(player.get("arrows") or 0)
+    melodies = float(player.get("melodies_this_turn") or 0)
+    facing = str(player.get("facing") or "").strip().lower()
+
+    osty_alive = 0.0
+    osty_hp = 0.0
+    raw_osty = player.get("osty")
+    if isinstance(raw_osty, dict):
+        if raw_osty.get("alive"):
+            osty_alive = 1.0
+            osty_hp = max(0.0, float(raw_osty.get("hp") or 0))
+    else:
+        for pet in (player.get("pets") or ()):
+            if isinstance(pet, dict) and "osty" in str(pet.get("id") or pet.get("name") or "").lower():
+                if pet.get("alive"):
+                    osty_alive = 1.0
+                    osty_hp = max(0.0, float(pet.get("hp") or 0))
+                break
+
+    p_powers = player.get("powers") if player.get("powers") is not None else (player.get("status") or ())
+    pot_cnt = sum(1 for p in (potions_src or ()) if isinstance(p, dict) and p.get("id"))
+    alive_en = [
+        e for e in (enemies_src or ())
+        if isinstance(e, dict) and not e.get("is_dead") and int(e.get("hp") or 0) > 0
+    ]
+
+    return {
+        "character": ch,
+        "room_type": rt,
+        "act": act_v,
+        "floor": floor_v,
+        "round": rnd_v,
+        "hp": hp_v,
+        "max_hp": mhp_v,
+        "block": blk_v,
+        "energy": ene_v,
+        "max_energy": max_ene_v,
+        "stars": stars_v,
+        "cards_played": cards_pl,
+        "attacks_played": atks_pl,
+        "orb_slots": orb_slots,
+        "orbs": [o for o in (player.get("orbs") or ()) if isinstance(o, dict)],
+        "osty_alive": osty_alive,
+        "osty_hp": osty_hp,
+        "arrows": arrows,
+        "melodies": melodies,
+        "facing": facing,
+        "player_powers": p_powers,
+        "hand": [c for c in (hand_src or ()) if isinstance(c, dict)],
+        "draw_pile": [c for c in (draw_src or ()) if isinstance(c, dict)],
+        "discard_pile": [c for c in (disc_src or ()) if isinstance(c, dict)],
+        "exhaust_pile": [c for c in (exh_src or ()) if isinstance(c, dict)],
+        "relics": [r for r in (relics_src or ()) if isinstance(r, dict) and (r.get("id") or r.get("relic_id"))],
+        "potions_count": float(pot_cnt),
+        "enemies": alive_en,
+    }
+
+
+def _group_pile(
+    cards: Sequence[Dict[str, Any]],
+    char_l: str,
+    mech_table: Optional[Dict[str, Any]],
+    build_id: str,
+    card_vocab: Optional[Dict[str, int]],
+) -> List[Tuple[List[float], int]]:
+    """Order-blind lossless grouping of pile cards by `(card_id, upgraded, enchantment_id)`."""
+    n_cards = max(1, len(cards))
+    grouped: Dict[Tuple[str, bool, str], Tuple[Tuple[float, ...], float, int]] = {}
+    for c in cards:
+        cid = _norm_id(c.get("id") or c.get("card_id"))
+        is_upg = bool(c.get("upgraded") or c.get("is_upgraded") or "+" in str(c.get("name") or ""))
+        raw_enc = c.get("enchantment")
+        enc_id = _norm_id(raw_enc.get("id") if isinstance(raw_enc, dict) else raw_enc)
+        key = (cid, is_upg, enc_id)
+        prev = grouped.get(key)
+        if prev is not None:
+            grouped[key] = (prev[0], prev[1], prev[2] + 1)
+        else:
+            base = _resolve_card_base_cached(c, char_l, mech_table, build_id)
+            _, is_z, _ = _parse_cost_num(c.get("cost"))
+            grouped[key] = (base, is_z, 1)
+    # Sort canonically by key for 100% determinism across pile permutations
+    out: List[Tuple[List[float], int]] = []
+    for key in sorted(grouped.keys()):
+        base, is_z, cnt = grouped[key]
+        cid_idx = (card_vocab.get(key[0], 0) if card_vocab else 0)
+        vec = list(base)
+        vec.append(math.log1p(float(cnt)) / 3.0)
+        vec.append(float(cnt) / float(n_cards))
+        vec.append(is_z)
+        out.append((vec, cid_idx))
+    return out
+
+
+def encode_decision_state(
+    obs_or_combat_state: Dict[str, Any],
+    candidates: Sequence[Dict[str, Any]],
+    *,
+    build_id: str = "v0.115.0",
+    power_vocab: Optional[Dict[str, int]] = None,
+    card_vocab: Optional[Dict[str, int]] = None,
+    relic_vocab: Optional[Dict[str, int]] = None,
+    mech_table: Optional[Dict[str, Any]] = None,
+    character: str = "",
+    room_type: str = "",
+    act: int = 0,
+    floor: int = 0,
+    round_num: int = 0,
+    energy: Optional[float] = None,
+    stars: Optional[float] = None,
+    hp_before: Optional[float] = None,
+    max_hp: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Encode one combat decision state + K candidates into exact, order-blind numerical tensors.
+
+    Returns a dictionary of plain Python lists suitable for both PyTorch collation and pure-stdlib
+    inference, guaranteeing zero train/serve skew.
+    """
+    v = _unpack_state_views(
+        obs_or_combat_state,
+        character=character, room_type=room_type, act=act, floor=floor, round_num=round_num,
+        energy=energy, stars=stars, hp_before=hp_before, max_hp=max_hp,
+    )
+    ch = v["character"]
+    char_l = ch.lower() if ch else "silent"
+    tbl = mech_table if mech_table is not None else sh._get_mech_table_for_char(char_l, build_id)
+    pvocab = power_vocab or {}
+
+    # --- Enemies ---
+    en_infos: List[Dict[str, Any]] = []
+    inc_dmg_tot = 0.0
+    inc_hits_tot = 0.0
+    alive_nm_hp = 0.0
+    alive_nm_cnt = 0.0
+    for e in v["enemies"]:
+        atk_d, atk_h, max_s, iflags = _enemy_intent_features(e)
+        pmap = _powers_to_dict(e.get("powers") or e.get("status") or ())
+        is_m = bool(e.get("is_minion")) or any(
+            k in ("MINION", "ILLUSION", "SUMMON") and pmap.get(k, 0.0) > 0.0 for k in ("MINION", "ILLUSION", "SUMMON")
+        )
+        ehp = max(0.0, float(e.get("hp") or 0))
+        emhp = max(1.0, float(e.get("max_hp") or ehp or 1.0))
+        inc_dmg_tot += atk_d
+        inc_hits_tot += atk_h
+        if not is_m:
+            alive_nm_hp += ehp
+            alive_nm_cnt += 1.0
+        en_infos.append({
+            "raw": e, "atk_d": atk_d, "atk_h": atk_h, "max_s": max_s, "iflags": iflags,
+            "pmap": pmap, "is_m": is_m, "hp": ehp, "max_hp": emhp,
+            "block": max(0.0, float(e.get("block") or 0)),
+            "entity_id": str(e.get("entity_id") or ""),
+            "index": int(e.get("index", len(en_infos))),
+        })
+
+    # --- CTX (56 dims) ---
+    p_pmap = _powers_to_dict(v["player_powers"])
+    hp_pct = max(0.0, min(1.5, v["hp"] / v["max_hp"]))
+    ctx_vec: List[float] = [1.0 if ch == c else 0.0 for c in CHAR_VOCAB]
+    ctx_vec.extend([
+        1.0 if v["room_type"] == "elite" else 0.0,
+        1.0 if v["room_type"] == "boss" else 0.0,
+        float(v["act"]) / 3.0,
+        float(v["floor"]) / 50.0,
+        min(float(v["round"]), 15.0) / 10.0,
+        math.log1p(float(max(0, v["round"]))) / 3.0,
+        v["hp"] / 100.0,
+        v["max_hp"] / 120.0,
+        hp_pct,
+        v["block"] / 40.0,
+        v["energy"] / 5.0,
+        v["max_energy"] / 5.0,
+        v["stars"] / 5.0,
+        v["cards_played"] / 10.0,
+        v["attacks_played"] / 6.0,
+        v["orb_slots"] / 6.0,
+        v["osty_alive"],
+        v["osty_hp"] / 30.0,
+        v["arrows"] / 5.0,
+        v["melodies"] / 5.0,
+        float(len(v["hand"])) / 10.0,
+        float(len(v["draw_pile"])) / 30.0,
+        float(len(v["discard_pile"])) / 30.0,
+        float(len(v["exhaust_pile"])) / 20.0,
+        float(len(v["relics"])) / 20.0,
+        v["potions_count"] / 4.0,
+        inc_dmg_tot / 40.0,
+        inc_hits_tot / 6.0,
+        min(3.0, inc_dmg_tot / max(1.0, v["hp"])),
+        float(len(en_infos)) / 4.0,
+        alive_nm_cnt / 3.0,
+        alive_nm_hp / 300.0,
+        1.0 if v["facing"] == "right" else 0.0,
+        1.0 if p_pmap.get("SURROUNDED", 0.0) > 0.0 else 0.0,
+    ])
+    for pid in CTX_POWER_IDS:
+        val = p_pmap.get(pid, 0.0)
+        ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
+    assert len(ctx_vec) == CTX_DIM
+    ctx_pow_pairs = _powers_to_pairs(v["player_powers"], pvocab)
+
+    # Sequence layout:
+    #   [0] CTX
+    #   [1 .. 1+H-1] HAND (1-to-1 with hand order)
+    #   [draw...] DRAW (sorted multiset)
+    #   [disc...] DISC (sorted multiset)
+    #   [exh...]  EXH  (sorted multiset)
+    #   [rel...]  RELIC
+    #   [orb...]  ORB
+    #   [en...]   ENEMY
+    hand_toks: List[List[float]] = []
+    hand_cids: List[int] = []
+    hand_pos_by_idx: Dict[int, int] = {}
+    hand_card_by_idx: Dict[int, Dict[str, Any]] = {}
+    seq_pos = 1
+
+    for c in v["hand"]:
+        cidx = int(c.get("index", len(hand_toks)))
+        hand_pos_by_idx[cidx] = seq_pos
+        hand_card_by_idx[cidx] = c
+        seq_pos += 1
+
+        cid = _norm_id(c.get("id") or c.get("card_id"))
+        base = _resolve_card_base_cached(c, char_l, tbl, build_id)
+        cost_norm, cost_z, cost_x = _parse_cost_num(c.get("cost"))
+        static_cost_norm = base[11] * 3.0 / 4.0  # base[11] = min(cost,4)/3
+        cost_disc = 0.0 if cost_x > 0.0 else (cost_norm - static_cost_norm)
+        can_play = 1.0 if c.get("can_play", True) else 0.0
+        affordable = 1.0 if (cost_x > 0.0 or (cost_norm * 4.0) <= v["energy"] + 1e-6) else 0.0
+        is_aff = 1.0 if c.get("affliction") else 0.0
+        dmax, dmin, blk = _card_live_dmg_range_blk(c)
+        tt = str(c.get("target_type") or "").lower()
+        has_props = 1.0 if c.get("props") else 0.0
+        vec = list(base)
+        vec.extend([
+            cost_norm, cost_z, cost_x, cost_disc, can_play, affordable, is_aff,
+            math.log1p(dmax) / 4.0, math.log1p(dmin) / 4.0, math.log1p(blk) / 3.5,
+            1.0 if "anyenemy" in tt else 0.0,
+            1.0 if ("allenemies" in tt or "all_enemies" in tt) else 0.0,
+            1.0 if tt == "self" else 0.0,
+            has_props,
+        ])
+        hand_toks.append(vec)
+        hand_cids.append(card_vocab.get(cid, 0) if card_vocab else 0)
+
+    draw_items = _group_pile(v["draw_pile"], char_l, tbl, build_id, card_vocab)
+    seq_pos += len(draw_items)
+    disc_items = _group_pile(v["discard_pile"], char_l, tbl, build_id, card_vocab)
+    seq_pos += len(disc_items)
+    exh_items = _group_pile(v["exhaust_pile"], char_l, tbl, build_id, card_vocab)
+    seq_pos += len(exh_items)
+
+    relic_toks: List[List[float]] = []
+    relic_rids: List[int] = []
+    for r in v["relics"]:
+        rid = _norm_id(r.get("relic_id") or r.get("id") or r.get("name"))
+        base = _resolve_relic_base_cached(r, char_l, tbl, build_id)
+        cnt_raw = r.get("counter")
+        has_cnt = 1.0 if cnt_raw is not None else 0.0
+        cnt_val = max(0.0, float(cnt_raw)) if cnt_raw is not None else 0.0
+        used_up = 1.0 if r.get("used_up") else 0.0
+        pn_rdy = 1.0 if (rid == "PEN_NIB" and cnt_raw is not None and int(cnt_raw) == 9) else 0.0
+        nu_near = 1.0 if (rid == "NUNCHAKU" and cnt_raw is not None and int(cnt_raw) >= 8) else 0.0
+        hf_nxt = 1.0 if (rid == "HAPPY_FLOWER" and cnt_raw is not None and int(cnt_raw) == 2) else 0.0
+        vec = list(base)
+        vec.extend([has_cnt, min(cnt_val, 15.0) / 10.0, used_up, pn_rdy, nu_near, hf_nxt])
+        relic_toks.append(vec)
+        relic_rids.append(relic_vocab.get(rid, 0) if relic_vocab else 0)
+    seq_pos += len(relic_toks)
+
+    orb_grouped: Dict[str, List[float]] = {}
+    for o in v["orbs"]:
+        ot = str(o.get("type") or o.get("id") or "").strip().capitalize()
+        if ot not in ORB_VOCAB:
+            continue
+        pv = float(o.get("passive_val") or o.get("passive") or 0.0)
+        ev = float(o.get("evoke_val") or o.get("evoke") or 0.0)
+        acc = orb_grouped.get(ot)
+        if acc is None:
+            orb_grouped[ot] = [1.0, pv, ev]
+        else:
+            acc[0] += 1.0
+            acc[1] += pv
+            if ev > acc[2]:
+                acc[2] = ev
+    orb_toks: List[List[float]] = []
+    for ot in sorted(orb_grouped.keys()):
+        cnt, pv_sum, ev_max = orb_grouped[ot]
+        vec = [1.0 if ot == x else 0.0 for x in ORB_VOCAB]
+        vec.extend([math.log1p(cnt) / 2.0, pv_sum / 20.0, ev_max / 30.0])
+        orb_toks.append(vec)
+    seq_pos += len(orb_toks)
+
+    en_toks: List[List[float]] = []
+    en_pow_lists: List[List[Tuple[int, float]]] = []
+    en_pos_by_ent: Dict[str, int] = {}
+    en_info_by_ent: Dict[str, Dict[str, Any]] = {}
+    safe_nm_hp = max(1.0, alive_nm_hp)
+    safe_inc = max(1.0, inc_dmg_tot)
+    for info in en_infos:
+        e_pos = seq_pos
+        seq_pos += 1
+        if info["entity_id"]:
+            en_pos_by_ent[info["entity_id"]] = e_pos
+            en_info_by_ent[info["entity_id"]] = info
+        pm = info["pmap"]
+        armor_like = pm.get("PLATING", 0.0) + pm.get("HARDENED_SHELL", 0.0)
+        vec = [
+            info["hp"] / 150.0,
+            info["max_hp"] / 200.0,
+            max(0.0, min(1.0, info["hp"] / info["max_hp"])),
+            info["block"] / 40.0,
+            1.0 if info["is_m"] else 0.0,
+            info["atk_d"] / 40.0,
+            info["atk_h"] / 5.0,
+            info["max_s"] / 30.0,
+        ]
+        vec.extend(info["iflags"])
+        vec.extend([
+            pm.get("STRENGTH", 0.0) / 10.0,
+            min(10.0, pm.get("VULNERABLE", 0.0)) / 5.0,
+            min(10.0, pm.get("WEAK", 0.0)) / 5.0,
+            min(80.0, pm.get("POISON", 0.0)) / 20.0,
+            min(120.0, pm.get("DOOM", 0.0)) / 30.0,
+            min(10.0, pm.get("ARTIFACT", 0.0)) / 5.0,
+            min(20.0, pm.get("SLIPPERY", 0.0)) / 10.0,
+            min(5.0, pm.get("INTANGIBLE", 0.0)) / 3.0,
+            min(30.0, armor_like) / 15.0,
+            0.0 if info["is_m"] else (info["hp"] / safe_nm_hp),
+            info["atk_d"] / safe_inc if inc_dmg_tot > 0.0 else 0.0,
+            1.0,
+            math.log1p(info["hp"]) / 6.0,
+        ])
+        assert len(vec) == ENEMY_DIM
+        en_toks.append(vec)
+        en_pow_lists.append(_powers_to_pairs(info["raw"].get("powers") or info["raw"].get("status") or (), pvocab))
+
+    # --- Candidates ---
+    bs_vals = [float(c.get("beam_score") or 0.0) for c in candidates]
+    bs_max = max(bs_vals) if bs_vals else 0.0
+    unb_vals = [float(c.get("est_unblk") or 0.0) for c in candidates]
+    unb_min = min(unb_vals) if unb_vals else 0.0
+
+    cand_feats: List[List[float]] = []
+    cand_hand_pos: List[int] = []
+    cand_tgt_pos: List[int] = []   # -1 means no specific enemy target (Self / AoE)
+    cand_cids: List[str] = []
+    cand_pair_skips: List[List[float]] = []
+
+    for k, cd in enumerate(candidates):
+        cidx = int(cd.get("card_index", -1))
+        hpos = hand_pos_by_idx.get(cidx, 0)
+        card_obj = hand_card_by_idx.get(cidx)
+        cid = _norm_id(cd.get("card_id"))
+        cand_cids.append(cid)
+        tgt_id = str(cd.get("target") or "")
+        einfo = en_info_by_ent.get(tgt_id)
+        tt = str(cd.get("card_type") or "")
+        tgt_type_s = str(cd.get("target_type") or (card_obj.get("target_type") if card_obj else "") or "").lower()
+        use_tgt_pos = -1
+        if einfo is not None and "all" not in tgt_type_s and tgt_type_s != "self":
+            use_tgt_pos = en_pos_by_ent.get(tgt_id, -1)
+        cand_hand_pos.append(hpos)
+        cand_tgt_pos.append(use_tgt_pos)
+
+        bs_rel = max(-4.0, min(0.0, (bs_vals[k] - bs_max) / 100.0))
+        unb_k = unb_vals[k]
+        unb_rel = max(-2.0, min(3.0, (unb_k - unb_min) / 30.0))
+        tlen = float(len(cd.get("trace") or ()))
+        cost_n, _, _ = _parse_cost_num(cd.get("cost"))
+        upg = 1.0 if bool(cd.get("upgraded")) else 0.0
+        tgt_dmg = _card_target_dmg(card_obj, einfo["index"] if einfo is not None else None)
+        _, _, live_blk = _card_live_dmg_range_blk(card_obj)
+        tgt_hp = einfo["hp"] if einfo is not None else 0.0
+        tgt_is_m = (1.0 if einfo["is_m"] else 0.0) if einfo is not None else 0.0
+        tgt_inc = einfo["atk_d"] if einfo is not None else 0.0
+        tgt_vuln = (1.0 if einfo["pmap"].get("VULNERABLE", 0.0) > 0.0 else 0.0) if einfo is not None else 0.0
+        tgt_art = (1.0 if einfo["pmap"].get("ARTIFACT", 0.0) > 0.0 else 0.0) if einfo is not None else 0.0
+        dmg_over_hp = min(2.0, tgt_dmg / max(1.0, tgt_hp)) if einfo is not None else 0.0
+
+        af = [
+            bs_rel,
+            unb_k / 40.0,
+            min(2.0, unb_k / max(1.0, v["hp"])),
+            unb_rel,
+            tlen / 6.0,
+            float(k) / 4.0,
+            1.0 if k == 0 else 0.0,
+            cost_n,
+            upg,
+            1.0 if tt == "Attack" else 0.0,
+            1.0 if tt == "Skill" else 0.0,
+            1.0 if tt == "Power" else 0.0,
+            1.0 if cid.startswith("DEFEND_") else 0.0,
+            1.0 if cid.startswith("STRIKE_") else 0.0,
+            min(60.0, tgt_dmg) / 30.0,
+            min(50.0, live_blk) / 25.0,
+            dmg_over_hp,
+            tgt_is_m,
+            tgt_hp / 150.0,
+            tgt_inc / 30.0,
+            tgt_vuln,
+            tgt_art,
+        ]
+        assert len(af) == ACT_DIM
+        cand_feats.append(af)
+        cand_pair_skips.append([
+            bs_rel,
+            (unb_k - unb_min) / 30.0,
+            max(-2.0, min(2.0, (unb_k - unb_min) / max(1.0, v["hp"]))),
+            tlen / 6.0,
+        ])
+
+    return {
+        "ctx": ctx_vec,
+        "ctx_pows": ctx_pow_pairs,
+        "hand": hand_toks,
+        "hand_cids": hand_cids,
+        "draw": [x[0] for x in draw_items],
+        "draw_cids": [x[1] for x in draw_items],
+        "disc": [x[0] for x in disc_items],
+        "disc_cids": [x[1] for x in disc_items],
+        "exh": [x[0] for x in exh_items],
+        "exh_cids": [x[1] for x in exh_items],
+        "relics": relic_toks,
+        "relic_rids": relic_rids,
+        "orbs": orb_toks,
+        "enemies": en_toks,
+        "enemy_pows": en_pow_lists,
+        "cand_feats": cand_feats,
+        "cand_hand_pos": cand_hand_pos,
+        "cand_tgt_pos": cand_tgt_pos,
+        "cand_cids": cand_cids,
+        "cand_pair_skips": cand_pair_skips,
+        "n_tokens": seq_pos,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Neural Primitives (exact parity with PyTorch)
+# ---------------------------------------------------------------------------
+
+def _gelu(x: float) -> float:
+    return 0.5 * x * (1.0 + math.erf(x * _INV_SQRT_2))
+
+
+def _linear_vec(x: Sequence[float], w: Sequence[Sequence[float]], b: Sequence[float]) -> List[float]:
+    return [_dot(row, x) + bv for row, bv in zip(w, b)]
+
+
+def _layernorm_vec(x: Sequence[float], w: Sequence[float], b: Sequence[float], eps: float = 1e-5) -> List[float]:
+    n = len(x)
+    mean = sum(x) / n
+    var = sum((v - mean) * (v - mean) for v in x) / n
+    inv_std = 1.0 / math.sqrt(var + eps)
+    return [((v - mean) * inv_std) * wi + bi for v, wi, bi in zip(x, w, b)]
+
+
+def _add_vec(a: Sequence[float], b: Sequence[float]) -> List[float]:
+    return [x + y for x, y in zip(a, b)]
+
+
+def _mha_self(
+    x: List[List[float]],
+    qkv_w: List[List[float]],
+    qkv_b: List[float],
+    o_w: List[List[float]],
+    o_b: List[float],
+    n_heads: int,
+) -> List[List[float]]:
+    d = len(o_b)
+    head_dim = d // n_heads
+    scale = 1.0 / math.sqrt(float(head_dim))
+    qkv = [_linear_vec(row, qkv_w, qkv_b) for row in x]
+    qs = [r[:d] for r in qkv]
+    ks = [r[d:2 * d] for r in qkv]
+    vs = [r[2 * d:] for r in qkv]
+    n_tok = len(x)
+    out = [[0.0] * d for _ in range(n_tok)]
+    for h in range(n_heads):
+        lo = h * head_dim
+        hi = lo + head_dim
+        k_sl = [kp[lo:hi] for kp in ks]
+        v_cols = [[vp[lo + j] for vp in vs] for j in range(head_dim)]
+        for qi in range(n_tok):
+            qv = qs[qi][lo:hi]
+            scores = [_dot(qv, kv) * scale for kv in k_sl]
+            ms = max(scores)
+            exps = [math.exp(s - ms) for s in scores]
+            inv_s = 1.0 / max(1e-12, sum(exps))
+            ws = [e * inv_s for e in exps]
+            row_out = out[qi]
+            for j in range(head_dim):
+                row_out[lo + j] = _dot(ws, v_cols[j])
+    return [_linear_vec(r, o_w, o_b) for r in out]
+
+
+def _power_bag(pairs: Sequence[Tuple[int, float]], table: Sequence[Sequence[float]], d_model: int) -> List[float]:
+    if not pairs:
+        return [0.0] * d_model
+    acc = [0.0] * d_model
+    for idx, wt in pairs:
+        row = table[idx]
+        for j in range(d_model):
+            acc[j] += row[j] * wt
+    inv = 1.0 / math.sqrt(float(len(pairs)))
+    return [v * inv for v in acc]
+
+
+class _SingleSetAttnNet:
+    """One trained seed's pure-stdlib PyTorch-parity network."""
+
+    def __init__(self, weights: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+        self.w = weights
+        self.d_model = int(cfg["d_model"])
+        self.n_heads = int(cfg["n_heads"])
+        self.n_layers = int(cfg["n_layers"])
+        self.use_card_emb = bool(cfg.get("use_card_emb", False))
+        self.use_relic_emb = bool(cfg.get("use_relic_emb", False))
+        self.has_pow_emb = "pow_emb" in weights and bool(weights["pow_emb"])
+        self.has_pair_skip = "skip_win_w" in weights
+
+    def _proj_tok(self, prefix: str, vec: Sequence[float], zone_id: int, extra_emb: Optional[Sequence[float]] = None) -> List[float]:
+        w = self.w
+        h = _linear_vec(vec, w[f"{prefix}.weight"], w[f"{prefix}.bias"])
+        h = _add_vec(h, w["zone_emb"][zone_id])
+        if extra_emb is not None:
+            h = _add_vec(h, extra_emb)
+        h = [_gelu(v) for v in h]
+        return _layernorm_vec(h, w[f"{prefix}_ln.weight"], w[f"{prefix}_ln.bias"])
+
+    def forward_deltas(
+        self,
+        enc: Dict[str, Any],
+        cand_cids: Sequence[str],
+        sym_te_win: Optional[Dict[str, float]] = None,
+        sym_te_hp: Optional[Dict[str, float]] = None,
+    ) -> Tuple[List[float], List[float]]:
+        """Returns `(delta_win[0..K-1], delta_hp[0..K-1])` with `delta[0] == 0.0`."""
+        w = self.w
+        d = self.d_model
+        pow_tbl = w["pow_emb"] if self.has_pow_emb else None
+        card_tbl = w.get("card_emb") if self.use_card_emb else None
+        rel_tbl = w.get("relic_emb") if self.use_relic_emb else None
+
+        seq: List[List[float]] = []
+        ctx_extra = _power_bag(enc["ctx_pows"], pow_tbl, d) if pow_tbl is not None else None
+        seq.append(self._proj_tok("ctx_proj", enc["ctx"], ZONE_CTX, ctx_extra))
+
+        for vec, cid in zip(enc["hand"], enc["hand_cids"]):
+            ce = card_tbl[cid] if (card_tbl is not None and cid > 0) else None
+            seq.append(self._proj_tok("hand_proj", vec, ZONE_HAND, ce))
+        for z_key, c_key, zid in (("draw", "draw_cids", ZONE_DRAW), ("disc", "disc_cids", ZONE_DISC), ("exh", "exh_cids", ZONE_EXH)):
+            for vec, cid in zip(enc[z_key], enc[c_key]):
+                ce = card_tbl[cid] if (card_tbl is not None and cid > 0) else None
+                seq.append(self._proj_tok("pile_proj", vec, zid, ce))
+        for vec, rid in zip(enc["relics"], enc["relic_rids"]):
+            re_ = rel_tbl[rid] if (rel_tbl is not None and rid > 0) else None
+            seq.append(self._proj_tok("relic_proj", vec, ZONE_RELIC, re_))
+        for vec in enc["orbs"]:
+            seq.append(self._proj_tok("orb_proj", vec, ZONE_ORB, None))
+        for vec, epows in zip(enc["enemies"], enc["enemy_pows"]):
+            ee = _power_bag(epows, pow_tbl, d) if pow_tbl is not None else None
+            seq.append(self._proj_tok("enemy_proj", vec, ZONE_ENEMY, ee))
+
+        for li in range(self.n_layers):
+            ln1_in = [_layernorm_vec(r, w[f"sab.{li}.ln1.weight"], w[f"sab.{li}.ln1.bias"]) for r in seq]
+            attn_out = _mha_self(
+                ln1_in,
+                w[f"sab.{li}.qkv.weight"], w[f"sab.{li}.qkv.bias"],
+                w[f"sab.{li}.o.weight"], w[f"sab.{li}.o.bias"],
+                self.n_heads,
+            )
+            seq = [_add_vec(a, b) for a, b in zip(seq, attn_out)]
+            ln2_in = [_layernorm_vec(r, w[f"sab.{li}.ln2.weight"], w[f"sab.{li}.ln2.bias"]) for r in seq]
+            ff_out = [
+                _linear_vec(
+                    [_gelu(v) for v in _linear_vec(r, w[f"sab.{li}.ff1.weight"], w[f"sab.{li}.ff1.bias"])],
+                    w[f"sab.{li}.ff2.weight"], w[f"sab.{li}.ff2.bias"],
+                )
+                for r in ln2_in
+            ]
+            seq = [_add_vec(a, b) for a, b in zip(seq, ff_out)]
+
+        seq = [_layernorm_vec(r, w["final_ln.weight"], w["final_ln.bias"]) for r in seq]
+        h_ctx = seq[0]
+        zero_tgt = [0.0] * d
+
+        u_wins: List[float] = []
+        u_hps: List[float] = []
+        for k in range(len(enc["cand_feats"])):
+            h_card = seq[enc["cand_hand_pos"][k]]
+            tpos = enc["cand_tgt_pos"][k]
+            h_tgt = seq[tpos] if tpos >= 0 else zero_tgt
+            prod = [a * b for a, b in zip(h_card, h_tgt)]
+            af = enc["cand_feats"][k]
+            if sym_te_win is not None and sym_te_hp is not None:
+                cid = cand_cids[k]
+                af = list(af) + [sym_te_win.get(cid, 0.0), sym_te_hp.get(cid, 0.0)]
+            cand_in = h_card + h_tgt + h_ctx + prod + af
+            g = [_gelu(v) for v in _linear_vec(cand_in, w["cand_fc1.weight"], w["cand_fc1.bias"])]
+            g = _layernorm_vec(g, w["cand_ln1.weight"], w["cand_ln1.bias"])
+            out2 = _linear_vec(g, w["u_head.weight"], w["u_head.bias"])
+            u_wins.append(out2[0])
+            u_hps.append(out2[1])
+
+        dw_list = [0.0]
+        dh_list = [0.0]
+        s0 = enc["cand_pair_skips"][0]
+        for k in range(1, len(u_wins)):
+            dw = u_wins[k] - u_wins[0]
+            dh = u_hps[k] - u_hps[0]
+            if self.has_pair_skip:
+                sk = [a - b for a, b in zip(enc["cand_pair_skips"][k], s0)]
+                dw += _dot(w["skip_win_w"], sk)
+                dh += _dot(w["skip_hp_w"], sk)
+            dw_list.append(dw)
+            dh_list.append(dh)
+        return dw_list, dh_list
+
+
+class CrnPairwiseSetAttnReranker:
+    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1` artifacts (supports bagging)."""
+
+    needs_turn_snapshot = False
+    needs_obs_state = True
+
+    def __init__(self, artifact: Dict[str, Any]) -> None:
+        if artifact.get("schema") != SCHEMA_NAME:
+            raise ValueError(f"Unsupported Set-Attention reranker schema: {artifact.get('schema')}")
+        expected_hash = compute_schema_hash()
+        got_hash = str(artifact.get("schema_hash") or "")
+        if got_hash != expected_hash:
+            raise ValueError(f"Set-Attention schema_hash mismatch: got {got_hash}, expected {expected_hash}")
+        self.build_id: str = str(artifact.get("build_id") or "v0.115.0")
+        self.config: Dict[str, Any] = dict(artifact.get("config") or {})
+        self.tau: float = float(artifact.get("tau", 0.20))
+        self.eb_only: bool = bool(artifact.get("eb_only", True))
+        self.win_hp_weight: float = float(artifact.get("win_hp_weight", 20.0))
+        self.top_k: int = int(artifact.get("top_k", 5))
+        self.use_sym_te: bool = bool(self.config.get("use_sym_te", False))
+        self.power_vocab: Dict[str, int] = {str(k): int(v) for k, v in (artifact.get("power_vocab") or {}).items()}
+        self.card_vocab: Dict[str, int] = {str(k): int(v) for k, v in (artifact.get("card_vocab") or {}).items()}
+        self.relic_vocab: Dict[str, int] = {str(k): int(v) for k, v in (artifact.get("relic_vocab") or {}).items()}
+        self.sym_te_win: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_win") or {}).items()}
+        self.sym_te_hp: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_hp") or {}).items()}
+        raw_models = artifact.get("models") or []
+        if not raw_models:
+            raise ValueError("Set-Attention artifact contains no models")
+        self.models: List[_SingleSetAttnNet] = [_SingleSetAttnNet(m, self.config) for m in raw_models]
+
+    @classmethod
+    def from_file(cls, path: str) -> "CrnPairwiseSetAttnReranker":
+        with open(path, "r", encoding="utf-8") as fp:
+            return cls(json.load(fp))
+
+    def predict_all_deltas(
+        self,
+        obs_or_combat_state: Dict[str, Any],
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        character: str = "",
+        room_type: str = "",
+        act: int = 0,
+        floor: int = 0,
+        round_num: int = 0,
+        energy: Optional[float] = None,
+        stars: Optional[float] = None,
+        hp_before: Optional[float] = None,
+        max_hp: Optional[float] = None,
+    ) -> Tuple[List[float], List[float]]:
+        enc = encode_decision_state(
+            obs_or_combat_state,
+            candidates,
+            build_id=self.build_id,
+            power_vocab=self.power_vocab,
+            card_vocab=self.card_vocab if self.config.get("use_card_emb") else None,
+            relic_vocab=self.relic_vocab if self.config.get("use_relic_emb") else None,
+            character=character, room_type=room_type, act=act, floor=floor, round_num=round_num,
+            energy=energy, stars=stars, hp_before=hp_before, max_hp=max_hp,
+        )
+        return self.predict_encoded_deltas(enc)
+
+    def predict_encoded_deltas(self, enc: Dict[str, Any]) -> Tuple[List[float], List[float]]:
+        k_len = len(enc["cand_feats"])
+        sum_w = [0.0] * k_len
+        sum_h = [0.0] * k_len
+        te_w = self.sym_te_win if self.use_sym_te else None
+        te_h = self.sym_te_hp if self.use_sym_te else None
+        for mdl in self.models:
+            dw, dh = mdl.forward_deltas(enc, enc["cand_cids"], sym_te_win=te_w, sym_te_hp=te_h)
+            for k in range(k_len):
+                sum_w[k] += dw[k]
+                sum_h[k] += dh[k]
+        inv = 1.0 / float(len(self.models))
+        return [x * inv for x in sum_w], [x * inv for x in sum_h]
+
+    def pick_best_index(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        hand: Sequence[Dict[str, Any]],
+        hp_before: int,
+        max_hp: int,
+        rem_non_minion_hp: float,
+        room_type: str,
+        act: int,
+        round_num: int,
+        tau_override: Optional[float] = None,
+        character: str = "",
+        energy: float = 0.0,
+        stars: float = 0.0,
+        turn_snapshot: Optional[Dict[str, Any]] = None,
+        obs_state: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, float]:
+        if len(candidates) < 2 or not isinstance(obs_state, dict):
+            return 0, 0.0
+        if self.eb_only and str(room_type or "").lower() not in ("elite", "boss"):
+            return 0, 0.0
+        c0 = candidates[0]
+        if c0.get("is_lethal"):
+            return 0, 0.0
+        for k in range(1, len(candidates)):
+            if candidates[k].get("is_lethal"):
+                return k, 999.0
+
+        fl = int((turn_snapshot or {}).get("floor") or ((obs_state.get("run") or {}).get("floor") or obs_state.get("floor") or 1))
+        dws, dhs = self.predict_all_deltas(
+            obs_state,
+            candidates,
+            character=character,
+            room_type=room_type,
+            act=act,
+            floor=fl,
+            round_num=round_num,
+            energy=energy,
+            stars=stars,
+            hp_before=hp_before,
+            max_hp=max_hp,
+        )
+        c0_id = _norm_id(c0.get("card_id"))
+        c0_upg = bool(c0.get("upgraded"))
+        tau = self.tau if tau_override is None else float(tau_override)
+        best_k = 0
+        best_pred = tau
+        for k in range(1, len(candidates)):
+            ck = candidates[k]
+            if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
+                continue
+            if _norm_id(ck.get("card_id")) == c0_id and bool(ck.get("upgraded")) == c0_upg:
+                continue
+            pred = self.win_hp_weight * dws[k] - dhs[k]
+            if pred > best_pred:
+                best_pred = pred
+                best_k = k
+        return best_k, (0.0 if best_k == 0 else best_pred)

@@ -1,0 +1,319 @@
+"""Unit tests for `sts2_auto.core.crn_set_attn` (`crn_pairwise_set_attn_v1`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import tempfile
+import unittest
+
+from sts2_auto.core import crn_reranker as cr
+from sts2_auto.core import crn_set_attn as sa
+
+
+def _make_sample_pair_states():
+    """Return `(obs_state, live_combat_state, candidates)` representing the exact same turn."""
+    hand = [
+        {
+            "id": "GO_FOR_THE_EYES", "upgraded": True, "cost": 0, "type": "Attack",
+            "index": 0, "rarity": "Common", "target_type": "AnyEnemy", "can_play": True,
+            "stats": {"damage": 5, "weakpower": 2},
+            "damage_by_target": [{"target_index": 0, "damage": 5}, {"target_index": 1, "damage": 5}],
+        },
+        {
+            "id": "COOLHEADED", "upgraded": True, "cost": 1, "type": "Skill",
+            "index": 2, "rarity": "Common", "target_type": "Self", "can_play": True,
+            "stats": {"calculatedblock": 0},
+        },
+    ]
+    draw = [
+        {"id": "COLD_SNAP", "upgraded": False, "cost": 1, "type": "Attack"},
+        {"id": "DEFEND_DEFECT", "upgraded": False, "cost": 1, "type": "Skill"},
+        {"id": "COLD_SNAP", "upgraded": False, "cost": 1, "type": "Attack"},
+        {"id": "ASCENDERS_BANE", "upgraded": False, "cost": 0, "type": "Curse"},
+    ]
+    disc = [{"id": "STRIKE_DEFECT", "upgraded": True, "cost": 1, "type": "Attack"}]
+    exh = [{"id": "BOOT_SEQUENCE", "upgraded": False, "cost": 0, "type": "Skill"}]
+    relics = [
+        {"id": "CRACKED_CORE", "vars": {"Lightning": 1}},
+        {"id": "PEN_NIB", "counter": 9},
+    ]
+    enemies = [
+        {
+            "index": 0, "entity_id": "TORCH_HEAD_AMALGAM_0", "id": "TORCH_HEAD_AMALGAM",
+            "hp": 211, "max_hp": 211, "block": 0, "is_minion": True,
+            "intents": [{"type": "Attack", "damage": 16, "hits": 2}],
+            "powers": [{"id": "MINION", "amount": 1}],
+        },
+        {
+            "index": 1, "entity_id": "QUEEN_1", "id": "QUEEN",
+            "hp": 420, "max_hp": 420, "block": 12, "is_minion": False,
+            "intents": [{"type": "Buff"}, {"type": "Attack", "damage": 20, "hits": 1}],
+            "powers": [{"id": "STRENGTH", "amount": 2}, {"id": "VULNERABLE", "amount": 2}],
+        },
+    ]
+    p_powers = [{"id": "PLATING", "amount": 4}, {"id": "STRENGTH_POWER", "amount": 1}]
+    orbs = [{"type": "Lightning", "passive_val": 3, "evoke_val": 8}, {"type": "Frost", "passive_val": 2, "evoke_val": 5}]
+
+    obs_state = {
+        "act": 3, "floor": 48, "round": 2, "room_type": "boss", "encounter_id": "QUEEN_BOSS",
+        "player": {
+            "character": "DEFECT", "hp": 60, "max_hp": 100, "block": 5, "energy": 3, "max_energy": 3,
+            "stars": 0, "cards_played_this_turn": 1, "attacks_played_this_turn": 0,
+            "powers": [{"id": "PLATING", "amount": 4}, {"id": "STRENGTH", "amount": 1}],
+            "orb_slots": 3, "orbs": orbs,
+            "osty": {"alive": True, "hp": 7, "max_hp": 10, "block": 0},
+        },
+        "hand": hand,
+        "draw_pile": draw,
+        "discard_pile": disc,
+        "exhaust_pile": exh,
+        "relics": relics,
+        "potions": [{"id": "BLOCK_POTION", "slot": 0}],
+        "enemies": enemies,
+    }
+    live_state = {
+        "run": {"act": 3, "floor": 48, "ascension": 10},
+        "battle": {"room_type": "boss", "round": 2, "enemies": enemies},
+        "player": {
+            "character": "DEFECT", "hp": 60, "max_hp": 100, "block": 5, "energy": 3, "max_energy": 3,
+            "stars": 0, "cards_played_this_turn": 1, "attacks_played_this_turn": 0,
+            "powers": p_powers, "status": p_powers,
+            "orb_slots": 3, "orbs": orbs,
+            "pets": [{"id": "OSTY", "alive": True, "hp": 7, "max_hp": 10, "block": 0}],
+            "hand": hand,
+            "draw_pile": list(reversed(draw)),
+            "discard_pile": disc,
+            "exhaust_pile": exh,
+            "relics": relics,
+            "potions": [{"id": "BLOCK_POTION", "slot": 0}],
+        },
+    }
+    cands = [
+        {
+            "card_index": 2, "card_id": "COOLHEADED", "upgraded": True, "cost": 1,
+            "card_type": "Skill", "target_type": "Self", "target": "",
+            "beam_score": -100.0, "est_unblk": 12, "trace": ["Coolheaded+", "Go for the Eyes+"],
+        },
+        {
+            "card_index": 0, "card_id": "GO_FOR_THE_EYES", "upgraded": True, "cost": 0,
+            "card_type": "Attack", "target_type": "AnyEnemy", "target": "TORCH_HEAD_AMALGAM_0",
+            "beam_score": -115.0, "est_unblk": 8, "trace": ["Go for the Eyes+"],
+        },
+    ]
+    return obs_state, live_state, cands
+
+
+def _make_synthetic_artifact(
+    *,
+    d_model: int = 16,
+    n_heads: int = 4,
+    n_layers: int = 2,
+    d_ff: int = 32,
+    cand_hidden: int = 24,
+    seed: int = 7,
+    use_card_emb: bool = True,
+    use_relic_emb: bool = True,
+    use_sym_te: bool = True,
+    eb_only: bool = True,
+    tau: float = 0.20,
+):
+    rng = random.Random(seed)
+
+    def _mat(r, c, scale=0.05):
+        return [[round(rng.uniform(-scale, scale), 6) for _ in range(c)] for _ in range(r)]
+
+    def _vec(n, val=0.0, scale=0.0):
+        return [round(val + (rng.uniform(-scale, scale) if scale else 0.0), 6) for _ in range(n)]
+
+    power_vocab = {"STRENGTH": 0, "VULNERABLE": 1, "PLATING": 2, "MINION": 3, "AIM": 4}
+    card_vocab = {"COOLHEADED": 1, "GO_FOR_THE_EYES": 2, "COLD_SNAP": 3}
+    relic_vocab = {"CRACKED_CORE": 1, "PEN_NIB": 2}
+
+    w = {
+        "zone_emb": _mat(len(sa.ZONE_NAMES), d_model),
+        "pow_emb": _mat(len(power_vocab), d_model),
+    }
+    if use_card_emb:
+        ce = _mat(len(card_vocab) + 1, d_model)
+        ce[0] = [0.0] * d_model
+        w["card_emb"] = ce
+    if use_relic_emb:
+        re_ = _mat(len(relic_vocab) + 1, d_model)
+        re_[0] = [0.0] * d_model
+        w["relic_emb"] = re_
+
+    for name, in_dim in (
+        ("ctx_proj", sa.CTX_DIM),
+        ("hand_proj", sa.HAND_DIM),
+        ("pile_proj", sa.PILE_DIM),
+        ("relic_proj", sa.RELIC_DIM),
+        ("orb_proj", sa.ORB_DIM),
+        ("enemy_proj", sa.ENEMY_DIM),
+    ):
+        w[f"{name}.weight"] = _mat(d_model, in_dim)
+        w[f"{name}.bias"] = _vec(d_model, scale=0.02)
+        w[f"{name}_ln.weight"] = _vec(d_model, val=1.0)
+        w[f"{name}_ln.bias"] = _vec(d_model, val=0.0)
+
+    for li in range(n_layers):
+        w[f"sab.{li}.ln1.weight"] = _vec(d_model, val=1.0)
+        w[f"sab.{li}.ln1.bias"] = _vec(d_model, val=0.0)
+        w[f"sab.{li}.qkv.weight"] = _mat(3 * d_model, d_model)
+        w[f"sab.{li}.qkv.bias"] = _vec(3 * d_model, scale=0.02)
+        w[f"sab.{li}.o.weight"] = _mat(d_model, d_model)
+        w[f"sab.{li}.o.bias"] = _vec(d_model, scale=0.02)
+        w[f"sab.{li}.ln2.weight"] = _vec(d_model, val=1.0)
+        w[f"sab.{li}.ln2.bias"] = _vec(d_model, val=0.0)
+        w[f"sab.{li}.ff1.weight"] = _mat(d_ff, d_model)
+        w[f"sab.{li}.ff1.bias"] = _vec(d_ff, scale=0.02)
+        w[f"sab.{li}.ff2.weight"] = _mat(d_model, d_ff)
+        w[f"sab.{li}.ff2.bias"] = _vec(d_model, scale=0.02)
+
+    w["final_ln.weight"] = _vec(d_model, val=1.0)
+    w["final_ln.bias"] = _vec(d_model, val=0.0)
+    af_dim = sa.ACT_DIM + (2 if use_sym_te else 0)
+    w["cand_fc1.weight"] = _mat(cand_hidden, 4 * d_model + af_dim)
+    w["cand_fc1.bias"] = _vec(cand_hidden, scale=0.02)
+    w["cand_ln1.weight"] = _vec(cand_hidden, val=1.0)
+    w["cand_ln1.bias"] = _vec(cand_hidden, val=0.0)
+    w["u_head.weight"] = _mat(2, cand_hidden)
+    w["u_head.bias"] = _vec(2, scale=0.01)
+    w["skip_win_w"] = _vec(4, scale=0.05)
+    w["skip_hp_w"] = _vec(4, scale=0.2)
+
+    return {
+        "schema": sa.SCHEMA_NAME,
+        "schema_version": sa.SCHEMA_VERSION,
+        "schema_hash": sa.compute_schema_hash(),
+        "build_id": "v0.115.0",
+        "config": {
+            "d_model": d_model,
+            "n_heads": n_heads,
+            "n_layers": n_layers,
+            "d_ff": d_ff,
+            "cand_hidden": cand_hidden,
+            "use_card_emb": use_card_emb,
+            "use_relic_emb": use_relic_emb,
+            "use_sym_te": use_sym_te,
+        },
+        "power_vocab": power_vocab,
+        "card_vocab": card_vocab if use_card_emb else {},
+        "relic_vocab": relic_vocab if use_relic_emb else {},
+        "sym_te_win": {"GO_FOR_THE_EYES": 0.04, "COOLHEADED": -0.02} if use_sym_te else {},
+        "sym_te_hp": {"GO_FOR_THE_EYES": -1.5, "COOLHEADED": 0.5} if use_sym_te else {},
+        "tau": tau,
+        "eb_only": eb_only,
+        "win_hp_weight": 20.0,
+        "top_k": 5,
+        "models": [w],
+    }
+
+
+class TestCrnSetAttn(unittest.TestCase):
+    def test_obs_and_live_combat_state_zero_skew_and_order_blind(self) -> None:
+        obs, live, cands = _make_sample_pair_states()
+        pvocab = {"STRENGTH": 0, "VULNERABLE": 1, "PLATING": 2, "MINION": 3}
+        enc_obs = sa.encode_decision_state(obs, cands, power_vocab=pvocab)
+        enc_live = sa.encode_decision_state(live, cands, power_vocab=pvocab)
+        self.assertEqual(enc_obs, enc_live)
+
+        # Permuting piles must yield bit-identical tokens (order-blind guarantee)
+        rng = random.Random(123)
+        obs_perm = json.loads(json.dumps(obs))
+        rng.shuffle(obs_perm["draw_pile"])
+        obs_perm["draw_pile"].reverse()
+        enc_perm = sa.encode_decision_state(obs_perm, cands, power_vocab=pvocab)
+        self.assertEqual(enc_obs["draw"], enc_perm["draw"])
+        self.assertEqual(enc_obs["n_tokens"], enc_perm["n_tokens"])
+
+        # Lossless multiset grouping merges identical COLD_SNAP copies into 1 token
+        self.assertEqual(len(enc_obs["draw"]), 3)
+        # Candidate 0 is Self (no enemy target pos), Candidate 1 targets minion at TORCH_HEAD_AMALGAM_0
+        self.assertEqual(enc_obs["cand_tgt_pos"][0], -1)
+        self.assertGreater(enc_obs["cand_tgt_pos"][1], 0)
+
+    def test_fool_native_encoding(self) -> None:
+        obs = {
+            "act": 2, "floor": 24, "round": 1, "room_type": "elite",
+            "player": {
+                "character": "FOOL", "hp": 70, "max_hp": 80, "block": 0, "energy": 3, "max_energy": 3,
+                "stars": 0, "cards_played_this_turn": 0, "attacks_played_this_turn": 0,
+                "arrows": 2, "melodies_this_turn": 1,
+                "powers": [{"id": "AIM", "amount": 6}],
+            },
+            "hand": [{"id": "STRIKE_FOOL", "upgraded": False, "cost": 1, "type": "Attack", "index": 0, "target_type": "AnyEnemy", "can_play": True}],
+            "draw_pile": [{"id": "DEFEND_FOOL", "upgraded": False, "cost": 1, "type": "Skill"}],
+            "discard_pile": [], "exhaust_pile": [],
+            "relics": [{"id": "SONG_BOW", "vars": {"AimPower": 6}}],
+            "potions": [],
+            "enemies": [{"index": 0, "entity_id": "KNIGHTS_0", "id": "FLAIL_KNIGHT", "hp": 110, "max_hp": 110, "block": 0, "intents": [{"type": "Attack", "damage": 14, "hits": 1}], "powers": []}],
+        }
+        cands = [{"card_index": 0, "card_id": "STRIKE_FOOL", "upgraded": False, "cost": 1, "card_type": "Attack", "target_type": "AnyEnemy", "target": "KNIGHTS_0", "beam_score": 1.0, "est_unblk": 14}]
+        enc = sa.encode_decision_state(obs, cands, power_vocab={"AIM": 0})
+        self.assertEqual(enc["ctx"][sa.CHAR_VOCAB.index("FOOL")], 1.0)
+        self.assertEqual(len(enc["ctx_pows"]), 1)
+        self.assertEqual(len(enc["ctx"]), sa.CTX_DIM)
+        self.assertEqual(len(enc["hand"][0]), sa.HAND_DIM)
+        self.assertEqual(len(enc["enemies"][0]), sa.ENEMY_DIM)
+        self.assertEqual(len(enc["cand_feats"][0]), sa.ACT_DIM)
+
+    def test_loader_gating_lethal_and_schema_guard(self) -> None:
+        obs, live, cands = _make_sample_pair_states()
+        art = _make_synthetic_artifact(eb_only=True, tau=100.0)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            json.dump(art, tf)
+            tmp_path = tf.name
+        try:
+            mdl = cr.load_crn_reranker_from_file(tmp_path)
+            self.assertIsInstance(mdl, sa.CrnPairwiseSetAttnReranker)
+            self.assertTrue(mdl.needs_obs_state)
+            self.assertFalse(mdl.needs_turn_snapshot)
+            self.assertEqual(mdl.top_k, 5)
+
+            dws, dhs = mdl.predict_all_deltas(obs, cands)
+            self.assertEqual(dws[0], 0.0)
+            self.assertEqual(dhs[0], 0.0)
+            self.assertEqual(dws, mdl.predict_all_deltas(live, cands)[0])
+
+            # High tau prevents flipping
+            idx, pred = mdl.pick_best_index(
+                cands, hand=obs["hand"], hp_before=60, max_hp=100, rem_non_minion_hp=420.0,
+                room_type="boss", act=3, round_num=2, obs_state=live,
+            )
+            self.assertEqual((idx, pred), (0, 0.0))
+
+            # eb_only blocks monster room even with tiny tau
+            idx_m, _ = mdl.pick_best_index(
+                cands, hand=obs["hand"], hp_before=60, max_hp=100, rem_non_minion_hp=420.0,
+                room_type="monster", act=3, round_num=2, obs_state=live, tau_override=-999.0,
+            )
+            self.assertEqual(idx_m, 0)
+
+            # Lethal candidate overrides immediately
+            cands_lethal = [dict(cands[0]), dict(cands[1], is_lethal=True)]
+            idx_l, pred_l = mdl.pick_best_index(
+                cands_lethal, hand=obs["hand"], hp_before=60, max_hp=100, rem_non_minion_hp=420.0,
+                room_type="boss", act=3, round_num=2, obs_state=live,
+            )
+            self.assertEqual((idx_l, pred_l), (1, 999.0))
+
+            # Suicidal est_unblk >= hp_before is vetoed even with tiny tau
+            cands_sui = [dict(cands[0]), dict(cands[1], est_unblk=60)]
+            idx_s, _ = mdl.pick_best_index(
+                cands_sui, hand=obs["hand"], hp_before=60, max_hp=100, rem_non_minion_hp=420.0,
+                room_type="boss", act=3, round_num=2, obs_state=live, tau_override=-999.0,
+            )
+            self.assertEqual(idx_s, 0)
+
+            # Corrupted schema_hash must raise
+            bad = dict(art, schema_hash="0000000000000000")
+            with self.assertRaises(ValueError):
+                sa.CrnPairwiseSetAttnReranker(bad)
+        finally:
+            os.unlink(tmp_path)
+
+
+if __name__ == "__main__":
+    unittest.main()
