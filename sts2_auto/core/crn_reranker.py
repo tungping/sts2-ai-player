@@ -881,10 +881,155 @@ class CrnPairwiseTwoHeadGbdtReranker:
                 best_k = k
         return best_k, (0.0 if best_k == 0 else best_pred)
 
+    def score_all_candidates(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        hand: Sequence[Dict[str, Any]],
+        hp_before: int,
+        max_hp: int,
+        rem_non_minion_hp: float,
+        room_type: str,
+        act: int,
+        round_num: int,
+        character: str = "",
+        energy: float = 0.0,
+        stars: float = 0.0,
+        turn_snapshot: Optional[Dict[str, Any]] = None,
+        obs_state: Optional[Dict[str, Any]] = None,
+    ) -> List[float]:
+        out = [0.0] * len(candidates)
+        if len(candidates) < 2:
+            return out
+        c0 = candidates[0]
+        hand_by_idx = {int(c.get("index", -1)): c for c in hand if isinstance(c, dict)}
+        a0 = _cand_attrs(c0, hand_by_idx)
+        snap = turn_snapshot if isinstance(turn_snapshot, dict) else {}
+        fl = int(snap.get("floor") or 1)
+        for k in range(1, len(candidates)):
+            ck = candidates[k]
+            ak = _cand_attrs(ck, hand_by_idx)
+            if ak["cid"] == a0["cid"] and ak["upg"] == a0["upg"]:
+                continue
+            base_feats = extract_rich_pair_features_v2(
+                a0, ak,
+                rank_beam=k,
+                character=character,
+                room_type=room_type,
+                act=act,
+                floor=fl,
+                round_num=round_num,
+                hp_before=hp_before,
+                max_hp=max_hp,
+                energy=energy,
+                stars=stars,
+                turn_snapshot=snap,
+            )
+            if self.use_obs_v3:
+                base_feats.extend(
+                    extract_obs_v3_features(
+                        c0, ck,
+                        hand_by_idx=hand_by_idx,
+                        obs_state=obs_state,
+                        hp_before=hp_before,
+                    )
+                )
+            out[k] = self.predict_score(base_feats, a0["cid"], ak["cid"])
+        return out
 
-def load_crn_reranker_from_file(path: str) -> Any:
-    with open(path, "r", encoding="utf-8") as fp:
-        artifact = json.load(fp)
+
+class CrnPairwiseBlendReranker:
+    """Weighted blend of multiple CRN pairwise rerankers (e.g. Set-Attention + Two-Head GBDT)."""
+
+    def __init__(self, artifact: Dict[str, Any]) -> None:
+        if artifact.get("schema") != "crn_pairwise_blend_v1":
+            raise ValueError(f"Unsupported blend reranker schema: {artifact.get('schema')}")
+        raw_comps = artifact.get("components") or []
+        if not raw_comps:
+            raise ValueError("Blend reranker artifact contains no components")
+        self.weights: List[float] = []
+        self.models: List[Any] = []
+        for comp in raw_comps:
+            w = float(comp.get("weight", 1.0))
+            m = build_crn_reranker(comp["model"])
+            if not hasattr(m, "score_all_candidates"):
+                raise ValueError(f"Blend component lacks score_all_candidates: {type(m).__name__}")
+            self.weights.append(w)
+            self.models.append(m)
+        self.tau: float = float(artifact.get("tau", 0.15))
+        self.eb_only: bool = bool(artifact.get("eb_only", True))
+        self.top_k: int = int(artifact.get("top_k") or max(getattr(m, "top_k", 3) for m in self.models))
+        self.needs_turn_snapshot: bool = any(getattr(m, "needs_turn_snapshot", False) for m in self.models)
+        self.needs_obs_state: bool = any(getattr(m, "needs_obs_state", False) for m in self.models)
+
+    def pick_best_index(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        hand: Sequence[Dict[str, Any]],
+        hp_before: int,
+        max_hp: int,
+        rem_non_minion_hp: float,
+        room_type: str,
+        act: int,
+        round_num: int,
+        tau_override: Optional[float] = None,
+        character: str = "",
+        energy: float = 0.0,
+        stars: float = 0.0,
+        turn_snapshot: Optional[Dict[str, Any]] = None,
+        obs_state: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, float]:
+        if len(candidates) < 2:
+            return 0, 0.0
+        if self.eb_only and str(room_type or "").lower() not in ("elite", "boss"):
+            return 0, 0.0
+        c0 = candidates[0]
+        if c0.get("is_lethal"):
+            return 0, 0.0
+        for k in range(1, len(candidates)):
+            if candidates[k].get("is_lethal"):
+                return k, 999.0
+
+        k_len = len(candidates)
+        scores = [0.0] * k_len
+        for wt, mdl in zip(self.weights, self.models):
+            s_vec = mdl.score_all_candidates(
+                candidates,
+                hand=hand,
+                hp_before=hp_before,
+                max_hp=max_hp,
+                rem_non_minion_hp=rem_non_minion_hp,
+                room_type=room_type,
+                act=act,
+                round_num=round_num,
+                character=character,
+                energy=energy,
+                stars=stars,
+                turn_snapshot=turn_snapshot,
+                obs_state=obs_state,
+            )
+            for k in range(1, k_len):
+                scores[k] += wt * s_vec[k]
+
+        c0_id = _norm_cid(c0.get("card_id"))
+        c0_upg = bool(c0.get("upgraded"))
+        tau = self.tau if tau_override is None else float(tau_override)
+        best_k = 0
+        best_pred = tau
+        for k in range(1, k_len):
+            ck = candidates[k]
+            if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
+                continue
+            if _norm_cid(ck.get("card_id")) == c0_id and bool(ck.get("upgraded")) == c0_upg:
+                continue
+            if scores[k] > best_pred:
+                best_pred = scores[k]
+                best_k = k
+        return best_k, (0.0 if best_k == 0 else best_pred)
+
+
+def build_crn_reranker(artifact: Dict[str, Any]) -> Any:
     schema = artifact.get("schema")
     if schema == "crn_pairwise_ridge_v1":
         return CrnPairwiseReranker(artifact)
@@ -895,7 +1040,14 @@ def load_crn_reranker_from_file(path: str) -> Any:
     if schema == "crn_pairwise_set_attn_v1":
         from .crn_set_attn import CrnPairwiseSetAttnReranker
         return CrnPairwiseSetAttnReranker(artifact)
+    if schema == "crn_pairwise_blend_v1":
+        return CrnPairwiseBlendReranker(artifact)
     raise ValueError(f"Unsupported CRN reranker schema: {schema}")
+
+
+def load_crn_reranker_from_file(path: str) -> Any:
+    with open(path, "r", encoding="utf-8") as fp:
+        return build_crn_reranker(json.load(fp))
 
 
 def load_active_crn_reranker() -> Optional[Any]:

@@ -159,16 +159,20 @@ class TestCrnReranker(unittest.TestCase):
         idx_s, _ = mdl.pick_best_index(cands, hand=hand, hp_before=2, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
         self.assertEqual(idx_s, 0)
 
-        # Shipped default artifact loads cleanly as R19 two-head Huber GBDT eb_only=True
+        # Shipped default artifact loads cleanly as R22 50/50 Set-Attention + obs_v3 two-head GBDT blend (eb_only=True)
         cr._CACHE.clear()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
             os.environ.pop("STS2_CRN_RERANKER_PATH", None)
             default_mdl = cr.load_active_crn_reranker()
-        self.assertIsInstance(default_mdl, cr.CrnPairwiseTwoHeadGbdtReranker)
+        self.assertIsInstance(default_mdl, cr.CrnPairwiseBlendReranker)
         self.assertTrue(default_mdl.eb_only)
-        self.assertGreater(len(default_mdl.trees_win), 100)
-        self.assertGreater(len(default_mdl.trees_hp), 100)
+        self.assertEqual(default_mdl.top_k, 5)
+        from sts2_auto.core import crn_set_attn as sa
+        self.assertIsInstance(default_mdl.models[0], sa.CrnPairwiseSetAttnReranker)
+        self.assertIsInstance(default_mdl.models[1], cr.CrnPairwiseTwoHeadGbdtReranker)
+        self.assertGreater(len(default_mdl.models[1].trees_win), 100)
+        self.assertGreater(len(default_mdl.models[1].trees_hp), 100)
 
     def test_combat_engine_reports_crn_overrode_cv_diag(self):
         import json, tempfile
@@ -294,12 +298,15 @@ class TestCrnReranker(unittest.TestCase):
         f_obs = cr.extract_obs_v3_features(c0, ck, hand_by_idx=h_obs, obs_state=obs, hp_before=50)
         self.assertEqual(len(f_live), len(cr.build_obs_v3_feature_names()))
         self.assertEqual(f_live, f_obs)
-        # Default promoted R21 obs_v3 bundle loads cleanly and matches feature count
+        # Default promoted R22 blend bundle loads cleanly (Set-Attention + obs_v3 GBDT matching feature count)
         art_path = os.path.join(PROJECT_DIR, "sts2_auto", "data", "crn_reranker_v0.115.0.json")
         mdl = cr.load_crn_reranker_from_file(art_path)
-        self.assertTrue(getattr(mdl, "use_obs_v3", False))
+        self.assertIsInstance(mdl, cr.CrnPairwiseBlendReranker)
         self.assertTrue(getattr(mdl, "needs_obs_state", False))
-        self.assertEqual(len(mdl.feature_names), len(cr.build_rich_feature_names_v3(include_te=True)))
+        self.assertTrue(getattr(mdl, "needs_turn_snapshot", False))
+        gbdt = mdl.models[1]
+        self.assertTrue(getattr(gbdt, "use_obs_v3", False))
+        self.assertEqual(len(gbdt.feature_names), len(cr.build_rich_feature_names_v3(include_te=True)))
         idx, _pred = mdl.pick_best_index(
             [
                 {"card_index": 0, "card_id": "BASH", "card_type": "Attack", "cost": 2, "upgraded": False, "beam_score": 10.0, "est_unblk": 16, "target": "KNIGHT_0", "trace": ["Bash"]},

@@ -122,9 +122,9 @@ def _build_vocabs(
                     r_cnt[rid] += 1
 
     # power_vocab is 0-indexed (unknown powers skipped); card/relic vocabs reserve 0 for <UNK>
-    power_vocab = {k: i for i, (k, v) in enumerate(sorted(p_cnt.items())) if v >= pow_min_freq}
-    card_vocab = {k: i + 1 for i, (k, v) in enumerate(sorted(c_cnt.items())) if v >= card_min_freq}
-    relic_vocab = {k: i + 1 for i, (k, v) in enumerate(sorted(r_cnt.items())) if v >= relic_min_freq}
+    power_vocab = {k: i for i, k in enumerate(k for k, v in sorted(p_cnt.items()) if v >= pow_min_freq)}
+    card_vocab = {k: i + 1 for i, k in enumerate(k for k, v in sorted(c_cnt.items()) if v >= card_min_freq)}
+    relic_vocab = {k: i + 1 for i, k in enumerate(k for k, v in sorted(r_cnt.items()) if v >= relic_min_freq)}
     return power_vocab, card_vocab, relic_vocab
 
 
@@ -250,147 +250,100 @@ def _fit_sym_te(
     return tbl_w, tbl_h, sw, sh, cn
 
 
-def _make_batch(
+def _pack_dataset_tensors(
     enc_rows: Sequence[Dict[str, Any]],
     meta: Sequence[Dict[str, Any]],
-    indices: Sequence[int],
     *,
     hp_clip: float,
-    use_sym_te: bool,
-    sym_te_stats: Optional[Tuple[Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, int]]] = None,
-    sym_te_loo: bool = False,
-    m_smooth: float = 30.0,
-    te_noise_std: float = 0.0,
     device: torch.device,
-) -> Dict[str, torch.Tensor]:
-    bsz = len(indices)
-    max_t = max(enc_rows[i]["n_tokens"] for i in indices)
-    max_k = max(len(enc_rows[i]["cand_feats"]) for i in indices)
+) -> Dict[str, Any]:
+    """Pack entire encoded dataset once into contiguous tensors on `device` (50x faster GPU training)."""
+    t0 = time.time()
+    n = len(enc_rows)
+    max_t = max(e["n_tokens"] for e in enc_rows)
+    max_k = max(len(e["cand_feats"]) for e in enc_rows)
+    max_p = max(
+        [1]
+        + [len(e["ctx_pows"]) for e in enc_rows]
+        + [len(ep) for e in enc_rows for ep in e["enemy_pows"]]
+    )
+    max_d = max(sa.CTX_DIM, sa.HAND_DIM, sa.PILE_DIM, sa.RELIC_DIM, sa.ORB_DIM, sa.ENEMY_DIM)
 
-    # Raw input buffers flattened into the unified token layout with zone masks
-    ctx_x = np.zeros((bsz, sa.CTX_DIM), dtype=np.float32)
-    tok_zone = np.zeros((bsz, max_t), dtype=np.int64)
-    tok_valid = np.zeros((bsz, max_t), dtype=np.bool_)
-    hand_x = np.zeros((bsz, max_t, sa.HAND_DIM), dtype=np.float32)
-    pile_x = np.zeros((bsz, max_t, sa.PILE_DIM), dtype=np.float32)
-    relic_x = np.zeros((bsz, max_t, sa.RELIC_DIM), dtype=np.float32)
-    orb_x = np.zeros((bsz, max_t, sa.ORB_DIM), dtype=np.float32)
-    enemy_x = np.zeros((bsz, max_t, sa.ENEMY_DIM), dtype=np.float32)
-    tok_cid = np.zeros((bsz, max_t), dtype=np.int64)
-    tok_rid = np.zeros((bsz, max_t), dtype=np.int64)
+    tok_raw = np.zeros((n, max_t, max_d), dtype=np.float32)
+    tok_zone = np.zeros((n, max_t), dtype=np.int64)
+    tok_valid = np.zeros((n, max_t), dtype=np.bool_)
+    tok_len = np.zeros(n, dtype=np.int64)
+    tok_cid = np.zeros((n, max_t), dtype=np.int64)
+    tok_rid = np.zeros((n, max_t), dtype=np.int64)
+    pow_idx = np.zeros((n, max_t, max_p), dtype=np.int64)
+    pow_wt = np.zeros((n, max_t, max_p), dtype=np.float32)
+    pow_inv_sqrt = np.ones((n, max_t), dtype=np.float32)
 
-    # Sparse power bag scatter indices (token flat position b*max_t + pos)
-    pow_flat_pos: List[int] = []
-    pow_idx_list: List[int] = []
-    pow_wt_list: List[float] = []
-    pow_cnt = np.ones((bsz, max_t), dtype=np.float32)
+    cand_af = np.zeros((n, max_k, sa.ACT_DIM), dtype=np.float32)
+    cand_hpos = np.zeros((n, max_k), dtype=np.int64)
+    cand_tpos = np.zeros((n, max_k), dtype=np.int64)
+    cand_has_tgt = np.zeros((n, max_k), dtype=np.float32)
+    cand_skip = np.zeros((n, max_k, 4), dtype=np.float32)
+    cand_valid = np.zeros((n, max_k), dtype=np.bool_)
+    pair_valid = np.zeros((n, max_k), dtype=np.bool_)
+    y_dw = np.zeros((n, max_k), dtype=np.float32)
+    y_dh = np.zeros((n, max_k), dtype=np.float32)
+    abs_wr = np.zeros((n, max_k), dtype=np.float32)
+    abs_hp = np.zeros((n, max_k), dtype=np.float32)
 
-    af_dim = sa.ACT_DIM + (2 if use_sym_te else 0)
-    cand_af = np.zeros((bsz, max_k, af_dim), dtype=np.float32)
-    cand_hpos = np.zeros((bsz, max_k), dtype=np.int64)
-    cand_tpos = np.zeros((bsz, max_k), dtype=np.int64)
-    cand_has_tgt = np.zeros((bsz, max_k), dtype=np.float32)
-    cand_skip = np.zeros((bsz, max_k, 4), dtype=np.float32)
-    cand_valid = np.zeros((bsz, max_k), dtype=np.bool_)
-    pair_valid = np.zeros((bsz, max_k), dtype=np.bool_)
-    y_dw = np.zeros((bsz, max_k), dtype=np.float32)
-    y_dh = np.zeros((bsz, max_k), dtype=np.float32)
-    abs_wr = np.zeros((bsz, max_k), dtype=np.float32)
-    abs_hp = np.zeros((bsz, max_k), dtype=np.float32)
-
-    tbl_w, tbl_h, sw, sh, cn = sym_te_stats if sym_te_stats is not None else ({}, {}, {}, {}, {})
-
-    for b, ri in enumerate(indices):
-        e = enc_rows[ri]
-        m = meta[ri]
+    for b in range(n):
+        e = enc_rows[b]
+        m = meta[b]
         pos = 0
-        ctx_x[b] = e["ctx"]
+        tok_raw[b, pos, :sa.CTX_DIM] = e["ctx"]
         tok_zone[b, pos] = sa.ZONE_CTX
         tok_valid[b, pos] = True
         if e["ctx_pows"]:
-            pow_cnt[b, pos] = math.sqrt(float(len(e["ctx_pows"])))
-            flat = b * max_t + pos
-            for pi, pw in e["ctx_pows"]:
-                pow_flat_pos.append(flat)
-                pow_idx_list.append(pi)
-                pow_wt_list.append(pw)
+            pow_inv_sqrt[b, pos] = 1.0 / math.sqrt(float(len(e["ctx_pows"])))
+            for j, (pi, pw) in enumerate(e["ctx_pows"]):
+                pow_idx[b, pos, j] = pi
+                pow_wt[b, pos, j] = pw
         pos += 1
 
         for vec, cid in zip(e["hand"], e["hand_cids"]):
-            hand_x[b, pos] = vec
+            tok_raw[b, pos, :sa.HAND_DIM] = vec
             tok_zone[b, pos] = sa.ZONE_HAND
             tok_valid[b, pos] = True
             tok_cid[b, pos] = cid
             pos += 1
         for zkey, ckey, zid in (("draw", "draw_cids", sa.ZONE_DRAW), ("disc", "disc_cids", sa.ZONE_DISC), ("exh", "exh_cids", sa.ZONE_EXH)):
             for vec, cid in zip(e[zkey], e[ckey]):
-                pile_x[b, pos] = vec
+                tok_raw[b, pos, :sa.PILE_DIM] = vec
                 tok_zone[b, pos] = zid
                 tok_valid[b, pos] = True
                 tok_cid[b, pos] = cid
                 pos += 1
         for vec, rid in zip(e["relics"], e["relic_rids"]):
-            relic_x[b, pos] = vec
+            tok_raw[b, pos, :sa.RELIC_DIM] = vec
             tok_zone[b, pos] = sa.ZONE_RELIC
             tok_valid[b, pos] = True
             tok_rid[b, pos] = rid
             pos += 1
         for vec in e["orbs"]:
-            orb_x[b, pos] = vec
+            tok_raw[b, pos, :sa.ORB_DIM] = vec
             tok_zone[b, pos] = sa.ZONE_ORB
             tok_valid[b, pos] = True
             pos += 1
         for vec, epows in zip(e["enemies"], e["enemy_pows"]):
-            enemy_x[b, pos] = vec
+            tok_raw[b, pos, :sa.ENEMY_DIM] = vec
             tok_zone[b, pos] = sa.ZONE_ENEMY
             tok_valid[b, pos] = True
             if epows:
-                pow_cnt[b, pos] = math.sqrt(float(len(epows)))
-                flat = b * max_t + pos
-                for pi, pw in epows:
-                    pow_flat_pos.append(flat)
-                    pow_idx_list.append(pi)
-                    pow_wt_list.append(pw)
+                pow_inv_sqrt[b, pos] = 1.0 / math.sqrt(float(len(epows)))
+                for j, (pi, pw) in enumerate(epows):
+                    pow_idx[b, pos, j] = pi
+                    pow_wt[b, pos, j] = pw
             pos += 1
+        tok_len[b] = pos
 
         klen = len(e["cand_feats"])
-        if use_sym_te and sym_te_loo:
-            row_sw: Dict[str, float] = {}
-            row_sh: Dict[str, float] = {}
-            row_cn: Dict[str, int] = {}
-            c0 = m["cids"][0]
-            for j in range(1, klen):
-                if not m["pair_valid"][j]:
-                    continue
-                cj = m["cids"][j]
-                yj_w = float(m["y_dw"][j])
-                yj_h = float(max(-hp_clip, min(hp_clip, m["y_dh"][j]))) if hp_clip > 0 else float(m["y_dh"][j])
-                row_sw[c0] = row_sw.get(c0, 0.0) - yj_w
-                row_sh[c0] = row_sh.get(c0, 0.0) - yj_h
-                row_cn[c0] = row_cn.get(c0, 0) + 1
-                row_sw[cj] = row_sw.get(cj, 0.0) + yj_w
-                row_sh[cj] = row_sh.get(cj, 0.0) + yj_h
-                row_cn[cj] = row_cn.get(cj, 0) + 1
         for k in range(klen):
-            af = e["cand_feats"][k]
-            if use_sym_te:
-                cid = m["cids"][k]
-                if sym_te_loo:
-                    # Leave-one-fight-decision-out symmetric TE for zero leakage inside training
-                    denom = max(1.0, float(cn.get(cid, 0) - row_cn.get(cid, 0)) + m_smooth)
-                    tw = (sw.get(cid, 0.0) - row_sw.get(cid, 0.0)) / denom
-                    th = (sh.get(cid, 0.0) - row_sh.get(cid, 0.0)) / denom
-                    if te_noise_std > 0.0:
-                        tw += random.gauss(0.0, te_noise_std)
-                        th += random.gauss(0.0, te_noise_std * 20.0)
-                else:
-                    tw = float(tbl_w.get(cid, 0.0))
-                    th = float(tbl_h.get(cid, 0.0))
-                cand_af[b, k, :sa.ACT_DIM] = af
-                cand_af[b, k, sa.ACT_DIM] = tw
-                cand_af[b, k, sa.ACT_DIM + 1] = th
-            else:
-                cand_af[b, k] = af
+            cand_af[b, k] = e["cand_feats"][k]
             cand_hpos[b, k] = e["cand_hand_pos"][k]
             tp = e["cand_tgt_pos"][k]
             if tp >= 0:
@@ -404,21 +357,17 @@ def _make_batch(
             abs_wr[b, k] = float(m["abs_wr"][k])
             abs_hp[b, k] = float(max(0.0, min(120.0, m["abs_hp"][k])))
 
-    return {
-        "ctx_x": torch.from_numpy(ctx_x).to(device),
+    packed = {
+        "n": n, "max_t": max_t, "max_k": max_k, "max_p": max_p,
+        "tok_len": tok_len,
+        "tok_raw": torch.from_numpy(tok_raw).to(device),
         "tok_zone": torch.from_numpy(tok_zone).to(device),
         "tok_valid": torch.from_numpy(tok_valid).to(device),
-        "hand_x": torch.from_numpy(hand_x).to(device),
-        "pile_x": torch.from_numpy(pile_x).to(device),
-        "relic_x": torch.from_numpy(relic_x).to(device),
-        "orb_x": torch.from_numpy(orb_x).to(device),
-        "enemy_x": torch.from_numpy(enemy_x).to(device),
         "tok_cid": torch.from_numpy(tok_cid).to(device),
         "tok_rid": torch.from_numpy(tok_rid).to(device),
-        "pow_flat_pos": torch.tensor(pow_flat_pos, dtype=torch.long, device=device),
-        "pow_idx": torch.tensor(pow_idx_list, dtype=torch.long, device=device),
-        "pow_wt": torch.tensor(pow_wt_list, dtype=torch.float32, device=device),
-        "pow_inv_sqrt": torch.from_numpy(1.0 / pow_cnt).to(device),
+        "pow_idx": torch.from_numpy(pow_idx).to(device),
+        "pow_wt": torch.from_numpy(pow_wt).to(device),
+        "pow_inv_sqrt": torch.from_numpy(pow_inv_sqrt).to(device),
         "cand_af": torch.from_numpy(cand_af).to(device),
         "cand_hpos": torch.from_numpy(cand_hpos).to(device),
         "cand_tpos": torch.from_numpy(cand_tpos).to(device),
@@ -430,6 +379,94 @@ def _make_batch(
         "y_dh": torch.from_numpy(y_dh).to(device),
         "abs_wr": torch.from_numpy(abs_wr).to(device),
         "abs_hp": torch.from_numpy(abs_hp).to(device),
+    }
+    mb = (
+        packed["tok_raw"].nbytes + packed["pow_idx"].nbytes + packed["pow_wt"].nbytes
+        + packed["cand_af"].nbytes
+    ) / (1024 * 1024)
+    print(f"[pack] n={n} max_t={max_t} max_k={max_k} max_p={max_p} mem~{mb:.0f}MB on {device} in {time.time()-t0:.1f}s", flush=True)
+    return packed
+
+
+def _build_te_tensors(
+    meta: Sequence[Dict[str, Any]],
+    max_k: int,
+    sym_te_stats: Tuple[Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, int]],
+    hp_clip: float,
+    m_smooth: float,
+    device: torch.device,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Precompute `(te_loo[N,K,2], te_app[N,K,2])` tensors once per fold on `device`."""
+    n = len(meta)
+    tbl_w, tbl_h, sw, sh, cn = sym_te_stats
+    te_loo = np.zeros((n, max_k, 2), dtype=np.float32)
+    te_app = np.zeros((n, max_k, 2), dtype=np.float32)
+    for b, m in enumerate(meta):
+        klen = len(m["cids"])
+        row_sw: Dict[str, float] = {}
+        row_sh: Dict[str, float] = {}
+        row_cn: Dict[str, int] = {}
+        c0 = m["cids"][0]
+        for j in range(1, klen):
+            if not m["pair_valid"][j]:
+                continue
+            cj = m["cids"][j]
+            yj_w = float(m["y_dw"][j])
+            yj_h = float(max(-hp_clip, min(hp_clip, m["y_dh"][j]))) if hp_clip > 0 else float(m["y_dh"][j])
+            row_sw[c0] = row_sw.get(c0, 0.0) - yj_w
+            row_sh[c0] = row_sh.get(c0, 0.0) - yj_h
+            row_cn[c0] = row_cn.get(c0, 0) + 1
+            row_sw[cj] = row_sw.get(cj, 0.0) + yj_w
+            row_sh[cj] = row_sh.get(cj, 0.0) + yj_h
+            row_cn[cj] = row_cn.get(cj, 0) + 1
+        for k in range(klen):
+            cid = m["cids"][k]
+            denom = max(1.0, float(cn.get(cid, 0) - row_cn.get(cid, 0)) + m_smooth)
+            te_loo[b, k, 0] = (sw.get(cid, 0.0) - row_sw.get(cid, 0.0)) / denom
+            te_loo[b, k, 1] = (sh.get(cid, 0.0) - row_sh.get(cid, 0.0)) / denom
+            te_app[b, k, 0] = float(tbl_w.get(cid, 0.0))
+            te_app[b, k, 1] = float(tbl_h.get(cid, 0.0))
+    return torch.from_numpy(te_loo).to(device), torch.from_numpy(te_app).to(device)
+
+
+def _slice_batch(
+    packed: Dict[str, Any],
+    idx_np: Sequence[int],
+    idx_t: torch.Tensor,
+    *,
+    te_tensor: Optional[torch.Tensor] = None,
+    te_noise_std: float = 0.0,
+) -> Dict[str, torch.Tensor]:
+    lt = int(packed["tok_len"][idx_np].max())
+    caf = packed["cand_af"][idx_t]
+    if te_tensor is not None:
+        te = te_tensor[idx_t]
+        if te_noise_std > 0.0:
+            noise = torch.randn_like(te)
+            noise[:, :, 0] *= float(te_noise_std)
+            noise[:, :, 1] *= float(te_noise_std) * 20.0
+            te = te + noise
+        caf = torch.cat([caf, te], dim=-1)
+    return {
+        "tok_raw": packed["tok_raw"][idx_t, :lt],
+        "tok_zone": packed["tok_zone"][idx_t, :lt],
+        "tok_valid": packed["tok_valid"][idx_t, :lt],
+        "tok_cid": packed["tok_cid"][idx_t, :lt],
+        "tok_rid": packed["tok_rid"][idx_t, :lt],
+        "pow_idx": packed["pow_idx"][idx_t, :lt],
+        "pow_wt": packed["pow_wt"][idx_t, :lt],
+        "pow_inv_sqrt": packed["pow_inv_sqrt"][idx_t, :lt],
+        "cand_af": caf,
+        "cand_hpos": packed["cand_hpos"][idx_t],
+        "cand_tpos": packed["cand_tpos"][idx_t],
+        "cand_has_tgt": packed["cand_has_tgt"][idx_t],
+        "cand_skip": packed["cand_skip"][idx_t],
+        "cand_valid": packed["cand_valid"][idx_t],
+        "pair_valid": packed["pair_valid"][idx_t],
+        "y_dw": packed["y_dw"][idx_t],
+        "y_dh": packed["y_dh"][idx_t],
+        "abs_wr": packed["abs_wr"][idx_t],
+        "abs_hp": packed["abs_hp"][idx_t],
     }
 
 
@@ -524,47 +561,53 @@ class CrnSetAttnModule(nn.Module):
         self.skip_hp_w = nn.Parameter(torch.zeros(4))
 
     def _compute_pow_bag(self, batch: Dict[str, torch.Tensor], bsz: int, max_t: int) -> torch.Tensor:
-        out = torch.zeros(bsz * max_t, self.d_model, dtype=batch["ctx_x"].dtype, device=batch["ctx_x"].device)
-        if self.pow_emb is None or batch["pow_flat_pos"].numel() == 0:
-            return out.view(bsz, max_t, self.d_model)
-        vals = self.pow_emb[batch["pow_idx"]] * batch["pow_wt"].unsqueeze(-1)
-        out.index_add_(0, batch["pow_flat_pos"], vals)
-        return out.view(bsz, max_t, self.d_model) * batch["pow_inv_sqrt"].unsqueeze(-1)
+        if self.pow_emb is None:
+            return torch.zeros(bsz, max_t, self.d_model, dtype=batch["tok_raw"].dtype, device=batch["tok_raw"].device)
+        emb = F.embedding(batch["pow_idx"], self.pow_emb)
+        bag = (emb * batch["pow_wt"].unsqueeze(-1)).sum(dim=2)
+        return bag * batch["pow_inv_sqrt"].unsqueeze(-1)
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         z = batch["tok_zone"]
+        raw_all = batch["tok_raw"]
         bsz, max_t = z.shape
         d = self.d_model
         pow_bag = self._compute_pow_bag(batch, bsz, max_t)
-        seq = torch.zeros(bsz, max_t, d, dtype=batch["ctx_x"].dtype, device=z.device)
-
-        def _apply(mask: torch.Tensor, raw: torch.Tensor, proj: nn.Linear, ln: nn.LayerNorm, extra: Optional[torch.Tensor] = None):
-            if not mask.any():
-                return
-            h = proj(raw[mask]) + self.zone_emb[z[mask]]
-            if extra is not None:
-                h = h + extra[mask]
-            seq[mask] = ln(F.gelu(h))
+        ze = self.zone_emb[z]
 
         c_extra = None
         if self.card_emb is not None:
-            c_extra = self.card_emb[batch["tok_cid"]] * (batch["tok_cid"] > 0).unsqueeze(-1).to(seq.dtype)
+            c_extra = F.embedding(batch["tok_cid"], self.card_emb) * (batch["tok_cid"] > 0).unsqueeze(-1).to(raw_all.dtype)
             if self.training:
                 c_extra = self.in_drop(c_extra)
         r_extra = None
         if self.relic_emb is not None:
-            r_extra = self.relic_emb[batch["tok_rid"]] * (batch["tok_rid"] > 0).unsqueeze(-1).to(seq.dtype)
+            r_extra = F.embedding(batch["tok_rid"], self.relic_emb) * (batch["tok_rid"] > 0).unsqueeze(-1).to(raw_all.dtype)
             if self.training:
                 r_extra = self.in_drop(r_extra)
 
-        ctx_raw = torch.zeros(bsz, max_t, sa.CTX_DIM, dtype=seq.dtype, device=z.device)
-        ctx_raw[:, 0] = batch["ctx_x"]
-        _apply(z == sa.ZONE_CTX, ctx_raw, self.ctx_proj, self.ctx_proj_ln, pow_bag)
-        _apply(z == sa.ZONE_HAND, batch["hand_x"], self.hand_proj, self.hand_proj_ln, c_extra)
-        _apply((z == sa.ZONE_DRAW) | (z == sa.ZONE_DISC) | (z == sa.ZONE_EXH), batch["pile_x"], self.pile_proj, self.pile_proj_ln, c_extra)
-        _apply(z == sa.ZONE_RELIC, batch["relic_x"], self.relic_proj, self.relic_proj_ln, r_extra)
-        _apply(z == sa.ZONE_ORB, batch["orb_x"], self.orb_proj, self.orb_proj_ln, None)
-        _apply(z == sa.ZONE_ENEMY, batch["enemy_x"], self.enemy_proj, self.enemy_proj_ln, pow_bag)
+        def _proj_dense(in_dim: int, proj: nn.Linear, ln: nn.LayerNorm, extra: Optional[torch.Tensor] = None) -> torch.Tensor:
+            h = proj(raw_all[:, :, :in_dim]) + ze
+            if extra is not None:
+                h = h + extra
+            return ln(F.gelu(h))
+
+        # Zero-sync masked accumulation across disjoint zones (no mask.any() / dynamic boolean scatter)
+        m_ctx = (z == sa.ZONE_CTX).unsqueeze(-1).to(raw_all.dtype)
+        m_hand = (z == sa.ZONE_HAND).unsqueeze(-1).to(raw_all.dtype)
+        m_pile = ((z == sa.ZONE_DRAW) | (z == sa.ZONE_DISC) | (z == sa.ZONE_EXH)).unsqueeze(-1).to(raw_all.dtype)
+        m_rel = (z == sa.ZONE_RELIC).unsqueeze(-1).to(raw_all.dtype)
+        m_orb = (z == sa.ZONE_ORB).unsqueeze(-1).to(raw_all.dtype)
+        m_en = (z == sa.ZONE_ENEMY).unsqueeze(-1).to(raw_all.dtype)
+
+        seq = (
+            m_ctx * _proj_dense(sa.CTX_DIM, self.ctx_proj, self.ctx_proj_ln, pow_bag)
+            + m_hand * _proj_dense(sa.HAND_DIM, self.hand_proj, self.hand_proj_ln, c_extra)
+            + m_pile * _proj_dense(sa.PILE_DIM, self.pile_proj, self.pile_proj_ln, c_extra)
+            + m_rel * _proj_dense(sa.RELIC_DIM, self.relic_proj, self.relic_proj_ln, r_extra)
+            + m_orb * _proj_dense(sa.ORB_DIM, self.orb_proj, self.orb_proj_ln, None)
+            + m_en * _proj_dense(sa.ENEMY_DIM, self.enemy_proj, self.enemy_proj_ln, pow_bag)
+        )
 
         seq = self.in_drop(seq)
         vmask = batch["tok_valid"]
@@ -735,12 +778,12 @@ def _compute_loss(
 @torch.no_grad()
 def _predict_indices(
     model: CrnSetAttnModule,
-    enc_rows: Sequence[Dict[str, Any]],
+    packed: Dict[str, Any],
     meta: Sequence[Dict[str, Any]],
     indices: Sequence[int],
     *,
     args: argparse.Namespace,
-    sym_te_stats: Optional[Any],
+    te_app: Optional[torch.Tensor],
     device: torch.device,
 ) -> Tuple[Dict[int, List[float]], Dict[int, List[float]], float]:
     model.eval()
@@ -748,14 +791,11 @@ def _predict_indices(
     pdh: Dict[int, List[float]] = {}
     loss_sum = 0.0
     n_b = 0
-    bsz = max(64, int(args.batch_size) * 2)
+    bsz = max(128, int(args.batch_size) * 4)
     for start in range(0, len(indices), bsz):
         chunk = indices[start:start + bsz]
-        batch = _make_batch(
-            enc_rows, meta, chunk,
-            hp_clip=args.hp_clip, use_sym_te=args.use_sym_te,
-            sym_te_stats=sym_te_stats, sym_te_loo=False, m_smooth=args.m_smooth, device=device,
-        )
+        idx_t = torch.tensor(chunk, dtype=torch.long, device=device)
+        batch = _slice_batch(packed, chunk, idx_t, te_tensor=te_app, te_noise_std=0.0)
         dw, dh, vw, vh = model(batch)
         _, pl = _compute_loss(dw, dh, vw, vh, batch, args)
         loss_sum += float(pl.item()) * len(chunk)
@@ -788,7 +828,7 @@ def _build_model(args: argparse.Namespace, n_pow: int, n_card: int, n_rel: int, 
 
 
 def _train_one(
-    enc_rows: Sequence[Dict[str, Any]],
+    packed: Dict[str, Any],
     meta: Sequence[Dict[str, Any]],
     tr_idx: Sequence[int],
     va_idx: Optional[Sequence[int]],
@@ -799,7 +839,8 @@ def _train_one(
     n_rel: int,
     seed: int,
     epochs: int,
-    sym_te_stats: Optional[Any],
+    te_loo: Optional[torch.Tensor],
+    te_app: Optional[torch.Tensor],
     device: torch.device,
 ) -> Tuple[CrnSetAttnModule, int, float]:
     _set_seed(seed)
@@ -810,18 +851,15 @@ def _train_one(
     best_loss = float("inf")
     best_ep = epochs
     best_state = None
-    order = list(tr_idx)
+    stale = 0
+    order = np.array(tr_idx, dtype=np.int64)
     for ep in range(1, epochs + 1):
         mdl.train()
-        random.shuffle(order)
+        np.random.shuffle(order)
         for start in range(0, len(order), args.batch_size):
             chunk = order[start:start + args.batch_size]
-            batch = _make_batch(
-                enc_rows, meta, chunk,
-                hp_clip=args.hp_clip, use_sym_te=args.use_sym_te,
-                sym_te_stats=sym_te_stats, sym_te_loo=bool(args.use_sym_te),
-                m_smooth=args.m_smooth, te_noise_std=args.te_noise_std, device=device,
-            )
+            idx_t = torch.from_numpy(chunk).to(device)
+            batch = _slice_batch(packed, chunk, idx_t, te_tensor=te_loo, te_noise_std=args.te_noise_std)
             opt.zero_grad(set_to_none=True)
             dw, dh, vw, vh = mdl(batch)
             loss, _ = _compute_loss(dw, dh, vw, vh, batch, args)
@@ -830,11 +868,16 @@ def _train_one(
             opt.step()
         sched.step()
         if va_idx is not None:
-            _, _, va_pl = _predict_indices(mdl, enc_rows, meta, va_idx, args=args, sym_te_stats=sym_te_stats, device=device)
-            if va_pl < best_loss - 1e-5:
+            _, _, va_pl = _predict_indices(mdl, packed, meta, va_idx, args=args, te_app=te_app, device=device)
+            if va_pl < best_loss - 1e-4:
                 best_loss = va_pl
                 best_ep = ep
+                stale = 0
                 best_state = {k: v.detach().cpu().clone() for k, v in mdl.state_dict().items()}
+            else:
+                stale += 1
+                if args.patience > 0 and stale >= args.patience:
+                    break
     if best_state is not None:
         mdl.load_state_dict(best_state)
     return mdl, best_ep, best_loss
@@ -867,6 +910,7 @@ def main() -> int:
     ap.add_argument("--win-hp-weight", type=float, default=20.0)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--epochs", type=int, default=28)
+    ap.add_argument("--patience", type=int, default=7)
     ap.add_argument("--lr", type=float, default=1.5e-3)
     ap.add_argument("--weight-decay", type=float, default=0.03)
     ap.add_argument("--folds", type=int, default=5)
@@ -895,6 +939,7 @@ def main() -> int:
     n_params = sum(p.numel() for p in probe.parameters())
     print(f"[model] params={n_params:,}")
 
+    packed = _pack_dataset_tensors(enc_rows, meta, hp_clip=args.hp_clip, device=device)
     groups = np.array([m["scenario_id"] for m in meta])
     gkf = GroupKFold(n_splits=args.folds)
     oof_dw: Dict[int, List[float]] = {}
@@ -906,19 +951,23 @@ def main() -> int:
     for fi, (tr_arr, va_arr) in enumerate(gkf.split(np.zeros(n), groups=groups), start=1):
         tr_idx = tr_arr.tolist()
         va_idx = va_arr.tolist()
-        sym_stats = _fit_sym_te(meta, tr_idx, args.m_smooth, args.hp_clip) if args.use_sym_te else None
+        if args.use_sym_te:
+            sym_stats = _fit_sym_te(meta, tr_idx, args.m_smooth, args.hp_clip)
+            te_loo, te_app = _build_te_tensors(meta, packed["max_k"], sym_stats, args.hp_clip, args.m_smooth, device)
+        else:
+            te_loo, te_app = None, None
         mdl, bep, bl = _train_one(
-            enc_rows, meta, tr_idx, va_idx,
+            packed, meta, tr_idx, va_idx,
             args=args, n_pow=n_pow, n_card=n_card, n_rel=n_rel,
-            seed=seeds[0] + fi * 100, epochs=args.epochs, sym_te_stats=sym_stats, device=device,
+            seed=seeds[0] + fi * 100, epochs=args.epochs, te_loo=te_loo, te_app=te_app, device=device,
         )
         best_eps.append(bep)
-        pdw, pdh, _ = _predict_indices(mdl, enc_rows, meta, va_idx, args=args, sym_te_stats=sym_stats, device=device)
+        pdw, pdh, _ = _predict_indices(mdl, packed, meta, va_idx, args=args, te_app=te_app, device=device)
         oof_dw.update(pdw)
         oof_dh.update(pdh)
         if args.export_mode == "folds":
             fold_models.append(mdl.cpu())
-        print(f"  [fold {fi}/{args.folds}] tr={len(tr_idx)} va={len(va_idx)} best_ep={bep} va_pair_loss={bl:.4f}")
+        print(f"  [fold {fi}/{args.folds}] tr={len(tr_idx)} va={len(va_idx)} best_ep={bep} va_pair_loss={bl:.4f}", flush=True)
 
     all_idx = list(range(n))
     cv = _eval_rerank_metrics(meta, all_idx, oof_dw, oof_dh, win_hp_weight=args.win_hp_weight, tau=args.tau)
@@ -965,15 +1014,19 @@ def main() -> int:
         return 0
 
     full_sym_stats = _fit_sym_te(meta, all_idx, args.m_smooth, args.hp_clip) if args.use_sym_te else None
+    if full_sym_stats is not None:
+        full_te_loo, full_te_app = _build_te_tensors(meta, packed["max_k"], full_sym_stats, args.hp_clip, args.m_smooth, device)
+    else:
+        full_te_loo, full_te_app = None, None
     refit_ep = max(4, int(round(float(np.median(best_eps)))))
     if args.export_mode == "refit":
         final_models: List[CrnSetAttnModule] = []
-        print(f"[refit] training {len(seeds)} seeds for {refit_ep} epochs on all {n} rows...")
+        print(f"[refit] training {len(seeds)} seeds for {refit_ep} epochs on all {n} rows...", flush=True)
         for sd in seeds:
             mdl, _, _ = _train_one(
-                enc_rows, meta, all_idx, None,
+                packed, meta, all_idx, None,
                 args=args, n_pow=n_pow, n_card=n_card, n_rel=n_rel,
-                seed=sd, epochs=refit_ep, sym_te_stats=full_sym_stats, device=device,
+                seed=sd, epochs=refit_ep, te_loo=full_te_loo, te_app=full_te_app, device=device,
             )
             final_models.append(mdl.cpu())
     else:
@@ -1029,21 +1082,20 @@ def main() -> int:
         m_pt.eval().to(cpu_dev)
     with torch.no_grad():
         for ri in chk_idx:
-            batch = _make_batch(
-                enc_rows, meta, [ri],
-                hp_clip=args.hp_clip, use_sym_te=args.use_sym_te,
-                sym_te_stats=full_sym_stats, sym_te_loo=False, m_smooth=args.m_smooth, device=cpu_dev,
-            )
-            dw_sum = np.zeros(len(meta[ri]["cids"]), dtype=np.float64)
-            dh_sum = np.zeros(len(meta[ri]["cids"]), dtype=np.float64)
+            idx_t = torch.tensor([ri], dtype=torch.long, device=device)
+            batch_g = _slice_batch(packed, [ri], idx_t, te_tensor=full_te_app, te_noise_std=0.0)
+            batch = {k: v.to(cpu_dev) for k, v in batch_g.items()}
+            kl = len(meta[ri]["cids"])
+            dw_sum = np.zeros(kl, dtype=np.float64)
+            dh_sum = np.zeros(kl, dtype=np.float64)
             for m_pt in final_models:
                 pw, ph, _, _ = m_pt(batch)
-                dw_sum += pw[0].numpy()
-                dh_sum += ph[0].numpy()
+                dw_sum += pw[0, :kl].numpy()
+                dh_sum += ph[0, :kl].numpy()
             dw_pt = dw_sum / float(len(final_models))
             dh_pt = dh_sum / float(len(final_models))
             dw_py, dh_py = rt.predict_encoded_deltas(enc_rows[ri])
-            for k in range(len(meta[ri]["cids"])):
+            for k in range(kl):
                 max_diff = max(max_diff, abs(float(dw_pt[k]) - dw_py[k]), abs(float(dh_pt[k]) - dh_py[k]))
     art["parity_max_diff"] = round(float(max_diff), 8)
     print(f"[parity] max |PyTorch - stdlib| = {max_diff:.3e}")

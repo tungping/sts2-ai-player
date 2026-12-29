@@ -66,6 +66,11 @@ ACT_DIM = 22
 _INV_SQRT_2 = 1.0 / math.sqrt(2.0)
 _dot = math.sumprod if hasattr(math, "sumprod") else (lambda a, b: sum(x * y for x, y in zip(a, b)))
 
+try:
+    import numpy as _np  # Optional accelerator (zero hard runtime dependency)
+except Exception:  # pragma: no cover
+    _np = None
+
 _REL_MECH_CACHE: Dict[str, Dict[str, Tuple[float, ...]]] = {}
 
 
@@ -826,7 +831,7 @@ def _power_bag(pairs: Sequence[Tuple[int, float]], table: Sequence[Sequence[floa
 
 
 class _SingleSetAttnNet:
-    """One trained seed's pure-stdlib PyTorch-parity network."""
+    """One trained seed's pure-stdlib PyTorch-parity network (uses numpy BLAS automatically when installed)."""
 
     def __init__(self, weights: Dict[str, Any], cfg: Dict[str, Any]) -> None:
         self.w = weights
@@ -837,6 +842,118 @@ class _SingleSetAttnNet:
         self.use_relic_emb = bool(cfg.get("use_relic_emb", False))
         self.has_pow_emb = "pow_emb" in weights and bool(weights["pow_emb"])
         self.has_pair_skip = "skip_win_w" in weights
+        self._npw: Optional[Dict[str, Any]] = None
+        if _np is not None:
+            self._npw = {k: _np.asarray(v, dtype=_np.float64) for k, v in weights.items() if isinstance(v, list)}
+
+    def _forward_deltas_np(
+        self,
+        enc: Dict[str, Any],
+        cand_cids: Sequence[str],
+        sym_te_win: Optional[Dict[str, float]],
+        sym_te_hp: Optional[Dict[str, float]],
+    ) -> Tuple[List[float], List[float]]:
+        np = _np
+        nw = self._npw
+        assert np is not None and nw is not None
+        d = self.d_model
+        hd = d // self.n_heads
+        inv_sqrt_hd = 1.0 / math.sqrt(float(hd))
+        _erf = math.erf
+        _s2 = _INV_SQRT_2
+
+        def _gelu_m(x):
+            flat = x.reshape(-1).tolist()
+            g = [0.5 * v * (1.0 + _erf(v * _s2)) for v in flat]
+            return np.asarray(g, dtype=np.float64).reshape(x.shape)
+
+        def _ln_m(x, w, b, eps: float = 1e-5):
+            mu = x.mean(axis=-1, keepdims=True)
+            xc = x - mu
+            inv = 1.0 / np.sqrt((xc * xc).mean(axis=-1, keepdims=True) + eps)
+            return xc * inv * w + b
+
+        def _proj_m(prefix: str, mat, zone_id: int, extra=None):
+            h = mat @ nw[f"{prefix}.weight"].T + nw[f"{prefix}.bias"] + nw["zone_emb"][zone_id]
+            if extra is not None:
+                h = h + extra
+            return _ln_m(_gelu_m(h), nw[f"{prefix}_ln.weight"], nw[f"{prefix}_ln.bias"])
+
+        def _pow_bag_np(pairs_list):
+            out = np.zeros((len(pairs_list), d), dtype=np.float64)
+            if not self.has_pow_emb:
+                return out
+            ptbl = nw["pow_emb"]
+            for i, pairs in enumerate(pairs_list):
+                if not pairs:
+                    continue
+                idxs = [p[0] for p in pairs]
+                wts = np.asarray([p[1] for p in pairs], dtype=np.float64)
+                out[i] = (wts @ ptbl[idxs]) / math.sqrt(float(len(pairs)))
+            return out
+
+        parts = []
+        parts.append(_proj_m("ctx_proj", np.asarray([enc["ctx"]], dtype=np.float64), ZONE_CTX, _pow_bag_np([enc["ctx_pows"]])))
+        if enc["hand"]:
+            ce = nw["card_emb"][enc["hand_cids"]] if (self.use_card_emb and "card_emb" in nw) else None
+            parts.append(_proj_m("hand_proj", np.asarray(enc["hand"], dtype=np.float64), ZONE_HAND, ce))
+        for z_key, c_key, zid in (("draw", "draw_cids", ZONE_DRAW), ("disc", "disc_cids", ZONE_DISC), ("exh", "exh_cids", ZONE_EXH)):
+            if enc[z_key]:
+                ce = nw["card_emb"][enc[c_key]] if (self.use_card_emb and "card_emb" in nw) else None
+                parts.append(_proj_m("pile_proj", np.asarray(enc[z_key], dtype=np.float64), zid, ce))
+        if enc["relics"]:
+            re_ = nw["relic_emb"][enc["relic_rids"]] if (self.use_relic_emb and "relic_emb" in nw) else None
+            parts.append(_proj_m("relic_proj", np.asarray(enc["relics"], dtype=np.float64), ZONE_RELIC, re_))
+        if enc["orbs"]:
+            parts.append(_proj_m("orb_proj", np.asarray(enc["orbs"], dtype=np.float64), ZONE_ORB, None))
+        if enc["enemies"]:
+            parts.append(_proj_m("enemy_proj", np.asarray(enc["enemies"], dtype=np.float64), ZONE_ENEMY, _pow_bag_np(enc["enemy_pows"])))
+
+        seq = np.concatenate(parts, axis=0)
+        n_tok = seq.shape[0]
+        for li in range(self.n_layers):
+            ln1 = _ln_m(seq, nw[f"sab.{li}.ln1.weight"], nw[f"sab.{li}.ln1.bias"])
+            qkv = (ln1 @ nw[f"sab.{li}.qkv.weight"].T + nw[f"sab.{li}.qkv.bias"]).reshape(n_tok, 3, self.n_heads, hd)
+            q = qkv[:, 0].transpose(1, 0, 2)  # [H, L, hd]
+            k = qkv[:, 1].transpose(1, 0, 2)
+            v = qkv[:, 2].transpose(1, 0, 2)
+            scores = np.matmul(q, k.transpose(0, 2, 1)) * inv_sqrt_hd
+            scores = scores - scores.max(axis=-1, keepdims=True)
+            exps = np.exp(scores)
+            ws = exps / np.maximum(1e-12, exps.sum(axis=-1, keepdims=True))
+            ctx = np.matmul(ws, v).transpose(1, 0, 2).reshape(n_tok, d)
+            seq = seq + (ctx @ nw[f"sab.{li}.o.weight"].T + nw[f"sab.{li}.o.bias"])
+            ln2 = _ln_m(seq, nw[f"sab.{li}.ln2.weight"], nw[f"sab.{li}.ln2.bias"])
+            ff = _gelu_m(ln2 @ nw[f"sab.{li}.ff1.weight"].T + nw[f"sab.{li}.ff1.bias"])
+            seq = seq + (ff @ nw[f"sab.{li}.ff2.weight"].T + nw[f"sab.{li}.ff2.bias"])
+
+        seq = _ln_m(seq, nw["final_ln.weight"], nw["final_ln.bias"])
+        k_len = len(enc["cand_feats"])
+        h_ctx = np.broadcast_to(seq[0:1], (k_len, d))
+        h_card = seq[enc["cand_hand_pos"]]
+        tpos = enc["cand_tgt_pos"]
+        h_tgt = np.zeros((k_len, d), dtype=np.float64)
+        for k_i, tp in enumerate(tpos):
+            if tp >= 0:
+                h_tgt[k_i] = seq[tp]
+        af = np.asarray(enc["cand_feats"], dtype=np.float64)
+        if sym_te_win is not None and sym_te_hp is not None:
+            te_col = np.asarray([[sym_te_win.get(cid, 0.0), sym_te_hp.get(cid, 0.0)] for cid in cand_cids], dtype=np.float64)
+            af = np.concatenate([af, te_col], axis=-1)
+        cand_in = np.concatenate([h_card, h_tgt, h_ctx, h_card * h_tgt, af], axis=-1)
+        g = _gelu_m(cand_in @ nw["cand_fc1.weight"].T + nw["cand_fc1.bias"])
+        g = _ln_m(g, nw["cand_ln1.weight"], nw["cand_ln1.bias"])
+        u = g @ nw["u_head.weight"].T + nw["u_head.bias"]
+        dw = u[:, 0] - u[0, 0]
+        dh = u[:, 1] - u[0, 1]
+        if self.has_pair_skip:
+            sk = np.asarray(enc["cand_pair_skips"], dtype=np.float64)
+            sk_d = sk - sk[0:1]
+            dw = dw + sk_d @ nw["skip_win_w"]
+            dh = dh + sk_d @ nw["skip_hp_w"]
+        dw[0] = 0.0
+        dh[0] = 0.0
+        return dw.tolist(), dh.tolist()
 
     def _proj_tok(self, prefix: str, vec: Sequence[float], zone_id: int, extra_emb: Optional[Sequence[float]] = None) -> List[float]:
         w = self.w
@@ -855,6 +972,8 @@ class _SingleSetAttnNet:
         sym_te_hp: Optional[Dict[str, float]] = None,
     ) -> Tuple[List[float], List[float]]:
         """Returns `(delta_win[0..K-1], delta_hp[0..K-1])` with `delta[0] == 0.0`."""
+        if self._npw is not None:
+            return self._forward_deltas_np(enc, cand_cids, sym_te_win, sym_te_hp)
         w = self.w
         d = self.d_model
         pow_tbl = w["pow_emb"] if self.has_pow_emb else None
@@ -1012,6 +1131,41 @@ class CrnPairwiseSetAttnReranker:
                 sum_h[k] += dh[k]
         inv = 1.0 / float(len(self.models))
         return [x * inv for x in sum_w], [x * inv for x in sum_h]
+
+    def score_all_candidates(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        hand: Sequence[Dict[str, Any]],
+        hp_before: int,
+        max_hp: int,
+        rem_non_minion_hp: float,
+        room_type: str,
+        act: int,
+        round_num: int,
+        character: str = "",
+        energy: float = 0.0,
+        stars: float = 0.0,
+        turn_snapshot: Optional[Dict[str, Any]] = None,
+        obs_state: Optional[Dict[str, Any]] = None,
+    ) -> List[float]:
+        if len(candidates) < 2 or not isinstance(obs_state, dict):
+            return [0.0] * len(candidates)
+        fl = int((turn_snapshot or {}).get("floor") or ((obs_state.get("run") or {}).get("floor") or obs_state.get("floor") or 1))
+        dws, dhs = self.predict_all_deltas(
+            obs_state,
+            candidates,
+            character=character,
+            room_type=room_type,
+            act=act,
+            floor=fl,
+            round_num=round_num,
+            energy=energy,
+            stars=stars,
+            hp_before=hp_before,
+            max_hp=max_hp,
+        )
+        return [0.0] + [self.win_hp_weight * dws[k] - dhs[k] for k in range(1, len(candidates))]
 
     def pick_best_index(
         self,

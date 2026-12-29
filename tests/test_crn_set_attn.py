@@ -311,6 +311,31 @@ class TestCrnSetAttn(unittest.TestCase):
             bad = dict(art, schema_hash="0000000000000000")
             with self.assertRaises(ValueError):
                 sa.CrnPairwiseSetAttnReranker(bad)
+
+            # Blend wrapper combines inline components deterministically and preserves safety guards
+            blend_art = {
+                "schema": "crn_pairwise_blend_v1",
+                "tau": 100.0,
+                "eb_only": True,
+                "components": [
+                    {"weight": 0.6, "model": art},
+                    {"weight": 0.4, "model": art},
+                ],
+            }
+            blend = cr.build_crn_reranker(blend_art)
+            self.assertIsInstance(blend, cr.CrnPairwiseBlendReranker)
+            self.assertTrue(blend.needs_obs_state)
+            self.assertEqual(blend.top_k, 5)
+            idx_b, _ = blend.pick_best_index(
+                cands_lethal, hand=obs["hand"], hp_before=60, max_hp=100, rem_non_minion_hp=420.0,
+                room_type="boss", act=3, round_num=2, obs_state=live,
+            )
+            self.assertEqual(idx_b, 1)
+            idx_bm, _ = blend.pick_best_index(
+                cands, hand=obs["hand"], hp_before=60, max_hp=100, rem_non_minion_hp=420.0,
+                room_type="monster", act=3, round_num=2, obs_state=live, tau_override=-999.0,
+            )
+            self.assertEqual(idx_bm, 0)
         finally:
             os.unlink(tmp_path)
 
