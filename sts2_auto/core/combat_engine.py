@@ -10997,6 +10997,7 @@ def _beam_search_best_turn_action_impl(
 
     _ranked_fa: List[Dict[str, Any]] = []
     _top_cands_all: List[Dict[str, Any]] = []
+    _crn_diag: Optional[Dict[str, Any]] = None
     if _first_action_best is not None:
         _ranked_fa = sorted(
             _first_action_best.values(),
@@ -11038,7 +11039,7 @@ def _beam_search_best_turn_action_impl(
                         if not is_minion_enemy(hen)
                     )
                     _rr_snap = None
-                    if getattr(_crn_model, "trees", None):
+                    if getattr(_crn_model, "needs_turn_snapshot", False) or getattr(_crn_model, "trees", None):
                         try:
                             from . import combat_value as _cv_snap_mod
                             _rr_snap = _cv_snap_mod.extract_turn_snapshot_from_adapted_state(combat_state)
@@ -11058,13 +11059,25 @@ def _beam_search_best_turn_action_impl(
                         stars=float((player or {}).get("stars") or 0.0),
                         turn_snapshot=_rr_snap,
                     )
-                    if 0 < _rr_idx < len(_ranked_fa):
+                    _rr_flipped = 0 < _rr_idx < len(_ranked_fa)
+                    _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
+                    _crn_diag = {
+                        "applied": True,
+                        "flipped": bool(_rr_flipped),
+                        "chosen_idx": int(_rr_idx),
+                        "pred": round(float(_rr_pred), 4),
+                        "overrode_cv": _rr_overrode_cv,
+                    }
+                    if _rr_flipped:
+                        if _rr_overrode_cv:
+                            _cv_diag = dict(_cv_diag)
+                            _cv_diag["overridden_by_crn"] = True
                         _rr_nd = _ranked_fa[_rr_idx]
                         best_overall = _rr_nd
                         best_overall_score = float(_rr_nd.get("_score", best_overall_score))
                         best_overall_unblk = int(_rr_nd.get("_unblk") or 0)
             except Exception:
-                pass
+                _crn_diag = None
 
     if isinstance(_out_details, dict):
         _out_details.clear()
@@ -11077,6 +11090,7 @@ def _beam_search_best_turn_action_impl(
             "lethal_plan_steps": list(best_lethal_node.get("plan_steps") or []) if best_lethal_node is not None else [],
             "harvest_ctx": dict(harvest_ctx),
             "combat_value_diag": _cv_diag,
+            "crn_reranker_diag": _crn_diag,
         })
         if _capture_top_k > 0:
             _out_details["top_candidates"] = _top_cands_all[:_capture_top_k]

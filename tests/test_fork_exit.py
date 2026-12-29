@@ -304,6 +304,77 @@ class TestForkExit(unittest.TestCase):
         self.assertEqual(wsc["seed"], "REAL_SEED")
         self.assertEqual(sent[-1], {"cmd": "run_fast_greedy", "max_steps": 60})
 
+    def test_scenario_floor_and_extract_override_act_floor(self):
+        from scripts import headless_sampler as hs
+        self.assertEqual(fe._scenario_floor({"scenario_id": "ironclad_a3_eli_f40_abc", "floor": 42}), 42)
+        self.assertEqual(fe._scenario_floor({"scenario_id": "ironclad_a3_eli_f40_abc"}), 40)
+        self.assertEqual(fe._scenario_floor({"scenario_id": "ironclad_custom"}), 1)
+
+        raw = {
+            "decision": "combat_play",
+            "round": 1,
+            "energy": 3,
+            "context": {"act": 1, "floor": 1, "total_floor": 1, "room_type": "Elite", "encounter_id": "SOUL_NEXUS_ELITE"},
+            "player": {"hp": 50, "max_hp": 80, "block": 0, "powers": []},
+            "hand": [{"index": 0, "id": "CARD.STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "damage": 6, "description": "Deal 6 damage."}],
+            "enemies": [{"index": 0, "id": "SOUL_NEXUS", "name": "Soul Nexus", "hp": 120, "max_hp": 120, "block": 0, "intents": [{"type": "Attack", "damage": 10, "hits": 1}], "powers": []}],
+        }
+        adapted, _e, _p, _cmd, _bd = fe._extract_turn_decision_and_candidates(
+            raw, hs.CatalogHydrator({}), "Ironclad", 10, "SEED",
+            cards_played_this_turn=0, attacks_played_this_turn=0, top_k=0,
+            scenario_act=3, scenario_floor=40,
+        )
+        self.assertEqual(adapted["run"]["act"], 3)
+        self.assertEqual(adapted["run"]["floor"], 40)
+
+    def test_run_scenario_defers_label_write_until_action_succeeds(self):
+        import io
+        from unittest import mock
+
+        class _ErrCli:
+            def __init__(self):
+                self.calls = 0
+
+            def send(self, req):
+                self.calls += 1
+                if req.get("cmd") == "action":
+                    return {"type": "error", "message": "still in hand after action"}
+                return {"type": "ok"}
+
+        raw_play = {
+            "decision": "combat_play",
+            "round": 1,
+            "energy": 3,
+            "context": {"act": 1, "floor": 1, "room_type": "Elite", "encounter_id": "SOUL_NEXUS_ELITE"},
+            "player": {"hp": 50, "max_hp": 80, "block": 0, "powers": []},
+            "hand": [
+                {"index": 0, "id": "CARD.STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "damage": 6, "description": "Deal 6 damage."},
+                {"index": 1, "id": "CARD.DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": 1, "can_play": True, "target_type": "Self", "block": 5, "description": "Gain 5 Block."},
+            ],
+            "enemies": [{"index": 0, "id": "SOUL_NEXUS", "name": "Soul Nexus", "hp": 120, "max_hp": 120, "block": 0, "intents": [{"type": "Attack", "damage": 10, "hits": 1}], "powers": []}],
+        }
+        buf = io.StringIO()
+        sc = {"scenario_id": "ironclad_a3_eli_f40_abc", "character": "ironclad", "ascension": 10, "act": 3, "room_type": "elite", "encounter_id": "SOUL_NEXUS_ELITE", "seed": "S", "hp_before": 50, "max_hp": 80, "relics": [], "deck": []}
+        fake_crn = {
+            "summaries": [{"n": 16, "wins": 8, "wiped": 8, "aborted": 0, "truncated": 0, "errors": 0}],
+            "paired_vs_beam0": [],
+            "best_crn_idx": 0,
+            "chosen_idx": 0,
+            "flipped_from_beam0": False,
+        }
+        with (
+            mock.patch.object(fe, "_enter_scenario", return_value=raw_play),
+            mock.patch.object(fe, "_evaluate_candidates_crn", return_value=(fake_crn, 10.0, 16)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "still in hand after action"):
+                fe.run_scenario(
+                    _ErrCli(), sc, fe.hs.CatalogHydrator({}),
+                    mode="labels", top_k=3, rollouts=16, batch_size=1,
+                    min_win_margin=0.0, min_hp_margin=1.0, max_turns_per_fight=1,
+                    tag_counter=[0], label_fp=buf,
+                )
+        self.assertEqual(buf.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -327,6 +327,22 @@ def _build_safe_batch_cmd(
     return {"cmd": "exec_batch", "actions": actions}
 
 
+def _scenario_floor(sc: Dict[str, Any]) -> int:
+    r"""Resolve real scenario floor (`sc['floor']` or `_f(\d+)_` in `scenario_id`)."""
+    raw_fl = sc.get("floor")
+    if raw_fl is not None:
+        try:
+            fl = int(raw_fl)
+            if fl > 0:
+                return fl
+        except (TypeError, ValueError):
+            pass
+    sid = str(sc.get("scenario_id") or "")
+    import re as _re_fl
+    m = _re_fl.search(r"_f(\d+)_", sid)
+    return int(m.group(1)) if m else 1
+
+
 def _extract_turn_decision_and_candidates(
     raw_state: Dict[str, Any],
     hydrator: hs.CatalogHydrator,
@@ -338,6 +354,8 @@ def _extract_turn_decision_and_candidates(
     attacks_played_this_turn: int,
     top_k: int,
     capture_plan: bool = False,
+    scenario_act: Optional[int] = None,
+    scenario_floor: Optional[int] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, int], Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     """Run pure-heuristic `handle_combat` in dry-run intercept mode to get fallback action + Top-K Beam candidates."""
     adapted, ent_to_idx = hs.adapt_combat_state(
@@ -350,6 +368,10 @@ def _extract_turn_decision_and_candidates(
         cards_played_this_turn=cards_played_this_turn,
         attacks_played_this_turn=attacks_played_this_turn,
     )
+    if scenario_act is not None and int(scenario_act) > 0:
+        adapted["run"]["act"] = int(scenario_act)
+    if scenario_floor is not None and int(scenario_floor) > 0:
+        adapted["run"]["floor"] = int(scenario_floor)
     hand_list = adapted["player"].get("hand") or []
     captured: Dict[str, Any] = {"payload": None}
 
@@ -989,6 +1011,8 @@ def run_scenario(
             attacks_played = 0
 
         use_beam_cap = top_k if mode in ("exit_topk", "labels") else 0
+        sc_act = int(sc["act"])
+        sc_floor = _scenario_floor(sc)
         adapted, ent_to_idx, payload, fallback_cmd, b_details = _extract_turn_decision_and_candidates(
             state,
             hydrator,
@@ -998,12 +1022,15 @@ def run_scenario(
             cards_played_this_turn=cards_played,
             attacks_played_this_turn=attacks_played,
             top_k=use_beam_cap,
+            scenario_act=sc_act,
+            scenario_floor=sc_floor,
         )
         hand_list = adapted["player"].get("hand") or []
         last_hand_ids = [str(c.get("id") or "") for c in hand_list]
         last_adapted = adapted
         chosen_cmd = fallback_cmd
         chosen_card_idx: Optional[int] = int(payload["card_index"]) if payload.get("action") == "play_card" else None
+        pending_label_rec: Optional[Dict[str, Any]] = None
 
         cands = list(b_details.get("top_candidates") or [])
         can_fork = (
@@ -1042,14 +1069,20 @@ def run_scenario(
             fork_total_ms += f_ms
             fork_fights += n_fights
 
-            if label_fp is not None:
+            all_bad = bool(crn_res["summaries"]) and all(
+                (int(c.get("errors") or 0) + int(c.get("truncated") or 0) + int(c.get("aborted") or 0))
+                >= max(1, int(c.get("n") or 0))
+                for c in crn_res["summaries"]
+            )
+            if label_fp is not None and not all_bad:
                 snap = cv.extract_turn_snapshot_from_adapted_state(adapted)
-                rec = {
+                pending_label_rec = {
                     "record_type": "fork_crn_turn_labels",
                     "build_id": "v0.115.0",
                     "scenario_id": sc["scenario_id"],
                     "character": ch.upper(),
-                    "act": int(sc["act"]),
+                    "act": sc_act,
+                    "floor": sc_floor,
                     "room_type": str(sc["room_type"]),
                     "encounter_id": str(sc["encounter_id"]),
                     "round": r_num,
@@ -1066,9 +1099,6 @@ def run_scenario(
                     "chosen_idx": crn_res["chosen_idx"],
                     "flipped_from_beam0": crn_res["flipped_from_beam0"],
                 }
-                label_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                label_fp.flush()
-                labels_written += 1
 
             if mode == "exit_topk" and crn_res["flipped_from_beam0"]:
                 flipped_turns += 1
@@ -1083,6 +1113,10 @@ def run_scenario(
                 chosen_card_idx = int(payload["card_index"]) if payload.get("action") == "play_card" else None
             if resp.get("type") == "error":
                 raise RuntimeError(f"action error ({chosen_cmd}): {resp.get('message')}")
+        if label_fp is not None and pending_label_rec is not None:
+            label_fp.write(json.dumps(pending_label_rec, ensure_ascii=False) + "\n")
+            label_fp.flush()
+            labels_written += 1
         if chosen_cmd.get("action") == "play_card" and chosen_card_idx is not None:
             co = next((c for c in hand_list if int(c.get("index", -1)) == chosen_card_idx), None)
             cards_played += 1

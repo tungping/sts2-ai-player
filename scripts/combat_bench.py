@@ -510,6 +510,9 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                     cards_played_this_turn=cards_played_this_turn,
                     attacks_played_this_turn=attacks_played_this_turn,
                 )
+                # Sts2Headless `enter_room` keeps RunState at Act 1 Floor 1; restore real scenario metadata.
+                adapted["run"]["act"] = int(sc.get("act") or adapted["run"].get("act") or 1)
+                adapted["run"]["floor"] = int(sc.get("floor") or adapted["run"].get("floor") or 1)
                 hand_list = adapted["player"].get("hand") or []
                 last_hand_ids = [str(c.get("id") or "") for c in hand_list]
                 last_combat_adapted = adapted

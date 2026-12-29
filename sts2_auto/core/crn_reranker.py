@@ -22,7 +22,7 @@ _DEFAULT_ARTIFACT = os.path.join(
     "crn_reranker_v0.115.0.json",
 )
 
-_CACHE: Dict[str, Optional[Union["CrnPairwiseReranker", "CrnPairwiseGbdtReranker"]]] = {}
+_CACHE: Dict[str, Optional[Union["CrnPairwiseReranker", "CrnPairwiseGbdtReranker", "CrnPairwiseTwoHeadGbdtReranker"]]] = {}
 
 CHAR_MAP: Dict[str, float] = {
     "IRONCLAD": 0.0,
@@ -444,7 +444,202 @@ class CrnPairwiseGbdtReranker:
         return best_k, (0.0 if best_k == 0 else best_pred)
 
 
-def load_crn_reranker_from_file(path: str) -> Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker]:
+def build_rich_feature_names_v2(include_te: bool = True) -> List[str]:
+    names = build_rich_feature_names(include_te=False)
+    names.extend([
+        "floor",
+        "cur_block", "cur_excess_energy", "nt_block_pow", "nt_energy_pow", "nt_draw_pow",
+        "p_plating", "p_afterimage", "p_noxious_fumes", "p_envenom",
+        "p_intangible", "p_blur", "p_weak", "p_vuln", "p_frail",
+        "en_max_hp", "en_non_minion_cnt", "en_poison_sum", "en_doom_sum", "en_max_slippery",
+        "deck_poison_cnt", "potions_count",
+    ])
+    if include_te:
+        names.extend(["te_c0", "te_ck", "te_diff"])
+    return names
+
+
+def extract_rich_pair_features_v2(
+    c0_attr: Dict[str, Any],
+    ck_attr: Dict[str, Any],
+    *,
+    rank_beam: int,
+    character: str,
+    room_type: str,
+    act: int,
+    floor: int,
+    round_num: int,
+    hp_before: float,
+    max_hp: float,
+    energy: float,
+    stars: float,
+    turn_snapshot: Optional[Dict[str, Any]],
+) -> List[float]:
+    feats = extract_rich_pair_features(
+        c0_attr, ck_attr,
+        rank_beam=rank_beam,
+        character=character,
+        room_type=room_type,
+        act=act,
+        round_num=round_num,
+        hp_before=hp_before,
+        max_hp=max_hp,
+        energy=energy,
+        stars=stars,
+        turn_snapshot=turn_snapshot,
+    )
+    snap = turn_snapshot if isinstance(turn_snapshot, dict) else {}
+    pp = snap.get("player_powers") if isinstance(snap.get("player_powers"), dict) else {}
+    ds = snap.get("deck_summary") if isinstance(snap.get("deck_summary"), dict) else {}
+    enemies = [e for e in (snap.get("enemies") or []) if isinstance(e, dict)]
+    max_ehp = max((float(e.get("hp") or 0.0) for e in enemies), default=0.0)
+    non_min = sum(1 for e in enemies if not e.get("is_minion"))
+    tot_poi = sum(float(e.get("poison") or 0.0) for e in enemies)
+    tot_doom = sum(float(e.get("doom") or 0.0) for e in enemies)
+    max_slip = max((float(e.get("slippery") or 0.0) for e in enemies), default=0.0)
+    # Keep current block / excess energy (legacy snap keys) strictly separated from next-turn powers.
+    cur_blk = float(snap.get("next_turn_block") or 0.0)
+    cur_ex_ene = float(snap.get("next_turn_energy_bonus") or 0.0)
+    nt_blk_pw = float(pp.get("BLOCK_NEXT_TURN") or 0.0)
+    nt_ene_pw = float(pp.get("ENERGY_NEXT_TURN") or 0.0)
+    nt_drw_pw = float(pp.get("DRAW_CARDS_NEXT_TURN") or 0.0) + min(1.0, max(0.0, float(pp.get("CLARITY") or 0.0)))
+    feats.extend([
+        float(floor or snap.get("floor") or 1),
+        cur_blk, cur_ex_ene, nt_blk_pw, nt_ene_pw, nt_drw_pw,
+        float(pp.get("PLATING") or 0.0), float(pp.get("AFTERIMAGE") or 0.0),
+        float(pp.get("NOXIOUS_FUMES") or 0.0), float(pp.get("ENVENOM") or 0.0),
+        float(pp.get("INTANGIBLE") or 0.0), float(pp.get("BLUR") or 0.0),
+        float(pp.get("WEAK") or 0.0), float(pp.get("VULNERABLE") or 0.0), float(pp.get("FRAIL") or 0.0),
+        max_ehp, float(non_min), tot_poi, tot_doom, max_slip,
+        float(ds.get("deck_poison_cards") or 0.0),
+        float(snap.get("potions_count") or 0.0),
+    ])
+    return feats
+
+
+class CrnPairwiseTwoHeadGbdtReranker:
+    """Pure-stdlib pairwise two-head CRN GBDT (`ΔP_win` + `Δhp_loss`, optional `Δu` blend) with symmetric card TE."""
+
+    needs_turn_snapshot = True
+
+    def __init__(self, artifact: Dict[str, Any]) -> None:
+        if artifact.get("schema") != "crn_pairwise_twohead_gbdt_v1":
+            raise ValueError(f"Unsupported two-head GBDT reranker schema: {artifact.get('schema')}")
+        self.feature_names: Tuple[str, ...] = tuple(artifact.get("feature_names") or ())
+        self.trees_win: List[Any] = list(artifact.get("trees_win") or ())
+        self.trees_hp: List[Any] = list(artifact.get("trees_hp") or ())
+        self.trees_u: List[Any] = list(artifact.get("trees_u") or ())
+        self.win_scale: float = float(artifact.get("win_scale", 1.0))
+        self.hp_scale: float = float(artifact.get("hp_scale", 1.0))
+        self.u_scale: float = float(artifact.get("u_scale", 0.0))
+        self.win_hp_weight: float = float(artifact.get("win_hp_weight", 20.0))
+        self.twohead_weight: float = float(artifact.get("twohead_weight", 1.0))
+        self.u_blend_weight: float = float(artifact.get("u_blend_weight", 0.0))
+        self.tau: float = float(artifact.get("tau", 0.25))
+        self.eb_only: bool = bool(artifact.get("eb_only", True))
+        self.use_sym_te: bool = bool(artifact.get("use_sym_te", True))
+        self.sym_te_win: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_win") or {}).items()}
+        self.sym_te_hp: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_hp") or {}).items()}
+        self.sym_te_u: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_u") or {}).items()}
+
+    def _eval_ensemble(self, trees: Sequence[Any], feats: Sequence[float], scale: float) -> float:
+        if not trees:
+            return 0.0
+        s = 0.0
+        for tree in trees:
+            s += _eval_compact_tree(tree, feats)
+        return s * scale
+
+    def predict_components(
+        self,
+        base_feats: Sequence[float],
+        c0_id: str,
+        ck_id: str,
+    ) -> Tuple[float, float, float]:
+        if self.use_sym_te:
+            w0 = self.sym_te_win.get(c0_id, 0.0)
+            wk = self.sym_te_win.get(ck_id, 0.0)
+            h0 = self.sym_te_hp.get(c0_id, 0.0)
+            hk = self.sym_te_hp.get(ck_id, 0.0)
+            dw = self._eval_ensemble(self.trees_win, list(base_feats) + [w0, wk, wk - w0], self.win_scale)
+            dh = self._eval_ensemble(self.trees_hp, list(base_feats) + [h0, hk, hk - h0], self.hp_scale)
+            du = 0.0
+            if self.trees_u and self.u_blend_weight != 0.0:
+                u0 = self.sym_te_u.get(c0_id, 0.0)
+                uk = self.sym_te_u.get(ck_id, 0.0)
+                du = self._eval_ensemble(self.trees_u, list(base_feats) + [u0, uk, uk - u0], self.u_scale)
+        else:
+            dw = self._eval_ensemble(self.trees_win, base_feats, self.win_scale)
+            dh = self._eval_ensemble(self.trees_hp, base_feats, self.hp_scale)
+            du = self._eval_ensemble(self.trees_u, base_feats, self.u_scale) if (self.trees_u and self.u_blend_weight != 0.0) else 0.0
+        return dw, dh, du
+
+    def predict_score(self, base_feats: Sequence[float], c0_id: str, ck_id: str) -> float:
+        dw, dh, du = self.predict_components(base_feats, c0_id, ck_id)
+        return self.twohead_weight * (self.win_hp_weight * dw - dh) + self.u_blend_weight * du
+
+    def pick_best_index(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        hand: Sequence[Dict[str, Any]],
+        hp_before: int,
+        max_hp: int,
+        rem_non_minion_hp: float,
+        room_type: str,
+        act: int,
+        round_num: int,
+        tau_override: Optional[float] = None,
+        character: str = "",
+        energy: float = 0.0,
+        stars: float = 0.0,
+        turn_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, float]:
+        if len(candidates) < 2:
+            return 0, 0.0
+        if self.eb_only and str(room_type or "").lower() not in ("elite", "boss"):
+            return 0, 0.0
+        c0 = candidates[0]
+        if c0.get("is_lethal"):
+            return 0, 0.0
+        hand_by_idx = {int(c.get("index", -1)): c for c in hand if isinstance(c, dict)}
+        a0 = _cand_attrs(c0, hand_by_idx)
+        snap = turn_snapshot if isinstance(turn_snapshot, dict) else {}
+        fl = int(snap.get("floor") or 1)
+        tau = self.tau if tau_override is None else float(tau_override)
+        best_k = 0
+        best_pred = tau
+        for k in range(1, len(candidates)):
+            ck = candidates[k]
+            if ck.get("is_lethal"):
+                return k, 999.0
+            if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
+                continue
+            ak = _cand_attrs(ck, hand_by_idx)
+            if ak["cid"] == a0["cid"] and ak["upg"] == a0["upg"]:
+                continue
+            base_feats = extract_rich_pair_features_v2(
+                a0, ak,
+                rank_beam=k,
+                character=character,
+                room_type=room_type,
+                act=act,
+                floor=fl,
+                round_num=round_num,
+                hp_before=hp_before,
+                max_hp=max_hp,
+                energy=energy,
+                stars=stars,
+                turn_snapshot=snap,
+            )
+            pred = self.predict_score(base_feats, a0["cid"], ak["cid"])
+            if pred > best_pred:
+                best_pred = pred
+                best_k = k
+        return best_k, (0.0 if best_k == 0 else best_pred)
+
+
+def load_crn_reranker_from_file(path: str) -> Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker, CrnPairwiseTwoHeadGbdtReranker]:
     with open(path, "r", encoding="utf-8") as fp:
         artifact = json.load(fp)
     schema = artifact.get("schema")
@@ -452,10 +647,12 @@ def load_crn_reranker_from_file(path: str) -> Union[CrnPairwiseReranker, CrnPair
         return CrnPairwiseReranker(artifact)
     if schema == "crn_pairwise_gbdt_v1":
         return CrnPairwiseGbdtReranker(artifact)
+    if schema == "crn_pairwise_twohead_gbdt_v1":
+        return CrnPairwiseTwoHeadGbdtReranker(artifact)
     raise ValueError(f"Unsupported CRN reranker schema: {schema}")
 
 
-def load_active_crn_reranker() -> Optional[Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker]]:
+def load_active_crn_reranker() -> Optional[Union[CrnPairwiseReranker, CrnPairwiseGbdtReranker, CrnPairwiseTwoHeadGbdtReranker]]:
     """Load configured CRN reranker (enabled by default; set `STS2_CRN_RERANKER_ENABLED=0` to disable)."""
     if os.environ.get("STS2_CRN_RERANKER_ENABLED", "1") != "1":
         return None
