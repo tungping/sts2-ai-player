@@ -274,6 +274,36 @@ class TestForkExit(unittest.TestCase):
         self.assertEqual(outs[0].rounds, 5)
         self.assertEqual(meta["n"], 1)
 
+    def test_balance_scenarios_by_char_and_warmup_uses_dummy_seed(self):
+        scs = [
+            {"scenario_id": "d_b", "character": "defect", "room_type": "boss"},
+            {"scenario_id": "d_e", "character": "defect", "room_type": "elite"},
+            {"scenario_id": "f_b", "character": "fool", "room_type": "boss"},
+            {"scenario_id": "f_e", "character": "fool", "room_type": "elite"},
+            {"scenario_id": "i_b", "character": "ironclad", "room_type": "boss"},
+            {"scenario_id": "i_e", "character": "ironclad", "room_type": "elite"},
+        ]
+        bal = fe._balance_scenarios_by_char(scs)
+        self.assertEqual(
+            [r["scenario_id"] for r in bal],
+            ["d_b", "f_b", "i_b", "d_e", "f_e", "i_e"],
+        )
+
+        sent = []
+
+        class _WarmCli:
+            def send(self, req):
+                sent.append(req)
+                return {"type": "ok"}
+
+        wsc = {"scenario_id": "d_b", "character": "defect", "ascension": 10, "seed": "REAL_SEED", "hp_before": 50, "max_hp": 75, "gold": 100, "relics": [], "deck": [], "room_type": "boss", "encounter_id": "VANTOM_BOSS"}
+        elapsed = fe._warmup_scenario_jit(_WarmCli(), wsc, max_steps=60)
+        self.assertGreaterEqual(elapsed, 0.0)
+        self.assertEqual(sent[0]["cmd"], "start_run")
+        self.assertEqual(sent[0]["seed"], "JIT_WARMUP_DEFECT")
+        self.assertEqual(wsc["seed"], "REAL_SEED")
+        self.assertEqual(sent[-1], {"cmd": "run_fast_greedy", "max_steps": 60})
+
 
 if __name__ == "__main__":
     unittest.main()

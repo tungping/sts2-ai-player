@@ -850,6 +850,58 @@ def _enter_scenario(cli: fr.ForkHeadlessClient, sc: Dict[str, Any]) -> Dict[str,
     return st
 
 
+def _warmup_scenario_jit(
+    cli: fr.ForkHeadlessClient,
+    sc: Dict[str, Any],
+    *,
+    max_steps: int = 120,
+) -> float:
+    """Warm CLR/sts2.dll JIT in the parent process using a dummy seed before forking.
+
+    Uses only public scenario metadata (`character`, `relics`, `deck`, `encounter_id`)
+    and a synthetic seed (`JIT_WARMUP_<CHAR>`); the real `_enter_scenario` immediately
+    calls `CleanUp()` + `StartRun(real_seed)`. Returns elapsed ms.
+    """
+    t0 = time.perf_counter()
+    ch = str(sc["character"]).upper()
+    warmup_sc = dict(sc)
+    warmup_sc["seed"] = f"JIT_WARMUP_{ch}"
+    try:
+        _enter_scenario(cli, warmup_sc)
+        resp = cli.send({"cmd": "run_fast_greedy", "max_steps": int(max_steps)})
+        if resp.get("type") == "error":
+            print(f"[fork_exit] warmup_warn {sc.get('scenario_id')}: {resp.get('message')}", file=sys.stderr)
+    except Exception as exc:
+        print(f"[fork_exit] warmup_warn {sc.get('scenario_id')}: {exc}", file=sys.stderr)
+    return round((time.perf_counter() - t0) * 1000.0, 1)
+
+
+def _balance_scenarios_by_char(scenarios: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Interleave scenarios across characters & room types so workers avoid clustering heavy fights."""
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for sc in scenarios:
+        ch = str(sc.get("character") or "").lower()
+        buckets.setdefault(ch, []).append(sc)
+    for ch_rows in buckets.values():
+        bosses = [r for r in ch_rows if str(r.get("room_type") or "").lower() == "boss"]
+        others = [r for r in ch_rows if str(r.get("room_type") or "").lower() != "boss"]
+        interleaved: List[Dict[str, Any]] = []
+        for idx in range(max(len(bosses), len(others))):
+            if idx < len(bosses):
+                interleaved.append(bosses[idx])
+            if idx < len(others):
+                interleaved.append(others[idx])
+        buckets[ch_rows[0]["character"].lower() if ch_rows and ch_rows[0].get("character") else ""] = interleaved
+    out: List[Dict[str, Any]] = []
+    keys = sorted(buckets.keys())
+    max_len = max((len(v) for v in buckets.values()), default=0)
+    for idx in range(max_len):
+        for k in keys:
+            if idx < len(buckets[k]):
+                out.append(buckets[k][idx])
+    return out
+
+
 def run_scenario(
     cli: fr.ForkHeadlessClient,
     sc: Dict[str, Any],
@@ -868,11 +920,13 @@ def run_scenario(
     slim_state: bool = True,
     wave_timeout: float = 120.0,
     fast_greedy: bool = False,
+    warmup_jit: bool = False,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     ch = str(sc["character"]).lower()
     ch_title = ch.capitalize()
     asc = int(sc["ascension"])
+    warmup_ms = _warmup_scenario_jit(cli, sc) if warmup_jit else 0.0
     state = _enter_scenario(cli, sc)
 
     last_round = -1
@@ -1058,6 +1112,7 @@ def run_scenario(
         "flipped_turns": flipped_turns,
         "fork_fights": fork_fights,
         "fork_ms": round(fork_total_ms, 1),
+        "warmup_ms": warmup_ms,
         "labels_written": labels_written,
         "wall_sec": round(time.monotonic() - t0, 2),
         "human_died": bool(sc.get("human_died")),
@@ -1243,6 +1298,10 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                     cmd.append("--no-slim")
                 if getattr(args, "fast_greedy", False):
                     cmd.append("--fast-greedy")
+                if getattr(args, "warmup_jit", False):
+                    cmd.append("--warmup-jit")
+                if getattr(args, "no_warmup_jit", False):
+                    cmd.append("--no-warmup-jit")
                 print(f"[fork_exit] spawning worker {wi + 1}/{w_cnt} (scenarios={len(chunk)}, batch={args.batch_size})")
                 procs.append((wi, subprocess.Popen(cmd), out_w, lbl_w))
 
@@ -1326,6 +1385,8 @@ def main() -> int:
         p.add_argument("--no-batch", action="store_true", help="Deprecated no-op (exec_batch is disabled by default for exact Beam parity)")
         p.add_argument("--no-slim", action="store_true", help="Disable A1 slim_state card description deduplication")
         p.add_argument("--fast-greedy", action="store_true", help="Use in-process C# A2 fast_greedy rollout policy (skips Python/IPC inside child fights)")
+        p.add_argument("--warmup-jit", action="store_true", help="Warm sts2.dll JIT in parent via dummy-seed FastGreedy before each scenario (default ON with --fast-greedy)")
+        p.add_argument("--no-warmup-jit", action="store_true", help="Disable parent JIT warmup even when --fast-greedy is enabled")
         p.add_argument("--min-win-margin", type=float, default=0.0)
         p.add_argument("--min-hp-margin", type=float, default=1.0)
         p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked turns per fight (0=unlimited)")
@@ -1358,10 +1419,12 @@ def main() -> int:
     use_batch = bool(args.enable_batch and not args.no_batch)
     slim_state = not args.no_slim
     fast_greedy = bool(args.fast_greedy)
+    warmup_jit = bool((args.warmup_jit or fast_greedy) and not args.no_warmup_jit)
     print(
         f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} "
         f"workers={args.workers} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size} "
-        f"wave_timeout={args.wave_timeout} exec_batch={use_batch} slim_state={slim_state} fast_greedy={fast_greedy}"
+        f"wave_timeout={args.wave_timeout} exec_batch={use_batch} slim_state={slim_state} "
+        f"fast_greedy={fast_greedy} warmup_jit={warmup_jit}"
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     label_path = args.out if args.cmd == "labels" else args.dump_labels
@@ -1369,7 +1432,7 @@ def main() -> int:
         os.makedirs(os.path.dirname(os.path.abspath(label_path)), exist_ok=True)
 
     if args.workers > 1 and len(scenarios) > 1:
-        return _run_parallel_workers(args, scenarios)
+        return _run_parallel_workers(args, _balance_scenarios_by_char(scenarios))
     if not scenarios:
         if args.cmd == "eval":
             print(f"[fork_exit] PAIRED SUMMARY: {json.dumps(summarize_paired_eval(eval_rows), ensure_ascii=False)}")
@@ -1404,9 +1467,15 @@ def main() -> int:
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
+                            warmup_jit=warmup_jit,
                         )
                         _append_done_id(args.out, sc["scenario_id"])
-                        print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} forked={res['forked_turns']} fights={res['fork_fights']} labels={res['labels_written']} wall={res['wall_sec']}s")
+                        ms_fi = (res["fork_ms"] / res["fork_fights"]) if res["fork_fights"] else 0.0
+                        print(
+                            f"[{i}/{len(scenarios)}] {sc['scenario_id']} forked={res['forked_turns']} "
+                            f"fights={res['fork_fights']} fork_s={res['fork_ms']/1000:.2f} ({ms_fi:.0f}ms/fi) "
+                            f"warm_s={res['warmup_ms']/1000:.2f} labels={res['labels_written']} wall={res['wall_sec']}s"
+                        )
                     except Exception as exc:
                         print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} ERROR: {exc}", file=sys.stderr)
                 else:
@@ -1425,6 +1494,7 @@ def main() -> int:
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
+                            warmup_jit=warmup_jit,
                         )
                         re_ = run_scenario(
                             cli, sc, hydrator,
@@ -1441,18 +1511,21 @@ def main() -> int:
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
+                            warmup_jit=False,
                         )
                         for r in (rb, re_):
                             eval_rows.append(r)
                             if out_fp is not None:
                                 out_fp.write(json.dumps(r, ensure_ascii=False) + "\n")
                                 out_fp.flush()
+                        ms_fi = (re_["fork_ms"] / re_["fork_fights"]) if re_["fork_fights"] else 0.0
                         print(
                             f"[{i}/{len(scenarios)}] {sc['scenario_id']} "
                             f"base={'DEAD' if rb['died'] else rb['hp_loss']} vs "
                             f"exit={'DEAD' if re_['died'] else re_['hp_loss']} "
                             f"flips={re_['flipped_turns']}/{re_['forked_turns']} "
-                            f"fights={re_['fork_fights']} wall={re_['wall_sec']}s"
+                            f"fights={re_['fork_fights']} fork_s={re_['fork_ms']/1000:.2f} ({ms_fi:.0f}ms/fi) "
+                            f"warm_s={rb['warmup_ms']/1000:.2f} wall={re_['wall_sec']}s"
                         )
                     except Exception as exc:
                         print(f"[{i}/{len(scenarios)}] {sc['scenario_id']} ERROR: {exc}", file=sys.stderr)
