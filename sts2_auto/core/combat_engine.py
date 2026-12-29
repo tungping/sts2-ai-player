@@ -10869,7 +10869,7 @@ def _beam_search_best_turn_action_impl(
             _crn_model = _crn_mod.load_active_crn_reranker()
         except Exception:
             _crn_model = None
-    _capture_top_k_eff = max(_capture_top_k, 3) if _crn_model is not None else _capture_top_k
+    _capture_top_k_eff = max(_capture_top_k, int(getattr(_crn_model, "top_k", 3) or 3)) if _crn_model is not None else _capture_top_k
     _first_action_best: Optional[Dict[Any, Dict[str, Any]]] = {} if _capture_top_k_eff > 0 else None
     _cv_model = None
     _cv_leaf_pool: Optional[Dict[Any, Dict[str, Any]]] = None
@@ -11101,6 +11101,7 @@ def _beam_search_best_turn_action_impl(
                         energy=float((player or {}).get("energy") or 0.0),
                         stars=float((player or {}).get("stars") or 0.0),
                         turn_snapshot=_rr_snap,
+                        obs_state=(combat_state if getattr(_crn_model, "needs_obs_state", False) else None),
                     )
                     _rr_flipped = 0 < _rr_idx < len(_ranked_fa)
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))

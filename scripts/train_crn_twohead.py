@@ -192,6 +192,8 @@ def main() -> int:
     ap.add_argument("--seeds", default="42")
     ap.add_argument("--tau", type=float, default=0.25)
     ap.add_argument("--eb-only", action="store_true")
+    ap.add_argument("--use-obs-v3", action="store_true", help="Append 42 live-observable v3 hand/pile/relic/intent/target features (requires obs_state in labels)")
+    ap.add_argument("--top-k", type=int, default=3, help="Runtime Beam top-K candidates to evaluate (stored in artifact)")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -212,6 +214,8 @@ def main() -> int:
                 if str(r.get("room_type") or "").lower() not in want_rooms:
                     continue
                 if not _is_clean_row(r):
+                    continue
+                if args.use_obs_v3 and not isinstance(r.get("obs_state"), dict):
                     continue
                 key = (r.get("scenario_id"), r.get("round"), r.get("decision_idx"))
                 if key in seen_keys:
@@ -254,6 +258,17 @@ def main() -> int:
                 stars=float(r.get("stars") if r.get("stars") is not None else (snap.get("player_stars") or 0.0)),
                 turn_snapshot=snap,
             )
+            if args.use_obs_v3:
+                obs = r.get("obs_state") if isinstance(r.get("obs_state"), dict) else {}
+                hand_by_idx = {int(c.get("index", -1)): c for c in (obs.get("hand") or []) if isinstance(c, dict)}
+                feats.extend(
+                    cr.extract_obs_v3_features(
+                        c0, ck,
+                        hand_by_idx=hand_by_idx,
+                        obs_state=obs,
+                        hp_before=hp_b,
+                    )
+                )
             X_list.append(feats)
             c0_list.append(a0["cid"])
             ck_list.append(ak["cid"])
@@ -335,8 +350,10 @@ def main() -> int:
         "rooms": sorted(want_rooms),
         "clean_rows": len(rows),
         "pairs": int(len(X_base)),
-        "feature_names": cr.build_rich_feature_names_v2(include_te=True),
+        "feature_names": (cr.build_rich_feature_names_v3(include_te=True) if args.use_obs_v3 else cr.build_rich_feature_names_v2(include_te=True)),
         "use_sym_te": True,
+        "use_obs_v3": bool(args.use_obs_v3),
+        "top_k": int(args.top_k),
         "m_smooth": float(args.m_smooth),
         "seeds": seeds,
         "hp_obj": args.hp_obj,

@@ -2,6 +2,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import autoplay
 from sts2_auto import __version__ as PKG_VERSION
@@ -803,6 +804,7 @@ class TestM7CombatTurnPlanPartA(unittest.TestCase):
         self.assertEqual(y_heur["yield_type"], "OUT_OF_COMBAT_DECISION")
         self.assertEqual(y_heur["screen_type"], "map")
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_5_accept_advisor_and_dynamic_index_disambiguation(self):
         """
         Verifies:

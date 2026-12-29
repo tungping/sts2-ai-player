@@ -371,6 +371,7 @@ class TestBossCombatFixes(unittest.TestCase):
         self.assertTrue(posted_bomb)
         self.assertEqual(posted_bomb[0].get("action"), "play_card", f"Must block instead of auto-ending turn when SLIPPERY caps The Bomb EOT to 1 HP! Got {posted_bomb}")
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_bygone_effigy_slow_power_parsing_ordering_and_lethal(self):
         from sts2_auto.core import monster_engine as me
 

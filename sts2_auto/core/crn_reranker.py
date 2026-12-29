@@ -517,6 +517,236 @@ def extract_rich_pair_features_v2(
     return feats
 
 
+def build_obs_v3_feature_names() -> List[str]:
+    return [
+        "obs_inc_dmg", "obs_inc_hits", "obs_inc_max_single", "obs_inc_dmg_frac_hp",
+        "obs_en_atk_cnt", "obs_en_non_atk_cnt", "obs_en_util_cnt",
+        "obs_hand_sz", "obs_hand_play_cnt", "obs_hand_atk_cnt", "obs_hand_skl_cnt",
+        "obs_hand_pow_cnt", "obs_hand_zero_cnt", "obs_hand_def_cnt", "obs_hand_strk_cnt",
+        "obs_hand_bad_cnt", "obs_hand_unplay_cnt",
+        "obs_draw_sz", "obs_disc_sz", "obs_exh_sz",
+        "obs_draw_bad_ratio", "obs_draw_pow_cnt", "obs_draw_atk_ratio",
+        "obs_cards_played", "obs_atks_played",
+        "obs_rel_pen_nib_rdy", "obs_rel_nunchaku_near", "obs_rel_happy_flower_nxt",
+        "obs_rel_ice_cream", "obs_rel_mummified",
+        "c0_stat_dmg", "ck_stat_dmg", "d_stat_dmg",
+        "c0_stat_blk", "ck_stat_blk", "d_stat_blk",
+        "c0_tgt_hp_frac", "ck_tgt_hp_frac",
+        "c0_tgt_inc_dmg", "ck_tgt_inc_dmg",
+        "c0_tgt_is_minion", "ck_tgt_is_minion",
+    ]
+
+
+def build_rich_feature_names_v3(include_te: bool = True) -> List[str]:
+    names = build_rich_feature_names_v2(include_te=False)
+    names.extend(build_obs_v3_feature_names())
+    if include_te:
+        names.extend(["te_c0", "te_ck", "te_diff"])
+    return names
+
+
+def _enemy_intent_totals(enemy: Dict[str, Any]) -> Tuple[float, float, bool, bool]:
+    dmg = 0.0
+    hits = 0.0
+    has_atk = False
+    has_util = False
+    for it in (enemy.get("intents") or ()):
+        if not isinstance(it, dict):
+            continue
+        tp = str(it.get("type") or "").lower()
+        if "attack" in tp:
+            has_atk = True
+            h = float(max(1, int(it.get("hits") or 1)))
+            if it.get("total_damage") is not None:
+                d = float(max(0, int(it.get("total_damage") or 0)))
+            else:
+                d = float(max(0, int(it.get("damage") or 0))) * h
+            dmg += d
+            hits += h
+        elif tp:
+            has_util = True
+    return dmg, hits, has_atk, has_util
+
+
+def _card_live_dmg_blk(card: Optional[Dict[str, Any]], target_idx: Optional[int]) -> Tuple[float, float]:
+    if not isinstance(card, dict):
+        return 0.0, 0.0
+    stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    blk = float(stats.get("calculatedblock") or stats.get("block") or 0.0)
+    dmg = 0.0
+    dbt = card.get("damage_by_target")
+    if isinstance(dbt, list) and dbt:
+        chosen = None
+        if target_idx is not None:
+            chosen = next((r for r in dbt if isinstance(r, dict) and int(r.get("target_index", -1)) == target_idx), None)
+        if chosen is not None:
+            dmg = float(chosen.get("total_damage") if chosen.get("total_damage") is not None else (chosen.get("damage") or 0.0))
+        else:
+            dmg = max(
+                float(r.get("total_damage") if r.get("total_damage") is not None else (r.get("damage") or 0.0))
+                for r in dbt if isinstance(r, dict)
+            )
+    else:
+        dmg = float(stats.get("calculateddamage") or stats.get("damage") or 0.0)
+    return max(0.0, dmg), max(0.0, blk)
+
+
+def extract_obs_v3_features(
+    c0: Dict[str, Any],
+    ck: Dict[str, Any],
+    *,
+    hand_by_idx: Dict[int, Dict[str, Any]],
+    obs_state: Optional[Dict[str, Any]],
+    hp_before: float,
+) -> List[float]:
+    if not isinstance(obs_state, dict):
+        return [0.0] * len(build_obs_v3_feature_names())
+
+    player = obs_state.get("player") if isinstance(obs_state.get("player"), dict) else {}
+    battle = obs_state.get("battle") if isinstance(obs_state.get("battle"), dict) else {}
+    hand_src = obs_state["hand"] if "hand" in obs_state else (player.get("hand") or ())
+    draw_src = obs_state["draw_pile"] if "draw_pile" in obs_state else (player.get("draw_pile") or ())
+    disc_src = obs_state["discard_pile"] if "discard_pile" in obs_state else (player.get("discard_pile") or ())
+    exh_src = obs_state["exhaust_pile"] if "exhaust_pile" in obs_state else (player.get("exhaust_pile") or ())
+    relics_src = obs_state["relics"] if "relics" in obs_state else (player.get("relics") or ())
+    enemies_src = obs_state["enemies"] if "enemies" in obs_state else (battle.get("enemies") or ())
+
+    alive_en = [
+        e for e in enemies_src
+        if isinstance(e, dict) and not e.get("is_dead") and int(e.get("hp") or 0) > 0
+    ]
+    inc_dmg = 0.0
+    inc_hits = 0.0
+    inc_max = 0.0
+    en_atk_cnt = 0.0
+    en_non_atk_cnt = 0.0
+    en_util_cnt = 0.0
+    max_nm_hp = 1.0
+    en_by_ent: Dict[str, Tuple[Dict[str, Any], float, bool]] = {}
+    for e in alive_en:
+        ed, eh, has_a, has_u = _enemy_intent_totals(e)
+        inc_dmg += ed
+        inc_hits += eh
+        if ed > inc_max:
+            inc_max = ed
+        if has_a:
+            en_atk_cnt += 1.0
+        else:
+            en_non_atk_cnt += 1.0
+        if has_u:
+            en_util_cnt += 1.0
+        pws = e.get("powers") or e.get("status") or ()
+        is_m = bool(e.get("is_minion")) or any(
+            isinstance(pw, dict) and str(pw.get("id") or "").upper() in ("MINION", "ILLUSION", "SUMMON")
+            for pw in pws
+        )
+        ehp = float(max(0, int(e.get("hp") or 0)))
+        if not is_m and ehp > max_nm_hp:
+            max_nm_hp = ehp
+        ent_id = str(e.get("entity_id") or "")
+        if ent_id:
+            en_by_ent[ent_id] = (e, ed, is_m)
+
+    hand_sz = 0.0
+    hand_play = 0.0
+    hand_atk = 0.0
+    hand_skl = 0.0
+    hand_pow = 0.0
+    hand_zero = 0.0
+    hand_def = 0.0
+    hand_strk = 0.0
+    hand_bad = 0.0
+    hand_unplay = 0.0
+    for c in hand_src:
+        if not isinstance(c, dict):
+            continue
+        hand_sz += 1.0
+        ct = str(c.get("type") or "")
+        cid = _norm_cid(c.get("id"))
+        if c.get("can_play", True):
+            hand_play += 1.0
+        else:
+            hand_unplay += 1.0
+        if ct == "Attack":
+            hand_atk += 1.0
+        elif ct == "Skill":
+            hand_skl += 1.0
+        elif ct == "Power":
+            hand_pow += 1.0
+        elif ct in ("Status", "Curse"):
+            hand_bad += 1.0
+        if cid.startswith("DEFEND_"):
+            hand_def += 1.0
+        elif cid.startswith("STRIKE_"):
+            hand_strk += 1.0
+        if _parse_cost(c.get("cost"), 1.0) == 0.0 and str(c.get("cost") or "").upper() != "X":
+            hand_zero += 1.0
+
+    draw_list = [c for c in draw_src if isinstance(c, dict)]
+    draw_sz = float(len(draw_list))
+    disc_sz = float(sum(1 for c in disc_src if isinstance(c, dict)))
+    exh_sz = float(sum(1 for c in exh_src if isinstance(c, dict)))
+    draw_bad = sum(1 for c in draw_list if str(c.get("type") or "") in ("Status", "Curse"))
+    draw_pow = sum(1 for c in draw_list if str(c.get("type") or "") == "Power")
+    draw_atk = sum(1 for c in draw_list if str(c.get("type") or "") == "Attack")
+    draw_bad_r = (float(draw_bad) / draw_sz) if draw_sz > 0.0 else 0.0
+    draw_atk_r = (float(draw_atk) / draw_sz) if draw_sz > 0.0 else 0.0
+
+    cards_pl = float(player.get("cards_played_this_turn") or battle.get("cards_played_this_turn") or 0.0)
+    atks_pl = float(player.get("attacks_played_this_turn") or 0.0)
+
+    pen_nib_rdy = 0.0
+    nunchaku_near = 0.0
+    hf_nxt = 0.0
+    has_ice = 0.0
+    has_mum = 0.0
+    for rl in relics_src:
+        if not isinstance(rl, dict):
+            continue
+        rid = str(rl.get("id") or "").upper()
+        cnt = rl.get("counter")
+        if rid == "PEN_NIB" and cnt is not None and int(cnt) == 9:
+            pen_nib_rdy = 1.0
+        elif rid == "NUNCHAKU" and cnt is not None and int(cnt) >= 8:
+            nunchaku_near = 1.0
+        elif rid == "HAPPY_FLOWER" and cnt is not None and int(cnt) == 2:
+            hf_nxt = 1.0
+        elif rid == "ICE_CREAM":
+            has_ice = 1.0
+        elif rid == "MUMMIFIED_HAND":
+            has_mum = 1.0
+
+    def _cand_tgt_feats(cand: Dict[str, Any]) -> Tuple[float, float, float, Optional[int]]:
+        tgt = str(cand.get("target") or "")
+        info = en_by_ent.get(tgt)
+        if info is None:
+            return 0.0, 0.0, 0.0, None
+        en_obj, en_inc, en_m = info
+        return (
+            float(max(0, int(en_obj.get("hp") or 0))) / max_nm_hp,
+            en_inc,
+            1.0 if en_m else 0.0,
+            int(en_obj.get("index", 0)),
+        )
+
+    c0_thp, c0_tinc, c0_tmin, c0_tidx = _cand_tgt_feats(c0)
+    ck_thp, ck_tinc, ck_tmin, ck_tidx = _cand_tgt_feats(ck)
+    c0_dmg, c0_blk = _card_live_dmg_blk(hand_by_idx.get(int(c0.get("card_index", -1))), c0_tidx)
+    ck_dmg, ck_blk = _card_live_dmg_blk(hand_by_idx.get(int(ck.get("card_index", -1))), ck_tidx)
+
+    return [
+        inc_dmg, inc_hits, inc_max, inc_dmg / max(1.0, float(hp_before or 1.0)),
+        en_atk_cnt, en_non_atk_cnt, en_util_cnt,
+        hand_sz, hand_play, hand_atk, hand_skl, hand_pow, hand_zero, hand_def, hand_strk, hand_bad, hand_unplay,
+        draw_sz, disc_sz, exh_sz, draw_bad_r, float(draw_pow), draw_atk_r,
+        cards_pl, atks_pl,
+        pen_nib_rdy, nunchaku_near, hf_nxt, has_ice, has_mum,
+        c0_dmg, ck_dmg, ck_dmg - c0_dmg,
+        c0_blk, ck_blk, ck_blk - c0_blk,
+        c0_thp, ck_thp, c0_tinc, ck_tinc, c0_tmin, ck_tmin,
+    ]
+
+
 class CrnPairwiseTwoHeadGbdtReranker:
     """Pure-stdlib pairwise two-head CRN GBDT (`ΔP_win` + `Δhp_loss`, optional `Δu` blend) with symmetric card TE."""
 
@@ -538,6 +768,9 @@ class CrnPairwiseTwoHeadGbdtReranker:
         self.tau: float = float(artifact.get("tau", 0.25))
         self.eb_only: bool = bool(artifact.get("eb_only", True))
         self.use_sym_te: bool = bool(artifact.get("use_sym_te", True))
+        self.use_obs_v3: bool = bool(artifact.get("use_obs_v3", False))
+        self.needs_obs_state: bool = self.use_obs_v3
+        self.top_k: int = int(artifact.get("top_k", 3))
         self.sym_te_win: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_win") or {}).items()}
         self.sym_te_hp: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_hp") or {}).items()}
         self.sym_te_u: Dict[str, float] = {str(k): float(v) for k, v in (artifact.get("sym_te_u") or {}).items()}
@@ -594,6 +827,7 @@ class CrnPairwiseTwoHeadGbdtReranker:
         energy: float = 0.0,
         stars: float = 0.0,
         turn_snapshot: Optional[Dict[str, Any]] = None,
+        obs_state: Optional[Dict[str, Any]] = None,
     ) -> Tuple[int, float]:
         if len(candidates) < 2:
             return 0, 0.0
@@ -632,6 +866,15 @@ class CrnPairwiseTwoHeadGbdtReranker:
                 stars=stars,
                 turn_snapshot=snap,
             )
+            if self.use_obs_v3:
+                base_feats.extend(
+                    extract_obs_v3_features(
+                        c0, ck,
+                        hand_by_idx=hand_by_idx,
+                        obs_state=obs_state,
+                        hp_before=hp_before,
+                    )
+                )
             pred = self.predict_score(base_feats, a0["cid"], ak["cid"])
             if pred > best_pred:
                 best_pred = pred

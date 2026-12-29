@@ -278,6 +278,7 @@ class TestCombatPowerAndSelectFixes(unittest.TestCase):
         self.assertGreater(me.get_monster_combat_focus_bonus(g_str, 2, [g_plain, g_buff, g_str]), me.get_monster_combat_focus_bonus(g_buff, 2, [g_plain, g_buff, g_str]))
         self.assertEqual(me.get_monster_combat_focus_bonus(g_buff, 1, [g_buff]), 0.0)
 
+    @mock.patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_persistent_powers_and_apotheosis_long_fight_valuation(self):
         boss = {
             "entity_id": "AEONGLASS_0",

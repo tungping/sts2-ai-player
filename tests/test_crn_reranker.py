@@ -263,6 +263,55 @@ class TestCrnReranker(unittest.TestCase):
         self.assertEqual(idx_e, 1)
         self.assertAlmostEqual(pred_e, 20.0 * 0.05 - (-1.0), places=6)
 
+    def test_obs_v3_train_serve_parity_and_default_bundle_loads(self):
+        from scripts import fork_exit as fe
+        adapted = {
+            "state_type": "elite",
+            "run": {"act": 2, "floor": 24, "ascension": 10},
+            "player": {
+                "character": "IRONCLAD", "hp": 50, "max_hp": 80, "block": 0, "energy": 3, "max_energy": 3, "stars": 0,
+                "cards_played_this_turn": 1, "attacks_played_this_turn": 1,
+                "relics": [{"id": "PEN_NIB", "counter": 9}, {"id": "NUNCHAKU", "counter": 8}, {"id": "HAPPY_FLOWER", "counter": 2}, {"id": "ICE_CREAM"}, {"id": "MUMMIFIED_HAND"}],
+                "hand": [
+                    {"index": 0, "id": "BASH", "upgraded": False, "cost": 2, "type": "Attack", "target_type": "AnyEnemy", "can_play": True, "stats": {"damage": 16}, "damage_by_target": [{"target_index": 0, "damage": 16}]},
+                    {"index": 1, "id": "DEFEND_IRONCLAD", "upgraded": False, "cost": 1, "type": "Skill", "target_type": "Self", "can_play": True, "stats": {"block": 5}},
+                ],
+                "draw_pile": [{"id": "STRIKE_IRONCLAD", "type": "Attack", "cost": 1}, {"id": "WOUND", "type": "Status", "cost": 0}, {"id": "INFLAME", "type": "Power", "cost": 1}],
+                "discard_pile": [{"id": "SHRUG_IT_OFF", "type": "Skill", "cost": 1}],
+                "exhaust_pile": [{"id": "ASCENDERS_BANE", "type": "Curse", "cost": 0}],
+            },
+            "battle": {
+                "round": 2, "room_type": "elite",
+                "enemies": [{"index": 0, "entity_id": "KNIGHT_0", "id": "KNIGHT", "hp": 90, "max_hp": 110, "block": 0, "intents": [{"type": "Attack", "damage": 8, "hits": 2, "total_damage": 16}], "powers": []}],
+            },
+        }
+        obs = fe.extract_full_obs_state(adapted, cards_played_this_turn=1, attacks_played_this_turn=1)
+        c0 = {"card_index": 0, "target": "KNIGHT_0"}
+        ck = {"card_index": 1, "target": None}
+        h_live = {c["index"]: c for c in adapted["player"]["hand"]}
+        h_obs = {c["index"]: c for c in obs["hand"]}
+        f_live = cr.extract_obs_v3_features(c0, ck, hand_by_idx=h_live, obs_state=adapted, hp_before=50)
+        f_obs = cr.extract_obs_v3_features(c0, ck, hand_by_idx=h_obs, obs_state=obs, hp_before=50)
+        self.assertEqual(len(f_live), len(cr.build_obs_v3_feature_names()))
+        self.assertEqual(f_live, f_obs)
+        # Default promoted R21 obs_v3 bundle loads cleanly and matches feature count
+        art_path = os.path.join(PROJECT_DIR, "sts2_auto", "data", "crn_reranker_v0.115.0.json")
+        mdl = cr.load_crn_reranker_from_file(art_path)
+        self.assertTrue(getattr(mdl, "use_obs_v3", False))
+        self.assertTrue(getattr(mdl, "needs_obs_state", False))
+        self.assertEqual(len(mdl.feature_names), len(cr.build_rich_feature_names_v3(include_te=True)))
+        idx, _pred = mdl.pick_best_index(
+            [
+                {"card_index": 0, "card_id": "BASH", "card_type": "Attack", "cost": 2, "upgraded": False, "beam_score": 10.0, "est_unblk": 16, "target": "KNIGHT_0", "trace": ["Bash"]},
+                {"card_index": 1, "card_id": "DEFEND_IRONCLAD", "card_type": "Skill", "cost": 1, "upgraded": False, "beam_score": 8.0, "est_unblk": 11, "target": None, "trace": ["Defend"]},
+            ],
+            hand=adapted["player"]["hand"], hp_before=50, max_hp=80, rem_non_minion_hp=90.0,
+            room_type="elite", act=2, round_num=2, character="IRONCLAD", energy=3.0, stars=0.0,
+            turn_snapshot={"floor": 24, "enemies": adapted["battle"]["enemies"], "player_powers": {}, "deck_summary": {}},
+            obs_state=adapted,
+        )
+        self.assertIn(idx, (0, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

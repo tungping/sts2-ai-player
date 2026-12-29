@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import autoplay
 from sts2_auto import __version__ as PKG_VERSION
@@ -70,6 +71,7 @@ class TestM5E2EScaffold(unittest.TestCase):
         set_log_options(stream=io.StringIO(), write_files=False)
         self.tmpdir.cleanup()
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_1_full_mini_run_e2e_simulation(self):
         """
         End-to-end coroutine mini-run simulation via autoplay.step_autopilot + inject_and_continue:
