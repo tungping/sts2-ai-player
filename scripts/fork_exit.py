@@ -1173,6 +1173,7 @@ def run_scenario(
     min_hp_margin: float,
     max_turns_per_fight: int,
     tag_counter: List[int],
+    max_forks_per_round: int = 0,
     label_fp: Optional[Any] = None,
     turn_start_fp: Optional[Any] = None,
     use_batch: bool = False,
@@ -1199,6 +1200,7 @@ def run_scenario(
     steps = 0
     decision_idx = 0
     forked_turns = 0
+    forks_this_round = 0
     flipped_turns = 0
     fork_total_ms = 0.0
     fork_fights = 0
@@ -1248,6 +1250,7 @@ def run_scenario(
             last_round = r_num
             cards_played = 0
             attacks_played = 0
+            forks_this_round = 0
 
         use_beam_cap = top_k if mode in ("exit_topk", "labels") else 0
         sc_act = int(sc["act"])
@@ -1284,10 +1287,12 @@ def run_scenario(
             and len(cands) >= 2
             and not bool(b_details.get("has_guaranteed_lethal"))
             and (max_turns_per_fight <= 0 or forked_turns < max_turns_per_fight)
+            and (max_forks_per_round <= 0 or forks_this_round < max_forks_per_round)
         )
         if can_fork:
             decision_idx += 1
             forked_turns += 1
+            forks_this_round += 1
             seeds = _derive_crn_seeds(sc["scenario_id"], r_num, decision_idx, rollouts)
             crn_res, f_ms, n_fights = _evaluate_candidates_crn(
                 cli,
@@ -1605,6 +1610,7 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                     "--min-win-margin", str(args.min_win_margin),
                     "--min-hp-margin", str(args.min_hp_margin),
                     "--max-turns-per-fight", str(args.max_turns_per_fight),
+                    "--max-forks-per-round", str(args.max_forks_per_round),
                     "--dotnet-bin", args.dotnet_bin,
                     "--out", out_w,
                 ]
@@ -1719,7 +1725,8 @@ def main() -> int:
         p.add_argument("--no-warmup-jit", action="store_true", help="Disable parent JIT warmup even when --fast-greedy is enabled")
         p.add_argument("--min-win-margin", type=float, default=0.0)
         p.add_argument("--min-hp-margin", type=float, default=1.0)
-        p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked turns per fight (0=unlimited)")
+        p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked decisions per fight (0=unlimited)")
+        p.add_argument("--max-forks-per-round", type=int, default=0, help="Cap forked decisions per combat round (0=unlimited; set 1 for true multi-round coverage)")
         p.add_argument("--dotnet-bin", default="dotnet")
         p.add_argument("--out", required=True, help="Output JSONL path")
 
@@ -1779,8 +1786,11 @@ def main() -> int:
         out_mode = "a" if args.resume else "w"
         turn_start_fp = open(_turn_starts_sidecar_path(args.out), out_mode, encoding="utf-8") if args.cmd == "labels" else None
         out_fp = open(args.out, out_mode, encoding="utf-8") if args.cmd == "eval" else None
+        warmed_chars: set[str] = set()
         try:
             for i, sc in enumerate(scenarios, start=1):
+                ch_key = str(sc.get("character") or "").lower()
+                do_warm = warmup_jit and (ch_key not in warmed_chars)
                 if args.cmd == "labels":
                     try:
                         res = run_scenario(
@@ -1792,6 +1802,7 @@ def main() -> int:
                             min_win_margin=args.min_win_margin,
                             min_hp_margin=args.min_hp_margin,
                             max_turns_per_fight=args.max_turns_per_fight,
+                            max_forks_per_round=args.max_forks_per_round,
                             tag_counter=tag_counter,
                             label_fp=label_fp,
                             turn_start_fp=turn_start_fp,
@@ -1799,8 +1810,10 @@ def main() -> int:
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
-                            warmup_jit=warmup_jit,
+                            warmup_jit=do_warm,
                         )
+                        if do_warm:
+                            warmed_chars.add(ch_key)
                         _append_done_id(args.out, sc["scenario_id"])
                         ms_fi = (res["fork_ms"] / res["fork_fights"]) if res["fork_fights"] else 0.0
                         print(
@@ -1821,13 +1834,16 @@ def main() -> int:
                             min_win_margin=args.min_win_margin,
                             min_hp_margin=args.min_hp_margin,
                             max_turns_per_fight=0,
+                            max_forks_per_round=0,
                             tag_counter=tag_counter,
                             use_batch=use_batch,
                             slim_state=slim_state,
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
-                            warmup_jit=warmup_jit,
+                            warmup_jit=do_warm,
                         )
+                        if do_warm:
+                            warmed_chars.add(ch_key)
                         re_ = run_scenario(
                             cli, sc, hydrator,
                             mode="exit_topk",
@@ -1837,6 +1853,7 @@ def main() -> int:
                             min_win_margin=args.min_win_margin,
                             min_hp_margin=args.min_hp_margin,
                             max_turns_per_fight=args.max_turns_per_fight,
+                            max_forks_per_round=args.max_forks_per_round,
                             tag_counter=tag_counter,
                             label_fp=label_fp,
                             use_batch=use_batch,

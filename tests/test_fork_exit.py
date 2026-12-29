@@ -522,6 +522,59 @@ class TestForkExit(unittest.TestCase):
         self.assertFalse(ts["died"])
         self.assertEqual([(t["round"], t["hp"], t["rem_hp_loss"]) for t in ts["turns"]], [(1, 50, 12), (2, 42, 4)])
 
+    def test_max_forks_per_round_caps_each_round_independently(self):
+        import io, json
+        from unittest import mock
+
+        def _mk_state(rnd):
+            return {
+                "decision": "combat_play",
+                "round": rnd,
+                "energy": 3,
+                "context": {"act": 1, "floor": 1, "room_type": "Elite", "encounter_id": "KNIGHTS_ELITE"},
+                "player": {"hp": 50, "max_hp": 80, "block": 0, "relics": []},
+                "hand": [
+                    {"index": 0, "id": "CARD.STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "can_play": True, "target_type": "AnyEnemy", "damage": 6, "description": "Deal 6 damage."},
+                    {"index": 1, "id": "CARD.DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": 1, "can_play": True, "target_type": "Self", "block": 5, "description": "Gain 5 Block."},
+                ],
+                "draw_pile": [],
+                "discard_pile": [],
+                "exhaust_pile": [],
+                "enemies": [{"index": 0, "id": "FLAIL_KNIGHT", "name": "Flail Knight", "hp": 100, "max_hp": 100, "block": 0, "intents": [{"type": "Attack", "damage": 10, "hits": 1}], "powers": []}],
+            }
+
+        class _SeqCli:
+            def __init__(self):
+                # Two decisions in Round 1, two in Round 2, then win
+                self.seq = [_mk_state(1), _mk_state(2), _mk_state(2), {"decision": "rewards", "player": {"hp": 40, "max_hp": 80}}]
+
+            def send(self, _req):
+                return self.seq.pop(0)
+
+        lbl_buf = io.StringIO()
+        sc = {"scenario_id": "ironclad_a1_eli_f5_mfr", "character": "ironclad", "ascension": 10, "act": 1, "floor": 5, "room_type": "elite", "encounter_id": "KNIGHTS_ELITE", "seed": "S", "hp_before": 50, "max_hp": 80, "relics": [], "deck": []}
+        fake_crn = {
+            "summaries": [{"n": 8, "wins": 5, "wiped": 3, "aborted": 0, "truncated": 0, "errors": 0}],
+            "paired_vs_beam0": [],
+            "best_crn_idx": 0,
+            "chosen_idx": 0,
+            "flipped_from_beam0": False,
+        }
+        with (
+            mock.patch.object(fe, "_enter_scenario", return_value=_mk_state(1)),
+            mock.patch.object(fe, "_evaluate_candidates_crn", return_value=(fake_crn, 10.0, 8)),
+        ):
+            res = fe.run_scenario(
+                _SeqCli(), sc, fe.hs.CatalogHydrator({}),
+                mode="labels", top_k=3, rollouts=8, batch_size=1,
+                min_win_margin=0.0, min_hp_margin=1.0,
+                max_turns_per_fight=6, max_forks_per_round=1,
+                tag_counter=[0], label_fp=lbl_buf,
+            )
+        rows = [json.loads(l) for l in lbl_buf.getvalue().splitlines() if l.strip()]
+        self.assertEqual(res["forked_turns"], 2)
+        self.assertEqual([r["round"] for r in rows], [1, 2])
+
 
 if __name__ == "__main__":
     unittest.main()
