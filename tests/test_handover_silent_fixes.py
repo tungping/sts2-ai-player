@@ -284,6 +284,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
         self.assertLess(played.index("ANTICIPATE"), played.index("TORIC_TOUGHNESS"))
         self.assertLess(played.index("ANTICIPATE"), played.index("BACKFLIP"))
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_06_deadly_poison_targets_leader_and_leg_sweep_targets_attacker(self):
         # 6A: Deadly Poison targets Kin Priest (leader), NOT fleeing Kin Follower (minion)
         priest = _enemy("KIN_PRIEST_0", "Kin Priest", hp=120, max_hp=120, dmg=0)

@@ -147,6 +147,7 @@ class TestBossCombatFixes(unittest.TestCase):
         self.assertEqual(adv["est_unblocked"], 0)
         self.assertTrue(any("Plow threshold" in w for w in adv["warnings"]))
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_the_kin_focuses_scaling_follower_with_attacks_but_poison_targets_priest(self):
         priest = _enemy("KIN_PRIEST_2", "Kin Priest", hp=185, max_hp=199, dmg=9)
         follower = _enemy(

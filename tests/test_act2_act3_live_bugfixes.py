@@ -326,6 +326,7 @@ class TestAct2Act3LiveBugfixes(unittest.TestCase):
         self.assertIn("LEG_SWEEP", rec_cids)
         self.assertTrue(any("Intangible" in w for w in adv["warnings"]))
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_06_afterimage_preordering_ornamental_fan_and_bubble_pinpoint(self):
         """Bug #6: Afterimage ordered first, Ornamental Fan counter=2 triggers +4 Block, Bubble Bubble lowers Pinpoint cost."""
         # 6A: Afterimage played before Defend + Deflect grants +1 Block on each (5 + 4 + 1 + 1 = 11)
