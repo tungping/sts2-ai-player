@@ -159,7 +159,7 @@ class TestCrnReranker(unittest.TestCase):
         idx_s, _ = mdl.pick_best_index(cands, hand=hand, hp_before=2, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
         self.assertEqual(idx_s, 0)
 
-        # Shipped default artifact loads cleanly as R22 50/50 Set-Attention + obs_v3 two-head GBDT blend (eb_only=True)
+        # Shipped default artifact loads cleanly as R26 variance-matched R24 + Set-Attention v3 (d64+d96) blend (eb_only=True, top_k=8)
         cr._CACHE.clear()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
@@ -167,10 +167,15 @@ class TestCrnReranker(unittest.TestCase):
             default_mdl = cr.load_active_crn_reranker()
         self.assertIsInstance(default_mdl, cr.CrnPairwiseBlendReranker)
         self.assertTrue(default_mdl.eb_only)
-        self.assertEqual(default_mdl.top_k, 5)
+        self.assertEqual(default_mdl.top_k, 8)
+        self.assertTrue(default_mdl.allow_same_card_diff_target)
         from sts2_auto.core import crn_set_attn as sa
         self.assertIsInstance(default_mdl.models[0], sa.CrnPairwiseSetAttnReranker)
         self.assertIsInstance(default_mdl.models[1], cr.CrnPairwiseTwoHeadGbdtReranker)
+        self.assertIsInstance(default_mdl.models[2], sa.CrnPairwiseSetAttnReranker)
+        self.assertIsInstance(default_mdl.models[3], sa.CrnPairwiseSetAttnReranker)
+        self.assertEqual(default_mdl.models[2].schema_ver, 3)
+        self.assertEqual(default_mdl.models[3].schema_ver, 3)
         self.assertGreater(len(default_mdl.models[1].trees_win), 100)
         self.assertGreater(len(default_mdl.models[1].trees_hp), 100)
 
