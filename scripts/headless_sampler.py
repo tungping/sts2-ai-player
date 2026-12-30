@@ -2715,7 +2715,7 @@ def build_batch_jobs(
         no_telemetry = bool(spec.get("no_telemetry", args.no_telemetry))
         no_macro = bool(spec.get("no_macro", args.no_macro))
         record_turns = bool(spec.get("record_turns", args.record_turns))
-        audit_anomalies = bool(spec.get("audit_anomalies", getattr(args, "audit_anomalies", False)))
+        audit_anomalies = bool(spec.get("audit_anomalies", getattr(args, "audit_anomalies", False) or bool(getattr(args, "audit_json", ""))))
         policy_tag = _build_policy_tag(explore_rate, risk_gate, combat_value, synergy_head, str(spec.get("policy_tag") or args.policy_tag or ""), draft_ranker=draft_ranker_on)
         output_path = str(spec.get("output_jsonl") or "") or (
             telemetry_logger._resolve_telemetry_path(build_id, policy_tag, telemetry_dir=args.telemetry_dir)
@@ -2835,6 +2835,7 @@ def main() -> int:
     parser.add_argument("--no-macro", action="store_true", help="Only emit combat_outcome records")
     parser.add_argument("--record-turns", action="store_true", help="Also emit per-turn combat_turn_snapshot records for V_theta training")
     parser.add_argument("--audit-anomalies", action="store_true", help="Print opt-in combat anomaly/invariant audit counts")
+    parser.add_argument("--audit-json", default="", help="Optional path to save full anomaly audit findings JSON")
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument(
         "--recycle-every",
@@ -2981,11 +2982,17 @@ def main() -> int:
         f"({(total_wins / max(1, total_completed))*100:.1f}%) avg_floor={avg_floor} max_floor={max_floor} "
         f"combats={total_combats} macros={total_macros} wall={wall_sec}s ({wall_sec / max(1, total_req):.3f}s/run)"
     )
-    if args.audit_anomalies:
+    if args.audit_anomalies or args.audit_json:
         all_findings = [f for t in task_states for r in t["results"] for f in r.get("audit_findings", [])]
-        print(f"[ANOMALY AUDIT] {summarize_findings(all_findings)}")
-        for sample in format_samples_by_code(all_findings, per_code=3):
-            print(f"  - {sample}")
+        summary_aud = summarize_findings(all_findings)
+        if args.audit_anomalies:
+            print(f"[ANOMALY AUDIT] {summary_aud}")
+            for sample in format_samples_by_code(all_findings, per_code=3):
+                print(f"  - {sample}")
+        if args.audit_json:
+            os.makedirs(os.path.dirname(os.path.abspath(args.audit_json)), exist_ok=True)
+            with open(args.audit_json, "w", encoding="utf-8") as fp:
+                json.dump({"summary": summary_aud, "findings": all_findings}, fp, ensure_ascii=False, indent=2)
 
     return 0 if total_completed == total_req else 1
 
