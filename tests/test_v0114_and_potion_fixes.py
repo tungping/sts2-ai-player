@@ -1438,6 +1438,87 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertIsNotNone(bs_card)
         self.assertEqual(bs_unblk, 16)
 
+    def test_audit_v1_slow_putrefy_xcost_and_midturn_potion_cap(self):
+        """Regressions from GCP 4,932-combat audit (2026-12-30):
+        1) get_enemy_slow_stacks must use cards_played_this_turn when headless keeps static '10%' + amount=1.
+        2) Regent X star_cost card in pool must not crash beam search with ValueError: int('X').
+        3) PUTREFY against ARTIFACT=1 must strip Artifact with Weak and land Vulnerable (not Weak).
+        4) Mid-turn enemy death changing _enc_sig must NOT wipe _potions_used_by_round cap.
+        """
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action, get_enemy_slow_stacks
+
+        # 1) Static headless SLOW template
+        bygone = _make_enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", hp=18, max_hp=120, dmg=25,
+            statuses=[{"id": "SLOW", "name": "Slow", "amount": 1, "description": "Whenever you play a card, this enemy receives 10% more damage from Attacks this turn."}],
+        )
+        self.assertEqual(get_enemy_slow_stacks(bygone, {"cards_played_this_turn": 0}), 0)
+        self.assertEqual(get_enemy_slow_stacks(bygone, {"cards_played_this_turn": 2}), 2)
+
+        # 2) Regent X star_cost in hand/discard pool (Hidden Cache branch) must not crash
+        p_rg = {
+            "character": "The Regent", "hp": 50, "max_hp": 70, "block": 0, "energy": 3, "stars": 3,
+            "draw_pile": [{"id": "STAR_X", "name": "StarX", "type": "Attack", "cost": "0", "star_cost": "X", "description": "Deal 5 damage X times."}],
+        }
+        en_rg = _make_enemy("E0", "Enemy", hp=80, max_hp=80, dmg=10)
+        beam_search_best_turn_action(
+            hand=[_make_card("HIDDEN_CACHE", "Hidden Cache", ctype="Skill", cost=1, desc="Gain 1 Star. Next turn gain 3 Stars.", idx=0, target_type="Self")],
+            energy=3, stars=3, player=p_rg, alive_enemies=[en_rg], enemy_threats={"E0": 10},
+            enemy_priority_fn=lambda e: 0, is_minion_fn=lambda e: False, effective_block=0, hand_status_dmg=0,
+            _disable_crn=True,
+        )
+
+        # 3) PUTREFY against ARTIFACT=1: Weak is blocked by Artifact, Vulnerable lands -> incoming stays 17 (fatal at 5 HP, unblk=5)
+        mk = _make_enemy(
+            "MECHA_KNIGHT_0", "Mecha Knight", hp=51, max_hp=150, dmg=17,
+            statuses=[{"id": "ARTIFACT", "name": "Artifact", "amount": 1}],
+        )
+        p_nb = {"character": "The Necrobinder", "hp": 5, "max_hp": 66, "block": 6, "energy": 3}
+        _, _, _, _, nb_unblk = beam_search_best_turn_action(
+            hand=[
+                _make_card("PUTREFY", "Putrefy", ctype="Skill", cost=1, desc="Apply 2 Weak. Apply 2 Vulnerable. Exhaust.", idx=0),
+                _make_card("DEFEND_NECROBINDER", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+            ],
+            energy=3, stars=0, player=p_nb, alive_enemies=[mk], enemy_threats={"MECHA_KNIGHT_0": 17},
+            enemy_priority_fn=lambda e: 0, is_minion_fn=lambda e: False, effective_block=6, hand_status_dmg=0,
+            _disable_crn=True,
+        )
+        self.assertEqual(nb_unblk, 6)  # 17 - (6 + 5) = 6 (NOT 12 - 11 = 1!)
+
+        # 4) Mid-turn enemy death must NOT wipe per-round potion cap
+        reset_run_history()
+        run_history["_harvest_prev_round"] = 2
+        run_history["_harvest_encounter_sig"] = "TWIG_M:27|LEAF_M:33|TWIG_S:8"
+        run_history["_potions_used_by_round"] = {2: 1}
+        posted_pots = []
+        handle_combat(
+            {
+                "state_type": "monster",
+                "battle": {
+                    "round": 2, "is_play_phase": True,
+                    "enemies": [
+                        _make_enemy("TWIG_M", "Twig M", hp=27, max_hp=27, dmg=12),
+                        _make_enemy("LEAF_M", "Leaf M", hp=33, max_hp=33, dmg=9),
+                    ],
+                },
+                "player": {
+                    "character": "Ironclad", "hp": 18, "max_hp": 80, "block": 0, "energy": 2,
+                    "hand": [
+                        _make_card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self"),
+                        _make_card("DEFEND_IRONCLAD", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+                    ],
+                    "potions": [{
+                        "slot": 0, "id": "HEART_OF_IRON", "name": "Heart of Iron",
+                        "can_use_in_combat": True, "target_type": "Self", "description": "Gain 7 Plating.",
+                    }],
+                },
+            },
+            api_post_fn=lambda p: (posted_pots.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=True,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_pots))
+
+
 
 
 if __name__ == "__main__":

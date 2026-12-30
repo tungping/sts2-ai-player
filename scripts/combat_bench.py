@@ -637,10 +637,12 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                 if sel_act == "select_cards" and sel_indices:
                     if audit_tracker is not None and last_played_card_id.upper().removeprefix("CARD.") in hs._DISCARD_TRIGGER_CARDS:
                         cand_cards = state.get("cards") or []
+                        sel_set = {int(i) for i in sel_indices}
+                        unselected_cards = [c for c in cand_cards if int(c.get("index", -1)) not in sel_set]
                         for _si in sel_indices:
                             _sel = next((c for c in cand_cards if int(c.get("index", -1)) == int(_si)), None)
                             if _sel is not None:
-                                audit_tracker.record_discard_choice(_sel, cand_cards, round_num=last_round)
+                                audit_tracker.record_discard_choice(_sel, unselected_cards, round_num=last_round)
                     state = _sim_send(sim, {
                         "cmd": "action",
                         "action": "select_cards",

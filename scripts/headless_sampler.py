@@ -2578,10 +2578,12 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                 if sel_act == "select_cards" and sel_indices:
                     if active_combat is not None and active_combat.get("audit_tracker") is not None and last_played_card_id.upper().removeprefix("CARD.") in _DISCARD_TRIGGER_CARDS:
                         _cand_cards = state.get("cards") or []
+                        _sel_set = {int(i) for i in sel_indices}
+                        _unselected = [c for c in _cand_cards if int(c.get("index", -1)) not in _sel_set]
                         for _si in sel_indices:
                             _sel = next((c for c in _cand_cards if int(c.get("index", -1)) == int(_si)), None)
                             if _sel is not None:
-                                active_combat["audit_tracker"].record_discard_choice(_sel, _cand_cards, round_num=last_combat_round)
+                                active_combat["audit_tracker"].record_discard_choice(_sel, _unselected, round_num=last_combat_round)
                     state = sim.send({
                         "cmd": "action",
                         "action": "select_cards",

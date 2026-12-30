@@ -225,7 +225,20 @@ def get_enemy_slow_stacks(enemy, player=None) -> int:
     if desc:
         m_pct = re.search(r"receives?\s+(\d+)%\s+more\s+damage", desc.lower())
         if m_pct:
-            return max(0, int(m_pct.group(1)) // 10)
+            desc_stacks = max(0, int(m_pct.group(1)) // 10)
+            # Headless sts2-cli keeps static template text ("receives 10% more damage")
+            # and amount=1 while player['cards_played_this_turn'] tracks exact plays.
+            if (
+                desc_stacks == 1
+                and int(amt or 0) == 1
+                and isinstance(player, dict)
+                and player.get("cards_played_this_turn") is not None
+            ):
+                try:
+                    return max(0, int(player["cards_played_this_turn"]))
+                except Exception:
+                    pass
+            return desc_stacks
     if amt is not None and amt >= 10 and (amt % 10 == 0):
         return amt // 10
     if isinstance(player, dict) and player.get("cards_played_this_turn") is not None:
@@ -7839,7 +7852,12 @@ def _expand_sim_beam_candidates(
                         dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
                         if isinstance(dc, dict)
                     ]
-                    _hc_sc = sum(max(0, int(dc.get("star_cost") or 0)) for dc in _hc_pool)
+                    def _safe_int_sc(v: Any) -> int:
+                        try:
+                            return max(0, int(v or 0))
+                        except (TypeError, ValueError):
+                            return 0
+                    _hc_sc = sum(_safe_int_sc(dc.get("star_cost")) for dc in _hc_pool)
                     util += ((22.0 if is_upg else 16.0) + min(24.0, _hc_sc * 3.0)) * replay_mult
             # Beat Down: plays up to 3 random Attacks from discard pile
             if norm_cid == "BEAT_DOWN" or ("play 3 random attacks" in desc_low and "discard pile" in desc_low):
@@ -8719,16 +8737,55 @@ def _expand_sim_beam_candidates(
                     t_en["debilitate"] = int(t_en.get("debilitate") or 0) + _deb_add
                     util += 10.0 * replay_mult
             # Vulnerable / Molten Fist / Dominate / Weak / Strength-Down / Poison / Doom applications
+            # Respect card description order against Artifact (e.g. PUTREFY / FALLING_STAR apply Weak BEFORE Vulnerable).
             vuln_applied_cnt_bs = 0
-            if applies_vulnerable(card) and (cid not in ("UPROOT", "NAIL") or (t_en and t_en.get("impaled", 0) > 0)):
-                m_vuln_amt = re.search(r"\bapply\s+(\d+)\s+vulnerable\b", desc_low)
-                _v_add = int(m_vuln_amt.group(1)) if m_vuln_amt else (4 if (norm_cid == "TREMBLE" and is_upg) else (2 if (norm_cid == "DOMINATE" and is_upg) else (1 if norm_cid in ("TAUNT", "THUNDERCLAP", "DOMINATE") else 2)))
-                for hen in hit_targets:
-                    if hen.get("artifact", 0) > 0:
-                        hen["artifact"] -= 1
-                    else:
-                        hen["vuln"] += _v_add * replay_mult
-                        vuln_applied_cnt_bs += replay_mult
+            _pos_vuln = desc_low.find("vulnerable")
+            _pos_weak = desc_low.find("weak")
+            _weak_before_vuln = (0 <= _pos_weak < _pos_vuln) or (norm_cid in ("PUTREFY", "FALLING_STAR"))
+
+            def _apply_vuln_bs() -> None:
+                nonlocal vuln_applied_cnt_bs
+                if applies_vulnerable(card) and (cid not in ("UPROOT", "NAIL") or (t_en and t_en.get("impaled", 0) > 0)):
+                    m_vuln_amt = re.search(r"\bapply\s+(\d+)\s+vulnerable\b", desc_low)
+                    _v_add = int(m_vuln_amt.group(1)) if m_vuln_amt else (4 if (norm_cid == "TREMBLE" and is_upg) else (2 if (norm_cid == "DOMINATE" and is_upg) else (1 if norm_cid in ("TAUNT", "THUNDERCLAP", "DOMINATE") else 2)))
+                    for hen in hit_targets:
+                        if hen.get("artifact", 0) > 0:
+                            hen["artifact"] -= 1
+                        else:
+                            hen["vuln"] += _v_add * replay_mult
+                            vuln_applied_cnt_bs += replay_mult
+
+            def _apply_weak_str_bs() -> None:
+                if applies_weak_or_str_down(card) and (cid != "NAIL" or (t_en and t_en.get("impaled", 0) > 0)):
+                    is_x_cost_debuff = str(card.get("cost", "")).upper() == "X"
+                    x_debuff_val = _card_effective_x_yield(card, sim["energy"], player) if is_x_cost_debuff else 0
+                    m_str_loss = (
+                        re.search(r"(?:all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength", desc_low)
+                        if ("lose" in desc_low and "strength" in desc_low)
+                        else None
+                    )
+                    is_lose_x_str = bool(_RE_STR_LOSS_X.search(desc_low)) if ("lose" in desc_low and "strength" in desc_low) else False
+                    is_apply_x_weak = bool(_RE_APPLY_WEAK_X.search(desc_low)) if ("apply" in desc_low and "weak" in desc_low) else False
+                    for hen in hit_targets:
+                        if hen.get("artifact", 0) > 0:
+                            hen["artifact"] -= 1
+                        else:
+                            if m_str_loss:
+                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1)) * replay_mult
+                            elif is_x_cost_debuff and is_lose_x_str:
+                                new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + x_debuff_val * replay_mult
+                            if is_x_cost_debuff and is_apply_x_weak:
+                                hen["weak"] += x_debuff_val * replay_mult
+                            elif not m_str_loss and not is_lose_x_str:
+                                _m_wk = re.search(r"\bapply\s+(\d+)\s+weak\b", desc_low)
+                                _wk_amt = int(_m_wk.group(1)) if _m_wk else (2 if ("leg_sweep" in norm_cid.lower() or "neutralize" not in norm_cid.lower()) else 1)
+                                hen["weak"] += _wk_amt * replay_mult
+
+            if _weak_before_vuln:
+                _apply_weak_str_bs()
+                _apply_vuln_bs()
+            else:
+                _apply_vuln_bs()
             # Molten Fist(+): double enemy's Vulnerable (blocked by Artifact)
             if (norm_cid == "MOLTEN_FIST" or "double the enemy's vulnerable" in desc_low) and t_en:
                 if t_en.get("artifact", 0) > 0:
@@ -8745,30 +8802,8 @@ def _expand_sim_beam_candidates(
                     util += _dom_str * 9.0
                 else:
                     util -= 25.0
-            if applies_weak_or_str_down(card) and (cid != "NAIL" or (t_en and t_en.get("impaled", 0) > 0)):
-                is_x_cost_debuff = str(card.get("cost", "")).upper() == "X"
-                x_debuff_val = _card_effective_x_yield(card, sim["energy"], player) if is_x_cost_debuff else 0
-                m_str_loss = (
-                    re.search(r"(?:all\s+enemies|enemies|enemy)\s+loses?\s+(\d+)\s+strength", desc_low)
-                    if ("lose" in desc_low and "strength" in desc_low)
-                    else None
-                )
-                is_lose_x_str = bool(_RE_STR_LOSS_X.search(desc_low)) if ("lose" in desc_low and "strength" in desc_low) else False
-                is_apply_x_weak = bool(_RE_APPLY_WEAK_X.search(desc_low)) if ("apply" in desc_low and "weak" in desc_low) else False
-                for hen in hit_targets:
-                    if hen.get("artifact", 0) > 0:
-                        hen["artifact"] -= 1
-                    else:
-                        if m_str_loss:
-                            new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + int(m_str_loss.group(1)) * replay_mult
-                        elif is_x_cost_debuff and is_lose_x_str:
-                            new_str_down[hen["id"]] = new_str_down.get(hen["id"], 0) + x_debuff_val * replay_mult
-                        if is_x_cost_debuff and is_apply_x_weak:
-                            hen["weak"] += x_debuff_val * replay_mult
-                        elif not m_str_loss and not is_lose_x_str:
-                            _m_wk = re.search(r"\bapply\s+(\d+)\s+weak\b", desc_low)
-                            _wk_amt = int(_m_wk.group(1)) if _m_wk else (2 if ("leg_sweep" in norm_cid.lower() or "neutralize" not in norm_cid.lower()) else 1)
-                            hen["weak"] += _wk_amt * replay_mult
+            if not _weak_before_vuln:
+                _apply_weak_str_bs()
 
             if norm_cid == "DISLIKE_YOU" and t_en and t_en.get("hp", 0) > 0:
                 if t_en.get("artifact", 0) > 0:
@@ -11983,13 +12018,23 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     stype = state.get("state_type", "monster")
     round_num = battle.get("round", 1)
 
-    _enc_sig = "|".join(
+    _enc_tokens = frozenset(
         f"{e.get('entity_id', e.get('name', ''))}:{int(e.get('max_hp') or 0)}"
         for e in enemies
     )
+    _enc_sig = "|".join(sorted(_enc_tokens))
     _prev_round = int(run_history.get("_harvest_prev_round", 0) or 0)
     _prev_sig = run_history.get("_harvest_encounter_sig")
-    if (round_num <= 1 and (_prev_round > 1 or _prev_sig != _enc_sig)) or (_prev_sig and _prev_sig != _enc_sig) or (round_num < _prev_round):
+    _prev_tokens = frozenset(str(_prev_sig).split("|")) if _prev_sig else frozenset()
+    # Treat as a new combat ONLY when round resets or enemies have zero overlap
+    # (mid-turn kills/summons keep overlapping entity_id:max_hp tokens and must NOT wipe per-round potion caps!).
+    _is_new_combat = (
+        (round_num < _prev_round)
+        or (round_num <= 1 and _prev_round > 1)
+        or (bool(_prev_tokens) and bool(_enc_tokens) and not (_prev_tokens & _enc_tokens))
+        or (round_num <= 1 and bool(_prev_sig) and _prev_sig != _enc_sig and not _enc_tokens.issubset(_prev_tokens))
+    )
+    if _is_new_combat:
         run_history["harvest_stall_turns"] = 0
         run_history["_harvest_last_stall_round"] = 0
         run_history.pop("_potion_held_buckets", None)
