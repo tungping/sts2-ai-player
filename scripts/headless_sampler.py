@@ -38,6 +38,7 @@ if PROJECT_DIR not in sys.path:
 
 from sts2_auto.core import telemetry_logger  # noqa: E402
 from sts2_auto.core.combat_engine import _is_sly_card  # noqa: E402
+from scripts.headless_auditor import CombatAuditTracker, format_samples_by_code, summarize_findings  # noqa: E402
 
 DEFAULT_CATALOG_PATH = os.path.join(PROJECT_DIR, ".local", "catalog_v0.115.0.json")
 DEFAULT_HEADLESS_RELEASE_DLL = os.path.join(
@@ -1810,6 +1811,8 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
     recycle_every = max(1, int(config.get("recycle_every") or 50))
     record_macro = bool(config.get("record_macro", True))
     record_turns = bool(config.get("record_turns", False))
+    audit_anomalies = bool(config.get("audit_anomalies", False))
+    run_audit_findings: List[Dict[str, Any]] = []
     use_risk_gate = bool(config.get("risk_gate", False))
     use_combat_value = bool(config.get("combat_value", False))
     use_synergy_head = bool(config.get("synergy_head", False))
@@ -1917,6 +1920,8 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                     "died": bool(died),
                     "rem_turns": max(1, tot_turns - int(snap.get("round_num") or 1) + 1),
                 })
+        if active_combat is not None and active_combat.get("audit_tracker") is not None:
+            run_audit_findings.extend(active_combat["audit_tracker"].finalize())
         combat_count += 1
         active_combat = None
 
@@ -2058,6 +2063,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                     "macros": macro_count,
                     "elapsed_sec": round(time.monotonic() - t0, 3),
                     "records": records,
+                    "audit_findings": run_audit_findings,
                 }
 
             # ── 2. COMBAT PLAY (100% deterministic sts2_auto policy pi) ────
@@ -2094,6 +2100,17 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         "deck_summary": combat_value.summarize_deck_for_combat_value(p_snap["deck"]),
                         "turn_snapshots": [],
                         "recorded_rounds": set(),
+                        "audit_tracker": (
+                            CombatAuditTracker(context={
+                                "seed": seed,
+                                "character": character,
+                                "act": cur_act,
+                                "floor": cur_floor,
+                                "encounter_id": norm_id(str(state.get("encounter_id") or state.get("encounter") or "")),
+                            })
+                            if audit_anomalies
+                            else None
+                        ),
                     }
                     last_combat_round = rnd
                     cards_played_this_turn = 0
@@ -2131,11 +2148,18 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                 hand_list = adapted["player"].get("hand") or []
                 last_hand_ids = [c["id"] for c in hand_list]
 
-                dispatched: Dict[str, Any] = {"called": False, "next_state": None}
+                dispatched: Dict[str, Any] = {"called": False, "next_state": None, "act": "", "card": None}
+                _audit_tr = active_combat.get("audit_tracker") if active_combat is not None else None
+                _bdet: Optional[Dict[str, Any]] = {} if _audit_tr is not None else None
+                _draw_cnt_before = int(adapted["player"].get("draw_pile_count") or len(adapted["player"].get("draw_pile") or []))
+                _hp_before_step = int(adapted["player"].get("hp") or 0)
+                _has_slow_step = any(combat_engine.enemy_has_status_present(e, "SLOW") for e in ((adapted.get("battle") or {}).get("enemies") or []))
+                _has_art_step = any(combat_engine.get_enemy_status_amount(e, "ARTIFACT") > 0 for e in ((adapted.get("battle") or {}).get("enemies") or []))
 
                 def _combat_api_post(payload: Dict[str, Any]) -> Dict[str, Any]:
                     nonlocal cards_played_this_turn, attacks_played_this_turn, last_played_card_id
                     act_name = str(payload.get("action") or "")
+                    dispatched["act"] = act_name
                     if act_name == "play_card":
                         c_idx = int(payload.get("card_index", 0))
                         sim_args: Dict[str, Any] = {"card_index": c_idx}
@@ -2151,11 +2175,14 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         if resp.get("type") == "error":
                             return {"status": "error", "error": resp.get("message", "play_card_error")}
                         card_obj = next((c for c in hand_list if int(c.get("index", -1)) == c_idx), None)
+                        dispatched["card"] = card_obj
                         cards_played_this_turn += 1
                         if card_obj:
                             last_played_card_id = card_obj.get("id") or ""
                             if card_obj.get("type") == "Attack":
                                 attacks_played_this_turn += 1
+                                if _audit_tr is not None:
+                                    _audit_tr.note_attack_played(rnd)
                         dispatched["called"] = True
                         dispatched["next_state"] = resp
                         return {"status": "ok"}
@@ -2175,7 +2202,14 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                         if resp.get("type") == "error":
                             return {"status": "error", "error": resp.get("message", "use_potion_error")}
                         if active_combat is not None and pot_obj:
-                            active_combat.setdefault("potions_used", []).append(pot_obj.get("id") or "POTION")
+                            pot_id = pot_obj.get("id") or "POTION"
+                            active_combat.setdefault("potions_used", []).append(pot_id)
+                            if _audit_tr is not None:
+                                _enemies_after = resp.get("enemies") or []
+                                _lethal_pot = (str(resp.get("decision") or "") != "combat_play") or (
+                                    bool(_enemies_after) and all(int(e.get("hp") or 0) <= 0 for e in _enemies_after)
+                                )
+                                _audit_tr.record_potion_use(rnd, pot_id, lethal=_lethal_pot)
                         last_played_card_id = ""
                         dispatched["called"] = True
                         dispatched["next_state"] = resp
@@ -2196,12 +2230,33 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                     api_post_fn=_combat_api_post,
                     yield_for_agent=False,
                     allow_proactive_potions=True,
+                    beam_details=_bdet,
                 )
                 if dispatched["called"] and dispatched["next_state"] is not None:
                     state = dispatched["next_state"]
                 else:
                     # Safe fallback if combat_engine declined or card failed: end turn cleanly
+                    dispatched["act"] = "end_turn"
                     state = sim.send({"cmd": "action", "action": "end_turn"})
+                if _audit_tr is not None:
+                    _rp_after = state.get("player") or {}
+                    _draw_cnt_after = int(_rp_after.get("draw_pile_count") or len(_rp_after.get("draw_pile") or []))
+                    _next_dec = str(state.get("decision") or "")
+                    _audit_tr.record_beam_step(
+                        rnd,
+                        _bdet,
+                        hand_list,
+                        dispatched["act"] or "end_turn",
+                        card_played=dispatched["card"],
+                        draw_changed=(_draw_cnt_after != _draw_cnt_before),
+                        hand_grew_unexpectedly=(len(_rp_after.get("hand") or []) >= len(hand_list)),
+                        has_slow=_has_slow_step,
+                        has_artifact=_has_art_step,
+                        hp_before=_hp_before_step,
+                        hp_after=_rp_after.get("hp"),
+                        next_decision=_next_dec,
+                        died=(_next_dec == "game_over" and not bool(state.get("victory"))),
+                    )
                 continue
 
             # ── 3. MAP SELECT ───────────────────────────────────────────────
@@ -2521,6 +2576,12 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                     last_combat_adapted_state=last_combat_adapted,
                 )
                 if sel_act == "select_cards" and sel_indices:
+                    if active_combat is not None and active_combat.get("audit_tracker") is not None and last_played_card_id.upper().removeprefix("CARD.") in _DISCARD_TRIGGER_CARDS:
+                        _cand_cards = state.get("cards") or []
+                        for _si in sel_indices:
+                            _sel = next((c for c in _cand_cards if int(c.get("index", -1)) == int(_si)), None)
+                            if _sel is not None:
+                                active_combat["audit_tracker"].record_discard_choice(_sel, _cand_cards, round_num=last_combat_round)
                     state = sim.send({
                         "cmd": "action",
                         "action": "select_cards",
@@ -2654,6 +2715,7 @@ def build_batch_jobs(
         no_telemetry = bool(spec.get("no_telemetry", args.no_telemetry))
         no_macro = bool(spec.get("no_macro", args.no_macro))
         record_turns = bool(spec.get("record_turns", args.record_turns))
+        audit_anomalies = bool(spec.get("audit_anomalies", getattr(args, "audit_anomalies", False)))
         policy_tag = _build_policy_tag(explore_rate, risk_gate, combat_value, synergy_head, str(spec.get("policy_tag") or args.policy_tag or ""), draft_ranker=draft_ranker_on)
         output_path = str(spec.get("output_jsonl") or "") or (
             telemetry_logger._resolve_telemetry_path(build_id, policy_tag, telemetry_dir=args.telemetry_dir)
@@ -2699,6 +2761,7 @@ def build_batch_jobs(
                 "recycle_every": max(1, int(spec.get("recycle_every", args.recycle_every))),
                 "record_macro": not no_macro,
                 "record_turns": record_turns,
+                "audit_anomalies": audit_anomalies,
                 "risk_gate": risk_gate,
                 "combat_value": combat_value,
                 "synergy_head": synergy_head,
@@ -2771,6 +2834,7 @@ def main() -> int:
     parser.add_argument("--no-telemetry", action="store_true", help="Do not write JSONL telemetry")
     parser.add_argument("--no-macro", action="store_true", help="Only emit combat_outcome records")
     parser.add_argument("--record-turns", action="store_true", help="Also emit per-turn combat_turn_snapshot records for V_theta training")
+    parser.add_argument("--audit-anomalies", action="store_true", help="Print opt-in combat anomaly/invariant audit counts")
     parser.add_argument("--timeout", type=float, default=25.0)
     parser.add_argument(
         "--recycle-every",
@@ -2825,6 +2889,7 @@ def main() -> int:
             "no_telemetry": args.no_telemetry,
             "no_macro": args.no_macro,
             "record_turns": args.record_turns,
+            "audit_anomalies": args.audit_anomalies,
             "risk_gate": args.risk_gate,
             "combat_value": args.combat_value,
             "synergy_head": args.synergy_head,
@@ -2916,6 +2981,11 @@ def main() -> int:
         f"({(total_wins / max(1, total_completed))*100:.1f}%) avg_floor={avg_floor} max_floor={max_floor} "
         f"combats={total_combats} macros={total_macros} wall={wall_sec}s ({wall_sec / max(1, total_req):.3f}s/run)"
     )
+    if args.audit_anomalies:
+        all_findings = [f for t in task_states for r in t["results"] for f in r.get("audit_findings", [])]
+        print(f"[ANOMALY AUDIT] {summarize_findings(all_findings)}")
+        for sample in format_samples_by_code(all_findings, per_code=3):
+            print(f"  - {sample}")
 
     return 0 if total_completed == total_req else 1
 

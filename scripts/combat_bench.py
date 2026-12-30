@@ -36,7 +36,7 @@ from scripts import convert_spire_codex as csc
 from scripts import headless_sampler as hs
 from sts2_auto.core import combat_engine as ce
 from sts2_auto.state import reset_run_history, set_log_options
-from scripts.headless_auditor import summarize_findings
+from scripts.headless_auditor import CombatAuditTracker, format_samples_by_code, summarize_findings
 
 DEFAULT_INPUT = os.path.join(REPO_ROOT, ".local", "external_data", "runs-v0.115.0.jsonl.gz")
 DEFAULT_CATALOG = os.path.join(REPO_ROOT, ".local", "catalog_v0.115.0.json")
@@ -475,6 +475,16 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
     last_hand_ids: List[str] = []
     last_combat_adapted: Optional[Dict[str, Any]] = None
     max_steps = 220
+    audit_tracker = (
+        CombatAuditTracker(context={
+            "scenario_id": sc["scenario_id"],
+            "character": ch,
+            "encounter_id": sc["encounter_id"],
+            "room_type": sc["room_type"],
+        })
+        if _W_AUDIT_ANOMALIES
+        else None
+    )
 
     try:
         sim = _get_sim()
@@ -541,12 +551,18 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                 hand_list = adapted["player"].get("hand") or []
                 last_hand_ids = [str(c.get("id") or "") for c in hand_list]
                 last_combat_adapted = adapted
-                box: Dict[str, Any] = {"called": False, "next": None, "err": None}
+                box: Dict[str, Any] = {"called": False, "next": None, "err": None, "act": "", "card": None}
+                bdet: Optional[Dict[str, Any]] = {} if audit_tracker is not None else None
+                draw_cnt_before = int(adapted["player"].get("draw_pile_count") or len(adapted["player"].get("draw_pile") or []))
+                hp_before_step = int(adapted["player"].get("hp") or 0)
+                has_slow_step = any(ce.enemy_has_status_present(e, "SLOW") for e in ((adapted.get("battle") or {}).get("enemies") or []))
+                has_art_step = any(ce.get_enemy_status_amount(e, "ARTIFACT") > 0 for e in ((adapted.get("battle") or {}).get("enemies") or []))
 
                 def _post(payload: Dict[str, Any]) -> Dict[str, Any]:
                     nonlocal cards_played_this_turn, attacks_played_this_turn, last_played_card_id
                     box["called"] = True
                     act = payload.get("action")
+                    box["act"] = str(act or "")
                     if act == "play_card":
                         c_idx = int(payload.get("card_index", 0))
                         sim_args: Dict[str, Any] = {"card_index": c_idx}
@@ -562,11 +578,14 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                             box["err"] = resp.get("message")
                             return {"status": "error", "error": resp.get("message", "play_card_error")}
                         co = next((c for c in hand_list if int(c.get("index", -1)) == c_idx), None)
+                        box["card"] = co
                         cards_played_this_turn += 1
                         if co:
                             last_played_card_id = str(co.get("id") or "")
                             if co.get("type") == "Attack":
                                 attacks_played_this_turn += 1
+                                if audit_tracker is not None:
+                                    audit_tracker.note_attack_played(r_num)
                         box["next"] = resp
                         return {"status": "ok"}
                     if act == "end_turn":
@@ -578,13 +597,33 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                     return {"status": "ok"} if resp.get("type") != "error" else {"status": "error", "error": resp.get("message")}
 
                 tc0 = time.monotonic()
-                ce.handle_combat(adapted, api_post_fn=_post, yield_for_agent=False, allow_proactive_potions=False)
+                ce.handle_combat(adapted, api_post_fn=_post, yield_for_agent=False, allow_proactive_potions=False, beam_details=bdet)
                 turn_calc_sec += time.monotonic() - tc0
                 decision_turns += 1
                 if box["called"] and box["next"] is not None:
                     state = box["next"]
                 else:
+                    box["act"] = "end_turn"
                     state = _sim_send(sim, {"cmd": "action", "action": "end_turn"})
+                if audit_tracker is not None:
+                    rp_after = state.get("player") or {}
+                    draw_cnt_after = int(rp_after.get("draw_pile_count") or len(rp_after.get("draw_pile") or []))
+                    next_dec = str(state.get("decision") or "")
+                    audit_tracker.record_beam_step(
+                        r_num,
+                        bdet,
+                        hand_list,
+                        box["act"] or "end_turn",
+                        card_played=box["card"],
+                        draw_changed=(draw_cnt_after != draw_cnt_before),
+                        hand_grew_unexpectedly=(len(rp_after.get("hand") or []) >= len(hand_list)),
+                        has_slow=has_slow_step,
+                        has_artifact=has_art_step,
+                        hp_before=hp_before_step,
+                        hp_after=rp_after.get("hp"),
+                        next_decision=next_dec,
+                        died=(next_dec == "game_over" and not bool(state.get("victory"))),
+                    )
                 continue
             if dec == "card_select":
                 sel_act, sel_indices = hs.choose_card_select_indices(
@@ -596,6 +635,12 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                     last_combat_adapted_state=last_combat_adapted,
                 )
                 if sel_act == "select_cards" and sel_indices:
+                    if audit_tracker is not None and last_played_card_id.upper().removeprefix("CARD.") in hs._DISCARD_TRIGGER_CARDS:
+                        cand_cards = state.get("cards") or []
+                        for _si in sel_indices:
+                            _sel = next((c for c in cand_cards if int(c.get("index", -1)) == int(_si)), None)
+                            if _sel is not None:
+                                audit_tracker.record_discard_choice(_sel, cand_cards, round_num=last_round)
                     state = _sim_send(sim, {
                         "cmd": "action",
                         "action": "select_cards",
@@ -632,10 +677,8 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
             "human_turns": int(sc["human_turns"]),
             "human_used_potion": bool(sc["human_used_potion"]),
         }
-        if _W_AUDIT_ANOMALIES:
-            # The current headless adapter does not expose beam/CRN traces or an
-            # estimated turn-end loss. Keep the hook data-only until it does.
-            result["audit_findings"] = []
+        if _W_AUDIT_ANOMALIES and audit_tracker is not None:
+            result["audit_findings"] = audit_tracker.finalize()
         return result
     except Exception as exc:
         _close_sim()
@@ -732,6 +775,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.audit_anomalies:
         findings = [f for row in ok_rows for f in row.get("audit_findings", [])]
         print(f"  [anomaly audit] {summarize_findings(findings)}")
+        for sample in format_samples_by_code(findings, per_code=3):
+            print(f"    - {sample}")
     return 0
 
 

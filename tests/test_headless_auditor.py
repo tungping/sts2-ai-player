@@ -1,6 +1,7 @@
 import unittest
 
 from scripts.headless_auditor import (
+    CombatAuditTracker,
     audit_beam_transition,
     audit_crn_flip,
     audit_discard_choice,
@@ -58,6 +59,57 @@ class HeadlessAuditorTests(unittest.TestCase):
             "BEAM_SCORE_CLIFF": 1,
             "total": 3,
         })
+
+    def test_combat_audit_tracker_end_to_end(self):
+        tr = CombatAuditTracker(context={"scenario_id": "s1", "character": "SILENT"})
+        hand = [
+            {"id": "NEUTRALIZE", "cost": 0, "can_play": True},
+            {"id": "DEADLY_POISON", "cost": 1, "can_play": True},
+            {"id": "STRIKE_SILENT", "cost": 1, "can_play": True},
+        ]
+        # Beam step 1: CRN flips unblk 7 -> 13 and drops 0E Neutralize
+        tr.record_beam_step(
+            5,
+            {
+                "best_score": -33.5,
+                "best_unblocked": 13,
+                "has_guaranteed_lethal": False,
+                "crn_reranker_diag": {
+                    "applied": True,
+                    "flipped": True,
+                    "chosen_idx": 1,
+                    "pred": 0.42,
+                    "beam0_unblk": 7,
+                    "chosen_unblk": 13,
+                    "beam0_card_ids": ["NEUTRALIZE", "DEADLY_POISON", "STRIKE_SILENT"],
+                    "chosen_card_ids": ["DEADLY_POISON", "STRIKE_SILENT"],
+                },
+            },
+            hand,
+            "play_card",
+            card_played={"id": "DEADLY_POISON", "description": "Apply 7 Poison."},
+        )
+        # End turn with mismatch (estimated 13, actual 7)
+        tr.record_beam_step(
+            5,
+            {"best_score": 10.0, "best_unblocked": 13, "has_guaranteed_lethal": False},
+            hand,
+            "end_turn",
+            hp_before=23,
+            hp_after=16,
+            next_decision="combat_play",
+        )
+        # Vulnerable potion used BEFORE attacking in the same round must NOT trigger POTION_RED_LINE
+        tr.record_potion_use(1, "VULNERABLE_POTION", lethal=False)
+        tr.note_attack_played(1)
+        # Foul potion non-lethal MUST trigger POTION_RED_LINE
+        tr.record_potion_use(2, "FOUL_POTION", lethal=False)
+        summary = summarize_findings(tr.finalize())
+        self.assertEqual(summary["CRN_UNBLOCKED_REGRESSION"], 1)
+        self.assertEqual(summary["CRN_DROPPED_PLAYABLE_ZERO_COST"], 1)
+        self.assertEqual(summary["EST_UNBLOCKED_HP_MISMATCH"], 1)
+        self.assertEqual(summary["POTION_RED_LINE"], 1)
+        self.assertEqual(summary["total"], 4)
 
 
 if __name__ == "__main__":

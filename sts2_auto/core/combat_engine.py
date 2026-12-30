@@ -11244,6 +11244,19 @@ def _beam_search_best_turn_action_impl(
                         "overrode_cv": _rr_overrode_cv,
                     }
                     if _rr_flipped:
+                        _crn_diag["beam0_unblk"] = int(_ranked_fa[0].get("_unblk") or 0)
+                        _crn_diag["chosen_unblk"] = int(_ranked_fa[_rr_idx].get("_unblk") or 0)
+                        _crn_diag["beam0_card_ids"] = [
+                            str(st.get("card_id") or "")
+                            for st in (_ranked_fa[0].get("plan_steps") or [])
+                            if st.get("action") == "play_card"
+                        ]
+                        _crn_diag["chosen_card_ids"] = [
+                            str(st.get("card_id") or "")
+                            for st in (_ranked_fa[_rr_idx].get("plan_steps") or [])
+                            if st.get("action") == "play_card"
+                        ]
+                    if _rr_flipped:
                         if _rr_overrode_cv:
                             _cv_diag = dict(_cv_diag)
                             _cv_diag["overridden_by_crn"] = True

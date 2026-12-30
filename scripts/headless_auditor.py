@@ -156,3 +156,171 @@ def summarize_findings(findings: Iterable[Finding]) -> Dict[str, int]:
     result = dict(counts)
     result["total"] = sum(counts.values())
     return result
+
+
+def _match_cards_by_id(card_ids: Iterable[str], hand: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    pool: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for card in hand:
+        if isinstance(card, dict):
+            pool[_card_id(card)].append(card)
+    matched: List[Dict[str, Any]] = []
+    for raw_id in card_ids:
+        cid = str(raw_id or "").upper().removeprefix("CARD.")
+        if not cid:
+            continue
+        bucket = pool.get(cid)
+        if bucket:
+            matched.append(bucket.pop(0))
+        else:
+            matched.append({"id": cid, "can_play": False})
+    return matched
+
+
+def _card_may_draw_or_generate(card: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(card, dict):
+        return False
+    desc = str(card.get("description") or "").lower()
+    if any(tok in desc for tok in ("draw ", "add ", "discover", "random", "choose ", "channel", "scry", "evoke")):
+        return True
+    cid = _card_id(card)
+    return cid in ("PREPARED", "ACROBATICS", "BACKFLIP", "CALCULATED_GAMBLE", "EXPERTISE", "SCRAWL", "JACK_OF_ALL_TRADES")
+
+
+def format_samples_by_code(findings: Iterable[Finding], per_code: int = 3) -> List[Finding]:
+    seen: Dict[str, int] = defaultdict(int)
+    out: List[Finding] = []
+    for f in findings:
+        code = str(f.get("code") or "")
+        if seen[code] < per_code:
+            seen[code] += 1
+            out.append(f)
+    return out
+
+
+class CombatAuditTracker:
+    """Tracks per-combat structured decisions and emits read-only anomaly findings."""
+
+    def __init__(self, *, context: Optional[Dict[str, Any]] = None) -> None:
+        self._context: Dict[str, Any] = dict(context or {})
+        self._findings: List[Finding] = []
+        self._prev_beam_step: Optional[Dict[str, Any]] = None
+        self._last_est_unblocked: Optional[int] = None
+        self._last_est_round: Optional[int] = None
+        self._round_lethal_claimed: Dict[int, bool] = {}
+        self._round_attacks_played: Dict[int, int] = defaultdict(int)
+        self._potion_events: List[Dict[str, Any]] = []
+
+    def _tag(self, items: List[Finding], **extra: Any) -> None:
+        for item in items:
+            item.update({k: v for k, v in {**self._context, **extra}.items() if v is not None})
+            self._findings.append(item)
+
+    def note_attack_played(self, round_num: int) -> None:
+        self._round_attacks_played[int(round_num)] += 1
+
+    def record_potion_use(self, round_num: int, potion_id: str, *, lethal: bool = False) -> None:
+        self._potion_events.append({
+            "id": str(potion_id or ""),
+            "round": int(round_num),
+            "used": True,
+            "lethal": bool(lethal),
+        })
+
+    def record_discard_choice(self, selected_card: Dict[str, Any], hand_candidates: Iterable[Dict[str, Any]], *, round_num: Optional[int] = None) -> None:
+        self._tag(audit_discard_choice(selected_card, hand_candidates), round=round_num)
+
+    def record_beam_step(
+        self,
+        round_num: int,
+        beam_details: Optional[Dict[str, Any]],
+        hand: Iterable[Dict[str, Any]],
+        action_taken: str,
+        *,
+        card_played: Optional[Dict[str, Any]] = None,
+        draw_changed: bool = False,
+        hand_grew_unexpectedly: bool = False,
+        has_slow: bool = False,
+        has_artifact: bool = False,
+        hp_before: Optional[int] = None,
+        hp_after: Optional[int] = None,
+        next_decision: Optional[str] = None,
+        died: bool = False,
+    ) -> None:
+        rnd = int(round_num)
+        hand_list = [c for c in hand if isinstance(c, dict)]
+        if isinstance(beam_details, dict) and beam_details:
+            best_score = beam_details.get("best_score")
+            best_unblk = beam_details.get("best_unblocked")
+            is_empty_stub = (
+                not (beam_details.get("best_plan_steps") or [])
+                and not (beam_details.get("harvest_ctx") or {})
+                and (best_unblk == 0)
+                and (float(best_score or 0.0) == 0.0)
+            )
+            if best_unblk is not None and not is_empty_stub:
+                self._last_est_unblocked = int(best_unblk)
+                self._last_est_round = rnd
+            if beam_details.get("has_guaranteed_lethal"):
+                self._round_lethal_claimed[rnd] = True
+            cur_step: Dict[str, Any] = {
+                "round": rnd,
+                "score": best_score,
+                "unblocked": best_unblk,
+                "random_draw": False,
+            }
+            if (not is_empty_stub) and self._prev_beam_step is not None and action_taken != "end_turn":
+                self._tag(audit_beam_transition(self._prev_beam_step, cur_step), round=rnd)
+            cdiag = beam_details.get("crn_reranker_diag")
+            if isinstance(cdiag, dict) and cdiag.get("flipped"):
+                b0_cards = _match_cards_by_id(cdiag.get("beam0_card_ids") or [], hand_list)
+                ck_cards = _match_cards_by_id(cdiag.get("chosen_card_ids") or [], hand_list)
+                if cdiag.get("beam0_unblk") is not None and cdiag.get("chosen_unblk") is not None:
+                    self._tag(
+                        audit_crn_flip(
+                            int(cdiag["beam0_unblk"]),
+                            int(cdiag["chosen_unblk"]),
+                            b0_cards,
+                            ck_cards,
+                            hand_list,
+                            has_slow=has_slow,
+                            has_artifact=has_artifact,
+                        ),
+                        round=rnd,
+                        beam0_unblk=int(cdiag["beam0_unblk"]),
+                        chosen_unblk=int(cdiag["chosen_unblk"]),
+                        crn_pred=cdiag.get("pred"),
+                    )
+            if action_taken == "play_card":
+                rand_flag = bool(draw_changed or hand_grew_unexpectedly or _card_may_draw_or_generate(card_played))
+                self._prev_beam_step = {**cur_step, "random_draw": rand_flag}
+            elif action_taken == "use_potion":
+                self._prev_beam_step = None
+        if action_taken == "end_turn":
+            if (not died) and next_decision == "combat_play" and hp_before is not None and hp_after is not None:
+                actual_loss = max(0, int(hp_before) - int(hp_after))
+                est = self._last_est_unblocked if self._last_est_round == rnd else None
+                lethal_claimed = bool(self._round_lethal_claimed.get(rnd, False))
+                self._tag(
+                    audit_turn_end(
+                        est,
+                        actual_loss,
+                        lethal_claimed=lethal_claimed,
+                        enemy_alive_after=True,
+                    ),
+                    round=rnd,
+                    est_unblocked=est,
+                    actual_hp_loss=actual_loss,
+                )
+            self._prev_beam_step = None
+            self._last_est_unblocked = None
+            self._last_est_round = None
+
+    def finalize(self) -> List[Finding]:
+        if self._potion_events:
+            enriched = [
+                {**ev, "attacks_played": int(self._round_attacks_played.get(int(ev["round"]), 0))}
+                for ev in self._potion_events
+            ]
+            self._tag(audit_potion_events(enriched))
+            self._potion_events.clear()
+        return list(self._findings)
