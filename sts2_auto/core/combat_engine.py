@@ -5790,6 +5790,7 @@ def _decide_combat_potions(
     orb_empty_slots: int = 0,
     acceptable_chip: int = 2,
     _should_sleep: bool = True,
+    enemy_already_doomed_post_attack_fn: Any = None,
 ) -> Optional[Any]:
     """
     Decides and executes combat potion actions:
@@ -5889,6 +5890,7 @@ def _decide_combat_potions(
         if _pot_bucket_key in _held_mem or str(round_num) in _held_rounds:
             _potion_held_this_bucket = True
 
+    _bs_unblk_pot: Optional[int] = None
     if potions and not already_lethal_all and yield_for_agent and not _potion_held_this_bucket:
         _, _, _, _, _bs_unblk_pot = beam_search_best_turn_action(
             hand=hand,
@@ -5910,6 +5912,7 @@ def _decide_combat_potions(
             has_fogmog_alive=has_fogmog_alive,
             session_cache=session_cache,
             state_bucket=state_bucket,
+            _disable_crn=True,
         )
         _best_burst = max(
             (
@@ -6018,6 +6021,46 @@ def _decide_combat_potions(
         rem_card_plays_pot, _ = get_remaining_card_play_limit(player, hand=hand, battle=state.get("battle"))
         playable_hand_block = _max_playable_hand_block(hand, energy, stars, max_plays=rem_card_plays_pot)
         effective_unblocked_after_hand = max(0, unblocked - playable_hand_block)
+        # Account for playable Weak (e.g. Neutralize), Dexterity powers (e.g. Footwork), block/draw combos
+        # by tightening with pure-Beam best defensive unblocked damage (only when playable cards exist and potions exist).
+        if (
+            _bs_unblk_pot is None
+            and unblocked > 0
+            and effective_unblocked_after_hand > 0
+            and any(isinstance(c, dict) and c.get("can_play") for c in (hand or []))
+            and all(e.get("entity_id") is not None for e in (alive_enemies or []))
+        ):
+            try:
+                _bs_c_pot, _, _, _, _bs_u_pot = beam_search_best_turn_action(
+                    hand=hand,
+                    energy=energy,
+                    stars=stars,
+                    player=player,
+                    alive_enemies=alive_enemies,
+                    enemy_threats=dict(enemy_threats),
+                    enemy_priority_fn=enemy_priority_fn,
+                    is_minion_fn=is_minion_fn,
+                    effective_block=effective_block,
+                    hand_status_dmg=hand_status_dmg,
+                    orbs=orbs,
+                    orb_empty_slots=orb_empty_slots,
+                    round_num=round_num,
+                    is_dps_race=is_dps_race,
+                    has_enrage=has_enrage_enemy,
+                    acceptable_chip=0,
+                    has_fogmog_alive=has_fogmog_alive,
+                    session_cache=session_cache,
+                    state_bucket=state_bucket,
+                    max_cards_to_play=rem_card_plays_pot,
+                    combat_state=state,
+                    _disable_crn=True,
+                )
+                if _bs_c_pot is not None:
+                    _bs_unblk_pot = _bs_u_pot
+            except Exception:
+                _bs_unblk_pot = None
+        if _bs_unblk_pot is not None:
+            effective_unblocked_after_hand = min(effective_unblocked_after_hand, max(0, int(_bs_unblk_pot)))
         is_strict_lethal_incoming = effective_unblocked_after_hand >= hp
         is_near_lethal_incoming = effective_unblocked_after_hand >= max(1, hp - 4)
         # Tight emergency gate: prevent hp<=45% in routine weak/normal hallways from bypassing
@@ -6087,7 +6130,7 @@ def _decide_combat_potions(
                 sim_enemy = dict(attack_target)
                 sim_enemy["status"] = [dict(s) for s in (attack_target.get("status") or attack_target.get("statuses") or attack_target.get("powers") or [])]
                 modified = False
-                if "FOUL_POTION" in pid and (hp <= 12 or (hp - 12) <= unblocked):
+                if "FOUL_POTION" in pid and ((not is_strict_lethal_incoming) or hp <= 12 or (hp - 12) <= 0):
                     continue
                 m_pdmg = re.search(r"[Dd]eal\s+(\d+)\s+damage", pdesc)
                 if m_pdmg:
@@ -6170,8 +6213,9 @@ def _decide_combat_potions(
             if "fairy" in pname or "revive" in pdesc:
                 continue
             if "FOUL_POTION" in str(pot.get("id") or "").upper() or "foul" in pname:
-                if hp <= 12 or (hp - 12) <= effective_unblocked_after_hand:
-                    continue
+                # Never throw Foul Potion proactively in combat: it deals 12 self-damage and is worth +100G / Fake Merchant relics.
+                # Only the strict-lethal PAL path above may use it as a last-resort lethal save.
+                continue
             if ("AMBERGRIS" in str(pot.get("id") or "").upper() or "ambergris" in pname or ("50% of your max hp" in pdesc and "extra turn" in pdesc)):
                 if not is_emergency and stype != "boss":
                     continue
@@ -6238,6 +6282,23 @@ def _decide_combat_potions(
                 if playable_attack_count == 0 or (energy <= 1 and playable_attack_count <= 1 and not is_emergency):
                     continue
                 if unblocked == 0 and energy <= 1 and not is_emergency:
+                    continue
+
+            is_pure_vuln_potion = (
+                ("VULNERABLE_POTION" in str(pot.get("id") or "").upper() or "vulnerable" in pdesc)
+                and not any(k in pdesc for k in ("weak", "poison", "block", "damage", "energy", "draw"))
+            )
+            if is_pure_vuln_potion:
+                if playable_attack_count == 0:
+                    continue
+                if (
+                    attack_target is not None
+                    and len(alive_enemies) == 1
+                    and (
+                        enemy_will_die_before_attack_fn(attack_target)
+                        or (enemy_already_doomed_post_attack_fn is not None and enemy_already_doomed_post_attack_fn(attack_target))
+                    )
+                ):
                     continue
 
             is_card_gen_potion = (
@@ -10001,6 +10062,7 @@ def beam_search_best_turn_action(
     _out_details: Optional[Dict[str, Any]] = None,
     max_cards_to_play: Optional[int] = None,
     combat_state: Optional[Dict[str, Any]] = None,
+    _disable_crn: bool = False,
 ):
     _enter_lookup_cache()
     try:
@@ -10057,6 +10119,7 @@ def _beam_search_best_turn_action_impl(
     _out_details: Optional[Dict[str, Any]] = None,
     max_cards_to_play: Optional[int] = None,
     combat_state: Optional[Dict[str, Any]] = None,
+    _disable_crn: bool = False,
 ):
     """
     Turn-level Forward Beam Search + Transposition Table (State Deduplication).
@@ -11079,7 +11142,8 @@ def _beam_search_best_turn_action_impl(
                 "trace": list(_nd.get("trace") or []),
             })
         if (
-            _crn_model is not None
+            not _disable_crn
+            and _crn_model is not None
             and best_lethal_node is None
             and best_overall.get("first_card") is not None
             and best_overall_score > -50000.0
@@ -12321,6 +12385,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         orb_empty_slots=orb_empty_slots,
         acceptable_chip=2,
         _should_sleep=_should_sleep,
+        enemy_already_doomed_post_attack_fn=enemy_already_doomed_post_attack,
     )
     if pot_outcome is not None:
         if isinstance(pot_outcome, dict):
@@ -12367,7 +12432,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                             return
     if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt:
         target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
-        log(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}, Energy {energy}) ***")
+        _passive_note = " incl. passive/poison" if int(lethal_dmg_primary or 0) < int(target_ehp or 0) else ""
+        log(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}{_passive_note}, Energy {energy}) ***")
         if play_card_safely(lethal_card_primary, target_id):
             return
 
@@ -12458,6 +12524,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
 
     _begone_skip = _should_skip_begone(hand)
 
+    _bs_det = beam_details if isinstance(beam_details, dict) else {}
     bs_card, bs_target, bs_score, bs_trace, bs_unblk = beam_search_best_turn_action(
         hand=hand,
         energy=energy,
@@ -12481,7 +12548,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         state_bucket=state_bucket,
         max_cards_to_play=_rem_card_plays,
         combat_state=state,
-        _out_details=beam_details,
+        _out_details=_bs_det,
     )
     if (
         (_harvest_suppressed_kill or (_harvest_guard.get("active") and _harvest_guard.get("has_harvest_card") and bs_card is None))
@@ -12491,6 +12558,9 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         run_history["_harvest_last_stall_round"] = round_num
 
     if bs_card is not None:
+        _cdiag = _bs_det.get("crn_reranker_diag")
+        if isinstance(_cdiag, dict) and _cdiag.get("flipped"):
+            log(f"[CRN Reranker] Overrode Beam #0 -> cand[{_cdiag.get('chosen_idx')}] (pred={float(_cdiag.get('pred') or 0.0):+.3f}, unblk={bs_unblk})")
         log(f"[Beam Search] Plan (score={bs_score}, est_unblocked={bs_unblk}): {' -> '.join(bs_trace)}")
         if play_card_safely(bs_card, bs_target if bs_target is not None else target_id):
             return

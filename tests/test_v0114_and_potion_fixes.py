@@ -1269,6 +1269,94 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertIn("LEG_SWEEP", rec_cids)
         self.assertEqual(adv["est_unblocked"], 0)
 
+    def test_live_r25_foul_potion_weak_emergency_and_vuln_no_atk(self):
+        """Regressions from live log_batch_1.log (2026-12-30):
+        1) FOUL_POTION must NEVER be thrown proactively (12 self-damage & loses +100G / Fake Merchant trade).
+        2) Playable Neutralize Weak + Defends must tighten effective_unblocked_after_hand via pure-Beam check,
+           preventing false lethal panic dumps of Entropic Brew (e.g. Waterfall Giant R8: 35 -> 26 - 20 = 6 < 14 HP).
+        3) Pure Vulnerable Potion must NOT fire on a 0-playable-Attack hand (e.g. Tunneler R4 after Deadly Poison+).
+        """
+        # 1) Thieving Hopper R1: HP 49/76, Incoming 19, Foul Potion must stay held
+        foul_pot = {
+            "slot": 0, "id": "FOUL_POTION", "name": "Foul Potion",
+            "can_use_in_combat": True, "target_type": "TargetedNoCreature",
+            "description": "Deal 12 damage to ALL players and enemies. Can be thrown at the Merchant for 100 Gold instead.",
+        }
+        hopper = _make_enemy("THIEVING_HOPPER_0", "Thieving Hopper", hp=80, max_hp=80, dmg=19)
+        posted_foul = []
+        handle_combat(
+            {
+                "state_type": "monster",
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [hopper]},
+                "player": {
+                    "character": "The Silent", "hp": 49, "max_hp": 76, "block": 0, "energy": 3,
+                    "hand": [
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0),
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1),
+                    ],
+                    "potions": [foul_pot],
+                },
+            },
+            api_post_fn=lambda p: (posted_foul.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=True,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_foul))
+
+        # 2) Waterfall Giant R8: HP 14/76, Incoming 35, Defend(10)+Defend(10)+Neutralize(Weak: 35->26) => 6 unblk (<14 HP)
+        #    Must NOT falsely panic-fire Entropic Brew when allow_proactive_potions=False!
+        entropic_pot = {
+            "slot": 0, "id": "ENTROPIC_BREW", "name": "Entropic Brew",
+            "can_use_in_combat": True, "target_type": "Self",
+            "description": "Fill all your empty potion slots with random potions.",
+        }
+        wf_boss = _make_enemy("WATERFALL_GIANT_0", "Waterfall Giant", hp=120, max_hp=250, dmg=35)
+        posted_wf = []
+        handle_combat(
+            {
+                "state_type": "boss",
+                "battle": {"round": 8, "is_play_phase": True, "enemies": [wf_boss]},
+                "player": {
+                    "character": "The Silent", "hp": 14, "max_hp": 76, "block": 0, "energy": 2,
+                    "statuses": [{"id": "DEXTERITY_POWER", "name": "Dexterity", "amount": 5}],
+                    "hand": [
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 10 Block.", idx=0),
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 10 Block.", idx=1),
+                        _make_card("NEUTRALIZE", "Neutralize", ctype="Attack", cost=0, desc="Deal 3 damage. Apply 1 Weak.", idx=2, target_type="AnyEnemy"),
+                    ],
+                    "potions": [entropic_pot],
+                },
+            },
+            api_post_fn=lambda p: (posted_wf.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=False,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_wf))
+
+        # 3) Tunneler R4: 0 playable Attacks in hand -> Vulnerable Potion must NOT be wasted
+        vuln_pot = {
+            "slot": 0, "id": "VULNERABLE_POTION", "name": "Vulnerable Potion",
+            "can_use_in_combat": True, "target_type": "AnyEnemy",
+            "description": "Apply 3 Vulnerable.",
+        }
+        tunneler = _make_enemy("TUNNELER_0", "Tunneler", hp=67, max_hp=90, dmg=28)
+        posted_vuln = []
+        handle_combat(
+            {
+                "state_type": "monster",
+                "battle": {"round": 4, "is_play_phase": True, "enemies": [tunneler]},
+                "player": {
+                    "character": "The Silent", "hp": 61, "max_hp": 76, "block": 0, "energy": 2,
+                    "hand": [
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=0),
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 8 Block.", idx=1),
+                    ],
+                    "potions": [vuln_pot],
+                },
+            },
+            api_post_fn=lambda p: (posted_vuln.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=True,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in posted_vuln))
+
 
 if __name__ == "__main__":
     unittest.main()
