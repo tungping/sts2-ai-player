@@ -408,6 +408,37 @@ class TestCrnSetAttn(unittest.TestCase):
         finally:
             os.unlink(tmp_path)
 
+    def test_fa_rollout_completes_truncated_candidates(self) -> None:
+        from unittest import mock
+        from sts2_auto.core import combat_engine as ce
+
+        enemy = {
+            "entity_id": "E0", "id": "KIN_PRIEST", "name": "Kin Priest",
+            "hp": 120, "max_hp": 120, "block": 0,
+            "intents": [{"type": "Attack", "damage": 18, "hits": 1}], "threat": 18,
+            "statuses": [],
+        }
+        hand = [
+            {"id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "cost": "1", "can_play": True, "index": 0, "target_type": "Self", "description": "Gain 5 Block."},
+            {"id": "SERPENT_FORM", "name": "Serpent Form", "type": "Power", "cost": "3", "can_play": True, "index": 1, "target_type": "Self", "description": "Whenever you play a card, deal 4 damage to a random enemy."},
+            {"id": "HIDDEN_DAGGERS", "name": "Hidden Daggers", "type": "Skill", "cost": "0", "can_play": True, "index": 2, "target_type": "Self", "description": "Discard 2 cards. Add 2 Shivs into your hand."},
+            {"id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1", "can_play": True, "index": 3, "target_type": "AnyEnemy", "description": "Deal 6 damage."},
+            {"id": "NEUTRALIZE", "name": "Neutralize", "type": "Attack", "cost": "0", "can_play": True, "index": 4, "target_type": "AnyEnemy", "description": "Deal 3 damage. Apply 1 Weak."},
+        ]
+        player = {"character": "Silent", "hp": 34, "max_hp": 80, "block": 0, "energy": 3, "stars": 0, "hand": hand, "statuses": [], "relics": []}
+        cs = {"state_type": "boss", "battle": {"round": 7, "enemies": [enemy]}, "player": player, "run": {"act": 1}}
+        with mock.patch.dict(os.environ, {"STS2_CRN_FA_ROLLOUT": "1", "STS2_CRN_RERANKER_ENABLED": "0"}):
+            det_on = {"_capture_top_k": 5}
+            ce.beam_search_best_turn_action(
+                hand, 3, 0, player, [enemy], {"E0": 18}, lambda e: 0.0, lambda e: False, 0, 0,
+                round_num=7, is_dps_race=True, _out_details=det_on, combat_state=cs, _disable_crn=True,
+            )
+        sf_cands = [c for c in det_on.get("top_candidates", []) if c.get("card_id") == "SERPENT_FORM"]
+        self.assertTrue(sf_cands, "expected SERPENT_FORM candidate in top_candidates")
+        sf_ids = [st.get("card_id") for st in (sf_cands[0].get("plan_steps") or []) if st.get("action") == "play_card"]
+        self.assertIn("NEUTRALIZE", sf_ids)
+        self.assertLessEqual(sf_cands[0]["est_unblk"], 14)
+
 
 if __name__ == "__main__":
     unittest.main()

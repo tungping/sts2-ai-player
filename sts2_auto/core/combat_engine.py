@@ -11399,7 +11399,44 @@ def _beam_search_best_turn_action_impl(
             key=lambda nd: (bool(nd.get("_is_lethal", False)), float(nd.get("_score", -1e18))),
             reverse=True,
         )
-        for _nd in _ranked_fa[:_capture_top_k_eff]:
+        _top_slice = list(_ranked_fa[:_capture_top_k_eff])
+        import os as _fa_os
+        if _fa_os.environ.get("STS2_CRN_FA_ROLLOUT", "0") == "1" and best_lethal_node is None:
+            for _ri in range(1, len(_top_slice)):
+                _cur_nd = _top_slice[_ri]
+                if _cur_nd.get("_is_lethal", False) or _cur_nd.get("is_turn_ended", False):
+                    continue
+                _cur_sc = float(_cur_nd.get("_score", -1e18))
+                _cur_ub = int(_cur_nd.get("_unblk") or 0)
+                for _ in range(6):
+                    if not _cur_nd.get("remaining") or _cur_nd.get("is_turn_ended", False) or _cur_nd.get("_is_lethal", False):
+                        break
+                    if _cur_nd.get("rem_plays_cap") is not None and _cur_nd["rem_plays_cap"] <= 0:
+                        break
+                    _ch_list = _expand_sim_beam_candidates(
+                        sim=_cur_nd, playable_cards=playable_cards, ctx=sim_ctx, helpers=sim_helpers
+                    )
+                    if not _ch_list:
+                        break
+                    _best_ch = None
+                    _best_ch_sc = _cur_sc + 0.05
+                    _best_ch_ub = _cur_ub
+                    for _ch in _ch_list:
+                        _csc, _cub = evaluate_sim_node(_ch)
+                        if _csc > _best_ch_sc:
+                            _best_ch_sc = _csc
+                            _best_ch_ub = _cub
+                            _best_ch = _ch
+                    if _best_ch is None:
+                        break
+                    _best_ch["_score"] = _best_ch_sc
+                    _best_ch["_unblk"] = _best_ch_ub
+                    _cur_nd = _best_ch
+                    _cur_sc = _best_ch_sc
+                    _cur_ub = _best_ch_ub
+                _top_slice[_ri] = _cur_nd
+                _ranked_fa[_ri] = _cur_nd
+        for _nd in _top_slice:
             _fc = _nd.get("first_card") or {}
             _top_cands_all.append({
                 "card_index": int(_fc.get("index", -1)),
