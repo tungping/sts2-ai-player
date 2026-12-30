@@ -15,6 +15,7 @@ from .combat_engine import (
     _card_shoots_arrow,
     _card_dislodges_arrow,
     _is_attack_intent,
+    _is_sly_card,
     player_has_relic,
     get_enemy_status_amount,
     get_player_status_amount,
@@ -2860,11 +2861,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     return -5500 if player_hp <= 12 else -4500
 
                 # 2. Sly / discard-triggered cards: ALWAYS discard first when discarding!
-                if is_discard and (
-                    any("sly" in k for k in kw_names)
-                    or bool(re.search(r"\bsly\b", cdesc))
-                    or cid in ["REFLEX", "TACTICIAN", "ABRASIVE", "UNTOUCHABLE", "RICOCHET", "FLICK_FLACK"]
-                ):
+                if is_discard and _is_sly_card(c):
                     return -5000
                 # 2b. Protect Frantic Escape under Sandpit so we don't discard our survival card!
                 if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:

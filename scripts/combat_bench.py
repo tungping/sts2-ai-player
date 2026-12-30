@@ -36,6 +36,7 @@ from scripts import convert_spire_codex as csc
 from scripts import headless_sampler as hs
 from sts2_auto.core import combat_engine as ce
 from sts2_auto.state import reset_run_history, set_log_options
+from scripts.headless_auditor import summarize_findings
 
 DEFAULT_INPUT = os.path.join(REPO_ROOT, ".local", "external_data", "runs-v0.115.0.jsonl.gz")
 DEFAULT_CATALOG = os.path.join(REPO_ROOT, ".local", "catalog_v0.115.0.json")
@@ -375,16 +376,24 @@ _W_SIM: Optional[subprocess.Popen] = None
 _W_HYDRATOR: Optional[hs.CatalogHydrator] = None
 _W_DLL: str = DEFAULT_DLL
 _W_TIMEOUT: float = 20.0
+_W_AUDIT_ANOMALIES: bool = False
 
 
-def _init_worker(dll_path: str, catalog_path: str, env_overrides: Dict[str, str], timeout_sec: float = 20.0) -> None:
-    global _W_HYDRATOR, _W_DLL, _W_TIMEOUT
+def _init_worker(
+    dll_path: str,
+    catalog_path: str,
+    env_overrides: Dict[str, str],
+    timeout_sec: float = 20.0,
+    audit_anomalies: bool = False,
+) -> None:
+    global _W_HYDRATOR, _W_DLL, _W_TIMEOUT, _W_AUDIT_ANOMALIES
     for k, v in env_overrides.items():
         os.environ[k] = v
     set_log_options(stream=io.StringIO(), write_files=False)
     _W_DLL = dll_path
     _W_HYDRATOR = hs.CatalogHydrator(catalog_path)
     _W_TIMEOUT = max(2.0, float(timeout_sec))
+    _W_AUDIT_ANOMALIES = bool(audit_anomalies)
 
 
 def _close_sim() -> None:
@@ -605,7 +614,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
 
         hp_after = 0 if died else max(0, int((state.get("player") or {}).get("hp") or 0))
         bot_hp_loss = int(sc["hp_before"]) if died else max(0, int(sc["hp_before"]) - hp_after)
-        return {
+        result = {
             "scenario_id": sc["scenario_id"],
             "character": ch,
             "act": sc["act"],
@@ -623,6 +632,11 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
             "human_turns": int(sc["human_turns"]),
             "human_used_potion": bool(sc["human_used_potion"]),
         }
+        if _W_AUDIT_ANOMALIES:
+            # The current headless adapter does not expose beam/CRN traces or an
+            # estimated turn-end loss. Keep the hook data-only until it does.
+            result["audit_findings"] = []
+        return result
     except Exception as exc:
         _close_sim()
         return {"scenario_id": sc["scenario_id"], "error": f"{type(exc).__name__}: {exc}"}
@@ -674,7 +688,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     with concurrent.futures.ProcessPoolExecutor(
         max_workers=int(args.workers),
         initializer=_init_worker,
-        initargs=(args.dll, args.catalog, env_overrides, float(args.timeout)),
+        initargs=(args.dll, args.catalog, env_overrides, float(args.timeout), bool(args.audit_anomalies)),
     ) as ex:
         futs = [ex.submit(_run_one_scenario, sc) for sc in scenarios]
         done_cnt = 0
@@ -715,6 +729,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     print("  --- By Character ---")
     for ch in CHAR_ORDER:
         print(_fmt_group([r for r in ok_rows if r["character"] == ch], ch))
+    if args.audit_anomalies:
+        findings = [f for row in ok_rows for f in row.get("audit_findings", [])]
+        print(f"  [anomaly audit] {summarize_findings(findings)}")
     return 0
 
 
@@ -747,6 +764,7 @@ def main() -> int:
     pr.add_argument("--crn-reranker-path", default="")
     pr.add_argument("--crn-reranker-eb-only", action="store_true")
     pr.add_argument("--output-jsonl", default="")
+    pr.add_argument("--audit-anomalies", action="store_true", help="Print opt-in combat anomaly/invariant audit counts")
 
     args = ap.parse_args()
     return cmd_build(args) if args.cmd == "build" else cmd_run(args)

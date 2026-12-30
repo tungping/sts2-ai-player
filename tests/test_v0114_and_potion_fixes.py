@@ -1192,6 +1192,43 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertEqual(len(select_calls), 1)
         self.assertEqual(select_calls[0].get("card_index"), 0)
 
+    def test_sly_detection_does_not_treat_temporary_sly_granters_as_intrinsic(self):
+        cards = [
+            _make_card("HAND_TRICK", "Hand Trick", ctype="Skill", desc="Gain 7 Block. Add Sly to a Skill in your Hand this turn.", idx=0),
+            _make_card("MASTER_PLANNER", "Master Planner", ctype="Power", desc="When you play a Skill, it gains Sly.", idx=1),
+            _make_card("STRIKE_SILENT", "Strike", desc="Deal 6 damage.", idx=2),
+        ]
+        for card in cards[:2]:
+            card["keywords"] = [{"name": "Sly"}]
+
+        def select_one(pool):
+            posted = []
+            handle_hand_select(
+                {
+                    "state_type": "hand_select",
+                    "player": {"character": "The Silent", "hp": 40, "max_hp": 70, "hand": pool},
+                    "hand_select": {
+                        "prompt": "Discard a card.",
+                        "mode": "select",
+                        "min_select": 1,
+                        "max_select": 1,
+                        "cards": pool,
+                        "selected_cards": [],
+                    },
+                },
+                api_post_fn=lambda p: (posted.append(p), {"status": "ok"})[1],
+                yield_for_agent=False,
+            )
+            return next(p["card_index"] for p in posted if p.get("action") == "combat_select_card")
+
+        self.assertEqual(select_one(cards), 2)
+
+        reflex = _make_card("REFLEX", "Reflex", ctype="Skill", desc="Discard this card.", idx=0)
+        granted_sly = _make_card("DEFLECT", "Deflect", ctype="Skill", desc="Sly. Gain 5 Block.", idx=0)
+        strike = _make_card("STRIKE_SILENT", "Strike", desc="Deal 6 damage.", idx=1)
+        self.assertEqual(select_one([reflex, strike]), 0)
+        self.assertEqual(select_one([granted_sly, strike]), 0)
+
     def test_19_pinpoint_dynamic_cost_reduction_in_advisor_and_executor(self):
         """
         Regression for Act 1 F14 & Act 2 F19 Pinpoint:

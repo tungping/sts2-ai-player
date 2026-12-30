@@ -37,6 +37,7 @@ if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
 from sts2_auto.core import telemetry_logger  # noqa: E402
+from sts2_auto.core.combat_engine import _is_sly_card  # noqa: E402
 
 DEFAULT_CATALOG_PATH = os.path.join(PROJECT_DIR, ".local", "catalog_v0.115.0.json")
 DEFAULT_HEADLESS_RELEASE_DLL = os.path.join(
@@ -1313,11 +1314,7 @@ def choose_card_select_indices(
                     return 10000.0
                 if cid == "SOVEREIGN_BLADE":
                     return 9000.0
-                if (
-                    cid in _SLY_OR_DISCARD_PAYOFF_IDS
-                    or "sly" in kw_names
-                    or bool(re.search(r"\bsly\b", desc))
-                ):
+                if cid in _SLY_OR_DISCARD_PAYOFF_IDS or _is_sly_card(c):
                     return 8000.0
                 if (ctype == "Curse" or "ASCENDERS_BANE" in cid) and (
                     "ASCENDERS_BANE" in cid or "ethereal" in kw_names or "ethereal" in desc
@@ -1344,6 +1341,8 @@ def choose_card_select_indices(
                     return 10000.0
                 if is_status_or_curse_id(cid, c.get("type", "")):
                     return -2000.0
+                if _is_sly_card(c):
+                    return 8000.0
                 if cid.startswith("STRIKE_"):
                     return -300.0
                 if cid.startswith("DEFEND_"):
@@ -1372,9 +1371,7 @@ def choose_card_select_indices(
                     return -4500.0
                 # 2. Sly / discard-triggered cards FIRST!
                 if (
-                    cid in _SLY_OR_DISCARD_PAYOFF_IDS
-                    or "sly" in kw_names
-                    or bool(re.search(r"\bsly\b", desc))
+                    _is_sly_card(c)
                     or "when discarded" in desc
                     or "if this card is discarded" in desc
                 ):
