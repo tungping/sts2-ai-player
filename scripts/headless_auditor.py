@@ -93,7 +93,7 @@ def audit_crn_flip(
             neutralize_dropped = neutralize_dropped or _card_id(card) == "NEUTRALIZE"
             findings.append(_finding(
                 "CRN_DROPPED_PLAYABLE_ZERO_COST",
-                "beam-0 dropped a playable 0-cost card",
+                "chosen CRN candidate dropped a playable 0-cost card that beam-0 played",
                 card_id=_card_id(card),
                 neutralize=_card_id(card) == "NEUTRALIZE",
                 has_slow=has_slow,

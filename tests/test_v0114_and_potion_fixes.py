@@ -1687,6 +1687,107 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         _wait_for_live_state_after_action(sp_s, "play_card", sp_card, timeout=0.95, poll_interval=0.01, api_get_fn=_sp_get)
         self.assertEqual(sp_calls[0], 2)
 
+    def test_r1_renumber_preserves_potion_cap_and_impaled_fifo(self):
+        from sts2_auto.core import combat_engine as ce
+
+        reset_run_history()
+        # 1) Killing INKLET_1:13 renumbers INKLET_2:14 -> INKLET_1:14 on R1; must NOT wipe _potions_used_by_round!
+        s1 = {
+            "state_type": "monster",
+            "floor": 15,
+            "battle": {
+                "round": 1,
+                "is_play_phase": True,
+                "enemies": [
+                    _make_enemy("INKLET_0", "Inklet", 17, 17, dmg=6),
+                    _make_enemy("INKLET_1", "Inklet", 13, 13, dmg=6),
+                    _make_enemy("INKLET_2", "Inklet", 14, 14, dmg=6),
+                ],
+            },
+            "player": {
+                "character": "Regent",
+                "hp": 7,
+                "max_hp": 75,
+                "block": 0,
+                "energy": 3,
+                "stars": 3,
+                "hand": [_make_card("STRIKE_REGENT", "Strike", cost=1, desc="Deal 6 damage.", idx=0)],
+                "potions": [
+                    {"slot": 0, "id": "POWER_POTION", "name": "Power Potion", "description": "Choose 1 of 3 Power cards to add to your Hand.", "can_use_in_combat": True, "target_type": "Self"},
+                    {"slot": 1, "id": "ENTROPIC_BREW", "name": "Entropic Brew", "description": "Fill all empty Potion slots with random Potions.", "can_use_in_combat": True, "target_type": "Self"},
+                ],
+            },
+        }
+        actions = []
+        handle_combat(s1, api_post_fn=lambda p: (actions.append(p), {"status": "ok"})[1], allow_proactive_potions=True)
+        self.assertEqual(ce.run_history.get("_potions_used_by_round"), {1: 1})
+        s2 = {
+            "state_type": "monster",
+            "floor": 15,
+            "battle": {
+                "round": 1,
+                "is_play_phase": True,
+                "enemies": [
+                    _make_enemy("INKLET_0", "Inklet", 17, 17, dmg=0),
+                    _make_enemy("INKLET_1", "Inklet", 14, 14, dmg=6),
+                ],
+            },
+            "player": {
+                "character": "Regent",
+                "hp": 7,
+                "max_hp": 75,
+                "block": 0,
+                "energy": 0,
+                "stars": 4,
+                "hand": [],
+                "potions": [
+                    {"slot": 0, "id": "ENTROPIC_BREW", "name": "Entropic Brew", "description": "Fill all empty Potion slots with random Potions.", "can_use_in_combat": True, "target_type": "Self"},
+                ],
+            },
+        }
+        actions2 = []
+        handle_combat(s2, api_post_fn=lambda p: (actions2.append(p), {"status": "ok"})[1], allow_proactive_potions=True)
+        self.assertFalse(any(a.get("action") == "use_potion" for a in actions2))
+        self.assertEqual(ce.run_history.get("_potions_used_by_round"), {1: 1})
+
+        # 2) Impaled FIFO queue: shoot (3) -> Wah Ki 2 hits (1) -> 1-hit Dislodge visible; multi-enemy death clears safely!
+        reset_run_history()
+        t_en = _make_enemy("TUNNELER_0", "Tunneler", 72, 72, dmg=0)
+        fshot = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 15 damage.", idx=0)
+        wah_ki = _make_card("WAH_KI", "Wah Ki", cost=1, desc="Deal 5 damage 2 times.", idx=1)
+        ce._record_impaled_card_play(fshot, "TUNNELER_0", [t_en], energy=3)
+        t_en["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 1}]
+        self.assertEqual(ce._get_initial_impaled_countdown(t_en), 3)
+        ce._record_impaled_card_play(wah_ki, "TUNNELER_0", [t_en], energy=2)
+        self.assertEqual(ce._get_initial_impaled_countdown(t_en), 1)
+        # Shooting a 2nd arrow onto [1] dislodges arrow #1 and queues [3]
+        ce._record_impaled_card_play(fshot, "TUNNELER_0", [t_en], energy=2)
+        self.assertEqual(ce._get_initial_impaled_countdown(t_en), 3)
+        # Unknown enemy falls back safely to 3
+        self.assertEqual(ce._get_initial_impaled_countdown(_make_enemy("OTHER_0", "Other", 50, 50, statuses=[{"id": "IMPALED_POWER", "amount": 1}])), 3)
+        # Multi-enemy death clears tracked queues to guard against index renumbering
+        s_m1 = {
+            "state_type": "monster", "floor": 10,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [
+                _make_enemy("E_0", "A", 10, 10, dmg=0),
+                _make_enemy("E_1", "B", 30, 30, dmg=0, statuses=[{"id": "IMPALED_POWER", "amount": 1}]),
+                _make_enemy("E_2", "C", 30, 30, dmg=0, statuses=[{"id": "IMPALED_POWER", "amount": 1}]),
+            ]},
+            "player": {"character": "Fool", "hp": 60, "max_hp": 77, "block": 0, "energy": 0, "hand": []},
+        }
+        handle_combat(s_m1, api_post_fn=lambda p: {"status": "ok"})
+        ce.run_history["_impaled_arrow_hits"] = {"E_1": [1], "E_2": [2]}
+        s_m2 = {
+            "state_type": "monster", "floor": 10,
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [
+                _make_enemy("E_0", "B", 30, 30, dmg=0, statuses=[{"id": "IMPALED_POWER", "amount": 1}]),
+                _make_enemy("E_1", "C", 30, 30, dmg=0, statuses=[{"id": "IMPALED_POWER", "amount": 1}]),
+            ]},
+            "player": {"character": "Fool", "hp": 60, "max_hp": 77, "block": 0, "energy": 0, "hand": []},
+        }
+        handle_combat(s_m2, api_post_fn=lambda p: {"status": "ok"})
+        self.assertEqual(ce.run_history.get("_impaled_arrow_hits"), {})
+
 
 
 

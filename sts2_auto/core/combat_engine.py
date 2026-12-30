@@ -2422,8 +2422,8 @@ def _solve_lethal_knapsack_impl(
         envenom_per_atk += 1
     curl_up_blk = get_enemy_status_amount(enemy, "CURL_UP") + get_enemy_status_amount(enemy, "SKITTISH")
     track_arrows, init_arrows = _get_initial_arrow_state(player, hand)
-    # STS2 v0.115.0 IMPALED_POWER.amount is always 1 when present; use the 3-hit countdown internally.
-    init_impaled = 3 if get_enemy_status_amount(enemy, "IMPALED") > 0 else 0
+    # Track per-enemy Impaled FIFO hit countdown when available; default conservatively to 3.
+    init_impaled = _get_initial_impaled_countdown(enemy)
     init_flutter = get_enemy_status_amount(enemy, "FLUTTER")
     init_melodies, init_melody_count = _get_initial_melody_state(player, hand)
     exact_melodies_known = _has_exact_melody_set(player)
@@ -3834,6 +3834,93 @@ def _card_shoots_arrow(card: Dict[str, Any]) -> bool:
     return "shoot an arrow" in desc_low
 
 
+def _get_initial_impaled_countdown(enemy: Dict[str, Any]) -> int:
+    """Return tracked FIFO Impaled hits-remaining (matches ((pre+2)//3)-((new+2)//3)), defaulting to 3."""
+    if get_enemy_status_amount(enemy, "IMPALED") <= 0:
+        return 0
+    hits_map = run_history.get("_impaled_arrow_hits")
+    if isinstance(hits_map, dict):
+        eid = str(enemy.get("entity_id") or enemy.get("id") or "")
+        q = hits_map.get(eid)
+        if isinstance(q, list) and q and int(q[0]) > 0:
+            return int(q[0]) + 3 * (len(q) - 1)
+    return 3
+
+
+def _record_impaled_card_play(
+    card: Dict[str, Any],
+    target_id: Any,
+    alive_enemies: List[Dict[str, Any]],
+    *,
+    player: Optional[Dict[str, Any]] = None,
+    energy: int = 0,
+    orbs: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    if not isinstance(card, dict) or not alive_enemies:
+        return
+    is_shoot = _card_shoots_arrow(card)
+    is_dislodge = _card_dislodges_arrow(card)
+    is_atk = str(card.get("type") or "") == "Attack"
+    if not (is_shoot or is_dislodge or is_atk):
+        return
+    tgt_type = str(card.get("target_type") or "")
+    desc_low = str(card.get("description") or "").lower()
+    if tgt_type == "RandomEnemy" or "random enemy" in desc_low:
+        return
+    is_aoe = (tgt_type == "AllEnemies") or ("all enemies" in desc_low)
+    if is_aoe:
+        targets = list(alive_enemies)
+    elif target_id is not None:
+        targets = [e for e in alive_enemies if e.get("entity_id") == target_id or e.get("id") == target_id]
+    elif len(alive_enemies) == 1:
+        targets = list(alive_enemies)
+    else:
+        return
+    if not targets:
+        return
+    hits_map = run_history.setdefault("_impaled_arrow_hits", {})
+    if not isinstance(hits_map, dict):
+        hits_map = {}
+        run_history["_impaled_arrow_hits"] = hits_map
+    replay_mult = 1 + get_card_replay_count(card)
+    c_hits = (
+        max(1, int(_estimate_card_hit_count(card, current_energy=energy, orbs=orbs, player=player) or 1)) * replay_mult
+        if is_atk
+        else 0
+    )
+    for en in targets:
+        eid = str(en.get("entity_id") or en.get("id") or "")
+        if not eid:
+            continue
+        has_imp = get_enemy_status_amount(en, "IMPALED") > 0
+        raw_q = hits_map.get(eid)
+        q = list(raw_q) if (has_imp and isinstance(raw_q, list) and raw_q) else ([3] if has_imp else [])
+        if is_dislodge:
+            if q:
+                q.pop(0)
+        elif is_shoot:
+            if is_atk and c_hits > 0 and q:
+                for _ in range(c_hits):
+                    if not q:
+                        break
+                    q[0] -= 1
+                    if q[0] <= 0:
+                        q.pop(0)
+            for _ in range(replay_mult):
+                q.append(3)
+        elif is_atk and c_hits > 0 and q:
+            for _ in range(c_hits):
+                if not q:
+                    break
+                q[0] -= 1
+                if q[0] <= 0:
+                    q.pop(0)
+        if q:
+            hits_map[eid] = q
+        else:
+            hits_map.pop(eid, None)
+
+
 def _card_dislodges_arrow(card: Dict[str, Any]) -> bool:
     if not isinstance(card, dict):
         return False
@@ -5144,8 +5231,8 @@ def _init_turn_action_state(
                     )
                 )
             ),
-            # STS2 v0.115.0 IMPALED_POWER.amount is always 1 when present; use the 3-hit countdown internally.
-            "impaled": 3 if get_enemy_status_amount(e, "IMPALED") > 0 else 0,
+            # Track per-enemy Impaled FIFO hit countdown when available; default conservatively to 3.
+            "impaled": _get_initial_impaled_countdown(e),
             "dislike_you": get_enemy_status_amount(e, "DISLIKE_YOU"),
             "sic_em": get_enemy_status_amount(e, "SIC_EM"),
             "hp_hits_taken": 0,
@@ -12122,7 +12209,18 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     _should_sleep = api_post is _default_api_post
 
     def play_card_safely(card, target_id=None):
-        return _play_card_safely_core(card, target_id=target_id, api_post_fn=api_post)
+        ok_play = _play_card_safely_core(card, target_id=target_id, api_post_fn=api_post)
+        if ok_play:
+            _p_play = state.get("player") or {}
+            _record_impaled_card_play(
+                card,
+                target_id,
+                alive_enemies,
+                player=_p_play,
+                energy=int(_p_play.get("energy") or 0),
+                orbs=_p_play.get("orbs") or [],
+            )
+        return ok_play
 
     battle = state.get("battle", {})
     if not battle.get("is_play_phase", False):
@@ -12162,16 +12260,41 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         for e in enemies
     )
     _enc_sig = "|".join(sorted(_enc_tokens))
+    _cur_floor = int(state.get("floor") or (state.get("run") or {}).get("floor") or 0)
+    _enc_base_counts: Dict[str, int] = {}
+    for e in enemies:
+        _raw_eid = str(e.get("entity_id") or e.get("name") or "")
+        _base_eid = re.sub(r"_\d+$", "", _raw_eid)
+        _bk = f"{_base_eid}:{int(e.get('max_hp') or 0)}"
+        _enc_base_counts[_bk] = _enc_base_counts.get(_bk, 0) + 1
     _prev_round = int(run_history.get("_harvest_prev_round", 0) or 0)
+    _prev_floor = int(run_history.get("_harvest_prev_floor", 0) or 0)
     _prev_sig = run_history.get("_harvest_encounter_sig")
-    _prev_tokens = frozenset(str(_prev_sig).split("|")) if _prev_sig else frozenset()
-    # Treat as a new combat ONLY when round resets or enemies have zero overlap
-    # (mid-turn kills/summons keep overlapping entity_id:max_hp tokens and must NOT wipe per-round potion caps!).
+    _prev_base_counts = run_history.get("_harvest_encounter_base_counts")
+    _has_base_overlap = (
+        any(int(_prev_base_counts.get(k, 0) or 0) > 0 for k in _enc_base_counts)
+        if (isinstance(_prev_base_counts, dict) and _prev_base_counts)
+        else (bool(frozenset(str(_prev_sig).split("|")) & _enc_tokens) if _prev_sig else True)
+    )
+    _same_multiset_subset = (
+        isinstance(_prev_base_counts, dict)
+        and all(_enc_base_counts.get(k, 0) <= int(_prev_base_counts.get(k, 0) or 0) for k in _enc_base_counts)
+    )
+    _floor_changed_r1 = (_cur_floor > 0 and _prev_floor > 0 and _cur_floor != _prev_floor)
+    # Treat as a new combat ONLY when round resets, floor changes on R1, or enemies share zero base overlap
+    # (mid-turn kills may renumber `INKLET_2` -> `INKLET_1` and must NOT wipe per-round potion caps!).
     _is_new_combat = (
         (round_num < _prev_round)
         or (round_num <= 1 and _prev_round > 1)
-        or (bool(_prev_tokens) and bool(_enc_tokens) and not (_prev_tokens & _enc_tokens))
-        or (round_num <= 1 and bool(_prev_sig) and _prev_sig != _enc_sig and not _enc_tokens.issubset(_prev_tokens))
+        or (bool(_prev_sig) and bool(_enc_base_counts) and not _has_base_overlap)
+        or (
+            round_num <= 1
+            and bool(_prev_sig)
+            and (
+                _floor_changed_r1
+                or (not (_cur_floor > 0 and _prev_floor > 0) and _prev_sig != _enc_sig and not _same_multiset_subset)
+            )
+        )
     )
     if _is_new_combat:
         run_history["harvest_stall_turns"] = 0
@@ -12179,6 +12302,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         run_history.pop("_potion_held_buckets", None)
         run_history.pop("_potion_held_rounds", None)
         run_history.pop("_potions_used_by_round", None)
+        run_history.pop("_impaled_arrow_hits", None)
+        run_history.pop("_impaled_prev_live_eids", None)
         if session_cache is not None and hasattr(session_cache, "clear_combat_potion_decisions"):
             session_cache.clear_combat_potion_decisions(keep_active=True)
     elif _prev_round and round_num != _prev_round:
@@ -12188,8 +12313,26 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             _prm.pop(int(_prev_round), None)
         if session_cache is not None and hasattr(session_cache, "consume_combat_decision"):
             session_cache.consume_combat_decision("potion", str(_prev_round))
+    _cur_live_eids = {str(e.get("entity_id") or e.get("id") or "") for e in alive_enemies}
+    _prev_live_eids = run_history.get("_impaled_prev_live_eids")
+    _imp_map = run_history.get("_impaled_arrow_hits")
+    if isinstance(_imp_map, dict) and _imp_map:
+        # Clear all tracked queues if an enemy disappeared in a multi-enemy fight (guard against index renumbering).
+        if isinstance(_prev_live_eids, set) and (_prev_live_eids - _cur_live_eids) and len(_cur_live_eids) > 1:
+            _imp_map.clear()
+        else:
+            for _en_pr in alive_enemies:
+                _eid_pr = str(_en_pr.get("entity_id") or _en_pr.get("id") or "")
+                if get_enemy_status_amount(_en_pr, "IMPALED") <= 0:
+                    _imp_map.pop(_eid_pr, None)
+            for _eid_k in list(_imp_map.keys()):
+                if _eid_k not in _cur_live_eids:
+                    _imp_map.pop(_eid_k, None)
+    run_history["_impaled_prev_live_eids"] = _cur_live_eids
     run_history["_harvest_prev_round"] = round_num
+    run_history["_harvest_prev_floor"] = _cur_floor
     run_history["_harvest_encounter_sig"] = _enc_sig
+    run_history["_harvest_encounter_base_counts"] = _enc_base_counts
 
     enemy_threats = {}
     has_enrage_enemy = any(enemy_has_status(e, "ENRAGE") for e in alive_enemies)
