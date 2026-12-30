@@ -1667,6 +1667,26 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         self.assertEqual(get_card_replay_count(draft_glam), 1)
         self.assertEqual(get_card_replay_count(spiral_card), 1)
 
+        # 6) Non-zero-cost attack card waits until energy drops even if enemy HP already changed
+        sp_card = _make_card("SUCKER_PUNCH", "Sucker Punch", ctype="Attack", cost=1, desc="Deal 8 damage. Apply 1 Weak.", idx=0)
+        sp_s = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("N_0", "Nibbit", 42, 42, dmg=13)]},
+            "player": {"hp": 56, "max_hp": 70, "block": 10, "energy": 1, "hand": [sp_card]},
+        }
+        polls_sp = iter([
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("N_0", "Nibbit", 34, 42, dmg=9)]}, "player": {"hp": 56, "max_hp": 70, "block": 10, "energy": 1, "hand": []}},
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("N_0", "Nibbit", 34, 42, dmg=9)]}, "player": {"hp": 56, "max_hp": 70, "block": 10, "energy": 0, "hand": []}},
+        ])
+        sp_calls = [0]
+
+        def _sp_get():
+            sp_calls[0] += 1
+            return next(polls_sp)
+
+        _wait_for_live_state_after_action(sp_s, "play_card", sp_card, timeout=0.95, poll_interval=0.01, api_get_fn=_sp_get)
+        self.assertEqual(sp_calls[0], 2)
+
 
 
 

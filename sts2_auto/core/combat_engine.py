@@ -3220,6 +3220,15 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
     prev = _fingerprint(before_state)
     desc_low = str((card_or_pot or {}).get("description") or "").lower()
     cid_up = str((card_or_pot or {}).get("id") or "").upper()
+    play_cost = (card_or_pot or {}).get("cost")
+    expects_energy_spend = (
+        action_kind == "play_card"
+        and prev["energy"] is not None
+        and (
+            (isinstance(play_cost, (int, float)) and not isinstance(play_cost, bool) and play_cost >= 1)
+            or (isinstance(play_cost, str) and play_cost.isdigit() and int(play_cost) >= 1)
+        )
+    )
     is_aoe = action_kind == "play_card" and (
         (card_or_pot or {}).get("target_type") == "AllEnemies" or "all enemies" in desc_low
     )
@@ -3262,13 +3271,23 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                     or elapsed >= 0.85
                 )
                 enemy_ready = current["enemies"] != prev["enemies"] or stype_changed
+                energy_ready = (
+                    current["energy"] != prev["energy"]
+                    or modal_opened
+                    or stype_changed
+                    or elapsed >= 0.85
+                )
                 if is_aoe:
-                    if enemy_ready or (elapsed >= 0.65 and current != prev):
+                    if (
+                        (enemy_ready or (elapsed >= 0.65 and current != prev))
+                        and (not expects_energy_spend or energy_ready)
+                    ):
                         return
                 elif (
                     (not expects_block or block_ready)
                     and (not expects_modal or modal_ready)
                     and (not expects_draw or draw_ready)
+                    and (not expects_energy_spend or energy_ready)
                     and (expects_block or expects_modal or expects_draw or current != prev)
                 ):
                     return
@@ -12747,7 +12766,17 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
     if bs_card is not None:
         _cdiag = _bs_det.get("crn_reranker_diag")
         if isinstance(_cdiag, dict) and _cdiag.get("flipped"):
-            log(f"[CRN Reranker] Overrode Beam #0 -> cand[{_cdiag.get('chosen_idx')}] (pred={float(_cdiag.get('pred') or 0.0):+.3f}, unblk={bs_unblk})")
+            _beam0_card_ids = _cdiag.get("beam0_card_ids") or []
+            _chosen_card_ids = _cdiag.get("chosen_card_ids") or []
+            _beam0_cards = " -> ".join(str(cid) for cid in _beam0_card_ids) or "?"
+            _chosen_cards = " -> ".join(str(cid) for cid in _chosen_card_ids) or "?"
+            log(
+                f"[CRN Reranker] Overrode Beam #0 [{_beam0_cards}] "
+                f"(unblk={_cdiag.get('beam0_unblk', '?')}) -> "
+                f"cand[{_cdiag.get('chosen_idx')}] [{_chosen_cards}] "
+                f"(pred={float(_cdiag.get('pred') or 0.0):+.3f}, "
+                f"unblk={_cdiag.get('chosen_unblk', bs_unblk)})"
+            )
         log(f"[Beam Search] Plan (score={bs_score}, est_unblocked={bs_unblk}): {' -> '.join(bs_trace)}")
         if play_card_safely(bs_card, bs_target if bs_target is not None else target_id):
             return
