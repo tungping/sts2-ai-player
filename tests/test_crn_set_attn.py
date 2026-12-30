@@ -534,6 +534,15 @@ class TestCrnSetAttn(unittest.TestCase):
         self.assertAlmostEqual(sa._hypergeom_at_least_one(4, 1, 2), 0.5, places=10)
         self.assertAlmostEqual(sa._pile_draw5_prob(3, 0, 4, 2, 5), 1.0 - (2.0 / 4.0) * (1.0 / 3.0), places=10)
 
+        # Sentinel HP (e.g., WATERFALL_GIANT_BOSS 999,999,999 countdown state) is clamped to [-50, 50]
+        obs_big = json.loads(json.dumps(obs))
+        obs_big["enemies"][0]["hp"] = 999999999
+        obs_big["enemies"][0]["max_hp"] = 999999999
+        enc_big = sa.encode_decision_state(obs_big, cands, schema_ver=3, power_vocab={"BUFFER": 0, "ARTIFACT": 1, "SLOW": 2})
+        for vec in [enc_big["ctx"], *enc_big["enemies"], *enc_big["cand_feats"]]:
+            for x in vec:
+                self.assertTrue(-50.0 <= x <= 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()

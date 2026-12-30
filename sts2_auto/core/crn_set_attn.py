@@ -1050,6 +1050,32 @@ def encode_decision_state(
             tlen / 6.0,
         ])
 
+    if schema_ver == 3:
+        # Clamp extreme sentinel values (e.g., WATERFALL_GIANT_BOSS 999,999,999 HP during post-death
+        # countdown phase) identically to train_r26_distill_v3._clean_vec to prevent float overflow
+        # and activation blow-up with zero train/serve skew.
+        def _clamp50(vec: List[float]) -> List[float]:
+            return [
+                0.0 if (math.isnan(x)) else (-50.0 if x < -50.0 else (50.0 if x > 50.0 else x))
+                for x in vec
+            ]
+
+        def _clamp_pows(pairs: List[Tuple[int, float]]) -> List[Tuple[int, float]]:
+            return [(idx, -10.0 if wt < -10.0 else (10.0 if wt > 10.0 else wt)) for idx, wt in pairs]
+
+        ctx_vec = _clamp50(ctx_vec)
+        ctx_pow_pairs = _clamp_pows(ctx_pow_pairs)
+        hand_toks = [_clamp50(vec) for vec in hand_toks]
+        draw_items = [(_clamp50(vec), cid) for vec, cid in draw_items]
+        disc_items = [(_clamp50(vec), cid) for vec, cid in disc_items]
+        exh_items = [(_clamp50(vec), cid) for vec, cid in exh_items]
+        relic_toks = [_clamp50(vec) for vec in relic_toks]
+        orb_toks = [_clamp50(vec) for vec in orb_toks]
+        en_toks = [_clamp50(vec) for vec in en_toks]
+        en_pow_lists = [_clamp_pows(pairs) for pairs in en_pow_lists]
+        cand_feats = [_clamp50(vec) for vec in cand_feats]
+        cand_pair_skips = [_clamp50(vec) for vec in cand_pair_skips]
+
     return {
         "ctx": ctx_vec,
         "ctx_pows": ctx_pow_pairs,
