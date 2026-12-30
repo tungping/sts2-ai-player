@@ -131,7 +131,13 @@ def audit_potion_events(events: Iterable[Dict[str, Any]]) -> List[Finding]:
         if eid == "VULNERABLE_POTION" and int(event.get("attacks_played", event.get("attack_count", 0)) or 0) == 0:
             findings.append(_finding("POTION_RED_LINE", "pure VULNERABLE_POTION was used with no attacks played", potion=eid, round=round_no))
     for round_no, used in by_round.items():
-        nonlethal = any(not bool(event.get("lethal", event.get("killed", False))) for event in used)
+        nonlethal = any(
+            not (
+                bool(event.get("lethal", event.get("killed", False)))
+                or bool(event.get("strict_lethal_incoming", False))
+            )
+            for event in used
+        )
         if nonlethal and len(used) > 1:
             findings.append(_finding("POTION_RED_LINE", "more than one potion was used in one non-lethal round", round=round_no, potion_count=len(used)))
     return findings
@@ -218,12 +224,20 @@ class CombatAuditTracker:
     def note_attack_played(self, round_num: int) -> None:
         self._round_attacks_played[int(round_num)] += 1
 
-    def record_potion_use(self, round_num: int, potion_id: str, *, lethal: bool = False) -> None:
+    def record_potion_use(
+        self,
+        round_num: int,
+        potion_id: str,
+        *,
+        lethal: bool = False,
+        strict_lethal_incoming: bool = False,
+    ) -> None:
         self._potion_events.append({
             "id": str(potion_id or ""),
             "round": int(round_num),
             "used": True,
             "lethal": bool(lethal),
+            "strict_lethal_incoming": bool(strict_lethal_incoming),
         })
 
     def record_discard_choice(self, selected_card: Dict[str, Any], hand_candidates: Iterable[Dict[str, Any]], *, round_num: Optional[int] = None) -> None:

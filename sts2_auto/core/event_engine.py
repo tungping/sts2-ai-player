@@ -2401,6 +2401,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     time.sleep(0.6)
                 return
 
+    ok = True
     if "upgrade" in prompt or "smith" in prompt or screen_type == "upgrade":
         unselected_upg = [c for c in unselected if is_card_upgradable(c)]
         pool = unselected_upg if unselected_upg else unselected
@@ -2556,16 +2557,21 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     free_play=is_free_play_select,
                 ),
             )
-            log(f"Selected card (combat{' free-play' if is_free_play_select else ''}): {best_card.get('name')}")
+            selection_log_prefix = f"Selected card (combat{' free-play' if is_free_play_select else ''})"
         else:
             best_card = max(unselected, key=lambda c: evaluate_card(c, deck=deck, character=character))
-            if not any(w in prompt for w in ["deck", "enchant", "upgrade"]):
-                run_history["tracked_deck"].append(best_card)
-            log(f"Selected card: {best_card.get('name')}")
-        api_post({"action": "select_card", "index": best_card["index"]})
-        if _should_sleep:
+            selection_log_prefix = "Selected card"
+        res = api_post({"action": "select_card", "index": best_card["index"]})
+        ok = not isinstance(res, dict) or str(res.get("status") or "").lower() in ("", "ok")
+        if not is_in_combat and ok and not any(w in prompt for w in ["deck", "enchant", "upgrade"]):
+            run_history["tracked_deck"].append(best_card)
+        log(
+            f"{selection_log_prefix}: {best_card.get('name')} -> "
+            f"{(res.get('status') or 'ok') if isinstance(res, dict) else 'ok'}"
+        )
+        if ok and _should_sleep:
             time.sleep(0.4)
-    if screen_type != "choose" and len(selected_indices) + 1 >= target_count:
+    if screen_type != "choose" and len(selected_indices) + 1 >= target_count and ok:
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
         run_history["pending_enchant_type"] = None

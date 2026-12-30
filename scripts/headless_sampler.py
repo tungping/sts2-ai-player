@@ -2209,7 +2209,12 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                                 _lethal_pot = (str(resp.get("decision") or "") != "combat_play") or (
                                     bool(_enemies_after) and all(int(e.get("hp") or 0) <= 0 for e in _enemies_after)
                                 )
-                                _audit_tr.record_potion_use(rnd, pot_id, lethal=_lethal_pot)
+                                _audit_tr.record_potion_use(
+                                    rnd,
+                                    pot_id,
+                                    lethal=_lethal_pot,
+                                    strict_lethal_incoming=bool((_bdet or {}).get("strict_lethal_incoming", False)),
+                                )
                         last_played_card_id = ""
                         dispatched["called"] = True
                         dispatched["next_state"] = resp

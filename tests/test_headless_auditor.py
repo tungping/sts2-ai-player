@@ -43,6 +43,25 @@ class HeadlessAuditorTests(unittest.TestCase):
         self.assertEqual(audit_potion_events([{ "id": "FOUL_POTION", "round": 1, "lethal": True }]), [])
         self.assertEqual(audit_potion_events([{ "id": "VULNERABLE_POTION", "round": 1, "attacks_played": 1 }]), [])
 
+    def test_strict_lethal_incoming_allows_two_potions(self):
+        emergency_events = [
+            {"id": "DEX_POTION", "round": 1, "lethal": False, "strict_lethal_incoming": True},
+            {"id": "BLOCK_POTION", "round": 1, "lethal": False, "strict_lethal_incoming": True},
+        ]
+        self.assertEqual(
+            [f for f in audit_potion_events(emergency_events) if f["code"] == "POTION_RED_LINE"],
+            [],
+        )
+
+        non_emergency_events = [
+            {"id": "DEX_POTION", "round": 1, "lethal": False, "strict_lethal_incoming": False},
+            {"id": "BLOCK_POTION", "round": 1, "lethal": False, "strict_lethal_incoming": False},
+        ]
+        self.assertEqual(
+            len([f for f in audit_potion_events(non_emergency_events) if f["code"] == "POTION_RED_LINE"]),
+            1,
+        )
+
     def test_bad_sly_discard_uses_real_sly_predicate(self):
         selected = {"id": "HAND_TRICK"}
         self.assertEqual(audit_discard_choice(selected, [{"id": "STRIKE_SILENT"}])[0]["code"], "BAD_SLY_DISCARD")

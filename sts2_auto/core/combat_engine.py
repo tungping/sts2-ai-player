@@ -5936,6 +5936,7 @@ def _decide_combat_potions(
     acceptable_chip: int = 2,
     _should_sleep: bool = True,
     enemy_already_doomed_post_attack_fn: Any = None,
+    beam_details: Optional[Dict[str, Any]] = None,
 ) -> Optional[Any]:
     """
     Decides and executes combat potion actions:
@@ -6207,6 +6208,8 @@ def _decide_combat_potions(
         if _bs_unblk_pot is not None:
             effective_unblocked_after_hand = min(effective_unblocked_after_hand, max(0, int(_bs_unblk_pot)))
         is_strict_lethal_incoming = effective_unblocked_after_hand >= hp
+        if isinstance(beam_details, dict):
+            beam_details["strict_lethal_incoming"] = bool(is_strict_lethal_incoming)
         is_near_lethal_incoming = effective_unblocked_after_hand >= max(1, hp - 4)
         # Tight emergency gate: prevent hp<=45% in routine weak/normal hallways from bypassing
         # allow_proactive_potions=False and S-tier potion locks.
@@ -12594,6 +12597,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         acceptable_chip=2,
         _should_sleep=_should_sleep,
         enemy_already_doomed_post_attack_fn=enemy_already_doomed_post_attack,
+        beam_details=beam_details,
     )
     if pot_outcome is not None:
         if isinstance(pot_outcome, dict):
