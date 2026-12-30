@@ -2422,7 +2422,8 @@ def _solve_lethal_knapsack_impl(
         envenom_per_atk += 1
     curl_up_blk = get_enemy_status_amount(enemy, "CURL_UP") + get_enemy_status_amount(enemy, "SKITTISH")
     track_arrows, init_arrows = _get_initial_arrow_state(player, hand)
-    init_impaled = get_enemy_status_amount(enemy, "IMPALED")
+    # STS2 v0.115.0 IMPALED_POWER.amount is always 1 when present; use the 3-hit countdown internally.
+    init_impaled = 3 if get_enemy_status_amount(enemy, "IMPALED") > 0 else 0
     init_flutter = get_enemy_status_amount(enemy, "FLUTTER")
     init_melodies, init_melody_count = _get_initial_melody_state(player, hand)
     exact_melodies_known = _has_exact_melody_set(player)
@@ -5143,7 +5144,8 @@ def _init_turn_action_state(
                     )
                 )
             ),
-            "impaled": get_enemy_status_amount(e, "IMPALED"),
+            # STS2 v0.115.0 IMPALED_POWER.amount is always 1 when present; use the 3-hit countdown internally.
+            "impaled": 3 if get_enemy_status_amount(e, "IMPALED") > 0 else 0,
             "dislike_you": get_enemy_status_amount(e, "DISLIKE_YOU"),
             "sic_em": get_enemy_status_amount(e, "SIC_EM"),
             "hp_hits_taken": 0,

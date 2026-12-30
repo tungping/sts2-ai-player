@@ -2090,7 +2090,7 @@ class TestM8LiveBugfixes(unittest.TestCase):
         self.assertEqual(ce._epic_retrieval_energy_gain(epic_base), 3)
         self.assertEqual(ce._epic_retrieval_energy_gain(epic_upg), 4)
 
-        # 2. Bug 1: Terror Eel (HP=28, Impaled=1) + Epic Retrieval (2E, 15) + Steady Cadence (1E, 10) + Strike (1E, 6) at 2 Energy -> Lethal!
+        # 2. IMPALED_POWER.amount=1 is only a presence flag in STS2 v0.115.0, not one hit remaining.
         eel_28 = _make_enemy("TERROR_EEL_0", "Terror Eel", hp=28, max_hp=140, dmg=15)
         eel_28["statuses"] = [{"id": "IMPALED_POWER", "name": "Impaled", "amount": 1}]
         steady = _make_card("STEADY_CADENCE", "Steady Cadence", cost=1, desc="Deal 10 damage. Draw 1 card for each Melody you have.", idx=1)
@@ -2109,18 +2109,13 @@ class TestM8LiveBugfixes(unittest.TestCase):
         is_l_eel, first_eel, _, _, _ = solve_lethal_knapsack(
             [steady, strike, epic_base], 2, 0, eel_28, alive_enemy_count=1, alive_enemies=[eel_28], player=p_eel
         )
-        self.assertTrue(is_l_eel)
-        self.assertEqual(first_eel["id"], "EPIC_RETRIEVAL")
+        self.assertFalse(is_l_eel)
         adv_eel = build_combat_advisor({
             "state_type": "elite",
             "battle": {"round": 6, "is_play_phase": True, "enemies": [eel_28]},
             "player": p_eel,
         })
-        self.assertTrue(adv_eel["has_guaranteed_lethal"])
-        self.assertEqual(
-            [s["card_id"] for s in adv_eel["lethal_sequence"] if s["action"] == "play_card"],
-            ["EPIC_RETRIEVAL", "STEADY_CADENCE", "STRIKE_FOOL"],
-        )
+        self.assertFalse(adv_eel["has_guaranteed_lethal"])
 
         # Upgraded Epic Retrieval+ refunds 4 Energy on Dislodge (2E - 2 + 4 = 4E remaining)
         eel_40 = _make_enemy("TERROR_EEL_0", "Terror Eel", hp=40, max_hp=140, dmg=15)
@@ -2131,9 +2126,29 @@ class TestM8LiveBugfixes(unittest.TestCase):
             "battle": {"round": 6, "is_play_phase": True, "enemies": [eel_40]},
             "player": {**p_eel, "hand": [steady, heavy_10, epic_upg]},
         })
-        self.assertTrue(adv_eel_upg["has_guaranteed_lethal"])
-        self.assertEqual(adv_eel_upg["lethal_sequence"][0]["card_id"], "EPIC_RETRIEVAL")
+        self.assertFalse(adv_eel_upg["has_guaranteed_lethal"])
 
+        # Regression: audit_v2 Fool R1 must not report a false one-hit Dislodge lethal.
+        tunneler = _make_enemy("TUNNELER_WEAK", "Tunneler", hp=72, max_hp=72, dmg=0)
+        tunneler["statuses"] = [
+            {"id": "IMPALED_POWER", "name": "Impaled", "amount": 1},
+            {"id": "VULNERABLE", "name": "Vulnerable", "amount": 2},
+        ]
+        sky_shot = _make_card(
+            "SKY_SHOT", "Sky Shot+", cost=1,
+            desc="Shoot an Arrow to deal 40 damage.", idx=0, is_upgraded=True,
+        )
+        wah_cho = _make_card("WAH_CHO", "Wah Cho+", cost=1, desc="Deal 12 damage.", idx=1, is_upgraded=True)
+        strike_fool = _make_card("STRIKE_FOOL", "Strike+", cost=1, desc="Deal 9 damage.", idx=2, is_upgraded=True)
+        self.assertFalse(solve_lethal_knapsack(
+            [sky_shot, wah_cho, strike_fool], 2, 0, tunneler,
+            alive_enemy_count=1, alive_enemies=[tunneler],
+            player={
+                "character": "The Fool", "hp": 60, "max_hp": 77, "block": 0,
+                "energy": 2, "arrows": 0, "hand": [sky_shot, wah_cho, strike_fool],
+                "statuses": [], "relics": [],
+            },
+        )[0])
         # 3. Bug 2: Impaled is a 3-hit countdown! Foolish Shot -> Epic Retrieval drops 3 -> 2 (NO Dislodge, NO +3E, NO Arrow return)
         merc_40 = _make_enemy("GREMLIN_MERC_0", "Gremlin Merc", hp=40, max_hp=55, dmg=10)
         foolish_shot = _make_card("FOOLISH_SHOT", "Foolish Shot", cost=1, desc="Shoot an Arrow to deal 15 damage.", idx=0)
