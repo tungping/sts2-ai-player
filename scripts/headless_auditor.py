@@ -268,10 +268,11 @@ class CombatAuditTracker:
                 "unblocked": best_unblk,
                 "random_draw": False,
             }
-            if (not is_empty_stub) and self._prev_beam_step is not None and action_taken != "end_turn":
-                self._tag(audit_beam_transition(self._prev_beam_step, cur_step), round=rnd)
             cdiag = beam_details.get("crn_reranker_diag")
-            if isinstance(cdiag, dict) and cdiag.get("flipped"):
+            crn_flipped = bool(isinstance(cdiag, dict) and cdiag.get("flipped"))
+            if (not is_empty_stub) and (not crn_flipped) and self._prev_beam_step is not None and action_taken != "end_turn":
+                self._tag(audit_beam_transition(self._prev_beam_step, cur_step), round=rnd)
+            if crn_flipped:
                 b0_cards = _match_cards_by_id(cdiag.get("beam0_card_ids") or [], hand_list)
                 ck_cards = _match_cards_by_id(cdiag.get("chosen_card_ids") or [], hand_list)
                 if cdiag.get("beam0_unblk") is not None and cdiag.get("chosen_unblk") is not None:

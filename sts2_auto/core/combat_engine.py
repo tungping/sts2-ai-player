@@ -1946,7 +1946,10 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             hit_dmg = 6 if is_upg else 4
         if accuracy is not None:
             hit_dmg += accuracy
-        if player and "SHIV" in cid and not m_calc:
+        # Note: in STS2 v0.115.0 (both live STS2_MCP and headless Sts2Headless),
+        # Shiv cards in hand already format Accuracy and Strength into "Deal X damage.",
+        # so do NOT add player_str_val again when m_hit/m_calc matched the card description.
+        if player and "SHIV" in cid and not m_calc and not m_hit:
             hit_dmg += player_str_val
         base_dmg = hit_dmg
     elif cid == "RADIATE":
@@ -6611,7 +6614,7 @@ def _simulate_shiv_generation_in_beam(
         if st.get("afterimage", 0) > 0:
             st["blk"] += int(st["afterimage"]) * int(st.get("sm_inc", 1))
             st["orichalcum"] = False
-        if (st.get("atk3_relic_init", 0) + st["attacks_played"]) % 3 == 0:
+        if (st.get("atk3_relic_init", 0) + (st["attacks_played"] - int(st.get("init_attacks_played", 0)))) % 3 == 0:
             if player_has_relic(player, "SHURIKEN"):
                 st["str"] += 1
                 st["util"] += 9.0
@@ -6637,7 +6640,7 @@ def _simulate_shiv_generation_in_beam(
                 st["kusa_cnt"] = 0
             else:
                 st["kusa_cnt"] += 1
-        if st["nunchaku_init"] >= 0 and (st["nunchaku_init"] + st["attacks_played"]) % 10 == 0:
+        if st["nunchaku_init"] >= 0 and (st["nunchaku_init"] + (st["attacks_played"] - int(st.get("init_attacks_played", 0)))) % 10 == 0:
             st["rem_e"] += 1
 
         st["resolve_deaths_fn"]()
@@ -6723,6 +6726,7 @@ def _expand_sim_beam_candidates(
     init_shadowmeld_mult = 2 ** min(4, get_player_status_amount(player, "SHADOWMELD")) if player else 1
     has_split_or_respawn = ctx.get("has_split_or_respawn", False)
     atk3_relic_init = int(ctx.get("atk3_relic_init", 0))
+    init_attacks_played_bs = int(ctx.get("init_attacks_played", 0))
     wither_spawn_dmg = int(ctx.get("wither_spawn_dmg", 3))
     has_krane_bs = ctx.get("has_krane", False)
     weak_mult_bs = 0.60 if has_krane_bs else 0.75
@@ -8276,7 +8280,7 @@ def _expand_sim_beam_candidates(
                 # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
                 for _ in range(replay_mult):
                     new_attacks_played += 1
-                    if (atk3_relic_init + new_attacks_played) % 3 == 0:
+                    if (atk3_relic_init + (new_attacks_played - init_attacks_played_bs)) % 3 == 0:
                         if player_has_relic(player, "SHURIKEN"):
                             new_str += 1
                             util += 9.0
@@ -8293,7 +8297,7 @@ def _expand_sim_beam_candidates(
                             new_kusa_cnt = 0
                         else:
                             new_kusa_cnt += 1
-                    if nunchaku_init >= 0 and (nunchaku_init + new_attacks_played) % 10 == 0:
+                    if nunchaku_init >= 0 and (nunchaku_init + (new_attacks_played - init_attacks_played_bs)) % 10 == 0:
                         rem_e += 1
 
             jit_dmg_delta = int(round(float(jit.get("dmg_delta", 0.0)))) * replay_mult
@@ -9534,7 +9538,7 @@ def _expand_sim_beam_candidates(
                             if sly_card.get("type") == "Attack":
                                 new_vigor_used = True
                                 new_attacks_played += 1
-                                if (atk3_relic_init + new_attacks_played) % 3 == 0:
+                                if (atk3_relic_init + (new_attacks_played - init_attacks_played_bs)) % 3 == 0:
                                     if player_has_relic(player, "SHURIKEN"):
                                         new_str += 1
                                         util += 9.0
@@ -9544,7 +9548,7 @@ def _expand_sim_beam_candidates(
                                     if player_has_relic(player, "ORNAMENTAL_FAN"):
                                         new_blk += 4
                                         new_orichalcum = False
-                                if nunchaku_init >= 0 and (nunchaku_init + new_attacks_played) % 10 == 0:
+                                if nunchaku_init >= 0 and (nunchaku_init + (new_attacks_played - init_attacks_played_bs)) % 10 == 0:
                                     rem_e += 1
                             _resolve_enemy_deaths_post_dmg()
                         for hen_sl_sly in new_enemies:
@@ -9807,6 +9811,7 @@ def _expand_sim_beam_candidates(
                     "pen_nib_consumed": new_pen_nib_consumed,
                     "kusa_cnt": new_kusa_cnt,
                     "attacks_played": new_attacks_played,
+                    "init_attacks_played": init_attacks_played_bs,
                     "nunchaku_init": nunchaku_init,
                     "rem_e": rem_e,
                     "thorns": new_thorns,
@@ -10642,16 +10647,24 @@ def _beam_search_best_turn_action_impl(
                 _init_bad_list.append(_bs_cid)
     init_bad_statuses = tuple(_init_bad_list)
 
+    init_attacks_played_bs = max(0, int(player.get("attacks_played_this_turn") or 0)) if player else 0
     atk3_relic_init = 0
+    has_atk3_relic = False
+    found_atk3_counter = False
     for _r3_id in ("ORNAMENTAL_FAN", "SHURIKEN", "KUNAI"):
         _r3_obj = get_player_relic(player, _r3_id)
-        if _r3_obj and _r3_obj.get("counter") is not None:
-            try:
-                _r3_val = int(_r3_obj.get("counter"))
-                if _r3_val >= 0:
-                    atk3_relic_init = max(atk3_relic_init, _r3_val)
-            except (TypeError, ValueError):
-                pass
+        if _r3_obj:
+            has_atk3_relic = True
+            if _r3_obj.get("counter") is not None:
+                try:
+                    _r3_val = int(_r3_obj.get("counter"))
+                    if _r3_val >= 0:
+                        atk3_relic_init = max(atk3_relic_init, _r3_val)
+                        found_atk3_counter = True
+                except (TypeError, ValueError):
+                    pass
+    if has_atk3_relic and not found_atk3_counter:
+        atk3_relic_init = init_attacks_played_bs % 3
 
     pen_nib_r = get_player_relic(player, "PEN_NIB")
     pen_nib_init = int(pen_nib_r.get("counter", 0)) if pen_nib_r else -1
@@ -10875,6 +10888,7 @@ def _beam_search_best_turn_action_impl(
         "init_accuracy": init_accuracy,
         "nunchaku_init": nunchaku_init,
         "atk3_relic_init": atk3_relic_init,
+        "init_attacks_played": init_attacks_played_bs,
         "wither_spawn_dmg": _wither_max_dmg,
         "pen_nib_baked_in": pen_nib_baked_in,
         "has_bound_in_hand": any(_is_bound_card(c) for c in hand),

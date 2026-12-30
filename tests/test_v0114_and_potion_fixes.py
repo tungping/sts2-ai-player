@@ -1394,6 +1394,51 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         )
         self.assertFalse(any(p.get("action") == "use_potion" for p in posted_vuln))
 
+    def test_shiv_strength_and_atk3_relic_no_double_counting(self):
+        """Regressions from headless_sampler --audit-anomalies (2026-12-30):
+        1) silent_a10_p3_0004 F29 R3 (TENDER_POWER): Shiv in hand already bakes Strength (-5)
+           and Accuracy (+6) into 'Deal 5 damage.'; estimate_card_damage must NOT add Strength again.
+        2) silent_a10_p3_0003 F17 R3/R6/R10 (ORNAMENTAL_FAN): mid-turn replan with counter=2 and
+           attacks_played_this_turn=2 must NOT double-count (2+2+1=5%3!=0); playing 1 more Attack
+           must trigger Ornamental Fan (+4 Block) -> est_unblocked drops 20 -> 16!
+        """
+        from sts2_auto.core.combat_engine import beam_search_best_turn_action, estimate_card_damage
+
+        shiv = _make_card("SHIV", "Shiv", ctype="Attack", cost=0, desc="Deal 5 damage. Exhaust.", idx=0)
+        p_tender = {
+            "character": "The Silent", "hp": 45, "max_hp": 70, "block": 0, "energy": 2,
+            "statuses": [
+                {"id": "TENDER_POWER", "name": "Tender", "amount": 1},
+                {"id": "ACCURACY_POWER", "name": "Accuracy", "amount": 6},
+                {"id": "STRENGTH_POWER", "name": "Strength", "amount": -5},
+            ],
+        }
+        self.assertEqual(estimate_card_damage(shiv, current_energy=2, player=p_tender), 5)
+
+        vantom = _make_enemy("VANTOM_0", "Vantom", hp=174, max_hp=200, dmg=30)
+        p_fan = {
+            "character": "The Silent", "hp": 74, "max_hp": 74, "block": 10, "energy": 0,
+            "attacks_played_this_turn": 2,
+            "relics": [{"id": "ORNAMENTAL_FAN", "name": "Ornamental Fan", "counter": 2}],
+        }
+        bs_card, _, _, bs_trace, bs_unblk = beam_search_best_turn_action(
+            hand=[_make_card("SHIV", "Shiv", ctype="Attack", cost=0, desc="Deal 4 damage. Exhaust.", idx=0)],
+            energy=0,
+            stars=0,
+            player=p_fan,
+            alive_enemies=[vantom],
+            enemy_threats={"VANTOM_0": 30},
+            enemy_priority_fn=lambda e: 0,
+            is_minion_fn=lambda e: False,
+            effective_block=10,
+            hand_status_dmg=0,
+            combat_state={"state_type": "boss", "battle": {"round": 3, "enemies": [vantom]}, "player": p_fan},
+            _disable_crn=True,
+        )
+        self.assertIsNotNone(bs_card)
+        self.assertEqual(bs_unblk, 16)
+
+
 
 if __name__ == "__main__":
     unittest.main()
