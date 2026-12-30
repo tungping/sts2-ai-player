@@ -36,6 +36,14 @@ SCHEMA_NAME = "crn_pairwise_set_attn_v1"
 SCHEMA_VERSION = "1.0.0"
 SCHEMA_NAME_V2 = "crn_pairwise_set_attn_v2"
 SCHEMA_VERSION_V2 = "2.0.0"
+SCHEMA_NAME_V3 = "crn_pairwise_set_attn_v3"
+SCHEMA_VERSION_V3 = "3.0.0"
+
+# STS2 v0.115.0 native EOT hazard Status/Curse card IDs (aligned with combat_engine._EOT_HAZARD_EXACT_IDS)
+EOT_HAZARD_IDS = frozenset({
+    "BURN", "DECAY", "INFECTION", "WITHER", "TOXIC", "BECKON", "REGRET",
+    "DISINTEGRATION", "BAD_LUCK", "DEBT", "POOR_SLEEP", "GUILTY", "MIND_ROT",
+})
 
 CHAR_VOCAB: Tuple[str, ...] = (
     "IRONCLAD",
@@ -77,6 +85,10 @@ HAND_DIM_V2 = HAND_DIM + FOOL_CARD_MECH_DIM  # 85
 PILE_DIM_V2 = PILE_DIM + FOOL_CARD_MECH_DIM  # 74
 ENEMY_DIM_V2 = ENEMY_DIM + 1              # 31: +IMPALED
 
+CTX_DIM_V3 = CTX_DIM_V2 + 32              # 94: +11 discrete thresholds/sly, +9 frost/osty/doom/poison/multi-hit, +12 draw/reshuffle hypergeom
+ENEMY_DIM_V3 = ENEMY_DIM_V2 + 14          # 45: +5 multi-hit/excess, +7 discrete status thresholds, +2 lethal/doom_gap
+ACT_DIM_V3 = ACT_DIM + 16                 # 38: +1 same_card_diff_tgt, +8 kill/target status, +7 card mech flags
+
 _INV_SQRT_2 = 1.0 / math.sqrt(2.0)
 _dot = math.sumprod if hasattr(math, "sumprod") else (lambda a, b: sum(x * y for x, y in zip(a, b)))
 
@@ -97,7 +109,18 @@ _RE_FOOL_AIM = _re.compile(r'\baim\b')
 
 
 def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
-    if int(schema_ver) == 2:
+    ver = int(schema_ver)
+    if ver == 3:
+        return {
+            "ctx": CTX_DIM_V3,
+            "hand": HAND_DIM_V2,
+            "pile": PILE_DIM_V2,
+            "relic": RELIC_DIM,
+            "orb": ORB_DIM,
+            "enemy": ENEMY_DIM_V3,
+            "act": ACT_DIM_V3,
+        }
+    if ver == 2:
         return {
             "ctx": CTX_DIM_V2,
             "hand": HAND_DIM_V2,
@@ -120,8 +143,12 @@ def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
 
 def compute_schema_hash(schema_ver: int = 1) -> str:
     ver = int(schema_ver)
-    sname = SCHEMA_NAME_V2 if ver == 2 else SCHEMA_NAME
-    sver = SCHEMA_VERSION_V2 if ver == 2 else SCHEMA_VERSION
+    if ver == 3:
+        sname, sver = SCHEMA_NAME_V3, SCHEMA_VERSION_V3
+    elif ver == 2:
+        sname, sver = SCHEMA_NAME_V2, SCHEMA_VERSION_V2
+    else:
+        sname, sver = SCHEMA_NAME, SCHEMA_VERSION
     body: Dict[str, Any] = {
         "schema": sname,
         "version": sver,
@@ -131,10 +158,37 @@ def compute_schema_hash(schema_ver: int = 1) -> str:
         "ctx_powers": list(CTX_POWER_IDS),
         "dims": schema_dims(ver),
     }
-    if ver == 2:
+    if ver >= 2:
         body["fool_card_mech_tags"] = list(FOOL_CARD_MECH_TAGS)
+    if ver == 3:
+        body["eot_hazard_ids"] = sorted(EOT_HAZARD_IDS)
     payload = json.dumps(body, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _hypergeom_at_least_one(total: int, hits: int, draws: int) -> float:
+    """Exact probability of drawing >=1 matching card in `draws` without replacement."""
+    if total <= 0 or hits <= 0 or draws <= 0:
+        return 0.0
+    if hits >= total or draws > total - hits:
+        return 1.0
+    p_none = 1.0
+    miss = total - hits
+    for i in range(draws):
+        p_none *= float(miss - i) / float(total - i)
+    return max(0.0, min(1.0, 1.0 - p_none))
+
+
+def _pile_draw5_prob(n_draw: int, m_draw: int, n_disc: int, m_disc: int, k: int = 5) -> float:
+    """Exact order-blind probability of seeing >=1 matching card in the next `k` draws across reshuffle."""
+    if k <= 0:
+        return 0.0
+    if k <= n_draw:
+        return _hypergeom_at_least_one(n_draw, m_draw, k)
+    if m_draw > 0:
+        return 1.0
+    rem = min(k - n_draw, n_disc)
+    return _hypergeom_at_least_one(n_disc, m_disc, rem)
 
 
 def _get_fool_card_mech_vec(cid: str, is_upg: bool, build_id: str) -> Tuple[float, ...]:
@@ -513,7 +567,7 @@ def _group_pile(
         vec.append(math.log1p(float(cnt)) / 3.0)
         vec.append(float(cnt) / float(n_cards))
         vec.append(is_z)
-        if schema_ver == 2:
+        if schema_ver >= 2:
             vec.extend(_get_fool_card_mech_vec(key[0], key[1], build_id))
         out.append((vec, cid_idx))
     return out
@@ -635,7 +689,99 @@ def encode_decision_state(
             1.0 if "CHO" in mp_set else 0.0,
             1.0 if "KI" in mp_set else 0.0,
         ])
-    expected_ctx_dim = CTX_DIM_V2 if schema_ver == 2 else CTX_DIM
+    elif schema_ver == 3:
+        for pid in ("AIM", "STRETCH"):
+            val = p_pmap.get(pid, 0.0)
+            ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
+        mp_set = v["melodies_played"]
+        ctx_vec.extend([
+            v["total_arrows"] / 5.0,
+            1.0 if "WAH" in mp_set else 0.0,
+            1.0 if "CHO" in mp_set else 0.0,
+            1.0 if "KI" in mp_set else 0.0,
+        ])
+        buf_v = p_pmap.get("BUFFER", 0.0)
+        intan_v = p_pmap.get("INTANGIBLE", 0.0)
+        art_v = p_pmap.get("ARTIFACT", 0.0)
+        sly_cnt = sum(
+            1 for c in v["hand"]
+            if _resolve_card_base_cached(c, char_l, tbl, build_id)[18] > 0.0
+        )
+        frost_passive = sum(
+            max(0.0, float(o.get("passive_val") or o.get("passive") or 0.0))
+            for o in v["orbs"]
+            if str(o.get("type") or o.get("id") or "").strip().capitalize() == "Frost"
+        )
+        inc_net = max(0.0, inc_dmg_tot - v["block"] - frost_passive)
+        max_en_hits = max((info["atk_h"] for info in en_infos), default=0.0)
+        doom_lethal_cnt = sum(1 for info in en_infos if info["pmap"].get("DOOM", 0.0) >= info["hp"] and info["hp"] > 0.0)
+        poison_lethal_cnt = sum(1 for info in en_infos if info["pmap"].get("POISON", 0.0) >= info["hp"] and info["hp"] > 0.0)
+        doom_gaps = [
+            max(-1.0, min(2.0, (info["hp"] - info["pmap"].get("DOOM", 0.0)) / 50.0))
+            for info in en_infos
+            if info["pmap"].get("DOOM", 0.0) > 0.0
+        ]
+        min_doom_gap = min(doom_gaps) if doom_gaps else 2.0
+
+        def _pile_counts(pile_cards: Sequence[Dict[str, Any]]) -> Tuple[int, int, int, int, int, int]:
+            n_tot = len(pile_cards)
+            n_blk = n_atk = n_drw = n_bad = n_haz = 0
+            for c in pile_cards:
+                b = _resolve_card_base_cached(c, char_l, tbl, build_id)
+                if b[26] > 0.0:
+                    n_blk += 1
+                if b[2] > 0.0:
+                    n_atk += 1
+                if b[27] > 0.0:
+                    n_drw += 1
+                if b[5] > 0.0:
+                    n_bad += 1
+                if _norm_id(c.get("id") or c.get("card_id")) in EOT_HAZARD_IDS:
+                    n_haz += 1
+            return n_tot, n_blk, n_atk, n_drw, n_bad, n_haz
+
+        dn, d_blk, d_atk, d_drw, d_bad, d_haz = _pile_counts(v["draw_pile"])
+        cn, c_blk, _c_atk, _c_drw, c_bad, c_haz = _pile_counts(v["discard_pile"])
+        safe_dn = float(max(1, dn))
+        safe_cn = float(max(1, cn))
+        ctx_vec.extend([
+            # 11 discrete player threshold/Sly scalars
+            1.0 if buf_v == 1.0 else 0.0,
+            1.0 if buf_v >= 2.0 else 0.0,
+            1.0 if intan_v == 1.0 else 0.0,
+            1.0 if intan_v >= 2.0 else 0.0,
+            1.0 if art_v == 1.0 else 0.0,
+            1.0 if art_v >= 2.0 else 0.0,
+            1.0 if p_pmap.get("WEAK", 0.0) >= 1.0 else 0.0,
+            1.0 if p_pmap.get("VULNERABLE", 0.0) >= 1.0 else 0.0,
+            1.0 if p_pmap.get("FRAIL", 0.0) >= 1.0 else 0.0,
+            1.0 if p_pmap.get("HARDENED_SHELL", 0.0) > 0.0 else 0.0,
+            min(8.0, float(sly_cnt)) / 4.0,
+            # 9 Frost/Osty/multi-hit/net threat/Doom/Poison globals
+            frost_passive / 20.0,
+            inc_net / 40.0,
+            min(3.0, inc_net / max(1.0, v["hp"])),
+            1.0 if inc_net >= v["hp"] else 0.0,
+            1.0 if max_en_hits >= 2.0 else 0.0,
+            1.0 if (v["osty_alive"] > 0.0 and v["osty_hp"] >= inc_net and inc_net > 0.0) else 0.0,
+            min(4.0, float(doom_lethal_cnt)) / 2.0,
+            min(4.0, float(poison_lethal_cnt)) / 2.0,
+            min_doom_gap,
+            # 12 order-blind draw/reshuffle hypergeometric probability features
+            1.0 if dn == 0 else 0.0,
+            1.0 if dn <= 5 else 0.0,
+            min(1.0, float(dn) / 5.0),
+            max(0.0, float(5 - dn)) / 5.0,
+            _pile_draw5_prob(dn, d_blk, cn, c_blk, 5),
+            _pile_draw5_prob(dn, d_haz, cn, c_haz, 5),
+            _pile_draw5_prob(dn, d_bad, cn, c_bad, 5),
+            float(d_bad) / safe_dn if dn > 0 else 0.0,
+            float(c_bad) / safe_cn if cn > 0 else 0.0,
+            float(d_blk) / safe_dn if dn > 0 else 0.0,
+            float(d_atk) / safe_dn if dn > 0 else 0.0,
+            float(d_drw) / safe_dn if dn > 0 else 0.0,
+        ])
+    expected_ctx_dim = CTX_DIM_V3 if schema_ver == 3 else (CTX_DIM_V2 if schema_ver == 2 else CTX_DIM)
     assert len(ctx_vec) == expected_ctx_dim
     ctx_pow_pairs = _powers_to_pairs(v["player_powers"], pvocab)
 
@@ -680,7 +826,7 @@ def encode_decision_state(
             1.0 if tt == "self" else 0.0,
             has_props,
         ])
-        if schema_ver == 2:
+        if schema_ver >= 2:
             is_upg = bool(c.get("upgraded") or c.get("is_upgraded") or "+" in str(c.get("name") or ""))
             vec.extend(_get_fool_card_mech_vec(cid, is_upg, build_id))
         hand_toks.append(vec)
@@ -774,9 +920,31 @@ def encode_decision_state(
             1.0,
             math.log1p(info["hp"]) / 6.0,
         ])
-        if schema_ver == 2:
+        if schema_ver >= 2:
             vec.append(min(5.0, pm.get("IMPALED", 0.0)) / 3.0)
-        assert len(vec) == (ENEMY_DIM_V2 if schema_ver == 2 else ENEMY_DIM)
+        if schema_ver == 3:
+            e_art = pm.get("ARTIFACT", 0.0)
+            e_vuln = pm.get("VULNERABLE", 0.0)
+            e_poison = pm.get("POISON", 0.0)
+            e_doom = pm.get("DOOM", 0.0)
+            vec.extend([
+                1.0 if info["atk_h"] == 1.0 else 0.0,
+                1.0 if info["atk_h"] >= 2.0 else 0.0,
+                info["max_s"] / 15.0,
+                min(2.0, info["atk_d"] / max(1.0, info["hp"])),
+                max(0.0, info["atk_d"] - v["block"]) / 30.0,
+                1.0 if e_art == 1.0 else 0.0,
+                1.0 if e_art >= 2.0 else 0.0,
+                1.0 if pm.get("BUFFER", 0.0) >= 1.0 else 0.0,
+                1.0 if e_vuln == 1.0 else 0.0,
+                1.0 if e_vuln >= 2.0 else 0.0,
+                1.0 if pm.get("WEAK", 0.0) >= 1.0 else 0.0,
+                1.0 if pm.get("SLOW", 0.0) >= 1.0 else 0.0,
+                1.0 if (e_poison + e_doom >= info["hp"] and info["hp"] > 0.0) else 0.0,
+                max(-1.0, min(2.0, (info["hp"] - e_doom) / 50.0)),
+            ])
+        expected_en_dim = ENEMY_DIM_V3 if schema_ver == 3 else (ENEMY_DIM_V2 if schema_ver == 2 else ENEMY_DIM)
+        assert len(vec) == expected_en_dim
         en_toks.append(vec)
         en_pow_lists.append(_powers_to_pairs(info["raw"].get("powers") or info["raw"].get("status") or (), pvocab))
 
@@ -791,6 +959,10 @@ def encode_decision_state(
     cand_tgt_pos: List[int] = []   # -1 means no specific enemy target (Self / AoE)
     cand_cids: List[str] = []
     cand_pair_skips: List[List[float]] = []
+
+    c0_id = _norm_id(candidates[0].get("card_id")) if candidates else ""
+    c0_upg = bool(candidates[0].get("upgraded")) if candidates else False
+    c0_tgt = str(candidates[0].get("target") or "") if candidates else ""
 
     for k, cd in enumerate(candidates):
         cidx = int(cd.get("card_index", -1))
@@ -847,7 +1019,29 @@ def encode_decision_state(
             tgt_vuln,
             tgt_art,
         ]
-        assert len(af) == ACT_DIM
+        if schema_ver == 3:
+            is_kill = 1.0 if (einfo is not None and tgt_dmg >= einfo["hp"] + einfo["block"] and einfo["hp"] > 0.0) else 0.0
+            card_base = _resolve_card_base_cached(card_obj, char_l, tbl, build_id) if card_obj is not None else None
+            epm = einfo["pmap"] if einfo is not None else {}
+            af.extend([
+                1.0 if (k > 0 and cid == c0_id and bool(cd.get("upgraded")) == c0_upg and tgt_id != c0_tgt) else 0.0,
+                is_kill,
+                1.0 if (is_kill > 0.0 and tgt_is_m > 0.0) else 0.0,
+                1.0 if (einfo is not None and einfo["atk_d"] > 0.0) else 0.0,
+                1.0 if epm.get("BUFFER", 0.0) >= 1.0 else 0.0,
+                1.0 if epm.get("INTANGIBLE", 0.0) >= 1.0 else 0.0,
+                1.0 if epm.get("SLOW", 0.0) >= 1.0 else 0.0,
+                min(80.0, epm.get("POISON", 0.0)) / 20.0,
+                max(-1.0, min(2.0, (einfo["hp"] - epm.get("DOOM", 0.0)) / 50.0)) if einfo is not None else 0.0,
+                1.0 if (card_base is not None and card_base[27] > 0.0) else 0.0,
+                1.0 if (card_base is not None and card_base[26] > 0.0) else 0.0,
+                1.0 if (card_base is not None and card_base[24] > 0.0) else 0.0,
+                1.0 if (card_base is not None and card_base[30] > 0.0) else 0.0,
+                1.0 if (card_base is not None and card_base[29] > 0.0) else 0.0,
+                1.0 if (card_base is not None and card_base[18] > 0.0) else 0.0,
+                1.0 if (card_base is not None and card_base[14] > 0.0) else 0.0,
+            ])
+        assert len(af) == (ACT_DIM_V3 if schema_ver == 3 else ACT_DIM)
         cand_feats.append(af)
         cand_pair_skips.append([
             bs_rel,
@@ -1179,7 +1373,7 @@ class _SingleSetAttnNet:
 
 
 class CrnPairwiseSetAttnReranker:
-    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`/`v2` artifacts (supports bagging)."""
+    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`/`v2`/`v3` artifacts (supports bagging)."""
 
     needs_turn_snapshot = False
     needs_obs_state = True
@@ -1190,6 +1384,8 @@ class CrnPairwiseSetAttnReranker:
             self.schema_ver = 1
         elif schema == SCHEMA_NAME_V2:
             self.schema_ver = 2
+        elif schema == SCHEMA_NAME_V3:
+            self.schema_ver = 3
         else:
             raise ValueError(f"Unsupported Set-Attention reranker schema: {schema}")
         expected_hash = compute_schema_hash(self.schema_ver)
@@ -1202,6 +1398,7 @@ class CrnPairwiseSetAttnReranker:
         self.eb_only: bool = bool(artifact.get("eb_only", True))
         self.win_hp_weight: float = float(artifact.get("win_hp_weight", 20.0))
         self.top_k: int = int(artifact.get("top_k", 5))
+        self.allow_same_card_diff_target: bool = bool(self.config.get("allow_same_card_diff_target", False))
         self.use_sym_te: bool = bool(self.config.get("use_sym_te", False))
         self.power_vocab: Dict[str, int] = {str(k): int(v) for k, v in (artifact.get("power_vocab") or {}).items()}
         self.card_vocab: Dict[str, int] = {str(k): int(v) for k, v in (artifact.get("card_vocab") or {}).items()}
@@ -1340,6 +1537,7 @@ class CrnPairwiseSetAttnReranker:
         )
         c0_id = _norm_id(c0.get("card_id"))
         c0_upg = bool(c0.get("upgraded"))
+        c0_tgt = str(c0.get("target") or "")
         tau = self.tau if tau_override is None else float(tau_override)
         best_k = 0
         best_pred = tau
@@ -1348,7 +1546,8 @@ class CrnPairwiseSetAttnReranker:
             if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
                 continue
             if _norm_id(ck.get("card_id")) == c0_id and bool(ck.get("upgraded")) == c0_upg:
-                continue
+                if (not self.allow_same_card_diff_target) or str(ck.get("target") or "") == c0_tgt:
+                    continue
             pred = self.win_hp_weight * dws[k] - dhs[k]
             if pred > best_pred:
                 best_pred = pred

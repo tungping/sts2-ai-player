@@ -286,7 +286,7 @@ def _pack_dataset_tensors(
     pow_wt = np.zeros((n, max_t, max_p), dtype=np.float32)
     pow_inv_sqrt = np.ones((n, max_t), dtype=np.float32)
 
-    cand_af = np.zeros((n, max_k, sa.ACT_DIM), dtype=np.float32)
+    cand_af = np.zeros((n, max_k, dims["act"]), dtype=np.float32)
     cand_hpos = np.zeros((n, max_k), dtype=np.int64)
     cand_tpos = np.zeros((n, max_k), dtype=np.int64)
     cand_has_tgt = np.zeros((n, max_k), dtype=np.float32)
@@ -565,7 +565,7 @@ class CrnSetAttnModule(nn.Module):
         self.sab = nn.ModuleList([_PreLNSAB(d_model, n_heads, d_ff, dropout) for _ in range(n_layers)])
         self.final_ln = nn.LayerNorm(d_model, eps=1e-5)
 
-        af_dim = sa.ACT_DIM + (2 if use_sym_te else 0)
+        af_dim = self.dims["act"] + (2 if use_sym_te else 0)
         cand_in_dim = 4 * d_model + af_dim
         self.cand_fc1 = nn.Linear(cand_in_dim, cand_hidden)
         self.cand_ln1 = nn.LayerNorm(cand_hidden, eps=1e-5)
@@ -1077,9 +1077,15 @@ def main() -> int:
         "best_eps": best_eps,
     }
     sver = int(args.schema_ver)
+    if sver == 3:
+        sname, sver_str = sa.SCHEMA_NAME_V3, sa.SCHEMA_VERSION_V3
+    elif sver == 2:
+        sname, sver_str = sa.SCHEMA_NAME_V2, sa.SCHEMA_VERSION_V2
+    else:
+        sname, sver_str = sa.SCHEMA_NAME, sa.SCHEMA_VERSION
     art = {
-        "schema": sa.SCHEMA_NAME_V2 if sver == 2 else sa.SCHEMA_NAME,
-        "schema_version": sa.SCHEMA_VERSION_V2 if sver == 2 else sa.SCHEMA_VERSION,
+        "schema": sname,
+        "schema_version": sver_str,
         "schema_hash": sa.compute_schema_hash(sver),
         "build_id": args.build_id,
         "source_labels": list(args.labels),

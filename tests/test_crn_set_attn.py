@@ -175,7 +175,7 @@ def _make_synthetic_artifact(
 
     w["final_ln.weight"] = _vec(d_model, val=1.0)
     w["final_ln.bias"] = _vec(d_model, val=0.0)
-    af_dim = sa.ACT_DIM + (2 if use_sym_te else 0)
+    af_dim = dims["act"] + (2 if use_sym_te else 0)
     w["cand_fc1.weight"] = _mat(cand_hidden, 4 * d_model + af_dim)
     w["cand_fc1.bias"] = _vec(cand_hidden, scale=0.02)
     w["cand_ln1.weight"] = _vec(cand_hidden, val=1.0)
@@ -185,9 +185,16 @@ def _make_synthetic_artifact(
     w["skip_win_w"] = _vec(4, scale=0.05)
     w["skip_hp_w"] = _vec(4, scale=0.2)
 
+    if schema_ver == 3:
+        sname, sver_str = sa.SCHEMA_NAME_V3, sa.SCHEMA_VERSION_V3
+    elif schema_ver == 2:
+        sname, sver_str = sa.SCHEMA_NAME_V2, sa.SCHEMA_VERSION_V2
+    else:
+        sname, sver_str = sa.SCHEMA_NAME, sa.SCHEMA_VERSION
+
     return {
-        "schema": sa.SCHEMA_NAME_V2 if schema_ver == 2 else sa.SCHEMA_NAME,
-        "schema_version": sa.SCHEMA_VERSION_V2 if schema_ver == 2 else sa.SCHEMA_VERSION,
+        "schema": sname,
+        "schema_version": sver_str,
         "schema_hash": sa.compute_schema_hash(schema_ver),
         "build_id": "v0.115.0",
         "config": {
@@ -438,6 +445,94 @@ class TestCrnSetAttn(unittest.TestCase):
         sf_ids = [st.get("card_id") for st in (sf_cands[0].get("plan_steps") or []) if st.get("action") == "play_card"]
         self.assertIn("NEUTRALIZE", sf_ids)
         self.assertLessEqual(sf_cands[0]["est_unblk"], 14)
+
+    def test_schema_v3_features_and_same_card_diff_target_swap(self) -> None:
+        obs = {
+            "act": 2, "floor": 28, "round": 3, "room_type": "elite",
+            "player": {
+                "character": "DEFECT", "hp": 40, "max_hp": 75, "block": 5, "energy": 3, "stars": 0,
+                "powers": [{"id": "BUFFER", "amount": 1}, {"id": "ARTIFACT", "amount": 2}, {"id": "WEAK", "amount": 1}],
+                "orb_slots": 3,
+                "orbs": [{"type": "Frost", "passive_val": 4, "evoke_val": 7}],
+            },
+            "hand": [
+                {"index": 0, "id": "STRIKE_DEFECT", "upgraded": False, "cost": 1, "type": "Attack", "target_type": "AnyEnemy", "damage_by_target": [{"target_index": 0, "damage": 6}, {"target_index": 1, "damage": 6}]},
+            ],
+            "draw_pile": [
+                {"id": "DEFEND_DEFECT", "upgraded": False, "cost": 1, "type": "Skill"},
+                {"id": "BURN", "upgraded": False, "cost": 0, "type": "Status"},
+                {"id": "STRIKE_DEFECT", "upgraded": False, "cost": 1, "type": "Attack"},
+            ],
+            "discard_pile": [
+                {"id": "DEFEND_DEFECT", "upgraded": False, "cost": 1, "type": "Skill"},
+                {"id": "STRIKE_DEFECT", "upgraded": False, "cost": 1, "type": "Attack"},
+                {"id": "STRIKE_DEFECT", "upgraded": False, "cost": 1, "type": "Attack"},
+            ],
+            "exhaust_pile": [],
+            "relics": [], "potions": [],
+            "enemies": [
+                {"index": 0, "entity_id": "E0", "id": "BOSS", "hp": 100, "max_hp": 120, "block": 0, "intents": [{"type": "Attack", "damage": 8, "hits": 2}], "powers": [{"id": "ARTIFACT", "amount": 2}, {"id": "SLOW", "amount": 1}]},
+                {"index": 1, "entity_id": "E1", "id": "MINION", "hp": 6, "max_hp": 10, "block": 0, "is_minion": True, "intents": [{"type": "Attack", "damage": 5, "hits": 1}], "powers": [{"id": "VULNERABLE", "amount": 1}, {"id": "DOOM", "amount": 6}]},
+            ],
+        }
+        cands = [
+            {"card_index": 0, "card_id": "STRIKE_DEFECT", "upgraded": False, "cost": 1, "card_type": "Attack", "target_type": "AnyEnemy", "target": "E0", "beam_score": 10.0, "est_unblk": 12},
+            {"card_index": 0, "card_id": "STRIKE_DEFECT", "upgraded": False, "cost": 1, "card_type": "Attack", "target_type": "AnyEnemy", "target": "E1", "beam_score": 9.0, "est_unblk": 7},
+        ]
+        enc = sa.encode_decision_state(obs, cands, schema_ver=3, power_vocab={"BUFFER": 0, "ARTIFACT": 1, "SLOW": 2})
+        dims = sa.schema_dims(3)
+        self.assertEqual(len(enc["ctx"]), dims["ctx"])
+        self.assertEqual(len(enc["enemies"][0]), dims["enemy"])
+        self.assertEqual(len(enc["cand_feats"][0]), dims["act"])
+        # Check exact cross-reshuffle probability: draw has 1 defend + 1 burn out of 3; drawing 5 ALWAYS sees both
+        self.assertEqual(enc["ctx"][-8], 1.0)   # p_draw5_blk
+        self.assertEqual(enc["ctx"][-7], 1.0)   # p_draw5_haz
+        self.assertAlmostEqual(enc["ctx"][-10], 0.6, places=5)  # min(1, draw_len/5) = 3/5
+        # Verify discrete thresholds and multi-hit flags
+        self.assertEqual(enc["ctx"][62], 1.0)   # buf == 1
+        self.assertEqual(enc["ctx"][63], 0.0)   # buf >= 2
+        self.assertEqual(enc["ctx"][67], 1.0)   # art >= 2
+        self.assertAlmostEqual(enc["ctx"][73], 4.0 / 20.0, places=5)  # frost_passive
+        self.assertAlmostEqual(enc["ctx"][74], (21.0 - 5.0 - 4.0) / 40.0, places=5)  # inc_net
+        self.assertEqual(enc["enemies"][0][32], 1.0)  # hits >= 2
+        self.assertEqual(enc["enemies"][0][37], 1.0)  # art >= 2
+        self.assertEqual(enc["enemies"][0][42], 1.0)  # slow >= 1
+        self.assertEqual(enc["enemies"][1][43], 1.0)  # doom lethal
+        # Candidate 1 is same card, different target, lethal on minion
+        self.assertEqual(enc["cand_feats"][1][22], 1.0)  # is_same_card_diff_target_as_b0
+        self.assertEqual(enc["cand_feats"][1][23], 1.0)  # is_kill_target
+        self.assertEqual(enc["cand_feats"][1][24], 1.0)  # is_kill_minion
+
+        # Verify v3 artifact numpy == pure-Python parity + allow_same_card_diff_target gating
+        art_off = _make_synthetic_artifact(schema_ver=3, use_card_emb=False, use_relic_emb=False, use_sym_te=False, tau=-999.0)
+        mdl_off = cr.build_crn_reranker(art_off)
+        self.assertFalse(mdl_off.allow_same_card_diff_target)
+        idx_off, _ = mdl_off.pick_best_index(cands, hand=obs["hand"], hp_before=40, max_hp=75, rem_non_minion_hp=100.0, room_type="elite", act=2, round_num=3, obs_state=obs)
+        self.assertEqual(idx_off, 0)
+
+        art_on = _make_synthetic_artifact(schema_ver=3, use_card_emb=False, use_relic_emb=False, use_sym_te=False, tau=-999.0)
+        art_on["config"]["allow_same_card_diff_target"] = True
+        mdl_on = cr.build_crn_reranker(art_on)
+        self.assertTrue(mdl_on.allow_same_card_diff_target)
+        dw_a, dh_a = mdl_on.predict_all_deltas(obs, cands)
+        orig_npw = mdl_on.models[0]._npw
+        mdl_on.models[0]._npw = None
+        dw_b, dh_b = mdl_on.predict_all_deltas(obs, cands)
+        mdl_on.models[0]._npw = orig_npw
+        for a, b in zip(dw_a + dh_a, dw_b + dh_b):
+            self.assertAlmostEqual(a, b, places=11)
+        idx_on, _ = mdl_on.pick_best_index(cands, hand=obs["hand"], hp_before=40, max_hp=75, rem_non_minion_hp=100.0, room_type="elite", act=2, round_num=3, obs_state=obs)
+        self.assertEqual(idx_on, 1)
+
+        # Blend wrapper honors allow_same_card_diff_target too
+        blend_art = {"schema": "crn_pairwise_blend_v1", "tau": -999.0, "eb_only": True, "allow_same_card_diff_target": True, "components": [{"weight": 1.0, "model": art_on}]}
+        blend = cr.build_crn_reranker(blend_art)
+        idx_b, _ = blend.pick_best_index(cands, hand=obs["hand"], hp_before=40, max_hp=75, rem_non_minion_hp=100.0, room_type="elite", act=2, round_num=3, obs_state=obs)
+        self.assertEqual(idx_b, 1)
+
+        # Exact hypergeometric helper sanity check: 4 cards, 1 hit, draw 2 => 0.5
+        self.assertAlmostEqual(sa._hypergeom_at_least_one(4, 1, 2), 0.5, places=10)
+        self.assertAlmostEqual(sa._pile_draw5_prob(3, 0, 4, 2, 5), 1.0 - (2.0 / 4.0) * (1.0 / 3.0), places=10)
 
 
 if __name__ == "__main__":

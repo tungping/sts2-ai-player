@@ -959,6 +959,7 @@ class CrnPairwiseBlendReranker:
         self.tau: float = float(artifact.get("tau", 0.15))
         self.eb_only: bool = bool(artifact.get("eb_only", True))
         self.top_k: int = int(artifact.get("top_k") or max(getattr(m, "top_k", 3) for m in self.models))
+        self.allow_same_card_diff_target: bool = bool(artifact.get("allow_same_card_diff_target", False))
         self.needs_turn_snapshot: bool = any(getattr(m, "needs_turn_snapshot", False) for m in self.models)
         self.needs_obs_state: bool = any(getattr(m, "needs_obs_state", False) for m in self.models)
 
@@ -1014,6 +1015,7 @@ class CrnPairwiseBlendReranker:
 
         c0_id = _norm_cid(c0.get("card_id"))
         c0_upg = bool(c0.get("upgraded"))
+        c0_tgt = str(c0.get("target") or "")
         tau = self.tau if tau_override is None else float(tau_override)
         best_k = 0
         best_pred = tau
@@ -1022,7 +1024,8 @@ class CrnPairwiseBlendReranker:
             if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
                 continue
             if _norm_cid(ck.get("card_id")) == c0_id and bool(ck.get("upgraded")) == c0_upg:
-                continue
+                if (not self.allow_same_card_diff_target) or str(ck.get("target") or "") == c0_tgt:
+                    continue
             if scores[k] > best_pred:
                 best_pred = scores[k]
                 best_k = k
@@ -1037,7 +1040,7 @@ def build_crn_reranker(artifact: Dict[str, Any]) -> Any:
         return CrnPairwiseGbdtReranker(artifact)
     if schema == "crn_pairwise_twohead_gbdt_v1":
         return CrnPairwiseTwoHeadGbdtReranker(artifact)
-    if schema in ("crn_pairwise_set_attn_v1", "crn_pairwise_set_attn_v2"):
+    if schema in ("crn_pairwise_set_attn_v1", "crn_pairwise_set_attn_v2", "crn_pairwise_set_attn_v3"):
         from .crn_set_attn import CrnPairwiseSetAttnReranker
         return CrnPairwiseSetAttnReranker(artifact)
     if schema == "crn_pairwise_blend_v1":
