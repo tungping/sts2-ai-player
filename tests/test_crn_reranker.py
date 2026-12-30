@@ -319,6 +319,47 @@ class TestCrnReranker(unittest.TestCase):
         )
         self.assertIn(idx, (0, 1))
 
+    def test_harvest_and_artifact_post_crn_guards_hold(self):
+        from sts2_auto.core import combat_engine as ce
+
+        class _FlipToIdx1:
+            needs_turn_snapshot = False
+            needs_obs_state = False
+            trees = None
+
+            def pick_best_index(self, cands, **_kw):
+                return (1, 1.5) if len(cands) >= 2 else (0, 0.0)
+
+        # 1) Non-lethal Exhaust Harvest (THE_HUNT) must NOT override Beam #0
+        hunt_hand = [
+            {"index": 0, "id": "THE_HUNT", "name": "The Hunt", "type": "Attack", "cost": "1", "description": "Deal 10 damage. If Fatal, gain an additional card reward. Exhaust.", "target_type": "AnyEnemy", "is_upgraded": False, "can_play": True, "keywords": []},
+            {"index": 1, "id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1", "description": "Deal 6 damage.", "target_type": "AnyEnemy", "is_upgraded": False, "can_play": True, "keywords": []},
+        ]
+        boss_state = {
+            "state_type": "boss", "in_combat": True,
+            "run": {"act": 2, "floor": 33, "ascension": 10},
+            "player": {"character": "The Silent", "hp": 50, "max_hp": 70, "block": 0, "energy": 1, "stars": 0, "hand": hunt_hand, "draw_pile": [], "discard_pile": [], "relics": [], "potions": [], "powers": []},
+            "battle": {"is_play_phase": True, "round": 4, "room_type": "boss", "enemies": [{"index": 0, "id": "THE_INSATIABLE_0", "name": "The Insatiable", "hp": 120, "max_hp": 341, "block": 0, "is_alive": True, "intent": {"type": "unknown", "damage": 0, "hits": 0, "total_damage": 0}, "status": []}]},
+        }
+        with mock.patch.object(cr, "load_active_crn_reranker", return_value=_FlipToIdx1()):
+            adv_h = ce.build_combat_advisor(boss_state)
+        self.assertNotIn("THE_HUNT", [s.get("card_id") for s in adv_h["recommended_sequence"] if s.get("action") == "play_card"])
+
+        # 2) Same-multiset Artifact strip keeps Deadly Poison ahead of Leg Sweep
+        art_hand = [
+            {"index": 0, "id": "DEADLY_POISON", "name": "Deadly Poison", "type": "Skill", "cost": "1", "description": "Apply 5 Poison.", "target_type": "AnyEnemy", "is_upgraded": False, "can_play": True, "keywords": []},
+            {"index": 1, "id": "LEG_SWEEP", "name": "Leg Sweep", "type": "Skill", "cost": "2", "description": "Apply 2 Weak. Gain 11 Block.", "target_type": "AnyEnemy", "is_upgraded": False, "can_play": True, "keywords": []},
+        ]
+        art_state = {
+            "state_type": "boss", "in_combat": True,
+            "run": {"act": 3, "floor": 48, "ascension": 10},
+            "player": {"character": "The Silent", "hp": 40, "max_hp": 68, "block": 0, "energy": 3, "stars": 0, "hand": art_hand, "draw_pile": [], "discard_pile": [], "relics": [], "potions": [], "powers": []},
+            "battle": {"is_play_phase": True, "round": 2, "room_type": "boss", "enemies": [{"index": 0, "id": "AEONGLASS_0", "name": "Aeonglass", "hp": 250, "max_hp": 300, "block": 0, "is_alive": True, "intent": {"type": "attack", "damage": 20, "hits": 1, "total_damage": 20}, "status": [{"id": "ARTIFACT_POWER", "name": "Artifact", "amount": 1}]}]},
+        }
+        with mock.patch.object(cr, "load_active_crn_reranker", return_value=_FlipToIdx1()):
+            adv_a = ce.build_combat_advisor(art_state)
+        self.assertEqual([s.get("card_id") for s in adv_a["recommended_sequence"] if s.get("action") == "play_card"][:2], ["DEADLY_POISON", "LEG_SWEEP"])
+
 
 if __name__ == "__main__":
     unittest.main()

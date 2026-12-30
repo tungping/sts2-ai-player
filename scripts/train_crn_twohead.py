@@ -58,16 +58,27 @@ def _fit_sym_te(
     ck_ids: np.ndarray,
     y_vals: np.ndarray,
     m_smooth: float,
-) -> Tuple[Dict[str, float], Dict[str, float], Dict[str, int]]:
+    weights: np.ndarray | None = None,
+) -> Tuple[Dict[str, float], Dict[str, float], Dict[str, float]]:
     sm: Dict[str, float] = collections.defaultdict(float)
-    cn: Dict[str, int] = collections.defaultdict(int)
-    for c0, ck, yv in zip(c0_ids, ck_ids, y_vals):
-        f = float(yv)
-        k0, kk = str(c0), str(ck)
-        sm[k0] -= f
-        cn[k0] += 1
-        sm[kk] += f
-        cn[kk] += 1
+    cn: Dict[str, float] = collections.defaultdict(float)
+    if weights is None:
+        for c0, ck, yv in zip(c0_ids, ck_ids, y_vals):
+            f = float(yv)
+            k0, kk = str(c0), str(ck)
+            sm[k0] -= f
+            cn[k0] += 1.0
+            sm[kk] += f
+            cn[kk] += 1.0
+    else:
+        for c0, ck, yv, wt in zip(c0_ids, ck_ids, y_vals, weights):
+            w = float(wt)
+            f = float(yv) * w
+            k0, kk = str(c0), str(ck)
+            sm[k0] -= f
+            cn[k0] += w
+            sm[kk] += f
+            cn[kk] += w
     table = {k: round(sm[k] / (cn[k] + m_smooth), 6) for k in sm}
     return table, sm, cn
 
@@ -77,15 +88,25 @@ def _sym_te_loo_matrix(
     ck_ids: np.ndarray,
     y_vals: np.ndarray,
     sm: Dict[str, float],
-    cn: Dict[str, int],
+    cn: Dict[str, float],
     m_smooth: float,
+    weights: np.ndarray | None = None,
 ) -> np.ndarray:
     out = np.zeros((len(y_vals), 3), dtype=np.float32)
-    for i, (c0, ck, yv) in enumerate(zip(c0_ids, ck_ids, y_vals)):
-        k0, kk, f = str(c0), str(ck), float(yv)
-        v0 = (sm[k0] + f) / (cn[k0] - 1 + m_smooth)
-        vk = (sm[kk] - f) / (cn[kk] - 1 + m_smooth)
-        out[i] = (v0, vk, vk - v0)
+    if weights is None:
+        for i, (c0, ck, yv) in enumerate(zip(c0_ids, ck_ids, y_vals)):
+            k0, kk, f = str(c0), str(ck), float(yv)
+            v0 = (sm[k0] + f) / (cn[k0] - 1.0 + m_smooth)
+            vk = (sm[kk] - f) / (cn[kk] - 1.0 + m_smooth)
+            out[i] = (v0, vk, vk - v0)
+    else:
+        for i, (c0, ck, yv, wt) in enumerate(zip(c0_ids, ck_ids, y_vals, weights)):
+            k0, kk = str(c0), str(ck)
+            w = float(wt)
+            f = float(yv) * w
+            v0 = (sm[k0] + f) / max(1e-6, cn[k0] - w + m_smooth)
+            vk = (sm[kk] - f) / max(1e-6, cn[kk] - w + m_smooth)
+            out[i] = (v0, vk, vk - v0)
     return out
 
 
@@ -93,7 +114,7 @@ def _sym_te_apply_matrix(
     c0_ids: np.ndarray,
     ck_ids: np.ndarray,
     sm: Dict[str, float],
-    cn: Dict[str, int],
+    cn: Dict[str, float],
     m_smooth: float,
 ) -> np.ndarray:
     out = np.zeros((len(c0_ids), 3), dtype=np.float32)
@@ -159,13 +180,17 @@ def _fit_bag(
     y_tr: np.ndarray,
     params: Dict[str, Any],
     seeds: List[int],
+    sample_weight: np.ndarray | None = None,
 ) -> Tuple[List[lgb.LGBMRegressor], List[Any]]:
     models: List[lgb.LGBMRegressor] = []
     trees: List[Any] = []
     for sd in seeds:
         p = dict(params, random_state=int(sd))
         mdl = lgb.LGBMRegressor(**p)
-        mdl.fit(X_tr, y_tr)
+        if sample_weight is not None:
+            mdl.fit(X_tr, y_tr, sample_weight=sample_weight)
+        else:
+            mdl.fit(X_tr, y_tr)
         models.append(mdl)
         dumped = mdl.booster_.dump_model()
         trees.extend(_compact_lgb_node(t["tree_structure"]) for t in dumped["tree_info"])
@@ -175,6 +200,8 @@ def _fit_bag(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", nargs="+", required=True)
+    ap.add_argument("--label-weights", default="", help="Optional comma-separated sample weights aligned with --labels (e.g. 5.0,1.0)")
+    ap.add_argument("--eval-label-idx", type=int, default=-1, help="If >=0, compute GroupKFold OOF metrics only on rows from --labels[idx]")
     ap.add_argument("--catalog", required=True)
     ap.add_argument("--rooms", default="monster,elite,boss")
     ap.add_argument("--m-smooth", type=float, default=30.0)
@@ -201,12 +228,21 @@ def main() -> int:
 
     want_rooms = {x.strip().lower() for x in args.rooms.split(",") if x.strip()}
     seeds = [int(x.strip()) for x in args.seeds.split(",") if x.strip()]
+    if args.label_weights.strip():
+        label_weights = [float(x.strip()) for x in args.label_weights.split(",") if x.strip()]
+        assert len(label_weights) == len(args.labels), "--label-weights count must match --labels count"
+    else:
+        label_weights = [1.0] * len(args.labels)
+    use_weights = any(abs(w - 1.0) > 1e-9 for w in label_weights)
     card_meta = _load_rich_catalog_meta(args.catalog)
 
     seen_keys = set()
     rows: List[Dict[str, Any]] = []
-    for lp in args.labels:
+    row_weights: List[float] = []
+    row_src_idx: List[int] = []
+    for li, lp in enumerate(args.labels):
         opener = gzip.open if str(lp).endswith(".gz") else open
+        lw = float(label_weights[li])
         with opener(lp, "rt", encoding="utf-8") as fp:
             for line in fp:
                 line = line.strip()
@@ -224,6 +260,8 @@ def main() -> int:
                     continue
                 seen_keys.add(key)
                 rows.append(r)
+                row_weights.append(lw)
+                row_src_idx.append(li)
 
     X_list: List[List[float]] = []
     c0_list: List[str] = []
@@ -232,6 +270,7 @@ def main() -> int:
     yh_list: List[float] = []
     g_list: List[str] = []
     ri_list: List[int] = []
+    pw_list: List[float] = []
 
     for ri, r in enumerate(rows):
         snap = r.get("turn_snapshot") or {}
@@ -278,12 +317,14 @@ def main() -> int:
             yh_list.append(float(pk["hp_loss_delta"]))
             g_list.append(str(r["scenario_id"]))
             ri_list.append(ri)
+            pw_list.append(row_weights[ri])
 
     X_base = np.array(X_list, dtype=np.float32)
     c0_ids = np.array(c0_list)
     ck_ids = np.array(ck_list)
     y_win = np.array(yw_list, dtype=np.float32)
     y_hp = np.array(yh_list, dtype=np.float32)
+    w_arr = np.array(pw_list, dtype=np.float32) if use_weights else None
     y_hp_fit = np.clip(y_hp, -args.hp_clip, args.hp_clip) if args.hp_clip > 0 else y_hp
     y_u_fit = np.clip(args.win_hp_weight * y_win - y_hp, -args.u_clip, args.u_clip) if args.u_clip > 0 else (args.win_hp_weight * y_win - y_hp)
     groups = np.array(g_list)
@@ -305,50 +346,61 @@ def main() -> int:
     oof_u = np.zeros(len(X_base), dtype=np.float64)
 
     for tr_idx, va_idx in gkf.split(X_base, y_u_fit, groups):
-        _, smw, cnw = _fit_sym_te(c0_ids[tr_idx], ck_ids[tr_idx], y_win[tr_idx], args.m_smooth)
-        tw_tr = _sym_te_loo_matrix(c0_ids[tr_idx], ck_ids[tr_idx], y_win[tr_idx], smw, cnw, args.m_smooth)
+        w_tr = w_arr[tr_idx] if w_arr is not None else None
+        _, smw, cnw = _fit_sym_te(c0_ids[tr_idx], ck_ids[tr_idx], y_win[tr_idx], args.m_smooth, weights=w_tr)
+        tw_tr = _sym_te_loo_matrix(c0_ids[tr_idx], ck_ids[tr_idx], y_win[tr_idx], smw, cnw, args.m_smooth, weights=w_tr)
         tw_va = _sym_te_apply_matrix(c0_ids[va_idx], ck_ids[va_idx], smw, cnw, args.m_smooth)
-        mdls_w, _ = _fit_bag(np.hstack([X_base[tr_idx], tw_tr]), y_win[tr_idx], p_win, seeds)
+        mdls_w, _ = _fit_bag(np.hstack([X_base[tr_idx], tw_tr]), y_win[tr_idx], p_win, seeds, sample_weight=w_tr)
         oof_w[va_idx] = np.mean([m.predict(np.hstack([X_base[va_idx], tw_va])) for m in mdls_w], axis=0)
 
-        _, smh, cnh = _fit_sym_te(c0_ids[tr_idx], ck_ids[tr_idx], y_hp_fit[tr_idx], args.m_smooth)
-        th_tr = _sym_te_loo_matrix(c0_ids[tr_idx], ck_ids[tr_idx], y_hp_fit[tr_idx], smh, cnh, args.m_smooth)
+        _, smh, cnh = _fit_sym_te(c0_ids[tr_idx], ck_ids[tr_idx], y_hp_fit[tr_idx], args.m_smooth, weights=w_tr)
+        th_tr = _sym_te_loo_matrix(c0_ids[tr_idx], ck_ids[tr_idx], y_hp_fit[tr_idx], smh, cnh, args.m_smooth, weights=w_tr)
         th_va = _sym_te_apply_matrix(c0_ids[va_idx], ck_ids[va_idx], smh, cnh, args.m_smooth)
-        mdls_h, _ = _fit_bag(np.hstack([X_base[tr_idx], th_tr]), y_hp_fit[tr_idx], p_hp, seeds)
+        mdls_h, _ = _fit_bag(np.hstack([X_base[tr_idx], th_tr]), y_hp_fit[tr_idx], p_hp, seeds, sample_weight=w_tr)
         oof_h[va_idx] = np.mean([m.predict(np.hstack([X_base[va_idx], th_va])) for m in mdls_h], axis=0)
 
         if args.u_blend_weight != 0.0:
-            _, smu, cnu = _fit_sym_te(c0_ids[tr_idx], ck_ids[tr_idx], y_u_fit[tr_idx], args.m_smooth)
-            tu_tr = _sym_te_loo_matrix(c0_ids[tr_idx], ck_ids[tr_idx], y_u_fit[tr_idx], smu, cnu, args.m_smooth)
+            _, smu, cnu = _fit_sym_te(c0_ids[tr_idx], ck_ids[tr_idx], y_u_fit[tr_idx], args.m_smooth, weights=w_tr)
+            tu_tr = _sym_te_loo_matrix(c0_ids[tr_idx], ck_ids[tr_idx], y_u_fit[tr_idx], smu, cnu, args.m_smooth, weights=w_tr)
             tu_va = _sym_te_apply_matrix(c0_ids[va_idx], ck_ids[va_idx], smu, cnu, args.m_smooth)
-            mdls_u, _ = _fit_bag(np.hstack([X_base[tr_idx], tu_tr]), y_u_fit[tr_idx], p_win, seeds)
+            mdls_u, _ = _fit_bag(np.hstack([X_base[tr_idx], tu_tr]), y_u_fit[tr_idx], p_win, seeds, sample_weight=w_tr)
             oof_u[va_idx] = np.mean([m.predict(np.hstack([X_base[va_idx], tu_va])) for m in mdls_u], axis=0)
 
     oof_score = args.twohead_weight * (args.win_hp_weight * oof_w - oof_h) + args.u_blend_weight * oof_u
-    cv = _eval_oof(rows, ri_arr, y_win, y_hp, oof_score, tau=args.tau)
+    if args.eval_label_idx >= 0:
+        keep_ri = {i for i, si in enumerate(row_src_idx) if si == args.eval_label_idx}
+        ri_remap = {old: new for new, old in enumerate(sorted(keep_ri))}
+        sub_rows = [rows[old] for old in sorted(keep_ri)]
+        p_mask = np.array([int(r) in keep_ri for r in ri_arr], dtype=bool)
+        sub_ri = np.array([ri_remap[int(r)] for r in ri_arr[p_mask]], dtype=np.int64)
+        cv = _eval_oof(sub_rows, sub_ri, y_win[p_mask], y_hp[p_mask], oof_score[p_mask], tau=args.tau)
+    else:
+        cv = _eval_oof(rows, ri_arr, y_win, y_hp, oof_score, tau=args.tau)
 
     # Fit full models on all clean rows
-    sym_te_win, smw, cnw = _fit_sym_te(c0_ids, ck_ids, y_win, args.m_smooth)
-    tw_full = _sym_te_loo_matrix(c0_ids, ck_ids, y_win, smw, cnw, args.m_smooth)
-    mdls_w_f, trees_win = _fit_bag(np.hstack([X_base, tw_full]), y_win, p_win, seeds)
+    sym_te_win, smw, cnw = _fit_sym_te(c0_ids, ck_ids, y_win, args.m_smooth, weights=w_arr)
+    tw_full = _sym_te_loo_matrix(c0_ids, ck_ids, y_win, smw, cnw, args.m_smooth, weights=w_arr)
+    mdls_w_f, trees_win = _fit_bag(np.hstack([X_base, tw_full]), y_win, p_win, seeds, sample_weight=w_arr)
 
-    sym_te_hp, smh, cnh = _fit_sym_te(c0_ids, ck_ids, y_hp_fit, args.m_smooth)
-    th_full = _sym_te_loo_matrix(c0_ids, ck_ids, y_hp_fit, smh, cnh, args.m_smooth)
-    mdls_h_f, trees_hp = _fit_bag(np.hstack([X_base, th_full]), y_hp_fit, p_hp, seeds)
+    sym_te_hp, smh, cnh = _fit_sym_te(c0_ids, ck_ids, y_hp_fit, args.m_smooth, weights=w_arr)
+    th_full = _sym_te_loo_matrix(c0_ids, ck_ids, y_hp_fit, smh, cnh, args.m_smooth, weights=w_arr)
+    mdls_h_f, trees_hp = _fit_bag(np.hstack([X_base, th_full]), y_hp_fit, p_hp, seeds, sample_weight=w_arr)
 
     sym_te_u: Dict[str, float] = {}
     trees_u: List[Any] = []
     mdls_u_f: List[lgb.LGBMRegressor] = []
     tu_full: Any = None
     if args.u_blend_weight != 0.0:
-        sym_te_u, smu, cnu = _fit_sym_te(c0_ids, ck_ids, y_u_fit, args.m_smooth)
-        tu_full = _sym_te_loo_matrix(c0_ids, ck_ids, y_u_fit, smu, cnu, args.m_smooth)
-        mdls_u_f, trees_u = _fit_bag(np.hstack([X_base, tu_full]), y_u_fit, p_win, seeds)
+        sym_te_u, smu, cnu = _fit_sym_te(c0_ids, ck_ids, y_u_fit, args.m_smooth, weights=w_arr)
+        tu_full = _sym_te_loo_matrix(c0_ids, ck_ids, y_u_fit, smu, cnu, args.m_smooth, weights=w_arr)
+        mdls_u_f, trees_u = _fit_bag(np.hstack([X_base, tu_full]), y_u_fit, p_win, seeds, sample_weight=w_arr)
 
     scale = 1.0 / float(len(seeds))
     art = {
         "schema": "crn_pairwise_twohead_gbdt_v1",
         "source_labels": list(args.labels),
+        "label_weights": [round(float(w), 4) for w in label_weights],
+        "eval_label_idx": int(args.eval_label_idx),
         "rooms": sorted(want_rooms),
         "clean_rows": len(rows),
         "pairs": int(len(X_base)),

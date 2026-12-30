@@ -11133,6 +11133,44 @@ def _beam_search_best_turn_action_impl(
                             if _c0_sig and _c0_sig == _ck_sig:
                                 _rr_flipped = False
                                 _rr_idx = 0
+                    # Deterministic Harvest Exhaust hold guard (FEED / THE_HUNT fatal meta-reward invisible to CRN)
+                    if _rr_flipped:
+                        _c0_nd = _ranked_fa[0]
+                        _ck_nd = _ranked_fa[_rr_idx]
+                        if int(_ck_nd.get("harvest_kills", 0)) == 0:
+                            _EXH_HARVEST = ("FEED", "THE_HUNT")
+                            _c0_h = any(_norm_card_id(st.get("card_id")) in _EXH_HARVEST for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                            _ck_h = any(_norm_card_id(st.get("card_id")) in _EXH_HARVEST for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                            if _ck_h and not _c0_h:
+                                _rr_flipped = False
+                                _rr_idx = 0
+                    # Deterministic Artifact strip ordering guard (same multiset, keep non-Weak/Vuln strip ahead of Weak/Vuln)
+                    if _rr_flipped:
+                        _art_ids = {
+                            str(hen.get("id") or "")
+                            for hen in (alive_enemies or [])
+                            if get_enemy_status_amount(hen, "ARTIFACT") > 0
+                        }
+                        if _art_ids:
+                            _c0_nd = _ranked_fa[0]
+                            _ck_nd = _ranked_fa[_rr_idx]
+                            if int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0):
+                                _c0_sig = sorted(str(st.get("card_id") or "") for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                                _ck_sig = sorted(str(st.get("card_id") or "") for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                                if _c0_sig and _c0_sig == _ck_sig:
+                                    _fc0 = _c0_nd.get("first_card") or {}
+                                    _fck = _ck_nd.get("first_card") or {}
+                                    _tgt0 = str(_c0_nd.get("first_target") or "")
+                                    _tgtk = str(_ck_nd.get("first_target") or "")
+                                    _hit_art0 = (_tgt0 in _art_ids) or (str(_fc0.get("target_type") or "") == "AllEnemies")
+                                    _hit_artk = (_tgtk in _art_ids) or (str(_fck.get("target_type") or "") == "AllEnemies")
+                                    if _hit_art0 and _hit_artk:
+                                        _wv_re = r"\bapply\s+\d+\s+(?:weak(?:\s+and\s+vulnerable)?|vulnerable)\b"
+                                        _d0 = str(_fc0.get("description") or "").lower()
+                                        _dk = str(_fck.get("description") or "").lower()
+                                        if re.search(_wv_re, _dk) and not re.search(_wv_re, _d0):
+                                            _rr_flipped = False
+                                            _rr_idx = 0
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
                     _crn_diag = {
                         "applied": True,
