@@ -71,17 +71,20 @@ def get_card_replay_count(card):
     """
     if not isinstance(card, dict):
         return 0
+    desc = str(card.get("description") or "").lower()
+    live_card = card.get("can_play") is not None
     enc = card.get("enchantment")
+    has_glam_enc = False
     if isinstance(enc, dict):
         enc_id = str(enc.get("id", "")).upper()
-        if "SPIRAL" in enc_id or "GLAM" in enc_id or "REPLAY" in enc_id:
+        has_glam_enc = "GLAM" in enc_id
+        if "SPIRAL" in enc_id or "REPLAY" in enc_id or (has_glam_enc and (not live_card or "replay" in desc)):
             return max(1, int(enc.get("amount") or 1))
     elif isinstance(enc, str):
         enc_up = enc.upper()
-        if "SPIRAL" in enc_up or "GLAM" in enc_up or "REPLAY" in enc_up:
+        has_glam_enc = "GLAM" in enc_up
+        if "SPIRAL" in enc_up or "REPLAY" in enc_up or (has_glam_enc and (not live_card or "replay" in desc)):
             return 1
-
-    desc = str(card.get("description") or "").lower()
     _grants_replay_to_other = (
         "add replay" in desc
         or "gains replay" in desc
@@ -91,6 +94,8 @@ def get_card_replay_count(card):
         for kw in (card.get("keywords") or []):
             kname = str(kw.get("name", "") if isinstance(kw, dict) else kw).lower()
             if "replay" in kname or "spiral" in kname:
+                if has_glam_enc and "replay" in kname and "spiral" not in kname and live_card and "replay" not in desc:
+                    continue
                 m_k = re.search(r"(\d+)", kname)
                 return int(m_k.group(1)) if m_k else 1
 

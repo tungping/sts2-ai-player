@@ -711,7 +711,7 @@ def consume_ooc_binding(session_cache: Any, key: str) -> Any:
     return None
 
 
-def match_card_indices_by_id(pool: List[Dict[str, Any]], target_ids: List[str]) -> List[Any]:
+def match_card_indices_by_id(pool: List[Dict[str, Any]], target_ids: List[str], prefer_plain: bool = False) -> List[Any]:
     """
     Resolves an ordered list of card IDs (or names) to distinct `card['index']` values
     from `pool` using normalized ID/name matching.
@@ -725,24 +725,39 @@ def match_card_indices_by_id(pool: List[Dict[str, Any]], target_ids: List[str]) 
             continue
         chosen = None
         for pass_mode in ("exact_id", "base_id", "exact_name", "base_name"):
+            candidates = []
             for pos, c in enumerate(pool or []):
                 idx = c.get("index", pos)
                 if idx in used_indices:
                     continue
                 cid = _norm_id(c.get("id"))
                 cname = _norm_id(c.get("name")).replace(" ", "_")
-                if pass_mode == "exact_id" and cid == t_norm:
+                is_match = (
+                    (pass_mode == "exact_id" and cid == t_norm)
+                    or (pass_mode == "base_id" and cid.rstrip("+") == t_base)
+                    or (
+                        pass_mode == "exact_name"
+                        and (cname == t_norm or str(c.get("name") or "").strip().lower() == str(raw_target).strip().lower())
+                    )
+                    or (pass_mode == "base_name" and cname.rstrip("+") == t_base)
+                )
+                if not is_match:
+                    continue
+                if not prefer_plain:
                     chosen = idx
                     break
-                if pass_mode == "base_id" and cid.rstrip("+") == t_base:
-                    chosen = idx
-                    break
-                if pass_mode == "exact_name" and (cname == t_norm or str(c.get("name") or "").strip().lower() == str(raw_target).strip().lower()):
-                    chosen = idx
-                    break
-                if pass_mode == "base_name" and cname.rstrip("+") == t_base:
-                    chosen = idx
-                    break
+                candidates.append(
+                    (
+                        (
+                            1 if bool(c.get("is_upgraded") or int(c.get("upgrades") or 0) > 0 or "+" in str(c.get("name") or "")) else 0,
+                            1 if bool(c.get("enchantment")) else 0,
+                            pos,
+                        ),
+                        idx,
+                    )
+                )
+            if prefer_plain and candidates:
+                chosen = min(candidates)[1]
             if chosen is not None:
                 break
         if chosen is not None:

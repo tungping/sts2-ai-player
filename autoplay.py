@@ -2038,8 +2038,8 @@ def dispatch_state(
             return {"kind": "STEP"}
 
 
+    eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=session_cache) if yield_for_agent else "heuristic"
     if stype in ("monster", "elite", "boss"):
-        eff_combat_mode = _resolve_combat_mode(combat_mode, session_cache=session_cache) if yield_for_agent else "heuristic"
         if eff_combat_mode == "heuristic":
             res = handle_combat(state, api_post_fn=api_post_fn, session_cache=session_cache, yield_for_agent=False)
         elif eff_combat_mode == "jit":
@@ -2158,11 +2158,21 @@ def dispatch_state(
                                 allow_proactive_potions=(run_history.get("_turn_plan_acted_round") != round_num),
                             )
     elif stype == "hand_select":
-        res = handle_hand_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+        res = handle_hand_select(
+            state,
+            api_post_fn=api_post_fn,
+            yield_for_agent=(yield_for_agent if eff_combat_mode != "heuristic" else False),
+            session_cache=session_cache,
+        )
     elif stype == "rewards":
         res = handle_rewards(state, api_post_fn=api_post_fn)
     elif stype == "card_reward":
-        res = handle_card_reward(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+        res = handle_card_reward(
+            state,
+            api_post_fn=api_post_fn,
+            yield_for_agent=(yield_for_agent if not is_in_combat_context(state) or eff_combat_mode != "heuristic" else False),
+            session_cache=session_cache,
+        )
     elif stype == "map":
         res = handle_map(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
     elif stype == "rest_site":
@@ -2174,7 +2184,12 @@ def dispatch_state(
     elif stype == "crystal_sphere":
         res = handle_crystal_sphere(state, api_post_fn=api_post_fn)
     elif stype == "card_select":
-        res = handle_card_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
+        res = handle_card_select(
+            state,
+            api_post_fn=api_post_fn,
+            yield_for_agent=(yield_for_agent if not is_in_combat_context(state) or eff_combat_mode != "heuristic" else False),
+            session_cache=session_cache,
+        )
     elif stype == "bundle_select":
         res = handle_bundle_select(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
     elif stype == "event":

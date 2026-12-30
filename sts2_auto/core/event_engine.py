@@ -2160,9 +2160,9 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         avail_pool = unselected or cards
         avail_idx_set = {c.get("index") for c in (avail_pool or []) if isinstance(c, dict)}
         if isinstance(bound_dec.get("target_card_ids"), list):
-            b_indices = match_card_indices_by_id(avail_pool, bound_dec["target_card_ids"])
+            b_indices = match_card_indices_by_id(avail_pool, bound_dec["target_card_ids"], prefer_plain=is_remove_like)
         elif bound_dec.get("target_card_id"):
-            b_indices = match_card_indices_by_id(avail_pool, [bound_dec["target_card_id"]])
+            b_indices = match_card_indices_by_id(avail_pool, [bound_dec["target_card_id"]], prefer_plain=is_remove_like)
         elif bound_dec.get("target_card_index") is not None and bound_dec.get("target_card_index") in avail_idx_set:
             b_indices = [bound_dec["target_card_index"]]
         elif bound_dec.get("target_card_index") is not None:
@@ -2221,7 +2221,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     can_confirm=True, is_up_to=True, api_post=api_post, is_confirm_only=True, session_cache=session_cache,
                 )
                 return
-            _req_idxs = match_card_indices_by_id(unselected or cards, req_ids)
+            _req_idxs = match_card_indices_by_id(unselected or cards, req_ids, prefer_plain=is_remove_like)
             if _execute_card_select_request(
                 _req_idxs,
                 unselected,
@@ -2244,7 +2244,7 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
             is_list_req = True
         elif isinstance(_injected_cs, dict):
             if _injected_cs.get("target_card_id"):
-                _req_idxs = match_card_indices_by_id(unselected or cards, [_injected_cs["target_card_id"]])
+                _req_idxs = match_card_indices_by_id(unselected or cards, [_injected_cs["target_card_id"]], prefer_plain=is_remove_like)
                 is_list_req = True
             elif isinstance(_injected_cs.get("indices"), list):
                 _req_idxs = list(_injected_cs["indices"])

@@ -3180,6 +3180,110 @@ def _solve_lethal_knapsack_impl(
 
     dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0, init_artifact_knap, 0, init_slow_knap, init_slippery_knap, 1, init_dislike_knap)
     return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
+def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=None, timeout=0.95, poll_interval=0.06, api_get_fn=None):
+    if not isinstance(before_state, dict):
+        time.sleep(0.4)
+        return
+    if api_get_fn is None:
+        from ..state import api_get as api_get_fn
+
+    def _fingerprint(snapshot):
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        battle = snapshot.get("battle") if isinstance(snapshot.get("battle"), dict) else snapshot
+        player = snapshot.get("player") if isinstance(snapshot.get("player"), dict) else battle.get("player", {})
+        hand = player.get("hand", battle.get("hand", [])) or []
+        draw_pile = player.get("draw_pile", battle.get("draw_pile", [])) or []
+        discard_pile = player.get("discard_pile", battle.get("discard_pile", [])) or []
+        potions = player.get("potions", snapshot.get("potions", [])) or []
+        enemies = battle.get("enemies", snapshot.get("enemies", [])) or []
+        hand_fp = tuple((c.get("id"), c.get("index"), c.get("can_play")) for c in hand if isinstance(c, dict))
+        potion_fp = tuple((p.get("id"), p.get("slot")) for p in potions if isinstance(p, dict))
+        enemy_fp = tuple((e.get("entity_id"), e.get("hp"), e.get("block")) for e in enemies if isinstance(e, dict))
+        return {
+            "state_type": snapshot.get("state_type", battle.get("state_type")),
+            "round": battle.get("round", snapshot.get("round")),
+            "is_play_phase": battle.get("is_play_phase", snapshot.get("is_play_phase")),
+            "energy": player.get("energy", battle.get("energy", snapshot.get("energy"))),
+            "block": player.get("block", battle.get("block", snapshot.get("block"))),
+            "hp": player.get("hp", battle.get("hp", snapshot.get("hp"))),
+            "hand": hand_fp,
+            "draw_pile_count": player.get("draw_pile_count", battle.get("draw_pile_count", len(draw_pile))),
+            "draw_pile_len": len(draw_pile),
+            "discard_pile_count": player.get("discard_pile_count", battle.get("discard_pile_count", len(discard_pile))),
+            "discard_pile_len": len(discard_pile),
+            "potions": potion_fp,
+            "hand_select": bool(snapshot.get("hand_select") or battle.get("hand_select") or player.get("hand_select")),
+            "card_select": bool(snapshot.get("card_select") or battle.get("card_select") or player.get("card_select")),
+            "enemies": enemy_fp,
+        }
+
+    prev = _fingerprint(before_state)
+    desc_low = str((card_or_pot or {}).get("description") or "").lower()
+    cid_up = str((card_or_pot or {}).get("id") or "").upper()
+    is_aoe = action_kind == "play_card" and (
+        (card_or_pot or {}).get("target_type") == "AllEnemies" or "all enemies" in desc_low
+    )
+    expects_modal = any(k in desc_low for k in ("discard", "choose", "select"))
+    expects_draw = (not expects_modal) and ("draw" in desc_low or "add " in desc_low)
+    wait_timeout = max(float(timeout), 1.05) if is_aoe else float(timeout)
+    started = time.monotonic()
+    time.sleep(0.10)
+    while time.monotonic() - started < wait_timeout:
+        try:
+            current = _fingerprint(api_get_fn())
+        except Exception:
+            current = None
+        if current is not None:
+            elapsed = time.monotonic() - started
+            modal_opened = current["hand_select"] or current["card_select"]
+            stype_changed = current["state_type"] != prev["state_type"]
+            cur_draw_cnt = (current["draw_pile_count"], current["draw_pile_len"])
+            cur_discard_cnt = (current["discard_pile_count"], current["discard_pile_len"])
+            prev_draw_cnt = (prev["draw_pile_count"], prev["draw_pile_len"])
+            prev_discard_cnt = (prev["discard_pile_count"], prev["discard_pile_len"])
+            modal_ready = modal_opened or stype_changed or elapsed >= 0.85
+            draw_ready = (
+                modal_opened
+                or stype_changed
+                or cur_draw_cnt != prev_draw_cnt
+                or cur_discard_cnt != prev_discard_cnt
+                or len(current["hand"]) != len(prev["hand"])
+            )
+            if action_kind == "play_card":
+                expects_block = (
+                    "CHO_FIRM" in cid_up
+                    or bool(re.search(r"\bgain\b.*\bblock\b|\bdouble your block\b", desc_low))
+                )
+                block_ready = (
+                    current["block"] != prev["block"]
+                    or modal_opened
+                    or stype_changed
+                    or current["hp"] != prev["hp"]
+                    or elapsed >= 0.85
+                )
+                enemy_ready = current["enemies"] != prev["enemies"] or stype_changed
+                if is_aoe:
+                    if enemy_ready or (elapsed >= 0.65 and current != prev):
+                        return
+                elif (
+                    (not expects_block or block_ready)
+                    and (not expects_modal or modal_ready)
+                    and (not expects_draw or draw_ready)
+                    and (expects_block or expects_modal or expects_draw or current != prev)
+                ):
+                    return
+            elif action_kind == "use_potion":
+                potions_changed = current["potions"] != prev["potions"]
+                if (potions_changed or stype_changed or modal_opened) and (
+                    (not expects_modal or modal_ready)
+                    and (not expects_draw or draw_ready)
+                ):
+                    return
+        remaining = wait_timeout - (time.monotonic() - started)
+        if remaining > 0:
+            time.sleep(min(float(poll_interval), remaining))
+
+
 def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -3187,15 +3291,19 @@ def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     if card.get("target_type") == "AnyEnemy":
         if target_id is not None and target_id != "":
             payload["target"] = target_id
+    before_state = None
+    if _should_sleep:
+        try:
+            from ..state import api_get
+            before_state = api_get()
+        except Exception:
+            pass
     res = api_post(payload)
     if res.get("status") == "ok":
         has_tgt = target_id is not None and target_id != "" and card.get("target_type") == "AnyEnemy"
         log(f"Played {card.get('type')}: {card['name']}{f' on {target_id}' if has_tgt else ''} -> ok")
         if _should_sleep:
-            if card.get("target_type") == "AllEnemies" or "all enemies" in (card.get("description") or "").lower():
-                time.sleep(0.65)  # AOE: 等待敌人死亡结算完成，避免下一拍 "Target not found among alive enemies"
-            else:
-                time.sleep(0.4)
+            _wait_for_live_state_after_action(before_state, "play_card", card)
         return True
     log(f"Failed to play {card.get('name')}: {res.get('error')}")
     # Return True after brief sleep so handle_combat re-fetches a fresh state snapshot instead of falling through to end_turn on a stale hand!
@@ -6206,7 +6314,7 @@ def _decide_combat_potions(
                             _sync_potion_use_to_snapshot(pot["slot"], pot)
                             log(f"*** POTION-ASSISTED LETHAL: Used {pot.get('name')} on {attack_target.get('name')} -> ok ***")
                             if _should_sleep:
-                                time.sleep(0.5)
+                                _wait_for_live_state_after_action(state, "use_potion", pot)
                             return True
 
         def potion_order(p):
@@ -6223,6 +6331,13 @@ def _decide_combat_potions(
                 continue
             pname = (pot.get("name") or pot.get("id") or "").lower()
             pdesc = (pot.get("description") or "").lower()
+            pid_up = str(pot.get("id") or "").upper()
+            is_pure_weak_potion = ("WEAK_POTION" in pid_up or "weak" in pdesc) and not any(k in pdesc for k in ("damage", "poison", "block", "energy", "draw", "vulnerable", "strength", "dexterity", "focus"))
+            if is_pure_weak_potion and unblocked == 0 and not is_emergency:
+                continue
+            is_gamblers_brew = "GAMBLERS_BREW" in pid_up or ("discard" in pdesc and "draw that many" in pdesc)
+            if is_gamblers_brew and not is_emergency and (unblocked == 0 or (energy <= 1 and len(hand) <= 3)):
+                continue
             pot_q = evaluate_potion_quality(pot, character)
             is_frond_protected = _is_delicate_frond_protected_potion(pot, player=player, character=character)
             frond_expendable = bool(has_delicate_frond and not is_frond_protected)
@@ -6362,7 +6477,7 @@ def _decide_combat_potions(
                     continue
                 if len(hand) >= 7:
                     continue
-                if not is_emergency and unblocked == 0 and len(hand) >= 5:
+                if not is_emergency and unblocked == 0 and (len(hand) >= 5 or energy <= 1):
                     continue
 
             # Hand Free-Cost Potions (e.g. Touch of Insanity): only fire when hand actually contains a 2+ cost card
@@ -6487,7 +6602,7 @@ def _decide_combat_potions(
                     run_history["pending_combat_free_select"] = True
                 log(f"Combat Potion used: {pot.get('name')} (q={pot_q}) -> ok")
                 if _should_sleep:
-                    time.sleep(0.5)
+                    _wait_for_live_state_after_action(state, "use_potion", pot)
                 return True
     return None
 

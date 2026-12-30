@@ -1518,6 +1518,155 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         )
         self.assertFalse(any(p.get("action") == "use_potion" for p in posted_pots))
 
+    def test_live_silent_fool_five_bugfixes(self):
+        """
+        Regressions from Silent A10 (HKKBL3CNRDFL) & Fool A10 (J14M7VN1QX78) live runs:
+        1) _wait_for_live_state_after_action waits for Cho Firm block, Backflip block+draw & Prepared+ modal;
+        2) --combat-mode heuristic auto-handles combat hand_select (no COMBAT_HAND_SELECT_DECISION yield);
+        3) match_card_indices_by_id(..., prefer_plain=True) picks unupgraded/unenchanted Strike first;
+        4) Weak Potion & Gambler's Brew held when unblocked==0 (not emergency);
+        5) get_card_replay_count returns 0 for spent live GLAM while keeping active GLAM & permanent SPIRAL.
+        """
+        from sts2_auto.core.combat_engine import _wait_for_live_state_after_action
+        from sts2_auto.core.context_compiler import match_card_indices_by_id
+        from sts2_auto.core.draft_engine import get_card_replay_count
+
+        # 1) Live state wait: Cho Firm ignores energy-only drop until block changes
+        base_s = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Mawler", 70, 70, dmg=10)]},
+            "player": {"hp": 54, "max_hp": 69, "block": 0, "energy": 3, "hand": [_make_card("CHO_FIRM", "Cho Firm", ctype="Skill", cost=1, desc="Gain 5 Block. If you have an Arrow, gain Block an additional time.", idx=0, target_type="Self")]},
+        }
+        polls_cf = iter([
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Mawler", 70, 70, dmg=10)]}, "player": {"hp": 54, "max_hp": 69, "block": 0, "energy": 2, "hand": []}},
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Mawler", 70, 70, dmg=10)]}, "player": {"hp": 54, "max_hp": 69, "block": 24, "energy": 2, "hand": []}},
+        ])
+        cf_calls = [0]
+
+        def _cf_get():
+            cf_calls[0] += 1
+            return next(polls_cf)
+
+        _wait_for_live_state_after_action(base_s, "play_card", base_s["player"]["hand"][0], timeout=0.95, poll_interval=0.01, api_get_fn=_cf_get)
+        self.assertEqual(cf_calls[0], 2)
+
+        # Backflip (block AND draw): waits until BOTH block and draw have updated
+        bf_card = _make_card("BACKFLIP", "Backflip", ctype="Skill", cost=1, desc="Gain 5 Block. Draw 2 cards.", idx=0, target_type="Self")
+        bf_s = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Mawler", 70, 70, dmg=10)]},
+            "player": {"hp": 54, "max_hp": 69, "block": 0, "energy": 3, "draw_pile_count": 10, "hand": [bf_card]},
+        }
+        polls_bf = iter([
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Mawler", 70, 70, dmg=10)]}, "player": {"hp": 54, "max_hp": 69, "block": 0, "energy": 2, "draw_pile_count": 8, "hand": [bf_card, bf_card]}},
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Mawler", 70, 70, dmg=10)]}, "player": {"hp": 54, "max_hp": 69, "block": 5, "energy": 2, "draw_pile_count": 8, "hand": [bf_card, bf_card]}},
+        ])
+        bf_calls = [0]
+
+        def _bf_get():
+            bf_calls[0] += 1
+            return next(polls_bf)
+
+        _wait_for_live_state_after_action(bf_s, "play_card", bf_card, timeout=0.95, poll_interval=0.01, api_get_fn=_bf_get)
+        self.assertEqual(bf_calls[0], 2)
+
+        # Prepared+ (discard modal): does NOT exit merely because hand changed before hand_select opened
+        prep_card = _make_card("PREPARED", "Prepared+", ctype="Skill", cost=0, desc="Draw 2 cards. Discard 2 cards.", idx=0, target_type="Self", is_upgraded=True)
+        prep_s = {
+            "state_type": "monster",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Hopper", 50, 50, dmg=10)]},
+            "player": {"hp": 49, "max_hp": 76, "block": 0, "energy": 3, "draw_pile_count": 10, "hand": [prep_card]},
+        }
+        polls_prep = iter([
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("M_0", "Hopper", 50, 50, dmg=10)]}, "player": {"hp": 49, "max_hp": 76, "block": 0, "energy": 3, "draw_pile_count": 8, "hand": []}},
+            {"state_type": "hand_select", "hand_select": {"cards": []}, "battle": {"round": 1, "is_play_phase": True, "enemies": []}, "player": {"hp": 49, "max_hp": 76, "block": 0, "energy": 3, "hand": []}},
+        ])
+        prep_calls = [0]
+
+        def _prep_get():
+            prep_calls[0] += 1
+            return next(polls_prep)
+
+        _wait_for_live_state_after_action(prep_s, "play_card", prep_card, timeout=0.95, poll_interval=0.01, api_get_fn=_prep_get)
+        self.assertEqual(prep_calls[0], 2)
+
+        # 2) heuristic combat mode auto-handles multi-select hand_select without yielding
+        hs_state = {
+            "state_type": "hand_select",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [_make_enemy("TH_0", "Thieving Hopper", 40, 40, dmg=10)]},
+            "player": {"character": "The Silent", "hp": 49, "max_hp": 76, "block": 0, "energy": 3, "hand": []},
+            "hand_select": {
+                "prompt": "Choose 2 cards to Discard.",
+                "mode": "simple_select",
+                "min_select": 2,
+                "max_select": 2,
+                "is_multi_select": True,
+                "cards": [
+                    _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0),
+                    _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1),
+                    _make_card("LEG_SWEEP", "Leg Sweep", ctype="Skill", cost=2, desc="Apply 2 Weak. Gain 11 Block.", idx=2),
+                ],
+            },
+        }
+        hs_posted = []
+        hs_tmp = os.path.join(tempfile.gettempdir(), f"sts2_hs_{os.getpid()}.json")
+        try:
+            hs_res = autoplay.dispatch_state(
+                hs_state,
+                api_post_fn=lambda p: (hs_posted.append(p), {"status": "ok"})[1],
+                session_cache=SessionCache(hs_tmp),
+                yield_for_agent=True,
+                autonomy_mode="full_auto",
+                combat_mode="heuristic",
+                api_get_fn=lambda _p="": hs_state,
+            )
+        finally:
+            if os.path.exists(hs_tmp):
+                os.unlink(hs_tmp)
+        self.assertNotEqual((hs_res or {}).get("kind"), "YIELD")
+        self.assertTrue(any(p.get("action") == "combat_confirm_selection" for p in hs_posted))
+
+        # 3) match_card_indices_by_id prefer_plain picks unupgraded/unenchanted Strike over Strike+ / enchanted Strike
+        pool = [
+            {"index": 0, "id": "STRIKE_SILENT", "name": "Strike+", "is_upgraded": True},
+            {"index": 1, "id": "STRIKE_SILENT", "name": "Strike", "is_upgraded": False, "enchantment": "INSTINCT"},
+            {"index": 2, "id": "STRIKE_SILENT", "name": "Strike", "is_upgraded": False},
+        ]
+        self.assertEqual(match_card_indices_by_id(pool, ["STRIKE_SILENT"], prefer_plain=True), [2])
+        self.assertEqual(match_card_indices_by_id(pool, ["STRIKE_SILENT"], prefer_plain=False), [0])
+
+        # 4) Potion guards: Weak Potion held when unblocked==0 (sleeping elite); Gambler's Brew held at unblocked==0
+        reset_run_history()
+        effigy = _make_enemy("BYGONE_EFFIGY_0", "Bygone Effigy", hp=127, max_hp=127, dmg=0)
+        pot_posted = []
+        handle_combat(
+            {
+                "state_type": "elite",
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [effigy]},
+                "player": {
+                    "character": "The Fool", "hp": 46, "max_hp": 69, "block": 0, "energy": 3,
+                    "hand": [_make_card("STRIKE_FOOL", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=0)],
+                    "potions": [
+                        {"slot": 0, "id": "WEAK_POTION", "name": "Weak Potion", "can_use_in_combat": True, "target_type": "AnyEnemy", "description": "Apply 3 Weak."},
+                        {"slot": 1, "id": "GAMBLERS_BREW", "name": "Gambler's Brew", "can_use_in_combat": True, "target_type": "Self", "description": "Discard any number of cards, then draw that many."},
+                    ],
+                },
+            },
+            api_post_fn=lambda p: (pot_posted.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=True,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in pot_posted))
+
+        # 5) Spent live GLAM card returns 0 replay; active GLAM, draft GLAM & SPIRAL return 1
+        spent_glam = {"id": "DEADLY_POISON", "enchantment": "GLAM", "can_play": True, "description": "Apply 7 Poison.", "keywords": [{"name": "Glam"}, {"name": "Replay"}]}
+        active_glam = {"id": "DEADLY_POISON", "enchantment": "GLAM", "can_play": True, "description": "Apply 7 Poison. Replay 1.", "keywords": [{"name": "Glam"}, {"name": "Replay"}]}
+        draft_glam = {"id": "DEADLY_POISON", "enchantment": "GLAM", "description": "Apply 7 Poison.", "keywords": [{"name": "Glam"}, {"name": "Replay"}]}
+        spiral_card = {"id": "DEFEND_SILENT", "enchantment": "SPIRAL", "can_play": True, "description": "Gain 5 Block.", "keywords": [{"name": "Spiral"}, {"name": "Replay"}]}
+        self.assertEqual(get_card_replay_count(spent_glam), 0)
+        self.assertEqual(get_card_replay_count(active_glam), 1)
+        self.assertEqual(get_card_replay_count(draft_glam), 1)
+        self.assertEqual(get_card_replay_count(spiral_card), 1)
+
 
 
 
