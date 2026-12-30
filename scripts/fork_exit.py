@@ -64,6 +64,111 @@ from sts2_auto.core import combat_value as cv  # noqa: E402
 
 DEFAULT_BENCH = os.path.join(PROJECT_DIR, ".local", "benchmarks", "combat_bench_v0.115.0.jsonl")
 DEFAULT_CATALOG = os.path.join(PROJECT_DIR, ".local", "catalog_v0.115.0.json")
+_A4_CHARS: Tuple[str, ...] = ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL")
+_A4_EXPECTED_FEATURES: List[str] = list(cv.COMBAT_VALUE_FEATURE_NAMES) + [f"char_{c.lower()}" for c in _A4_CHARS]
+
+
+def _sigmoid_scalar(x: float) -> float:
+    if x >= 0.0:
+        z = math.exp(-min(x, 60.0))
+        return 1.0 / (1.0 + z)
+    z = math.exp(max(x, -60.0))
+    return z / (1.0 + z)
+
+
+def _eval_compact_tree(node: Any, feats: List[float]) -> float:
+    cur = node
+    while isinstance(cur, list):
+        cur = cur[2] if feats[cur[0]] <= cur[1] else cur[3]
+    return float(cur)
+
+
+class A4TruncValueEvaluator:
+    """Pure-stdlib LightGBM evaluator for A4 rollout-truncation value model `V_theta(s_{t+k})`."""
+
+    def __init__(self, json_path: str) -> None:
+        with open(json_path, "r", encoding="utf-8") as fp:
+            art = json.load(fp)
+        if art.get("schema") != "a4_trunc_value_gbdt_v1":
+            raise ValueError(f"Unexpected A4 schema: {art.get('schema')}")
+        fnames = list(art.get("feature_names") or [])
+        if fnames != _A4_EXPECTED_FEATURES:
+            raise ValueError(f"A4 feature_names mismatch (got {len(fnames)}, expected {len(_A4_EXPECTED_FEATURES)})")
+        self.trees_died: List[Any] = list(art.get("trees_died") or [])
+        self.trees_hp: List[Any] = list(art.get("trees_hp") or [])
+        if not self.trees_died or not self.trees_hp:
+            raise ValueError("A4 model missing trees_died or trees_hp")
+        self.path = json_path
+
+    def convert_raw_trunc_snap(self, raw_snap: Dict[str, Any], base_ctx: Dict[str, Any]) -> Dict[str, Any]:
+        pmap: Dict[str, float] = {}
+        for pw in (raw_snap.get("player_powers") or []):
+            if not isinstance(pw, dict):
+                continue
+            nk = cv._norm_pid(pw.get("id"))
+            if nk:
+                pmap[nk] = pmap.get(nk, 0.0) + float(pw.get("amount") or 0.0)
+        enemies_out: List[Dict[str, Any]] = []
+        for e in (raw_snap.get("enemies") or []):
+            if not isinstance(e, dict) or int(e.get("hp") or 0) <= 0:
+                continue
+            emap: Dict[str, int] = {}
+            is_m = False
+            for pw in (e.get("powers") or []):
+                if not isinstance(pw, dict):
+                    continue
+                nk = cv._norm_pid(pw.get("id"))
+                if nk:
+                    emap[nk] = emap.get(nk, 0) + int(pw.get("amount") or 0)
+                if nk in ("MINION", "ILLUSION", "SUMMON"):
+                    is_m = True
+            enemies_out.append({
+                "id": str(e.get("id") or ""),
+                "hp": int(e.get("hp") or 0),
+                "max_hp": max(1, int(e.get("max_hp") or e.get("hp") or 1)),
+                "block": int(e.get("block") or 0),
+                "is_minion": is_m,
+                "poison": emap.get("POISON", 0),
+                "doom": emap.get("DOOM", 0),
+                "strength": emap.get("STRENGTH", 0),
+                "weak": emap.get("WEAK", 0),
+                "vuln": emap.get("VULNERABLE", 0),
+                "slippery": emap.get("SLIPPERY", 0),
+                "sandpit": emap.get("SANDPIT", 0),
+                "plow_threshold": emap.get("PLOW", 0),
+            })
+        return {
+            "act": int(base_ctx.get("act") or 1),
+            "floor": int(base_ctx.get("floor") or 1),
+            "ascension": int(base_ctx.get("ascension") if base_ctx.get("ascension") is not None else 10),
+            "round_num": max(1, int(raw_snap.get("round_num") or 1)),
+            "room_type": str(base_ctx.get("room_type") or "elite").lower(),
+            "encounter_id": str(base_ctx.get("encounter_id") or ""),
+            "hp": int(raw_snap.get("hp") or 0),
+            "max_hp": max(1, int(raw_snap.get("max_hp") or 70)),
+            "potions_count": int(base_ctx.get("potions_count") or 0),
+            "player_powers": pmap,
+            "next_turn_block": float(raw_snap.get("block") or 0.0),
+            "next_turn_energy_bonus": max(0.0, float(raw_snap.get("energy") or 0.0) - float(raw_snap.get("max_energy") or 3.0)),
+            "next_turn_draw_bonus": 0.0,
+            "player_stars": float(max(0, int(raw_snap.get("stars") or 0))),
+            "orb_count": float(raw_snap.get("orb_count") or 0.0),
+            "orb_frost_count": float(raw_snap.get("orb_frost_count") or 0.0),
+            "orb_dark_max_evoke": float(raw_snap.get("orb_dark_max_evoke") or 0.0),
+            "osty_hp": float(raw_snap.get("osty_hp") or 0.0),
+            "enemies": enemies_out,
+            "deck_summary": base_ctx.get("deck_summary") or {},
+        }
+
+    def score_trunc_snap(self, raw_snap: Dict[str, Any], base_ctx: Dict[str, Any]) -> Tuple[float, float]:
+        snap = self.convert_raw_trunc_snap(raw_snap, base_ctx)
+        fdict = cv.encode_turn_state_features(**snap)
+        vec = cv.turn_features_to_vector(fdict)
+        ch = str(base_ctx.get("character") or "").upper()
+        vec.extend(1.0 if ch == c else 0.0 for c in _A4_CHARS)
+        p_die = _sigmoid_scalar(sum(_eval_compact_tree(t, vec) for t in self.trees_died))
+        rem_hp = max(0.0, min(150.0, sum(_eval_compact_tree(t, vec) for t in self.trees_hp)))
+        return p_die, rem_hp
 
 
 def _derive_crn_seeds(scenario_id: str, round_num: int, decision_idx: int, n: int, salt: str = "exit_v1") -> List[int]:
@@ -163,8 +268,9 @@ def choose_best_candidate_from_rollouts(
             "n": s["n"],
             "wins": s["wins"],
             "wiped": s["wiped"],
+            "a4_truncated": s.get("a4_truncated", 0),
             "aborted": s["aborted"],
-            "truncated": s.get("truncated", 0),
+            "truncated": s["truncated"],
             "errors": s["errors"],
             "win_rate": s["win_rate"],
             "win_se": s["win_se"],
@@ -814,6 +920,8 @@ def _run_fork_batch(
     slim_state: bool = True,
     rollout_policy: str = "external",
     first_cmd: Optional[Dict[str, Any]] = None,
+    max_rounds: int = 0,
+    a4_scorer: Optional[Callable[[Dict[str, Any]], Tuple[float, float]]] = None,
 ) -> Tuple[List[fr.RolloutOutcome], Dict[str, Any]]:
     """Run one wave of OS-forked children with independent per-child stateful controllers."""
     t0 = time.perf_counter()
@@ -843,6 +951,8 @@ def _run_fork_batch(
                 "rollout_policy": rollout_policy,
                 "max_steps": int(max_steps_per_child),
             }
+            if max_rounds > 0:
+                serve_req["max_rounds"] = int(max_rounds)
             if rollout_policy == "fast_greedy" and first_cmd is not None:
                 serve_req["first_cmd"] = first_cmd
             fork_resp = cli.send(serve_req)
@@ -933,17 +1043,32 @@ def _run_fork_batch(
                                 out_name = str(msg.get("outcome", "error"))
                                 if err_val and out_name == "aborted":
                                     out_name = "error"
+                                hp_s_val = int(msg.get("hp_start", 0))
+                                hp_e_val = int(msg.get("hp_end", 0))
+                                est_w: Optional[float] = None
+                                est_hl: Optional[float] = None
+                                if out_name == "a4_truncated":
+                                    tsnap = msg.get("trunc_snap")
+                                    if a4_scorer is None or not isinstance(tsnap, dict):
+                                        out_name = "error"
+                                        err_val = "missing_a4_scorer_or_snap"
+                                    else:
+                                        p_die, pred_rem = a4_scorer(tsnap)
+                                        est_w = max(0.0, min(1.0, 1.0 - p_die))
+                                        est_hl = max(0.0, min(float(hp_s_val), float(hp_s_val - hp_e_val) + max(0.0, pred_rem)))
                                 outcomes[idx] = fr.RolloutOutcome(
                                     index=idx,
                                     child_pid=pid,
                                     seed=sd_val,
                                     outcome=out_name,
-                                    hp_start=int(msg.get("hp_start", 0)),
-                                    hp_end=int(msg.get("hp_end", 0)),
+                                    hp_start=hp_s_val,
+                                    hp_end=hp_e_val,
                                     hp_delta=int(msg.get("hp_delta", 0)),
                                     rounds=int(msg.get("rounds", 0)),
                                     steps=steps_val,
                                     error=err_val,
+                                    est_win=est_w,
+                                    est_hp_loss=est_hl,
                                 )
                                 conns.pop(s, None)
                                 s.close()
@@ -1025,16 +1150,20 @@ def _evaluate_candidates_crn(
     slim_state: bool = True,
     wave_timeout: float = 120.0,
     fast_greedy: bool = False,
+    a4_max_rounds: int = 0,
+    a4_scorer: Optional[Callable[[Dict[str, Any]], Tuple[float, float]]] = None,
+    halving_keep: int = 0,
 ) -> Tuple[Dict[str, Any], float, int]:
-    """Fork CRN rollouts in `batch_size` waves for every candidate and return decision + timing."""
-    outcomes_by_cand: List[List[fr.RolloutOutcome]] = []
+    """Fork CRN rollouts in `batch_size` waves for every candidate (optionally with A4 & halving)."""
     tot_ms = 0.0
     total_fights = 0
-    for cand in candidates:
+
+    def _run_cand_seeds(cand: Dict[str, Any], seed_slice: Sequence[int]) -> List[fr.RolloutOutcome]:
+        nonlocal tot_ms, total_fights
         first_cmd = _candidate_to_sim_cmd(cand, ent_to_idx)
         cand_outs: List[fr.RolloutOutcome] = []
-        for off in range(0, len(seeds), batch_size):
-            wave = seeds[off : off + batch_size]
+        for off in range(0, len(seed_slice), batch_size):
+            wave = seed_slice[off : off + batch_size]
             tag_counter[0] += 1
 
             def _mk_ctrl(_idx: int, _sd: int, _fc: Dict[str, Any] = first_cmd) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
@@ -1061,6 +1190,8 @@ def _evaluate_candidates_crn(
                 slim_state=slim_state,
                 rollout_policy=("fast_greedy" if fast_greedy else "external"),
                 first_cmd=(first_cmd if fast_greedy else None),
+                max_rounds=(a4_max_rounds if fast_greedy else 0),
+                a4_scorer=(a4_scorer if fast_greedy else None),
             )
             _w_err = [o.error for o in wave_outs if o.outcome == "error" and o.error]
             _w_trunc = sum(1 for o in wave_outs if o.outcome == "truncated")
@@ -1075,7 +1206,31 @@ def _evaluate_candidates_crn(
             cand_outs.extend(wave_outs)
             tot_ms += float(wave_meta.get("total_ms") or 0.0)
             total_fights += len(wave)
-        outcomes_by_cand.append(cand_outs)
+        return cand_outs
+
+    outcomes_by_cand: List[List[fr.RolloutOutcome]] = []
+    halving_wave_by_k: Dict[int, int] = {}
+    use_halving = bool(halving_keep > 0 and len(candidates) > halving_keep and len(seeds) >= 4)
+    if use_halving:
+        w1 = max(1, len(seeds) // 2)
+        seeds_w1 = seeds[:w1]
+        seeds_w2 = seeds[w1:]
+        for k, cand in enumerate(candidates):
+            outcomes_by_cand.append(_run_cand_seeds(cand, seeds_w1))
+            halving_wave_by_k[k] = 1
+        # Keep beam #0 unconditionally + top (halving_keep - 1) alternatives.
+        def _w1_rank(k: int) -> Tuple[int, float, float, int]:
+            s = fr.summarize_rollouts(outcomes_by_cand[k])
+            bad = 1 if (s["errors"] + s["truncated"] + s["aborted"]) > 0 else 0
+            return (-bad, float(s["win_rate"]), -float(s["mean_hp_loss"]), -k)
+        alt_ranked = sorted(range(1, len(candidates)), key=_w1_rank, reverse=True)
+        survivors = [0] + alt_ranked[: max(0, halving_keep - 1)]
+        for k in survivors:
+            outcomes_by_cand[k].extend(_run_cand_seeds(candidates[k], seeds_w2))
+            halving_wave_by_k[k] = 2
+    else:
+        for cand in candidates:
+            outcomes_by_cand.append(_run_cand_seeds(cand, seeds))
 
     decision = choose_best_candidate_from_rollouts(
         candidates,
@@ -1083,6 +1238,9 @@ def _evaluate_candidates_crn(
         min_win_margin=min_win_margin,
         min_hp_margin=min_hp_margin,
     )
+    if use_halving:
+        for k, s in enumerate(decision["summaries"]):
+            s["halving_wave"] = halving_wave_by_k.get(k, 1)
     return decision, tot_ms, total_fights
 
 
@@ -1181,6 +1339,10 @@ def run_scenario(
     wave_timeout: float = 120.0,
     fast_greedy: bool = False,
     warmup_jit: bool = False,
+    a4_eval: Optional[A4TruncValueEvaluator] = None,
+    a4_max_rounds: int = 0,
+    halving_keep: int = 0,
+    parent_policy: str = "r20_beam",
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     ch = str(sc["character"]).lower()
@@ -1294,6 +1456,20 @@ def run_scenario(
             forked_turns += 1
             forks_this_round += 1
             seeds = _derive_crn_seeds(sc["scenario_id"], r_num, decision_idx, rollouts)
+            a4_scorer_fn: Optional[Callable[[Dict[str, Any]], Tuple[float, float]]] = None
+            if a4_eval is not None and a4_max_rounds > 0:
+                _dsum = cv.summarize_deck_for_combat_value(adapted["player"].get("deck") or ())
+                _base_ctx = {
+                    "character": ch.upper(),
+                    "act": sc_act,
+                    "floor": sc_floor,
+                    "ascension": asc,
+                    "room_type": str(sc["room_type"]),
+                    "encounter_id": str(sc["encounter_id"]),
+                    "potions_count": 0,
+                    "deck_summary": _dsum,
+                }
+                a4_scorer_fn = lambda rs, _ctx=_base_ctx: a4_eval.score_trunc_snap(rs, _ctx)
             crn_res, f_ms, n_fights = _evaluate_candidates_crn(
                 cli,
                 cands,
@@ -1316,6 +1492,9 @@ def run_scenario(
                 slim_state=slim_state,
                 wave_timeout=wave_timeout,
                 fast_greedy=fast_greedy,
+                a4_max_rounds=(a4_max_rounds if a4_scorer_fn is not None else 0),
+                a4_scorer=a4_scorer_fn,
+                halving_keep=halving_keep,
             )
             fork_total_ms += f_ms
             fork_fights += n_fights
@@ -1335,6 +1514,7 @@ def run_scenario(
                 pending_label_rec = {
                     "record_type": "fork_crn_turn_labels",
                     "build_id": "v0.115.0",
+                    "parent_policy": parent_policy,
                     "scenario_id": sc["scenario_id"],
                     "character": ch.upper(),
                     "act": sc_act,
@@ -1572,8 +1752,20 @@ def _append_done_id(out_path: str, scenario_id: str) -> None:
 
 
 def _partition_scenarios(scenarios: Sequence[Dict[str, Any]], workers: int) -> List[List[Dict[str, Any]]]:
+    """Distribute scenarios evenly across workers without `mod 6` character aliasing."""
     w = max(1, min(int(workers), len(scenarios)))
-    return [list(scenarios[i::w]) for i in range(w)]
+    chunks: List[List[Dict[str, Any]]] = [[] for _ in range(w)]
+    buckets: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for sc in scenarios:
+        key = (str(sc.get("character") or "").lower(), str(sc.get("room_type") or "").lower())
+        buckets.setdefault(key, []).append(sc)
+    offset = 0
+    for key in sorted(buckets.keys()):
+        items = buckets[key]
+        for j, sc in enumerate(items):
+            chunks[(offset + j) % w].append(sc)
+        offset = (offset + len(items)) % w
+    return chunks
 
 
 def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str, Any]]) -> int:
@@ -1626,6 +1818,14 @@ def _run_parallel_workers(args: argparse.Namespace, scenarios: Sequence[Dict[str
                     cmd.append("--warmup-jit")
                 if getattr(args, "no_warmup_jit", False):
                     cmd.append("--no-warmup-jit")
+                if getattr(args, "a4_value", ""):
+                    cmd.extend(["--a4-value", str(args.a4_value)])
+                if int(getattr(args, "a4_max_rounds", 0) or 0) > 0:
+                    cmd.extend(["--a4-max-rounds", str(int(args.a4_max_rounds))])
+                if int(getattr(args, "halving_keep", 0) or 0) > 0:
+                    cmd.extend(["--halving-keep", str(int(args.halving_keep))])
+                if getattr(args, "parent_crn_path", ""):
+                    cmd.extend(["--parent-crn-path", str(args.parent_crn_path)])
                 print(f"[fork_exit] spawning worker {wi + 1}/{w_cnt} (scenarios={len(chunk)}, batch={args.batch_size})")
                 procs.append((wi, subprocess.Popen(cmd), out_w, lbl_w))
 
@@ -1723,6 +1923,10 @@ def main() -> int:
         p.add_argument("--fast-greedy", action="store_true", help="Use in-process C# A2 fast_greedy rollout policy (skips Python/IPC inside child fights)")
         p.add_argument("--warmup-jit", action="store_true", help="Warm sts2.dll JIT in parent via dummy-seed FastGreedy before each scenario (default ON with --fast-greedy)")
         p.add_argument("--no-warmup-jit", action="store_true", help="Disable parent JIT warmup even when --fast-greedy is enabled")
+        p.add_argument("--a4-value", default="", help="Path to trained A4 truncation value JSON (a4_trunc_value_gbdt_v1)")
+        p.add_argument("--a4-max-rounds", type=int, default=0, help="Truncate FastGreedy rollouts after K rounds and score with --a4-value (0=off)")
+        p.add_argument("--halving-keep", type=int, default=0, help="Successive halving: run rollouts/2 on all K, keep beam0 + top (M-1) for remaining rollouts (0=off)")
+        p.add_argument("--parent-crn-path", default="", help="Optional CRN reranker JSON for Round-2 on-policy parent trajectory (children stay FastGreedy; candidates stay Beam-ordered)")
         p.add_argument("--min-win-margin", type=float, default=0.0)
         p.add_argument("--min-hp-margin", type=float, default=1.0)
         p.add_argument("--max-turns-per-fight", type=int, default=0, help="Cap forked decisions per fight (0=unlimited)")
@@ -1757,11 +1961,34 @@ def main() -> int:
     slim_state = not args.no_slim
     fast_greedy = bool(args.fast_greedy)
     warmup_jit = bool((args.warmup_jit or fast_greedy) and not args.no_warmup_jit)
+    a4_max_rounds = max(0, int(args.a4_max_rounds or 0))
+    halving_keep = max(0, int(args.halving_keep or 0))
+    parent_crn_path = str(args.parent_crn_path or "").strip()
+    parent_policy = "r20_beam"
+    if parent_crn_path:
+        if not os.path.isfile(parent_crn_path):
+            print(f"[fork_exit] ERROR: --parent-crn-path not found: {parent_crn_path}", file=sys.stderr)
+            return 2
+        parent_crn_path = os.path.abspath(parent_crn_path)
+        os.environ["STS2_CRN_RERANKER_ENABLED"] = "1"
+        os.environ["STS2_CRN_RERANKER_PATH"] = parent_crn_path
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
+        parent_policy = f"crn:{os.path.basename(parent_crn_path)}"
+    a4_eval: Optional[A4TruncValueEvaluator] = None
+    if a4_max_rounds > 0:
+        if not args.a4_value:
+            print("[fork_exit] ERROR: --a4-max-rounds > 0 requires --a4-value <json>", file=sys.stderr)
+            return 2
+        if not fast_greedy:
+            print("[fork_exit] ERROR: --a4-max-rounds currently requires --fast-greedy", file=sys.stderr)
+            return 2
+        a4_eval = A4TruncValueEvaluator(args.a4_value)
     print(
         f"[fork_exit] mode={args.cmd} scenarios={len(scenarios)} skipped_done={len(done_ids)} "
         f"workers={args.workers} top_k={args.top_k} rollouts={args.rollouts} batch={args.batch_size} "
         f"wave_timeout={args.wave_timeout} exec_batch={use_batch} slim_state={slim_state} "
-        f"fast_greedy={fast_greedy} warmup_jit={warmup_jit}"
+        f"fast_greedy={fast_greedy} warmup_jit={warmup_jit} a4_k={a4_max_rounds} halving_keep={halving_keep} parent={parent_policy}"
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     label_path = args.out if args.cmd == "labels" else args.dump_labels
@@ -1811,6 +2038,10 @@ def main() -> int:
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
                             warmup_jit=do_warm,
+                            a4_eval=a4_eval,
+                            a4_max_rounds=a4_max_rounds,
+                            halving_keep=halving_keep,
+                            parent_policy=parent_policy,
                         )
                         if do_warm:
                             warmed_chars.add(ch_key)
@@ -1841,6 +2072,10 @@ def main() -> int:
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
                             warmup_jit=do_warm,
+                            a4_eval=a4_eval,
+                            a4_max_rounds=a4_max_rounds,
+                            halving_keep=halving_keep,
+                            parent_policy=parent_policy,
                         )
                         if do_warm:
                             warmed_chars.add(ch_key)
@@ -1861,6 +2096,10 @@ def main() -> int:
                             wave_timeout=args.wave_timeout,
                             fast_greedy=fast_greedy,
                             warmup_jit=False,
+                            a4_eval=a4_eval,
+                            a4_max_rounds=a4_max_rounds,
+                            halving_keep=halving_keep,
+                            parent_policy=parent_policy,
                         )
                         for r in (rb, re_):
                             eval_rows.append(r)

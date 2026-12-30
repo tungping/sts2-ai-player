@@ -34,6 +34,8 @@ from . import synergy_head as sh
 
 SCHEMA_NAME = "crn_pairwise_set_attn_v1"
 SCHEMA_VERSION = "1.0.0"
+SCHEMA_NAME_V2 = "crn_pairwise_set_attn_v2"
+SCHEMA_VERSION_V2 = "2.0.0"
 
 CHAR_VOCAB: Tuple[str, ...] = (
     "IRONCLAD",
@@ -55,6 +57,13 @@ CTX_POWER_IDS: Tuple[str, ...] = (
     "BLOCK_NEXT_TURN", "ENERGY_NEXT_TURN", "DRAW_CARDS_NEXT_TURN",
 )
 
+# STS2 v0.115.0 native FOOL card-level tags (12 binary + 2 GAIN_AIM/GAIN_STRETCH magnitudes = 14)
+FOOL_CARD_MECH_TAGS: Tuple[str, ...] = (
+    "arrow", "shoot", "aim", "stretch", "impale", "dislodge",
+    "melody", "cho", "wah", "ki", "sadness", "joy",
+)
+FOOL_CARD_MECH_DIM = len(FOOL_CARD_MECH_TAGS) + 2  # 14
+
 CTX_DIM = 56
 HAND_DIM = 57 + 14    # 71
 PILE_DIM = 57 + 3     # 60
@@ -62,6 +71,11 @@ RELIC_DIM = 57 + 6    # 63
 ORB_DIM = 8
 ENEMY_DIM = 30
 ACT_DIM = 22
+
+CTX_DIM_V2 = CTX_DIM + 6                  # 62: +AIM, STRETCH, total_arrows, mel_wah, mel_cho, mel_ki
+HAND_DIM_V2 = HAND_DIM + FOOL_CARD_MECH_DIM  # 85
+PILE_DIM_V2 = PILE_DIM + FOOL_CARD_MECH_DIM  # 74
+ENEMY_DIM_V2 = ENEMY_DIM + 1              # 31: +IMPALED
 
 _INV_SQRT_2 = 1.0 / math.sqrt(2.0)
 _dot = math.sumprod if hasattr(math, "sumprod") else (lambda a, b: sum(x * y for x, y in zip(a, b)))
@@ -72,30 +86,112 @@ except Exception:  # pragma: no cover
     _np = None
 
 _REL_MECH_CACHE: Dict[str, Dict[str, Tuple[float, ...]]] = {}
+_FOOL_MECH_CACHE: Dict[str, Dict[str, Tuple[float, ...]]] = {}
+_ZERO_FOOL_MECH: Tuple[float, ...] = (0.0,) * FOOL_CARD_MECH_DIM
+
+import re as _re
+_RE_FOOL_CHO = _re.compile(r'["\u201c\u201d\s]cho["\u201c\u201d\s.,!]|^cho\b')
+_RE_FOOL_WAH = _re.compile(r'["\u201c\u201d\s]wah["\u201c\u201d\s.,!]|^wah\b')
+_RE_FOOL_KI = _re.compile(r'["\u201c\u201d\s]ki["\u201c\u201d\s.,!]|^ki\b')
+_RE_FOOL_AIM = _re.compile(r'\baim\b')
 
 
-def compute_schema_hash() -> str:
-    payload = json.dumps(
-        {
-            "schema": SCHEMA_NAME,
-            "version": SCHEMA_VERSION,
-            "chars": list(CHAR_VOCAB),
-            "orbs": list(ORB_VOCAB),
-            "zones": list(ZONE_NAMES),
-            "ctx_powers": list(CTX_POWER_IDS),
-            "dims": {
-                "ctx": CTX_DIM,
-                "hand": HAND_DIM,
-                "pile": PILE_DIM,
-                "relic": RELIC_DIM,
-                "orb": ORB_DIM,
-                "enemy": ENEMY_DIM,
-                "act": ACT_DIM,
-            },
-        },
-        separators=(",", ":"),
-    )
+def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
+    if int(schema_ver) == 2:
+        return {
+            "ctx": CTX_DIM_V2,
+            "hand": HAND_DIM_V2,
+            "pile": PILE_DIM_V2,
+            "relic": RELIC_DIM,
+            "orb": ORB_DIM,
+            "enemy": ENEMY_DIM_V2,
+            "act": ACT_DIM,
+        }
+    return {
+        "ctx": CTX_DIM,
+        "hand": HAND_DIM,
+        "pile": PILE_DIM,
+        "relic": RELIC_DIM,
+        "orb": ORB_DIM,
+        "enemy": ENEMY_DIM,
+        "act": ACT_DIM,
+    }
+
+
+def compute_schema_hash(schema_ver: int = 1) -> str:
+    ver = int(schema_ver)
+    sname = SCHEMA_NAME_V2 if ver == 2 else SCHEMA_NAME
+    sver = SCHEMA_VERSION_V2 if ver == 2 else SCHEMA_VERSION
+    body: Dict[str, Any] = {
+        "schema": sname,
+        "version": sver,
+        "chars": list(CHAR_VOCAB),
+        "orbs": list(ORB_VOCAB),
+        "zones": list(ZONE_NAMES),
+        "ctx_powers": list(CTX_POWER_IDS),
+        "dims": schema_dims(ver),
+    }
+    if ver == 2:
+        body["fool_card_mech_tags"] = list(FOOL_CARD_MECH_TAGS)
+    payload = json.dumps(body, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _get_fool_card_mech_vec(cid: str, is_upg: bool, build_id: str) -> Tuple[float, ...]:
+    """Return 14-dim STS2-native FOOL card mechanism vector (cached per build_id)."""
+    if not cid:
+        return _ZERO_FOOL_MECH
+    tbl_cache = _FOOL_MECH_CACHE.get(build_id)
+    if tbl_cache is None:
+        tbl_cache = {}
+        ftbl = sh._get_mech_table_for_char("fool", build_id) or {}
+        cards_map = ftbl.get("cards") or {}
+        for key, ent in cards_map.items():
+            if not isinstance(ent, dict) or "::" not in key:
+                continue
+            meta = ent.get("meta") or {}
+            if str(meta.get("pool") or "").upper() != "FOOL_CARD_POOL":
+                continue
+            k_cid, k_var = key.split("::", 1)
+            k_cid_n = _norm_id(k_cid)
+            gain_aim = 0.0
+            gain_stretch = 0.0
+            for m in (ent.get("mechanisms") or ()):
+                if not isinstance(m, dict):
+                    continue
+                for ef in (m.get("effects") or ()):
+                    if not isinstance(ef, dict):
+                        continue
+                    act_n = str(ef.get("action") or "").upper()
+                    amt = max(0.0, float(ef.get("amount") or 0.0))
+                    if act_n == "GAIN_AIM":
+                        gain_aim = max(gain_aim, amt)
+                    elif act_n == "GAIN_STRETCH":
+                        gain_stretch = max(gain_stretch, amt)
+            txt = str((ent.get("fallback") or {}).get("raw_text") or "").lower()
+            padded = f" {txt} "
+            vec = (
+                1.0 if ("arrow" in txt or "ARROW" in k_cid_n) else 0.0,
+                1.0 if ("shoot" in txt or "SHOT" in k_cid_n) else 0.0,
+                1.0 if (bool(_RE_FOOL_AIM.search(txt)) or gain_aim > 0.0) else 0.0,
+                1.0 if ("stretch" in txt or gain_stretch > 0.0) else 0.0,
+                1.0 if "impale" in txt else 0.0,
+                1.0 if "dislodge" in txt else 0.0,
+                1.0 if ("melody" in txt or "melodies" in txt) else 0.0,
+                1.0 if (bool(_RE_FOOL_CHO.search(padded)) or k_cid_n.startswith("CHO_") or "_CHO" in k_cid_n) else 0.0,
+                1.0 if (bool(_RE_FOOL_WAH.search(padded)) or k_cid_n.startswith("WAH_") or "_WAH" in k_cid_n) else 0.0,
+                1.0 if (bool(_RE_FOOL_KI.search(padded)) or k_cid_n.startswith("KI_") or "_KI" in k_cid_n) else 0.0,
+                1.0 if "sadness" in txt else 0.0,
+                1.0 if "joy" in txt else 0.0,
+                math.log1p(gain_aim) / 3.0 if gain_aim > 0.0 else 0.0,
+                math.log1p(gain_stretch) / 3.0 if gain_stretch > 0.0 else 0.0,
+            )
+            tbl_cache[f"{k_cid_n}::{1 if k_var == 'upgraded' else 0}"] = vec
+        _FOOL_MECH_CACHE[build_id] = tbl_cache
+    got = tbl_cache.get(f"{cid}::{1 if is_upg else 0}")
+    if got is not None:
+        return got
+    return tbl_cache.get(f"{cid}::0", _ZERO_FOOL_MECH)
 
 
 def _norm_id(raw: Any) -> str:
@@ -322,7 +418,9 @@ def _unpack_state_views(
     atks_pl = float(player.get("attacks_played_this_turn") or 0)
     orb_slots = float(player.get("orb_slots") or 0)
     arrows = float(player.get("arrows") or 0)
+    total_arrows = float(player.get("total_arrows") or 0)
     melodies = float(player.get("melodies_this_turn") or 0)
+    melodies_played = {str(x).strip().upper() for x in (player.get("melodies_played_this_turn") or ()) if x}
     facing = str(player.get("facing") or "").strip().lower()
 
     osty_alive = 0.0
@@ -366,7 +464,9 @@ def _unpack_state_views(
         "osty_alive": osty_alive,
         "osty_hp": osty_hp,
         "arrows": arrows,
+        "total_arrows": total_arrows,
         "melodies": melodies,
+        "melodies_played": melodies_played,
         "facing": facing,
         "player_powers": p_powers,
         "hand": [c for c in (hand_src or ()) if isinstance(c, dict)],
@@ -385,6 +485,8 @@ def _group_pile(
     mech_table: Optional[Dict[str, Any]],
     build_id: str,
     card_vocab: Optional[Dict[str, int]],
+    *,
+    schema_ver: int = 1,
 ) -> List[Tuple[List[float], int]]:
     """Order-blind lossless grouping of pile cards by `(card_id, upgraded, enchantment_id)`."""
     n_cards = max(1, len(cards))
@@ -411,6 +513,8 @@ def _group_pile(
         vec.append(math.log1p(float(cnt)) / 3.0)
         vec.append(float(cnt) / float(n_cards))
         vec.append(is_z)
+        if schema_ver == 2:
+            vec.extend(_get_fool_card_mech_vec(key[0], key[1], build_id))
         out.append((vec, cid_idx))
     return out
 
@@ -420,6 +524,7 @@ def encode_decision_state(
     candidates: Sequence[Dict[str, Any]],
     *,
     build_id: str = "v0.115.0",
+    schema_ver: int = 1,
     power_vocab: Optional[Dict[str, int]] = None,
     card_vocab: Optional[Dict[str, int]] = None,
     relic_vocab: Optional[Dict[str, int]] = None,
@@ -519,7 +624,19 @@ def encode_decision_state(
     for pid in CTX_POWER_IDS:
         val = p_pmap.get(pid, 0.0)
         ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
-    assert len(ctx_vec) == CTX_DIM
+    if schema_ver == 2:
+        for pid in ("AIM", "STRETCH"):
+            val = p_pmap.get(pid, 0.0)
+            ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
+        mp_set = v["melodies_played"]
+        ctx_vec.extend([
+            v["total_arrows"] / 5.0,
+            1.0 if "WAH" in mp_set else 0.0,
+            1.0 if "CHO" in mp_set else 0.0,
+            1.0 if "KI" in mp_set else 0.0,
+        ])
+    expected_ctx_dim = CTX_DIM_V2 if schema_ver == 2 else CTX_DIM
+    assert len(ctx_vec) == expected_ctx_dim
     ctx_pow_pairs = _powers_to_pairs(v["player_powers"], pvocab)
 
     # Sequence layout:
@@ -563,14 +680,17 @@ def encode_decision_state(
             1.0 if tt == "self" else 0.0,
             has_props,
         ])
+        if schema_ver == 2:
+            is_upg = bool(c.get("upgraded") or c.get("is_upgraded") or "+" in str(c.get("name") or ""))
+            vec.extend(_get_fool_card_mech_vec(cid, is_upg, build_id))
         hand_toks.append(vec)
         hand_cids.append(card_vocab.get(cid, 0) if card_vocab else 0)
 
-    draw_items = _group_pile(v["draw_pile"], char_l, tbl, build_id, card_vocab)
+    draw_items = _group_pile(v["draw_pile"], char_l, tbl, build_id, card_vocab, schema_ver=schema_ver)
     seq_pos += len(draw_items)
-    disc_items = _group_pile(v["discard_pile"], char_l, tbl, build_id, card_vocab)
+    disc_items = _group_pile(v["discard_pile"], char_l, tbl, build_id, card_vocab, schema_ver=schema_ver)
     seq_pos += len(disc_items)
-    exh_items = _group_pile(v["exhaust_pile"], char_l, tbl, build_id, card_vocab)
+    exh_items = _group_pile(v["exhaust_pile"], char_l, tbl, build_id, card_vocab, schema_ver=schema_ver)
     seq_pos += len(exh_items)
 
     relic_toks: List[List[float]] = []
@@ -654,7 +774,9 @@ def encode_decision_state(
             1.0,
             math.log1p(info["hp"]) / 6.0,
         ])
-        assert len(vec) == ENEMY_DIM
+        if schema_ver == 2:
+            vec.append(min(5.0, pm.get("IMPALED", 0.0)) / 3.0)
+        assert len(vec) == (ENEMY_DIM_V2 if schema_ver == 2 else ENEMY_DIM)
         en_toks.append(vec)
         en_pow_lists.append(_powers_to_pairs(info["raw"].get("powers") or info["raw"].get("status") or (), pvocab))
 
@@ -1057,15 +1179,20 @@ class _SingleSetAttnNet:
 
 
 class CrnPairwiseSetAttnReranker:
-    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1` artifacts (supports bagging)."""
+    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`/`v2` artifacts (supports bagging)."""
 
     needs_turn_snapshot = False
     needs_obs_state = True
 
     def __init__(self, artifact: Dict[str, Any]) -> None:
-        if artifact.get("schema") != SCHEMA_NAME:
-            raise ValueError(f"Unsupported Set-Attention reranker schema: {artifact.get('schema')}")
-        expected_hash = compute_schema_hash()
+        schema = artifact.get("schema")
+        if schema == SCHEMA_NAME:
+            self.schema_ver = 1
+        elif schema == SCHEMA_NAME_V2:
+            self.schema_ver = 2
+        else:
+            raise ValueError(f"Unsupported Set-Attention reranker schema: {schema}")
+        expected_hash = compute_schema_hash(self.schema_ver)
         got_hash = str(artifact.get("schema_hash") or "")
         if got_hash != expected_hash:
             raise ValueError(f"Set-Attention schema_hash mismatch: got {got_hash}, expected {expected_hash}")
@@ -1110,6 +1237,7 @@ class CrnPairwiseSetAttnReranker:
             obs_or_combat_state,
             candidates,
             build_id=self.build_id,
+            schema_ver=self.schema_ver,
             power_vocab=self.power_vocab,
             card_vocab=self.card_vocab if self.config.get("use_card_emb") else None,
             relic_vocab=self.relic_vocab if self.config.get("use_relic_emb") else None,

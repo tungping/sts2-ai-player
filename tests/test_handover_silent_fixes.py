@@ -84,6 +84,7 @@ def _player(hand, energy=3, hp=50, max_hp=70, block=0, status=None, relics=None,
 
 
 class TestHandoverSilentFixes(unittest.TestCase):
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_01_the_hunt_in_harvest_ids_and_held_when_non_lethal(self):
         self.assertIn("THE_HUNT", combat_engine._HARVEST_CARD_IDS)
 

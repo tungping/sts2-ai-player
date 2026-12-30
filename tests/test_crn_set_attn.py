@@ -118,8 +118,10 @@ def _make_synthetic_artifact(
     use_sym_te: bool = True,
     eb_only: bool = True,
     tau: float = 0.20,
+    schema_ver: int = 1,
 ):
     rng = random.Random(seed)
+    dims = sa.schema_dims(schema_ver)
 
     def _mat(r, c, scale=0.05):
         return [[round(rng.uniform(-scale, scale), 6) for _ in range(c)] for _ in range(r)]
@@ -145,12 +147,12 @@ def _make_synthetic_artifact(
         w["relic_emb"] = re_
 
     for name, in_dim in (
-        ("ctx_proj", sa.CTX_DIM),
-        ("hand_proj", sa.HAND_DIM),
-        ("pile_proj", sa.PILE_DIM),
-        ("relic_proj", sa.RELIC_DIM),
-        ("orb_proj", sa.ORB_DIM),
-        ("enemy_proj", sa.ENEMY_DIM),
+        ("ctx_proj", dims["ctx"]),
+        ("hand_proj", dims["hand"]),
+        ("pile_proj", dims["pile"]),
+        ("relic_proj", dims["relic"]),
+        ("orb_proj", dims["orb"]),
+        ("enemy_proj", dims["enemy"]),
     ):
         w[f"{name}.weight"] = _mat(d_model, in_dim)
         w[f"{name}.bias"] = _vec(d_model, scale=0.02)
@@ -184,9 +186,9 @@ def _make_synthetic_artifact(
     w["skip_hp_w"] = _vec(4, scale=0.2)
 
     return {
-        "schema": sa.SCHEMA_NAME,
-        "schema_version": sa.SCHEMA_VERSION,
-        "schema_hash": sa.compute_schema_hash(),
+        "schema": sa.SCHEMA_NAME_V2 if schema_ver == 2 else sa.SCHEMA_NAME,
+        "schema_version": sa.SCHEMA_VERSION_V2 if schema_ver == 2 else sa.SCHEMA_VERSION,
+        "schema_hash": sa.compute_schema_hash(schema_ver),
         "build_id": "v0.115.0",
         "config": {
             "d_model": d_model,
@@ -258,6 +260,73 @@ class TestCrnSetAttn(unittest.TestCase):
         self.assertEqual(len(enc["hand"][0]), sa.HAND_DIM)
         self.assertEqual(len(enc["enemies"][0]), sa.ENEMY_DIM)
         self.assertEqual(len(enc["cand_feats"][0]), sa.ACT_DIM)
+
+    def test_v2_fool_card_mechanism_tags_and_live_zero_skew(self) -> None:
+        self.assertNotEqual(sa.compute_schema_hash(1), sa.compute_schema_hash(2))
+        obs = {
+            "act": 2, "floor": 24, "round": 2, "room_type": "boss",
+            "player": {
+                "character": "FOOL", "hp": 62, "max_hp": 80, "block": 0, "energy": 3, "max_energy": 3,
+                "stars": 0, "cards_played_this_turn": 1, "attacks_played_this_turn": 0,
+                "arrows": 1, "total_arrows": 2, "melodies_this_turn": 2,
+                "melodies_played_this_turn": ["WAH", "CHO"],
+                "powers": [{"id": "AIM", "amount": 6}, {"id": "STRETCH", "amount": 7}],
+            },
+            "hand": [
+                {"id": "HEAVY_SHOT", "upgraded": False, "cost": 2, "type": "Attack", "index": 0, "target_type": "AnyEnemy", "can_play": True},
+                {"id": "DEEP_STRETCH", "upgraded": False, "cost": 1, "type": "Skill", "index": 1, "target_type": "Self", "can_play": True},
+                {"id": "WAH_BLAST", "upgraded": False, "cost": 2, "type": "Attack", "index": 2, "target_type": "AllEnemies", "can_play": True},
+            ],
+            "draw_pile": [{"id": "BOW_SMACK", "upgraded": False, "cost": 1, "type": "Attack"}],
+            "discard_pile": [], "exhaust_pile": [],
+            "relics": [], "potions": [],
+            "enemies": [{"index": 0, "entity_id": "E0", "id": "QUEEN", "hp": 300, "max_hp": 400, "block": 0, "intents": [{"type": "Attack", "damage": 18, "hits": 1}], "powers": [{"id": "IMPALED", "amount": 2}]}],
+        }
+        cands = [{"card_index": 0, "card_id": "HEAVY_SHOT", "upgraded": False, "cost": 2, "card_type": "Attack", "target_type": "AnyEnemy", "target": "E0", "beam_score": 1.0, "est_unblk": 18}]
+        enc = sa.encode_decision_state(obs, cands, schema_ver=2, power_vocab={"AIM": 0, "STRETCH": 1, "IMPALED": 2})
+        dims = sa.schema_dims(2)
+        self.assertEqual(len(enc["ctx"]), dims["ctx"])
+        self.assertEqual(len(enc["hand"][0]), dims["hand"])
+        self.assertEqual(len(enc["draw"][0]), dims["pile"])
+        self.assertEqual(len(enc["enemies"][0]), dims["enemy"])
+        # CTX trailing 6 dims: AIM>0, STRETCH>0, total_arrows=2/5, wah=1, cho=1, ki=0
+        self.assertGreater(enc["ctx"][-6], 0.0)
+        self.assertGreater(enc["ctx"][-5], 0.0)
+        self.assertAlmostEqual(enc["ctx"][-4], 0.4, places=5)
+        self.assertEqual(enc["ctx"][-3:], [1.0, 1.0, 0.0])
+        # ENEMY trailing dim: IMPALED=2/3
+        self.assertAlmostEqual(enc["enemies"][0][-1], 2.0 / 3.0, places=5)
+        # HEAVY_SHOT has arrow, shoot, aim tags set; DEEP_STRETCH has stretch tag + gain_stretch mag
+        hs_tags = enc["hand"][0][-sa.FOOL_CARD_MECH_DIM:]
+        self.assertEqual(hs_tags[sa.FOOL_CARD_MECH_TAGS.index("arrow")], 1.0)
+        self.assertEqual(hs_tags[sa.FOOL_CARD_MECH_TAGS.index("shoot")], 1.0)
+        self.assertEqual(hs_tags[sa.FOOL_CARD_MECH_TAGS.index("aim")], 1.0)
+        ds_tags = enc["hand"][1][-sa.FOOL_CARD_MECH_DIM:]
+        self.assertEqual(ds_tags[sa.FOOL_CARD_MECH_TAGS.index("stretch")], 1.0)
+        self.assertGreater(ds_tags[-1], 0.0)  # GAIN_STRETCH magnitude
+        # WAH_BLAST has melody + wah
+        wb_tags = enc["hand"][2][-sa.FOOL_CARD_MECH_DIM:]
+        self.assertEqual(wb_tags[sa.FOOL_CARD_MECH_TAGS.index("melody")], 1.0)
+        self.assertEqual(wb_tags[sa.FOOL_CARD_MECH_TAGS.index("wah")], 1.0)
+        # BOW_SMACK in draw pile has impale
+        bs_tags = enc["draw"][0][-sa.FOOL_CARD_MECH_DIM:]
+        self.assertEqual(bs_tags[sa.FOOL_CARD_MECH_TAGS.index("impale")], 1.0)
+        # v1 remains strictly untouched
+        enc_v1 = sa.encode_decision_state(obs, cands, schema_ver=1, power_vocab={"AIM": 0})
+        self.assertEqual(len(enc_v1["ctx"]), sa.CTX_DIM)
+        self.assertEqual(len(enc_v1["hand"][0]), sa.HAND_DIM)
+        self.assertEqual(len(enc_v1["enemies"][0]), sa.ENEMY_DIM)
+        # v2 artifact loads through build_crn_reranker and scores identically with/without numpy
+        art_v2 = _make_synthetic_artifact(schema_ver=2, use_card_emb=False, use_relic_emb=False, use_sym_te=False)
+        mdl_v2 = cr.build_crn_reranker(art_v2)
+        self.assertEqual(mdl_v2.schema_ver, 2)
+        dw_a, dh_a = mdl_v2.predict_all_deltas(obs, cands)
+        orig_npw = mdl_v2.models[0]._npw
+        mdl_v2.models[0]._npw = None
+        dw_b, dh_b = mdl_v2.predict_all_deltas(obs, cands)
+        mdl_v2.models[0]._npw = orig_npw
+        for a, b in zip(dw_a + dh_a, dw_b + dh_b):
+            self.assertAlmostEqual(a, b, places=11)
 
     def test_loader_gating_lethal_and_schema_guard(self) -> None:
         obs, live, cands = _make_sample_pair_states()

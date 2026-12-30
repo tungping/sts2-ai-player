@@ -458,6 +458,7 @@ class TestAct2Act3LiveBugfixes(unittest.TestCase):
         self.assertNotIn("STRIKE_SILENT", wp_cids)
         self.assertTrue(any("Withering Presence" in w for w in adv_wp["warnings"]))
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_08_piercing_wail_conservation_enrage_str_and_artifact_strip(self):
         """Bug #8: Piercing Wail not wasted on 0-attack or already-blocked turns; Enrage penalizes Skills; Artifact stripped before Leg Sweep."""
         # 8A: 0-attack enemy turn with Wither in hand must NOT play Piercing Wail

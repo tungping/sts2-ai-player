@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import gzip
 import json
 import math
 import os
@@ -205,7 +206,8 @@ def main() -> int:
     seen_keys = set()
     rows: List[Dict[str, Any]] = []
     for lp in args.labels:
-        with open(lp, "r", encoding="utf-8") as fp:
+        opener = gzip.open if str(lp).endswith(".gz") else open
+        with opener(lp, "rt", encoding="utf-8") as fp:
             for line in fp:
                 line = line.strip()
                 if not line:

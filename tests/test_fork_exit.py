@@ -575,6 +575,78 @@ class TestForkExit(unittest.TestCase):
         self.assertEqual(res["forked_turns"], 2)
         self.assertEqual([r["round"] for r in rows], [1, 2])
 
+    def test_partition_scenarios_avoids_mod6_char_aliasing(self):
+        chars = ["IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL"]
+        scenarios = []
+        for i in range(12):
+            for ch in chars:
+                for rt in ("elite", "boss"):
+                    scenarios.append({"scenario_id": f"{ch}_{rt}_{i}", "character": ch, "room_type": rt})
+        balanced = fe._balance_scenarios_by_char(scenarios)
+        chunks = fe._partition_scenarios(balanced, 12)
+        self.assertEqual(len(chunks), 12)
+        for chunk in chunks:
+            ch_set = {r["character"] for r in chunk}
+            rt_set = {r["room_type"] for r in chunk}
+            self.assertEqual(ch_set, set(chars))
+            self.assertEqual(rt_set, {"elite", "boss"})
+
+    def test_a4_truncated_soft_metrics_and_paired_delta(self):
+        base = [
+            fe.fr.RolloutOutcome(0, 1, 10, "won", hp_start=50, hp_end=40, rounds=2),
+            fe.fr.RolloutOutcome(1, 2, 20, "a4_truncated", hp_start=50, hp_end=35, rounds=4, est_win=0.6, est_hp_loss=25.0),
+        ]
+        cand = [
+            fe.fr.RolloutOutcome(0, 3, 10, "won", hp_start=50, hp_end=44, rounds=2),
+            fe.fr.RolloutOutcome(1, 4, 20, "a4_truncated", hp_start=50, hp_end=40, rounds=4, est_win=0.8, est_hp_loss=19.0),
+        ]
+        sb = fe.fr.summarize_rollouts(base)
+        self.assertEqual(sb["a4_truncated"], 1)
+        self.assertEqual(sb["truncated"], 0)
+        self.assertAlmostEqual(sb["win_rate"], 0.8, places=4)
+        self.assertAlmostEqual(sb["mean_hp_loss"], 17.5, places=3)
+        d = fe.fr.paired_delta(base, cand)
+        self.assertAlmostEqual(d["win_delta"], 0.1, places=4)
+        self.assertAlmostEqual(d["hp_loss_delta"], -5.0, places=3)
+
+    def test_halving_keep_runs_two_waves_and_preserves_beam0(self):
+        from unittest import mock
+
+        cands = [
+            {"card_index": i, "card_id": f"C{i}", "card_name": f"C{i}", "upgraded": False, "cost": 1, "card_type": "Attack", "target_type": "Self", "beam_score": 10.0 - i}
+            for i in range(5)
+        ]
+        wave_calls = []
+
+        def _fake_batch(_cli, seeds, _cf, **_kw):
+            cid = _kw["first_cmd"]["args"]["card_index"]
+            wave_calls.append((cid, len(seeds)))
+            # Make candidate 3 clearly best, candidate 1 second best, 2 & 4 worst
+            hp_map = {0: 30, 1: 22, 2: 45, 3: 15, 4: 48}
+            outs = [
+                fe.fr.RolloutOutcome(i, i + 1, int(s), "won", hp_start=60, hp_end=60 - hp_map[cid], rounds=3)
+                for i, s in enumerate(seeds)
+            ]
+            return outs, {"n": len(seeds), "total_ms": 1.0}
+
+        with mock.patch.object(fe, "_run_fork_batch", side_effect=_fake_batch):
+            res, _ms, n_fi = fe._evaluate_candidates_crn(
+                None, cands, list(range(1, 17)),
+                batch_size=8, ent_to_idx={}, hydrator=fe.hs.CatalogHydrator({}),
+                ch_title="Ironclad", ascension=10, scenario_seed="S",
+                cards_played_this_turn=0, attacks_played_this_turn=0,
+                last_played_card_id="", last_hand_ids=[], last_adapted=None,
+                tag_counter=[0], min_win_margin=0.0, min_hp_margin=1.0,
+                fast_greedy=True, halving_keep=3,
+            )
+        # 5*8 + 3*8 = 64 rollouts
+        self.assertEqual(n_fi, 64)
+        self.assertEqual([s["n"] for s in res["summaries"]], [16, 16, 8, 16, 8])
+        self.assertEqual([s["halving_wave"] for s in res["summaries"]], [2, 2, 1, 2, 1])
+        self.assertEqual(res["chosen_idx"], 3)
+        self.assertEqual(res["paired_vs_beam0"][2]["n"], 8)
+        self.assertEqual(res["paired_vs_beam0"][3]["n"], 16)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -132,10 +132,12 @@ def _build_or_load_encoded(
     args: argparse.Namespace,
     want_rooms: set,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, int], Dict[str, int], Dict[str, int]]:
+    sver = int(getattr(args, "schema_ver", 1))
+    shash = sa.compute_schema_hash(sver)
     if args.cache_pt and os.path.isfile(args.cache_pt):
         print(f"[cache] loading pre-encoded dataset from {args.cache_pt}")
         blob = torch.load(args.cache_pt, map_location="cpu", weights_only=False)
-        if blob.get("schema_hash") == sa.compute_schema_hash() and blob.get("rooms") == sorted(want_rooms):
+        if blob.get("schema_hash") == shash and blob.get("rooms") == sorted(want_rooms):
             return blob["enc_rows"], blob["meta"], blob["power_vocab"], blob["card_vocab"], blob["relic_vocab"]
         print("[cache] schema/rooms mismatch, rebuilding...")
 
@@ -147,7 +149,7 @@ def _build_or_load_encoded(
         card_min_freq=args.card_min_freq,
         relic_min_freq=args.relic_min_freq,
     )
-    print(f"[load] {len(rows)} clean rows | vocabs: pow={len(power_vocab)} card={len(card_vocab)} relic={len(relic_vocab)}")
+    print(f"[load] {len(rows)} clean rows | schema_ver={sver} | vocabs: pow={len(power_vocab)} card={len(card_vocab)} relic={len(relic_vocab)}")
 
     enc_rows: List[Dict[str, Any]] = []
     meta: List[Dict[str, Any]] = []
@@ -159,6 +161,7 @@ def _build_or_load_encoded(
             obs,
             cands,
             build_id=args.build_id,
+            schema_ver=sver,
             power_vocab=power_vocab,
             card_vocab=card_vocab,
             relic_vocab=relic_vocab,
@@ -209,7 +212,8 @@ def _build_or_load_encoded(
     if args.cache_pt:
         os.makedirs(os.path.dirname(os.path.abspath(args.cache_pt)), exist_ok=True)
         torch.save({
-            "schema_hash": sa.compute_schema_hash(),
+            "schema_hash": shash,
+            "schema_ver": sver,
             "rooms": sorted(want_rooms),
             "enc_rows": enc_rows,
             "meta": meta,
@@ -256,9 +260,12 @@ def _pack_dataset_tensors(
     *,
     hp_clip: float,
     device: torch.device,
+    schema_ver: int = 1,
 ) -> Dict[str, Any]:
     """Pack entire encoded dataset once into contiguous tensors on `device` (50x faster GPU training)."""
     t0 = time.time()
+    dims = sa.schema_dims(schema_ver)
+    d_ctx, d_hand, d_pile, d_rel, d_orb, d_en = dims["ctx"], dims["hand"], dims["pile"], dims["relic"], dims["orb"], dims["enemy"]
     n = len(enc_rows)
     max_t = max(e["n_tokens"] for e in enc_rows)
     max_k = max(len(e["cand_feats"]) for e in enc_rows)
@@ -267,7 +274,7 @@ def _pack_dataset_tensors(
         + [len(e["ctx_pows"]) for e in enc_rows]
         + [len(ep) for e in enc_rows for ep in e["enemy_pows"]]
     )
-    max_d = max(sa.CTX_DIM, sa.HAND_DIM, sa.PILE_DIM, sa.RELIC_DIM, sa.ORB_DIM, sa.ENEMY_DIM)
+    max_d = max(d_ctx, d_hand, d_pile, d_rel, d_orb, d_en)
 
     tok_raw = np.zeros((n, max_t, max_d), dtype=np.float32)
     tok_zone = np.zeros((n, max_t), dtype=np.int64)
@@ -290,12 +297,15 @@ def _pack_dataset_tensors(
     y_dh = np.zeros((n, max_k), dtype=np.float32)
     abs_wr = np.zeros((n, max_k), dtype=np.float32)
     abs_hp = np.zeros((n, max_k), dtype=np.float32)
+    is_boss = np.zeros(n, dtype=np.float32)
 
     for b in range(n):
         e = enc_rows[b]
         m = meta[b]
+        if str(m.get("room_type") or "").lower() == "boss":
+            is_boss[b] = 1.0
         pos = 0
-        tok_raw[b, pos, :sa.CTX_DIM] = e["ctx"]
+        tok_raw[b, pos, :d_ctx] = e["ctx"]
         tok_zone[b, pos] = sa.ZONE_CTX
         tok_valid[b, pos] = True
         if e["ctx_pows"]:
@@ -306,31 +316,31 @@ def _pack_dataset_tensors(
         pos += 1
 
         for vec, cid in zip(e["hand"], e["hand_cids"]):
-            tok_raw[b, pos, :sa.HAND_DIM] = vec
+            tok_raw[b, pos, :d_hand] = vec
             tok_zone[b, pos] = sa.ZONE_HAND
             tok_valid[b, pos] = True
             tok_cid[b, pos] = cid
             pos += 1
         for zkey, ckey, zid in (("draw", "draw_cids", sa.ZONE_DRAW), ("disc", "disc_cids", sa.ZONE_DISC), ("exh", "exh_cids", sa.ZONE_EXH)):
             for vec, cid in zip(e[zkey], e[ckey]):
-                tok_raw[b, pos, :sa.PILE_DIM] = vec
+                tok_raw[b, pos, :d_pile] = vec
                 tok_zone[b, pos] = zid
                 tok_valid[b, pos] = True
                 tok_cid[b, pos] = cid
                 pos += 1
         for vec, rid in zip(e["relics"], e["relic_rids"]):
-            tok_raw[b, pos, :sa.RELIC_DIM] = vec
+            tok_raw[b, pos, :d_rel] = vec
             tok_zone[b, pos] = sa.ZONE_RELIC
             tok_valid[b, pos] = True
             tok_rid[b, pos] = rid
             pos += 1
         for vec in e["orbs"]:
-            tok_raw[b, pos, :sa.ORB_DIM] = vec
+            tok_raw[b, pos, :d_orb] = vec
             tok_zone[b, pos] = sa.ZONE_ORB
             tok_valid[b, pos] = True
             pos += 1
         for vec, epows in zip(e["enemies"], e["enemy_pows"]):
-            tok_raw[b, pos, :sa.ENEMY_DIM] = vec
+            tok_raw[b, pos, :d_en] = vec
             tok_zone[b, pos] = sa.ZONE_ENEMY
             tok_valid[b, pos] = True
             if epows:
@@ -379,6 +389,7 @@ def _pack_dataset_tensors(
         "y_dh": torch.from_numpy(y_dh).to(device),
         "abs_wr": torch.from_numpy(abs_wr).to(device),
         "abs_hp": torch.from_numpy(abs_hp).to(device),
+        "is_boss": torch.from_numpy(is_boss).to(device),
     }
     mb = (
         packed["tok_raw"].nbytes + packed["pow_idx"].nbytes + packed["pow_wt"].nbytes
@@ -467,6 +478,7 @@ def _slice_batch(
         "y_dh": packed["y_dh"][idx_t],
         "abs_wr": packed["abs_wr"][idx_t],
         "abs_hp": packed["abs_hp"][idx_t],
+        "is_boss": packed["is_boss"][idx_t],
     }
 
 
@@ -516,8 +528,11 @@ class CrnSetAttnModule(nn.Module):
         use_card_emb: bool = False,
         use_relic_emb: bool = False,
         use_sym_te: bool = False,
+        schema_ver: int = 1,
     ) -> None:
         super().__init__()
+        self.schema_ver = int(schema_ver)
+        self.dims = sa.schema_dims(self.schema_ver)
         self.d_model = d_model
         self.n_heads = n_heads
         self.n_layers = n_layers
@@ -539,12 +554,12 @@ class CrnSetAttnModule(nn.Module):
         def _proj_pair(in_dim: int):
             return nn.Linear(in_dim, d_model), nn.LayerNorm(d_model, eps=1e-5)
 
-        self.ctx_proj, self.ctx_proj_ln = _proj_pair(sa.CTX_DIM)
-        self.hand_proj, self.hand_proj_ln = _proj_pair(sa.HAND_DIM)
-        self.pile_proj, self.pile_proj_ln = _proj_pair(sa.PILE_DIM)
-        self.relic_proj, self.relic_proj_ln = _proj_pair(sa.RELIC_DIM)
-        self.orb_proj, self.orb_proj_ln = _proj_pair(sa.ORB_DIM)
-        self.enemy_proj, self.enemy_proj_ln = _proj_pair(sa.ENEMY_DIM)
+        self.ctx_proj, self.ctx_proj_ln = _proj_pair(self.dims["ctx"])
+        self.hand_proj, self.hand_proj_ln = _proj_pair(self.dims["hand"])
+        self.pile_proj, self.pile_proj_ln = _proj_pair(self.dims["pile"])
+        self.relic_proj, self.relic_proj_ln = _proj_pair(self.dims["relic"])
+        self.orb_proj, self.orb_proj_ln = _proj_pair(self.dims["orb"])
+        self.enemy_proj, self.enemy_proj_ln = _proj_pair(self.dims["enemy"])
         self.in_drop = nn.Dropout(dropout)
 
         self.sab = nn.ModuleList([_PreLNSAB(d_model, n_heads, d_ff, dropout) for _ in range(n_layers)])
@@ -601,12 +616,12 @@ class CrnSetAttnModule(nn.Module):
         m_en = (z == sa.ZONE_ENEMY).unsqueeze(-1).to(raw_all.dtype)
 
         seq = (
-            m_ctx * _proj_dense(sa.CTX_DIM, self.ctx_proj, self.ctx_proj_ln, pow_bag)
-            + m_hand * _proj_dense(sa.HAND_DIM, self.hand_proj, self.hand_proj_ln, c_extra)
-            + m_pile * _proj_dense(sa.PILE_DIM, self.pile_proj, self.pile_proj_ln, c_extra)
-            + m_rel * _proj_dense(sa.RELIC_DIM, self.relic_proj, self.relic_proj_ln, r_extra)
-            + m_orb * _proj_dense(sa.ORB_DIM, self.orb_proj, self.orb_proj_ln, None)
-            + m_en * _proj_dense(sa.ENEMY_DIM, self.enemy_proj, self.enemy_proj_ln, pow_bag)
+            m_ctx * _proj_dense(self.dims["ctx"], self.ctx_proj, self.ctx_proj_ln, pow_bag)
+            + m_hand * _proj_dense(self.dims["hand"], self.hand_proj, self.hand_proj_ln, c_extra)
+            + m_pile * _proj_dense(self.dims["pile"], self.pile_proj, self.pile_proj_ln, c_extra)
+            + m_rel * _proj_dense(self.dims["relic"], self.relic_proj, self.relic_proj_ln, r_extra)
+            + m_orb * _proj_dense(self.dims["orb"], self.orb_proj, self.orb_proj_ln, None)
+            + m_en * _proj_dense(self.dims["enemy"], self.enemy_proj, self.enemy_proj_ln, pow_bag)
         )
 
         seq = self.in_drop(seq)
@@ -763,8 +778,16 @@ def _compute_loss(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     pm = batch["pair_valid"]
     cm = batch["cand_valid"]
-    loss_pw = ((pred_dw - batch["y_dw"])[pm] ** 2).mean() * float(args.pair_win_weight)
-    loss_ph = F.smooth_l1_loss(pred_dh[pm], batch["y_dh"][pm], beta=float(args.hp_alpha), reduction="mean")
+    bw = float(getattr(args, "boss_weight", 1.0))
+    if bw != 1.0 and "is_boss" in batch:
+        rw = (1.0 + (bw - 1.0) * batch["is_boss"]).unsqueeze(-1)
+        pw_w = rw.expand_as(pm)[pm]
+        denom = pw_w.sum().clamp_min(1.0)
+        loss_pw = (((pred_dw - batch["y_dw"])[pm] ** 2) * pw_w).sum() / denom * float(args.pair_win_weight)
+        loss_ph = (F.smooth_l1_loss(pred_dh[pm], batch["y_dh"][pm], beta=float(args.hp_alpha), reduction="none") * pw_w).sum() / denom
+    else:
+        loss_pw = ((pred_dw - batch["y_dw"])[pm] ** 2).mean() * float(args.pair_win_weight)
+        loss_ph = F.smooth_l1_loss(pred_dh[pm], batch["y_dh"][pm], beta=float(args.hp_alpha), reduction="mean")
     pair_loss = loss_pw + loss_ph
     if args.aux_weight > 0.0:
         loss_aw = F.binary_cross_entropy_with_logits(v_win_logit[cm], batch["abs_wr"][cm], reduction="mean")
@@ -823,6 +846,7 @@ def _build_model(args: argparse.Namespace, n_pow: int, n_card: int, n_rel: int, 
         use_card_emb=bool(args.use_card_emb),
         use_relic_emb=bool(args.use_relic_emb),
         use_sym_te=bool(args.use_sym_te),
+        schema_ver=int(getattr(args, "schema_ver", 1)),
     )
     return mdl.to(device)
 
@@ -888,6 +912,7 @@ def main() -> int:
     ap.add_argument("--labels", nargs="+", required=True)
     ap.add_argument("--cache-pt", default="", help="Optional path to cache pre-encoded dataset")
     ap.add_argument("--build-id", default="v0.115.0")
+    ap.add_argument("--schema-ver", type=int, choices=(1, 2), default=1)
     ap.add_argument("--rooms", default="elite,boss")
     ap.add_argument("--d-model", type=int, default=48)
     ap.add_argument("--n-heads", type=int, default=4)
@@ -906,6 +931,7 @@ def main() -> int:
     ap.add_argument("--hp-alpha", type=float, default=5.0)
     ap.add_argument("--hp-clip", type=float, default=25.0)
     ap.add_argument("--pair-win-weight", type=float, default=400.0)
+    ap.add_argument("--boss-weight", type=float, default=1.0, help="Loss weight multiplier for boss rows (default 1.0)")
     ap.add_argument("--aux-weight", type=float, default=0.25)
     ap.add_argument("--win-hp-weight", type=float, default=20.0)
     ap.add_argument("--batch-size", type=int, default=64)
@@ -939,7 +965,7 @@ def main() -> int:
     n_params = sum(p.numel() for p in probe.parameters())
     print(f"[model] params={n_params:,}")
 
-    packed = _pack_dataset_tensors(enc_rows, meta, hp_clip=args.hp_clip, device=device)
+    packed = _pack_dataset_tensors(enc_rows, meta, hp_clip=args.hp_clip, device=device, schema_ver=args.schema_ver)
     groups = np.array([m["scenario_id"] for m in meta])
     gkf = GroupKFold(n_splits=args.folds)
     oof_dw: Dict[int, List[float]] = {}
@@ -1043,16 +1069,18 @@ def main() -> int:
         "use_sym_te": bool(args.use_sym_te),
         "dropout": float(args.dropout),
         "aux_weight": float(args.aux_weight),
+        "boss_weight": float(args.boss_weight),
         "pair_win_weight": float(args.pair_win_weight),
         "params_per_model": int(n_params),
         "export_mode": args.export_mode,
         "refit_epochs": refit_ep if args.export_mode == "refit" else None,
         "best_eps": best_eps,
     }
+    sver = int(args.schema_ver)
     art = {
-        "schema": sa.SCHEMA_NAME,
-        "schema_version": sa.SCHEMA_VERSION,
-        "schema_hash": sa.compute_schema_hash(),
+        "schema": sa.SCHEMA_NAME_V2 if sver == 2 else sa.SCHEMA_NAME,
+        "schema_version": sa.SCHEMA_VERSION_V2 if sver == 2 else sa.SCHEMA_VERSION,
+        "schema_hash": sa.compute_schema_hash(sver),
         "build_id": args.build_id,
         "source_labels": list(args.labels),
         "rooms": sorted(want_rooms),

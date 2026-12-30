@@ -57,7 +57,7 @@ class RolloutOutcome:
     index: int
     child_pid: int
     seed: int
-    outcome: str  # "won" | "wiped" | "aborted" | "truncated" | "error"
+    outcome: str  # "won" | "wiped" | "a4_truncated" | "aborted" | "truncated" | "error"
     hp_start: int = 0
     hp_end: int = 0
     hp_delta: int = 0
@@ -65,24 +65,39 @@ class RolloutOutcome:
     steps: int = 0
     error: str = ""
     resample: Dict[str, Any] = field(default_factory=dict)
+    est_win: Optional[float] = None
+    est_hp_loss: Optional[float] = None
 
     @property
     def hp_loss(self) -> int:
         return max(0, self.hp_start - self.hp_end)
 
+    @property
+    def eff_win(self) -> float:
+        if self.est_win is not None:
+            return float(self.est_win)
+        return 1.0 if self.outcome == "won" else 0.0
+
+    @property
+    def eff_hp_loss(self) -> float:
+        if self.est_hp_loss is not None:
+            return float(self.est_hp_loss)
+        return float(self.hp_loss)
+
 
 def summarize_rollouts(outcomes: Sequence[RolloutOutcome]) -> Dict[str, Any]:
     n = len(outcomes)
     if n == 0:
-        return {"n": 0, "win_rate": 0.0, "win_se": 0.0, "mean_hp_loss": 0.0, "hp_loss_se": 0.0, "mean_rounds": 0.0, "errors": 0}
+        return {"n": 0, "win_rate": 0.0, "win_se": 0.0, "mean_hp_loss": 0.0, "hp_loss_se": 0.0, "mean_rounds": 0.0, "a4_truncated": 0, "errors": 0}
     wins = sum(1 for o in outcomes if o.outcome == "won")
     wiped = sum(1 for o in outcomes if o.outcome == "wiped")
+    a4_trunc = sum(1 for o in outcomes if o.outcome == "a4_truncated")
     aborted = sum(1 for o in outcomes if o.outcome == "aborted")
     truncated = sum(1 for o in outcomes if o.outcome == "truncated")
     errs = sum(1 for o in outcomes if o.outcome == "error")
-    losses = [float(o.hp_loss) for o in outcomes]
+    losses = [o.eff_hp_loss for o in outcomes]
     rounds = [float(o.rounds) for o in outcomes]
-    p = wins / float(n)
+    p = sum(o.eff_win for o in outcomes) / float(n)
     mean_loss = sum(losses) / float(n)
     mean_rounds = sum(rounds) / float(n)
     if n > 1:
@@ -90,11 +105,12 @@ def summarize_rollouts(outcomes: Sequence[RolloutOutcome]) -> Dict[str, Any]:
         loss_se = math.sqrt(var_loss / float(n))
     else:
         loss_se = 0.0
-    win_se = math.sqrt(p * (1.0 - p) / float(n)) if n > 0 else 0.0
+    win_se = math.sqrt(max(0.0, p * (1.0 - p)) / float(n)) if n > 0 else 0.0
     return {
         "n": n,
         "wins": wins,
         "wiped": wiped,
+        "a4_truncated": a4_trunc,
         "aborted": aborted,
         "truncated": truncated,
         "errors": errs,
@@ -114,11 +130,8 @@ def paired_delta(base: Sequence[RolloutOutcome], cand: Sequence[RolloutOutcome])
     n = len(shared)
     if n == 0:
         return {"n": 0, "win_delta": 0.0, "hp_loss_delta": 0.0, "hp_loss_se": 0.0, "t": 0.0}
-    w_diffs = [
-        (1.0 if by_seed_c[s].outcome == "won" else 0.0) - (1.0 if by_seed_b[s].outcome == "won" else 0.0)
-        for s in shared
-    ]
-    h_diffs = [float(by_seed_c[s].hp_loss - by_seed_b[s].hp_loss) for s in shared]
+    w_diffs = [by_seed_c[s].eff_win - by_seed_b[s].eff_win for s in shared]
+    h_diffs = [by_seed_c[s].eff_hp_loss - by_seed_b[s].eff_hp_loss for s in shared]
     mean_w = sum(w_diffs) / float(n)
     mean_h = sum(h_diffs) / float(n)
     if n > 1:
