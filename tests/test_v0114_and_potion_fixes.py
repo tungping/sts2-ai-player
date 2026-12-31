@@ -1788,6 +1788,88 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         handle_combat(s_m2, api_post_fn=lambda p: {"status": "ok"})
         self.assertEqual(ce.run_history.get("_impaled_arrow_hits"), {})
 
+    def test_wait_for_live_state_hand_add_and_zero_cost_attack_races(self):
+        """
+        Regressions from Silent A10 live run (ND496LDRRH5N):
+        1) Blade Dance waits until generated Shivs actually enter hand (not just energy drop / Blade Dance removal);
+        2) 0-cost Neutralize/Shiv waits for targeted enemy hp/block/status change (ignores unrelated stale block change);
+        3) Attack into Thorns target waits until player block/hp also reflects Thorns self-damage.
+        """
+        from sts2_auto.core.combat_engine import _wait_for_live_state_after_action
+
+        # 1) Blade Dance (Add 3 Shivs into your Hand. Exhaust.) ignores delayed Thorns block change + energy 1->0
+        bd_card = _make_card("BLADE_DANCE", "Blade Dance", ctype="Skill", cost=1, desc="Add 3 Shivs into your Hand. Exhaust.", idx=0, target_type="Self")
+        shiv_card = _make_card("SHIV", "Shiv", ctype="Attack", cost=0, desc="Deal 4 damage. Exhaust.", idx=1, target_type="AnyEnemy")
+        strike_card = _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=2, target_type="AnyEnemy")
+        tp = _make_enemy("TOADPOLE_0", "Toadpole", 14, 20, dmg=8, statuses=[{"id": "THORNS", "amount": 2}])
+        bd_before = {
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [tp]},
+            "player": {"hp": 50, "max_hp": 70, "block": 5, "energy": 1, "hand": [bd_card, strike_card]},
+        }
+        polls_bd = iter([
+            # Poll 1: Blade Dance spent energy (1->0), left hand, prior Strike thorns dropped block (5->3), 0 Shivs in hand yet
+            {"state_type": "monster", "battle": {"round": 2, "is_play_phase": True, "enemies": [tp]}, "player": {"hp": 50, "max_hp": 70, "block": 3, "energy": 0, "hand": [strike_card]}},
+            # Poll 2: Only 1 Shiv populated so far
+            {"state_type": "monster", "battle": {"round": 2, "is_play_phase": True, "enemies": [tp]}, "player": {"hp": 50, "max_hp": 70, "block": 3, "energy": 0, "hand": [strike_card, shiv_card]}},
+            # Poll 3: All 3 Shivs populated
+            {"state_type": "monster", "battle": {"round": 2, "is_play_phase": True, "enemies": [tp]}, "player": {"hp": 50, "max_hp": 70, "block": 3, "energy": 0, "hand": [strike_card, shiv_card, shiv_card, shiv_card]}},
+        ])
+        bd_calls = [0]
+
+        def _bd_get():
+            bd_calls[0] += 1
+            return next(polls_bd)
+
+        _wait_for_live_state_after_action(bd_before, "play_card", bd_card, timeout=0.95, poll_interval=0.01, api_get_fn=_bd_get)
+        self.assertEqual(bd_calls[0], 3)
+
+        # 2) 0-cost Neutralize ignores unrelated player block change until target enemy changes (hp or Weak status)
+        neut_card = _make_card("NEUTRALIZE", "Neutralize", ctype="Attack", cost=0, desc="Deal 3 damage. Apply 1 Weak.", idx=0, target_type="AnyEnemy")
+        gm_before = _make_enemy("GREMLIN_MERC_0", "Gremlin Merc", 40, 40, dmg=9, statuses=[])
+        gm_weak = _make_enemy("GREMLIN_MERC_0", "Gremlin Merc", 37, 40, dmg=6, statuses=[{"id": "WEAK", "amount": 1}])
+        neut_before = {
+            "state_type": "monster",
+            "battle": {"round": 3, "is_play_phase": True, "enemies": [gm_before]},
+            "player": {"hp": 38, "max_hp": 70, "block": 0, "energy": 2, "hand": [neut_card]},
+        }
+        polls_neut = iter([
+            # Poll 1: Stale Backflip block=5 arrived, Neutralize hit not yet reflected on GREMLIN_MERC_0
+            {"state_type": "monster", "battle": {"round": 3, "is_play_phase": True, "enemies": [gm_before]}, "player": {"hp": 38, "max_hp": 70, "block": 5, "energy": 2, "hand": [neut_card]}},
+            # Poll 2: Neutralize damage + Weak landed on target
+            {"state_type": "monster", "battle": {"round": 3, "is_play_phase": True, "enemies": [gm_weak]}, "player": {"hp": 38, "max_hp": 70, "block": 5, "energy": 2, "hand": []}},
+        ])
+        neut_calls = [0]
+
+        def _neut_get():
+            neut_calls[0] += 1
+            return next(polls_neut)
+
+        _wait_for_live_state_after_action(neut_before, "play_card", neut_card, timeout=0.95, poll_interval=0.01, api_get_fn=_neut_get, target_id="GREMLIN_MERC_0")
+        self.assertEqual(neut_calls[0], 2)
+
+        # 3) Attack into Thorns target waits until player block/hp also changes
+        tp_hit = _make_enemy("TOADPOLE_0", "Toadpole", 8, 20, dmg=8, statuses=[{"id": "THORNS", "amount": 2}])
+        th_before = {
+            "state_type": "monster",
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [tp]},
+            "player": {"hp": 50, "max_hp": 70, "block": 5, "energy": 2, "hand": [strike_card]},
+        }
+        polls_th = iter([
+            # Poll 1: Enemy HP dropped, but Thorns (block 5->3) lagged
+            {"state_type": "monster", "battle": {"round": 2, "is_play_phase": True, "enemies": [tp_hit]}, "player": {"hp": 50, "max_hp": 70, "block": 5, "energy": 1, "hand": []}},
+            # Poll 2: Thorns resolved (block 5->3)
+            {"state_type": "monster", "battle": {"round": 2, "is_play_phase": True, "enemies": [tp_hit]}, "player": {"hp": 50, "max_hp": 70, "block": 3, "energy": 1, "hand": []}},
+        ])
+        th_calls = [0]
+
+        def _th_get():
+            th_calls[0] += 1
+            return next(polls_th)
+
+        _wait_for_live_state_after_action(th_before, "play_card", strike_card, timeout=0.95, poll_interval=0.01, api_get_fn=_th_get, target_id="TOADPOLE_0")
+        self.assertEqual(th_calls[0], 2)
+
 
 
 

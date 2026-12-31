@@ -28,6 +28,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import synergy_head as sh
@@ -312,6 +313,71 @@ def _powers_to_pairs(raw_powers: Any, vocab: Dict[str, int]) -> List[Tuple[int, 
     return pairs
 
 
+_CHAR_ID_SET = frozenset(CHAR_VOCAB)
+_RE_INTENT_X = re.compile(r"^(\d+)\s*[xX×]\s*(\d+)")
+_RE_INTENT_NUM = re.compile(r"^(\d+)\b")
+_RE_INTENT_DESC_DMG = re.compile(r"\b(\d+)\s+damage\b(?:\s+[^.]{0,24}?\b(\d+)\s+times\b)?")
+_RE_CARD_DESC_DMG = re.compile(r"\bdeal\s+(\d+)\s+damage\b(?:\s+[^.]{0,36}?\b(\d+)\s+times\b)?")
+_RE_CARD_DESC_BLK = re.compile(r"\bgain\s+(\d+)\s+block\b")
+_RE_RICH_TAG = re.compile(r"\[[^\]]+\]")
+
+
+def canonicalize_character_id(raw: Any) -> str:
+    s = _norm_id(raw)
+    if s.startswith("CHARACTER."):
+        s = s[10:]
+    if s in _CHAR_ID_SET:
+        return s
+    if s.startswith("THE ") and s[4:].strip() in _CHAR_ID_SET:
+        return s[4:].strip()
+    if s.startswith("THE_") and s[4:].strip() in _CHAR_ID_SET:
+        return s[4:].strip()
+    return s
+
+
+def parse_attack_intent_fallback(label: Any, description: Any = "") -> Tuple[float, float, float]:
+    """Parse live STS2_MCP attack intent `(total_dmg, single_hit_dmg, hits)` without fabricating values."""
+    lbl = str(label or "").strip()
+    if lbl:
+        m_x = _RE_INTENT_X.match(lbl)
+        if m_x:
+            base = float(max(0, int(m_x.group(1))))
+            hits = float(max(1, int(m_x.group(2))))
+            return base * hits, base, hits
+        m_n = _RE_INTENT_NUM.match(lbl)
+        if m_n:
+            val = float(max(0, int(m_n.group(1))))
+            return val, val, 1.0
+    desc = _RE_RICH_TAG.sub(" ", str(description or "")).lower()
+    if desc:
+        m_d = _RE_INTENT_DESC_DMG.search(desc)
+        if m_d:
+            base = float(max(0, int(m_d.group(1))))
+            hits = float(max(1, int(m_d.group(2)))) if m_d.group(2) else 1.0
+            return base * hits, base, hits
+    return 0.0, 0.0, 1.0
+
+
+def parse_card_desc_dmg_blk(card: Optional[Dict[str, Any]]) -> Tuple[Optional[float], Optional[float]]:
+    """Fallback live damage/block parser for STS2_MCP hand cards that omit `stats` / `damage_by_target`."""
+    if not isinstance(card, dict):
+        return None, None
+    desc = _RE_RICH_TAG.sub(" ", str(card.get("description") or "")).lower()
+    if not desc:
+        return None, None
+    dmg: Optional[float] = None
+    blk: Optional[float] = None
+    m_d = _RE_CARD_DESC_DMG.search(desc)
+    if m_d:
+        base = float(max(0, int(m_d.group(1))))
+        mult = float(max(1, int(m_d.group(2)))) if m_d.group(2) else 1.0
+        dmg = base * mult
+    m_b = _RE_CARD_DESC_BLK.search(desc)
+    if m_b:
+        blk = float(max(0, int(m_b.group(1))))
+    return dmg, blk
+
+
 def _enemy_intent_features(enemy: Dict[str, Any]) -> Tuple[float, float, float, List[float]]:
     atk_dmg = 0.0
     atk_hits = 0.0
@@ -323,13 +389,16 @@ def _enemy_intent_features(enemy: Dict[str, Any]) -> Tuple[float, float, float, 
         tp = str(it.get("type") or "").lower()
         if "attack" in tp:
             flags[0] = 1.0
-            h = float(max(1, int(it.get("hits") or 1)))
-            if it.get("damage") is not None:
-                d_single = float(max(0, int(it.get("damage") or 0)))
-                d_tot = float(max(0, int(it["total_damage"]))) if it.get("total_damage") is not None else d_single * h
+            if it.get("damage") is None and it.get("total_damage") is None:
+                d_tot, d_single, h = parse_attack_intent_fallback(it.get("label"), it.get("description"))
             else:
-                d_tot = float(max(0, int(it.get("total_damage") or 0)))
-                d_single = d_tot / max(1.0, h)
+                h = float(max(1, int(it.get("hits") or 1)))
+                if it.get("damage") is not None:
+                    d_single = float(max(0, int(it.get("damage") or 0)))
+                    d_tot = float(max(0, int(it["total_damage"]))) if it.get("total_damage") is not None else d_single * h
+                else:
+                    d_tot = float(max(0, int(it.get("total_damage") or 0)))
+                    d_single = d_tot / max(1.0, h)
             atk_dmg += d_tot
             atk_hits += h
             if d_single > max_single:
@@ -357,8 +426,16 @@ def _card_live_dmg_range_blk(card: Optional[Dict[str, Any]]) -> Tuple[float, flo
     if not isinstance(card, dict):
         return 0.0, 0.0, 0.0
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    has_stat_blk = ("calculatedblock" in stats) or ("block" in stats)
+    has_stat_dmg = ("calculateddamage" in stats) or ("damage" in stats)
     blk = max(0.0, float(stats.get("calculatedblock") or stats.get("block") or 0.0))
     dbt = card.get("damage_by_target")
+    desc_dmg: Optional[float] = None
+    desc_blk: Optional[float] = None
+    if (not has_stat_blk) or (not has_stat_dmg and not (isinstance(dbt, list) and dbt)):
+        desc_dmg, desc_blk = parse_card_desc_dmg_blk(card)
+    if (not has_stat_blk) and desc_blk is not None:
+        blk = desc_blk
     if isinstance(dbt, list) and dbt:
         vals: List[float] = []
         for row in dbt:
@@ -368,7 +445,10 @@ def _card_live_dmg_range_blk(card: Optional[Dict[str, Any]]) -> Tuple[float, flo
             vals.append(max(0.0, float(v)))
         if vals:
             return max(vals), min(vals), blk
-    dmg = max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+    if has_stat_dmg:
+        dmg = max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+        return dmg, dmg, blk
+    dmg = desc_dmg if desc_dmg is not None else 0.0
     return dmg, dmg, blk
 
 
@@ -389,7 +469,10 @@ def _card_target_dmg(card: Optional[Dict[str, Any]], target_idx: Optional[int]) 
         if vals:
             return max(vals)
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
-    return max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+    if ("calculateddamage" in stats) or ("damage" in stats):
+        return max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+    desc_dmg, _ = parse_card_desc_dmg_blk(card)
+    return max(0.0, float(desc_dmg)) if desc_dmg is not None else 0.0
 
 
 def _resolve_card_base_cached(
@@ -457,7 +540,14 @@ def _unpack_state_views(
     potions_src = state["potions"] if "potions" in state else (player.get("potions") or ())
     enemies_src = state["enemies"] if "enemies" in state else (battle.get("enemies") or ())
 
-    ch = _norm_id(character or player.get("character") or "")
+    ch = canonicalize_character_id(character)
+    if ch not in _CHAR_ID_SET:
+        cid_cand = canonicalize_character_id(player.get("character_id"))
+        if cid_cand in _CHAR_ID_SET:
+            ch = cid_cand
+        else:
+            cname_cand = canonicalize_character_id(player.get("character"))
+            ch = cname_cand if cname_cand in _CHAR_ID_SET else (ch or cid_cand or cname_cand)
     rt = str(room_type or state.get("room_type") or battle.get("room_type") or "").strip().lower()
     act_v = int(act or state.get("act") or run.get("act") or 1)
     floor_v = int(floor or state.get("floor") or run.get("floor") or 1)
@@ -859,7 +949,11 @@ def encode_decision_state(
 
     orb_grouped: Dict[str, List[float]] = {}
     for o in v["orbs"]:
-        ot = str(o.get("type") or o.get("id") or "").strip().capitalize()
+        ot_raw = str(o.get("type") or o.get("id") or "").strip()
+        ot_up = ot_raw.upper()
+        if ot_up.endswith("_ORB"):
+            ot_raw = ot_raw[:-4]
+        ot = ot_raw.capitalize()
         if ot not in ORB_VOCAB:
             continue
         pv = float(o.get("passive_val") or o.get("passive") or 0.0)

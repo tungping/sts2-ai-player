@@ -328,6 +328,7 @@ class TestHandoverRegentFixes(unittest.TestCase):
         ids2 = [s.get("card_id") for s in adv2["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertIn("BEAT_DOWN", ids2)
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_7_is_colorless_helper_and_heirloom_hammer_orders_before_dagger(self):
         # Metadata takes precedence over fallback table
         self.assertTrue(_is_colorless_card({"id": "CUSTOM_CARD", "is_colorless": True}))

@@ -3181,12 +3181,39 @@ def _solve_lethal_knapsack_impl(
 
     dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0, init_artifact_knap, 0, init_slow_knap, init_slippery_knap, 1, init_dislike_knap)
     return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
-def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=None, timeout=0.95, poll_interval=0.06, api_get_fn=None):
+def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=None, timeout=0.95, poll_interval=0.06, api_get_fn=None, target_id=None):
     if not isinstance(before_state, dict):
         time.sleep(0.4)
         return
     if api_get_fn is None:
         from ..state import api_get as api_get_fn
+
+    def _hand_id_counts(hand_fp):
+        counts = {}
+        for cid, _idx, _cp in hand_fp:
+            key = str(cid or "").upper()
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def _enemy_status_fp(enemy):
+        raw_st = enemy.get("status")
+        if raw_st is None:
+            raw_st = enemy.get("powers")
+        if raw_st is None:
+            raw_st = enemy.get("statuses") or ()
+        items = []
+        for s in raw_st:
+            if not isinstance(s, dict):
+                continue
+            sid = str(s.get("id") or s.get("raw_id") or s.get("name") or "").upper()
+            try:
+                amt = int(s.get("amount") or 0)
+            except (TypeError, ValueError):
+                amt = 0
+            if sid:
+                items.append((sid, amt))
+        return tuple(sorted(items))
 
     def _fingerprint(snapshot):
         snapshot = snapshot if isinstance(snapshot, dict) else {}
@@ -3199,7 +3226,7 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
         enemies = battle.get("enemies", snapshot.get("enemies", [])) or []
         hand_fp = tuple((c.get("id"), c.get("index"), c.get("can_play")) for c in hand if isinstance(c, dict))
         potion_fp = tuple((p.get("id"), p.get("slot")) for p in potions if isinstance(p, dict))
-        enemy_fp = tuple((e.get("entity_id"), e.get("hp"), e.get("block")) for e in enemies if isinstance(e, dict))
+        enemy_fp = tuple((e.get("entity_id"), e.get("hp"), e.get("block"), _enemy_status_fp(e)) for e in enemies if isinstance(e, dict))
         return {
             "state_type": snapshot.get("state_type", battle.get("state_type")),
             "round": battle.get("round", snapshot.get("round")),
@@ -3219,8 +3246,11 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
         }
 
     prev = _fingerprint(before_state)
+    prev_hand_counts = _hand_id_counts(prev["hand"])
+    prev_enemies_by_id = {e[0]: e for e in prev["enemies"] if e[0] is not None}
     desc_low = str((card_or_pot or {}).get("description") or "").lower()
     cid_up = str((card_or_pot or {}).get("id") or "").upper()
+    card_type = str((card_or_pot or {}).get("type") or "")
     play_cost = (card_or_pot or {}).get("cost")
     expects_energy_spend = (
         action_kind == "play_card"
@@ -3234,8 +3264,41 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
         (card_or_pot or {}).get("target_type") == "AllEnemies" or "all enemies" in desc_low
     )
     expects_modal = any(k in desc_low for k in ("discard", "choose", "select"))
-    expects_draw = (not expects_modal) and ("draw" in desc_low or "add " in desc_low)
-    wait_timeout = max(float(timeout), 1.05) if is_aoe else float(timeout)
+    m_hand_add = None
+    if (
+        action_kind == "play_card"
+        and not expects_modal
+        and "start of your turn" not in desc_low
+        and "each turn" not in desc_low
+        and "next turn" not in desc_low
+    ):
+        m_hand_add = re.search(r"\badd\s+(a|an|\d+)\s+([^.]{0,36}?)\s+into\s+your\s+hand\b", desc_low)
+    expects_hand_add = m_hand_add is not None
+    expected_add_count = 0
+    expected_add_shiv = False
+    if m_hand_add is not None:
+        raw_qty = m_hand_add.group(1)
+        expected_add_count = int(raw_qty) if raw_qty.isdigit() else 1
+        expected_add_shiv = "shiv" in m_hand_add.group(2)
+        hand_room = max(0, 10 - max(0, len(prev["hand"]) - 1))
+        expected_add_needed = min(expected_add_count, hand_room)
+    else:
+        expected_add_needed = 0
+    expects_draw = (not expects_modal) and (not expects_hand_add) and ("draw" in desc_low or "add " in desc_low)
+    target_key = target_id if (target_id is not None and target_id != "" and target_id in prev_enemies_by_id) else None
+    expects_attack_hit = (
+        action_kind == "play_card"
+        and not is_aoe
+        and card_type == "Attack"
+        and target_key is not None
+    )
+    target_has_thorns = False
+    if expects_attack_hit:
+        target_has_thorns = any(
+            ("THORN" in sid or "SPIKE" in sid) and amt > 0
+            for sid, amt in prev_enemies_by_id[target_key][3]
+        )
+    wait_timeout = max(float(timeout), 1.05) if (is_aoe or expects_hand_add) else float(timeout)
     started = time.monotonic()
     time.sleep(0.10)
     while time.monotonic() - started < wait_timeout:
@@ -3251,6 +3314,7 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
             cur_discard_cnt = (current["discard_pile_count"], current["discard_pile_len"])
             prev_draw_cnt = (prev["draw_pile_count"], prev["draw_pile_len"])
             prev_discard_cnt = (prev["discard_pile_count"], prev["discard_pile_len"])
+            cur_hand_counts = _hand_id_counts(current["hand"])
             modal_ready = modal_opened or stype_changed or elapsed >= 0.85
             draw_ready = (
                 modal_opened
@@ -3259,6 +3323,30 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                 or cur_discard_cnt != prev_discard_cnt
                 or len(current["hand"]) != len(prev["hand"])
             )
+            if expects_hand_add:
+                if expected_add_needed <= 0 or len(current["hand"]) >= 10:
+                    hand_add_ready = True
+                elif expected_add_shiv:
+                    added_cnt = cur_hand_counts.get("SHIV", 0) - prev_hand_counts.get("SHIV", 0)
+                    hand_add_ready = (
+                        added_cnt >= expected_add_needed
+                        or modal_opened
+                        or stype_changed
+                        or elapsed >= 0.85
+                    )
+                else:
+                    added_cnt = sum(
+                        max(0, cur_cnt - prev_hand_counts.get(k, 0))
+                        for k, cur_cnt in cur_hand_counts.items()
+                    )
+                    hand_add_ready = (
+                        added_cnt >= expected_add_needed
+                        or modal_opened
+                        or stype_changed
+                        or elapsed >= 0.85
+                    )
+            else:
+                hand_add_ready = True
             if action_kind == "play_card":
                 expects_block = (
                     "CHO_FIRM" in cid_up
@@ -3278,6 +3366,25 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                     or stype_changed
                     or elapsed >= 0.85
                 )
+                if expects_attack_hit:
+                    cur_enemies_by_id = {e[0]: e for e in current["enemies"] if e[0] is not None}
+                    target_ready = (
+                        cur_enemies_by_id.get(target_key) != prev_enemies_by_id[target_key]
+                        or modal_opened
+                        or stype_changed
+                        or elapsed >= 0.85
+                    )
+                    thorns_ready = (
+                        not target_has_thorns
+                        or current["block"] != prev["block"]
+                        or current["hp"] != prev["hp"]
+                        or modal_opened
+                        or stype_changed
+                        or elapsed >= 0.85
+                    )
+                    attack_ready = target_ready and thorns_ready
+                else:
+                    attack_ready = True
                 if is_aoe:
                     if (
                         (enemy_ready or (elapsed >= 0.65 and current != prev))
@@ -3288,8 +3395,10 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                     (not expects_block or block_ready)
                     and (not expects_modal or modal_ready)
                     and (not expects_draw or draw_ready)
+                    and (not expects_hand_add or hand_add_ready)
+                    and (not expects_attack_hit or attack_ready)
                     and (not expects_energy_spend or energy_ready)
-                    and (expects_block or expects_modal or expects_draw or current != prev)
+                    and (expects_block or expects_modal or expects_draw or expects_hand_add or expects_attack_hit or current != prev)
                 ):
                     return
             elif action_kind == "use_potion":
@@ -3323,7 +3432,7 @@ def _play_card_safely_core(card, target_id=None, api_post_fn=None):
         has_tgt = target_id is not None and target_id != "" and card.get("target_type") == "AnyEnemy"
         log(f"Played {card.get('type')}: {card['name']}{f' on {target_id}' if has_tgt else ''} -> ok")
         if _should_sleep:
-            _wait_for_live_state_after_action(before_state, "play_card", card)
+            _wait_for_live_state_after_action(before_state, "play_card", card, target_id=target_id if has_tgt else None)
         return True
     log(f"Failed to play {card.get('name')}: {res.get('error')}")
     # Return True after brief sleep so handle_combat re-fetches a fresh state snapshot instead of falling through to end_turn on a stale hand!
@@ -11487,7 +11596,7 @@ def _beam_search_best_turn_action_impl(
                         room_type=_rr_room,
                         act=int((combat_state.get("run") or {}).get("act") or 1),
                         round_num=round_num,
-                        character=str((player or {}).get("character") or ""),
+                        character=str((player or {}).get("character_id") or (player or {}).get("character") or ""),
                         energy=float((player or {}).get("energy") or 0.0),
                         stars=float((player or {}).get("stars") or 0.0),
                         turn_snapshot=_rr_snap,

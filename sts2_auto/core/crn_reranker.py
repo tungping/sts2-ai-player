@@ -186,7 +186,7 @@ def extract_rich_pair_features(
         float(ck_attr["is_defend"]) - float(c0_attr["is_defend"]),
         float(ck_attr["is_strike"]) - float(c0_attr["is_strike"]),
         float(ck_attr["cost"]) - float(c0_attr["cost"]),
-        CHAR_MAP.get(str(character or "").upper(), -1.0),
+        CHAR_MAP.get(_canon_char_id(character), -1.0),
         ROOM_MAP.get(str(room_type or snap.get("room_type") or "").lower(), 0.0),
         float(act or snap.get("act") or 1),
         float(round_num or snap.get("round_num") or 1),
@@ -545,7 +545,13 @@ def build_rich_feature_names_v3(include_te: bool = True) -> List[str]:
     return names
 
 
+def _canon_char_id(raw: Any) -> str:
+    from .crn_set_attn import canonicalize_character_id
+    return canonicalize_character_id(raw)
+
+
 def _enemy_intent_totals(enemy: Dict[str, Any]) -> Tuple[float, float, bool, bool]:
+    from .crn_set_attn import parse_attack_intent_fallback
     dmg = 0.0
     hits = 0.0
     has_atk = False
@@ -556,11 +562,14 @@ def _enemy_intent_totals(enemy: Dict[str, Any]) -> Tuple[float, float, bool, boo
         tp = str(it.get("type") or "").lower()
         if "attack" in tp:
             has_atk = True
-            h = float(max(1, int(it.get("hits") or 1)))
-            if it.get("total_damage") is not None:
-                d = float(max(0, int(it.get("total_damage") or 0)))
+            if it.get("damage") is None and it.get("total_damage") is None:
+                d, _d_single, h = parse_attack_intent_fallback(it.get("label"), it.get("description"))
             else:
-                d = float(max(0, int(it.get("damage") or 0))) * h
+                h = float(max(1, int(it.get("hits") or 1)))
+                if it.get("total_damage") is not None:
+                    d = float(max(0, int(it.get("total_damage") or 0)))
+                else:
+                    d = float(max(0, int(it.get("damage") or 0))) * h
             dmg += d
             hits += h
         elif tp:
@@ -572,10 +581,20 @@ def _card_live_dmg_blk(card: Optional[Dict[str, Any]], target_idx: Optional[int]
     if not isinstance(card, dict):
         return 0.0, 0.0
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    has_stat_blk = ("calculatedblock" in stats) or ("block" in stats)
+    has_stat_dmg = ("calculateddamage" in stats) or ("damage" in stats)
     blk = float(stats.get("calculatedblock") or stats.get("block") or 0.0)
     dmg = 0.0
     dbt = card.get("damage_by_target")
-    if isinstance(dbt, list) and dbt:
+    has_dbt = isinstance(dbt, list) and bool(dbt)
+    if (not has_stat_blk) or (not has_stat_dmg and not has_dbt):
+        from .crn_set_attn import parse_card_desc_dmg_blk
+        desc_dmg, desc_blk = parse_card_desc_dmg_blk(card)
+    else:
+        desc_dmg, desc_blk = None, None
+    if (not has_stat_blk) and desc_blk is not None:
+        blk = desc_blk
+    if has_dbt:
         chosen = None
         if target_idx is not None:
             chosen = next((r for r in dbt if isinstance(r, dict) and int(r.get("target_index", -1)) == target_idx), None)
@@ -586,8 +605,10 @@ def _card_live_dmg_blk(card: Optional[Dict[str, Any]], target_idx: Optional[int]
                 float(r.get("total_damage") if r.get("total_damage") is not None else (r.get("damage") or 0.0))
                 for r in dbt if isinstance(r, dict)
             )
-    else:
+    elif has_stat_dmg:
         dmg = float(stats.get("calculateddamage") or stats.get("damage") or 0.0)
+    elif desc_dmg is not None:
+        dmg = desc_dmg
     return max(0.0, dmg), max(0.0, blk)
 
 

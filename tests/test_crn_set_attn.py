@@ -543,6 +543,142 @@ class TestCrnSetAttn(unittest.TestCase):
             for x in vec:
                 self.assertTrue(-50.0 <= x <= 50.0)
 
+    def test_live_mcp_schema_parity(self):
+        """Live STS2_MCP omits intent dmg/hits, uses display player.character, omits card stats/dbt, and appends _ORB."""
+        import math
+
+        en_mcp = [
+            {
+                "entity_id": "PHANTASMAL_GARDENER_0",
+                "name": "Phantasmal Gardener",
+                "hp": 22, "max_hp": 30, "block": 0,
+                "intents": [{"type": "Attack", "label": "5x2", "description": "Attack for 5 damage 2 times."}],
+                "status": [{"id": "SKITTISH", "amount": 6}],
+            },
+            {
+                "entity_id": "PHANTASMAL_GARDENER_1",
+                "name": "Phantasmal Gardener",
+                "hp": 22, "max_hp": 30, "block": 0,
+                "intents": [{"type": "Attack", "label": "7×3 (21)"}],
+                "status": [],
+            },
+        ]
+        hand = [
+            {
+                "index": 0, "id": "STRIKE_SILENT", "type": "Attack", "cost": "1",
+                "is_upgraded": False, "can_play": True, "target_type": "AnyEnemy",
+                "description": "Deal 6 damage.",
+            },
+            {
+                "index": 1, "id": "DEFEND_SILENT", "type": "Skill", "cost": "1",
+                "is_upgraded": False, "can_play": True, "target_type": "Self",
+                "description": "Gain 5 Block.",
+            },
+        ]
+        cands = [
+            {
+                "card_index": 0, "card_id": "STRIKE_SILENT", "cost": "1",
+                "card_type": "Attack", "target_type": "AnyEnemy", "target": "PHANTASMAL_GARDENER_0",
+                "beam_score": 0.0, "est_unblk": 0,
+            },
+            {
+                "card_index": 1, "card_id": "DEFEND_SILENT", "cost": "1",
+                "card_type": "Skill", "target_type": "Self", "target": None,
+                "beam_score": -100.0, "est_unblk": 5,
+            },
+        ]
+        live_obs = {
+            "state_type": "elite",
+            "run": {"act": 1, "floor": 6, "build_id": "v0.115.0"},
+            "battle": {"round": 5, "encounter_id": "PHANTASMAL_GARDENERS_ELITE", "enemies": en_mcp},
+            "player": {
+                "character": "The Silent", "character_id": "SILENT",
+                "hp": 23, "max_hp": 70, "block": 13, "energy": 1, "max_energy": 3, "stars": 0,
+                "hand": hand, "draw_pile": [], "discard_pile": [], "exhaust_pile": [],
+                "orbs": [{"id": "LIGHTNING_ORB", "passive_val": 3, "evoke_val": 8}],
+                "relics": [{"id": "RING_OF_THE_SNAKE"}], "potions": [], "status": [],
+            },
+        }
+        enc = sa.encode_decision_state(live_obs, cands, schema_ver=3, character="The Silent")
+        # Character one-hot matches SILENT (index 1)
+        self.assertEqual(enc["ctx"][:6], [0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+        # Intent totals parsed from live labels: 5x2 + 7x3 = 31 dmg, 5 hits
+        self.assertAlmostEqual(enc["ctx"][6 + 26], 31.0 / 40.0, places=6)
+        self.assertAlmostEqual(enc["ctx"][6 + 27], 5.0 / 6.0, places=6)
+        # Orb id LIGHTNING_ORB normalized into ORB_VOCAB ("Lightning" = idx 3)
+        self.assertEqual(len(enc["orbs"]), 1)
+        self.assertEqual(enc["orbs"][0][:5], [0.0, 0.0, 0.0, 1.0, 0.0])
+        # Hand live dmg/blk parsed from description when stats/damage_by_target are absent
+        self.assertAlmostEqual(enc["hand"][0][57 + 7], math.log1p(6.0) / 4.0, places=6)
+        self.assertAlmostEqual(enc["hand"][1][57 + 9], math.log1p(5.0) / 3.5, places=6)
+        # Candidate target dmg populated from description fallback
+        self.assertAlmostEqual(enc["cand_feats"][0][14], 6.0 / 30.0, places=6)
+        self.assertAlmostEqual(enc["cand_feats"][1][15], 5.0 / 25.0, places=6)
+
+        # crn_reranker obs_v3 helpers share identical live parity
+        obs_v3 = cr.extract_obs_v3_features(
+            cands[0], cands[1],
+            hand_by_idx={0: hand[0], 1: hand[1]},
+            obs_state=live_obs, hp_before=23,
+        )
+        self.assertAlmostEqual(obs_v3[0], 31.0, places=6)   # obs_inc_dmg
+        self.assertAlmostEqual(obs_v3[1], 5.0, places=6)    # obs_inc_hits
+        self.assertAlmostEqual(obs_v3[30], 6.0, places=6)   # c0_stat_dmg
+        self.assertAlmostEqual(obs_v3[34], 5.0, places=6)   # ck_stat_blk
+        self.assertEqual(cr._canon_char_id("The Silent"), "SILENT")
+
+        # Offline explicit fields always take precedence over label/description
+        self.assertEqual(sa.parse_attack_intent_fallback("", ""), (0.0, 0.0, 1.0))
+        en_explicit = [{"intents": [{"type": "Attack", "damage": 4, "hits": 3, "label": "99x9"}]}]
+        d_tot, h_tot, ms, _fl = sa._enemy_intent_features(en_explicit[0])
+        self.assertEqual((d_tot, h_tot, ms), (12.0, 3.0, 4.0))
+        # Explicit zero stats must not fall back to description
+        c_zero = {"stats": {"calculateddamage": 0, "calculatedblock": 0}, "description": "Deal 12 damage. Gain 9 Block."}
+        self.assertEqual(sa._card_live_dmg_range_blk(c_zero), (0.0, 0.0, 0.0))
+        self.assertEqual(cr._card_live_dmg_blk(c_zero, None), (0.0, 0.0))
+
+        # Regression: default R28 artifact keeps PIERCING_WAIL on live MCP Phantasmal Gardeners R5
+        mdl = cr.load_active_crn_reranker()
+        if mdl is not None:
+            pw_en = [
+                {
+                    "entity_id": f"PHANTASMAL_GARDENER_{j}", "name": "Phantasmal Gardener",
+                    "hp": 22, "max_hp": 30, "block": 0,
+                    "intents": [{"type": "Attack", "label": "5x2", "description": "Attack for 5 damage 2 times."}],
+                    "status": [{"id": "SKITTISH", "amount": 6}],
+                }
+                for j in range(3)
+            ]
+            pw_hand = [
+                {"index": 0, "id": "PIERCING_WAIL", "type": "Skill", "cost": "1", "is_upgraded": False, "can_play": True, "target_type": "AllEnemies", "description": "ALL enemies lose 6 Strength this turn. Exhaust."},
+                {"index": 1, "id": "DEFEND_SILENT", "type": "Skill", "cost": "1", "is_upgraded": False, "can_play": True, "target_type": "Self", "description": "Gain 5 Block."},
+            ]
+            pw_cands = [
+                {"card_index": 0, "card_id": "PIERCING_WAIL", "cost": "1", "card_type": "Skill", "target_type": "AllEnemies", "target": None, "beam_score": 28.9, "est_unblk": 0, "is_lethal": False, "plan_steps": [{"action": "play_card", "card_id": "PIERCING_WAIL"}], "trace": ["Piercing Wail"]},
+                {"card_index": 1, "card_id": "DEFEND_SILENT", "cost": "1", "card_type": "Skill", "target_type": "Self", "target": None, "beam_score": -553.2, "est_unblk": 12, "is_lethal": False, "plan_steps": [{"action": "play_card", "card_id": "DEFEND_SILENT"}], "trace": ["Defend"]},
+            ]
+            pw_obs = {
+                "state_type": "elite",
+                "run": {"act": 1, "floor": 6, "build_id": "v0.115.0"},
+                "battle": {"round": 5, "encounter_id": "PHANTASMAL_GARDENERS_ELITE", "enemies": pw_en},
+                "player": {
+                    "character": "The Silent", "character_id": "SILENT",
+                    "hp": 23, "max_hp": 70, "block": 13, "energy": 1, "max_energy": 3, "stars": 0,
+                    "hand": pw_hand,
+                    "draw_pile": [{"id": "STRIKE_SILENT", "cost": "1", "type": "Attack"}] * 5,
+                    "discard_pile": [{"id": "DEFEND_SILENT", "cost": "1", "type": "Skill"}] * 4 + [{"id": "BACKFLIP", "cost": "1", "type": "Skill"}, {"id": "SURVIVOR", "cost": "1", "type": "Skill"}],
+                    "exhaust_pile": [{"id": "BLADE_DANCE", "cost": "1", "type": "Skill"}, {"id": "ASCENDERS_BANE", "cost": "-1", "type": "Curse"}],
+                    "relics": [{"id": "RING_OF_THE_SNAKE"}, {"id": "BOOMING_CONCH"}],
+                    "potions": [], "status": [],
+                },
+            }
+            chosen_idx, _ = mdl.pick_best_index(
+                pw_cands, hand=pw_hand, hp_before=23, max_hp=70, rem_non_minion_hp=66.0,
+                room_type="elite", act=1, round_num=5, character="The Silent",
+                energy=1.0, stars=0.0, obs_state=pw_obs,
+            )
+            self.assertEqual(chosen_idx, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
