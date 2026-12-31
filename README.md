@@ -5,7 +5,7 @@
 - **本地执行引擎**：毫秒级原子词条剥离、实时抽/弃牌堆超几何过牌期望、能量/星能双约束束搜索（Beam Search）与背包斩杀求解、DAG 寻路、局外情报汇总与多步弹窗执行器；并内置零 RNG 透视的 STS2 原生怪物下回合意图分布（`next_turn_forecast`）与无放回抽袋分幕遭遇分布模型（`upcoming_pool_profile`）。
 - **断点协程 CLI（Autopilot & Yield）**：确定性战斗与单行道本地极速推演，高维构筑/残余机制自动以纯 JSON 报文挂起，供外部 AI Agent 按 `.agents/skills/sts2-climb/SKILL.md` 注入标量与战略指令后无缝续跑。
 - **零外部 LLM API 调用**：`sts2_auto` 与 `autoplay.py` 本体不发起任何外部大模型网络请求，仅在本地无第三方依赖运行。
-- **默认开启与可选 ML 边界**：战斗成对重排器 **`crn_reranker`（R28 三分量混融，仅在 `elite`/`boss` 介入）默认开启**（设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。其余 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`）在 Python 代码中默认 `False`（`strategy_params.json` 不含 ML 开关键）；当前仓库 `sts2_auto/data/` 仅保留 `crn_reranker` 与 `combat_value` 权重，其余 5 套非战斗 ML 权重已移出仓库并自动软降级。其中 `ancient_ranker` R16 存在拾取后 `gold`/`hp_pct` 特征泄漏、`R6` 商店删牌倾向误删 Power，默认严禁接入实机决策。
+- **默认开启与可选 ML 边界**：战斗成对重排器 **`crn_reranker`（R29 v4 四分量混融，仅在 `elite`/`boss` 介入）默认开启**（设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。其余 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`）在 Python 代码中默认 `False`（`strategy_params.json` 不含 ML 开关键）；当前仓库 `sts2_auto/data/` 仅保留 `crn_reranker` 与 `combat_value` 权重，其余 5 套非战斗 ML 权重已移出仓库并自动软降级。其中 `ancient_ranker` R16 存在拾取后 `gold`/`hp_pct` 特征泄漏、`R6` 商店删牌倾向误删 Power，默认严禁接入实机决策。
 
 ---
 
@@ -124,7 +124,7 @@ python3 -u autoplay.py 10
 │       ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
 │       ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
 │       ├── combat_value.py                  # 纯标准库 67 维通用战斗叶节点价值模型 V_theta(s)（默认关闭）
-│       ├── crn_reranker.py                  # 成对 CRN 重排器加载与推理（ridge_v1/gbdt_v1/twohead_gbdt_v1/set_attn_v1..v4/blend_v1；R28 默认开启）
+│       ├── crn_reranker.py                  # 成对 CRN 重排器加载与推理（ridge_v1/gbdt_v1/twohead_gbdt_v1/set_attn_v1..v4/blend_v1；R29 v4 默认开启）
 │       ├── crn_set_attn.py                  # Set-Attention 成对两头重排器（v1..v4 特征编码、可选 numpy BLAS 加速）
 │       ├── turn_planner.py                  # smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
 │       ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
@@ -146,7 +146,7 @@ python3 -u autoplay.py 10
 │   ├── train_crn_gbdt.py                    # R18 纯 JSON 成对 GBDT CRN 重排器训练器（`crn_pairwise_gbdt_v1`；复用 `crn_reranker.py` 共享特征与折内平滑 `card_id` 目标编码，运行时零第三方依赖）
 │   ├── train_crn_twohead.py                 # 成对双头 GBDT CRN 重排器训练器（`crn_pairwise_twohead_gbdt_v1`，支持 `obs_v3`、Huber/L2 目标、`--label-weights`/`--eval-label-idx` 多源加权联训及 `.gz` 标签流直读）
 │   ├── train_crn_set_attn.py                # 轻量 Set-Attention 成对重排器 PyTorch GPU 训练与导出脚本（支持 `--schema-ver {1,2,3,4}`、`--boss-weight`、缓存签名校验及 PyTorch↔stdlib 数值对齐）
-│   ├── colab_train_crn_set_attn.ipynb       # Colab GPU 消融/训练 Notebook（历史 R21 基线，跑 v4 时传 `--schema-ver 4`）
+│   ├── colab_train_crn_set_attn.ipynb       # Colab GPU 消融/训练 Notebook（已对齐 `--schema-ver 4 --top-k 10 --tau 0.05`）
 │   ├── train_a4_trunc_value.py              # 可选 A4 截断值函数训练器
 │   ├── headless_auditor.py                  # 无头战斗/药水/弃牌异常自动巡检器（`CombatAuditTracker`）
 │   ├── deploy_mod.sh                        # STS2_MCP C# 模组编译与原子部署脚本
@@ -162,7 +162,7 @@ python3 -u autoplay.py 10
 │   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
 ├── docs/
 │   └── experiments.md                       # 历史实验与消融归档日志（自 README 拆出，原文保留）
-├── tests/                                   # 离线全链路回归测试套件（725+ 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（728 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # STS1 词条静态合规扫描器（扫描 autoplay.py/README.md/sts2_auto/scripts/tests/mod/.agents/skills 的 .py/.cs/.md/.json/.sh/.ipynb）
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -199,22 +199,22 @@ python3 -u autoplay.py 10
 
 | 模块 | 默认状态 | 权重文件状态 | 备注 |
 | --- | :---: | :---: | --- |
-| `crn_reranker`（R28 三分量混融） | **开启** | 在库（`crn_reranker_v0.115.0.json`，`26.48 MB`） | `v2 (0.3737) + twohead_gbdt_v1/obs_v3 (0.1238) + v3 d128_L4 (0.5025)`，`tau=0.05, eb_only=True, top_k=10`；冻结 `1,080` OOS **`755/1080 (69.91%)`** / `1,459` **`1,060/1,459 (72.65%)`** |
+| `crn_reranker`（R29 `v4_25_75` 四分量混融） | **开启** | 在库（`crn_reranker_v0.115.0.json`，`41.38 MB`） | `v2 (0.3643) + twohead_gbdt_v1/obs_v3 (0.1387) + v4 d96_L4 (0.2015) + v4 d128_L4 (0.2955)`，`tau=0.05, eb_only=True, top_k=10, allow_same_card_diff_target=True`（`148.8 ms/act`）；冻结 `1,080` OOS **`767/1080 (71.02%)`** / `379` **`305/379 (80.47%)`** / `1,459` **`1,072/1,459 (73.47%)`**、`vs SpireNet v2.2 -52w`；SHA-256 `1bcee738...d4c`（回退 R28：`98c3bfba...5c1a`） |
 | `combat_value`（6 职业 67 维） | 关闭 | 在库（`combat_value_v0.115.0_*.json`） | 仅 `STS2_COMBAT_VALUE_ENABLED=1` 启用 |
 | `risk_gate` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker` | 关闭 | 已移出仓库 | 缺失时自动软降级省略对应字段 |
 
-  - **`schema v4`（`crn_pairwise_set_attn_v4`）状态**：代码与训练导出管线已就绪（`CTX=98, HAND=92, PILE=77, ENEMY=47, ACT=42`；已对齐离线 `r28` 分片的 `stats.calculatedhits`/`stats.hitcount`/`damage_by_target[*].repeat` 与实机 `description` 回退），**尚未完成 GPU 训练与冻结 `1,080`+`379` 仲裁**，默认权重仍为 `R28 v3`。
+  - **`schema v4`（`crn_pairwise_set_attn_v4`）状态**：已完成 GPU 3 种子训练与冻结 `1,080`+`379` 仲裁并晋升为默认权重（`r29_v4_25_75`，`CTX=98, HAND=92, PILE=77, ENEMY=47, ACT=42`；已对齐离线 `r28` 分片的 `stats.calculatedhits`/`stats.hitcount`/`damage_by_target[*].repeat` 与实机 `description` 回退，并修复 `t_logit=None` / `spire_idx==-1` 候选回收 `+3,082` 条 `S2` 行；注意：`FOOL -3w`、`379 -1w`、`+14.9 MB`、`+17.6 ms/act`，回退仅需 `git checkout bfc97fa -- sts2_auto/data/crn_reranker_v0.115.0.json`）。
   - **实机对齐与安全护栏（`b202fd2` / `4225720` 及审计修复）**：`combat_engine.py` 透传 `is_upgraded` 至 CRN 候选、常驻 `SLOW`/`HARVEST`/`ARTIFACT`/`CONQUEROR → SOVEREIGN_BLADE`（全 `plan_steps` 检查）护栏、补齐 `Luminesce` 净正回能/造牌入手/目标状态/`Thorns`/AoE 等待、修复 `SlowPower` `DisplayAmount=0` 与收紧普通战 `Snecko Oil`/`Stable Serum` 门控；`crn_set_attn.py` 对 `v2`–`v4` 启用 `[-50, 50]` 防爆限幅、`SLOW` 存在性判定与 `calculateddamage`/`calculatedblock == 0` 显式判空。
   - **常用环境变量参考**：
 
 | 分类 | 变量 | 默认 | 说明 |
 | --- | --- | :---: | --- |
-| CRN 重排 | `STS2_CRN_RERANKER_ENABLED` / `STS2_CRN_RERANKER_PATH` / `STS2_CRN_RERANKER_ELITE_BOSS_ONLY` / `STS2_CRN_FA_ROLLOUT` | `1` / 默认 JSON / `0` / `0` | 开关默认 R28、指定权重、限 E/B、可选 rollout |
+| CRN 重排 | `STS2_CRN_RERANKER_ENABLED` / `STS2_CRN_RERANKER_PATH` / `STS2_CRN_RERANKER_ELITE_BOSS_ONLY` / `STS2_CRN_FA_ROLLOUT` | `1` / 默认 JSON / `0` / `0` | 开关默认 R29 v4、指定权重、限 E/B、可选 rollout |
 | Beam 实验开关 | `STS2_BEAM_ENRAGE_SCALING` / `STS2_BEAM_WITHERING_PRESENCE` / `STS2_BEAM_VITAL_SPARK_PENALTY` | `0` / `0` / `0` | 默认关闭；用于 A/B 验证 Boss/精英反过牌惩罚（`TEST_SUBJECT` / `AEONGLASS` / `INFESTED_PRISMS`） |
 | 可选 ML 头 | `STS2_COMBAT_VALUE_ENABLED`（及 `BLEND_WEIGHT`/`DEATH_WEIGHT`/`UNBLK_WEIGHT`/`HORIZON_MIN_HP`/`ROOM_SCOPE`）、`STS2_RISK_GATE_ENABLED`、`STS2_SYNERGY_HEAD_ENABLED`/`STS2_SYNERGY_SCALE`、`STS2_ADV_HEAD_ENABLED`/`STS2_ADV_CHARS`/`STS2_ADV_MIN_FLOOR`/`STS2_ADV_MODEL_PATH`/`STS2_ADV_SCALE`、`STS2_DRAFT_RANKER_ENABLED`/`STS2_DRAFT_RANKER_SCHEDULE`/`STS2_DRAFT_RANKER_ALPHA`、`STS2_ANCIENT_RANKER_ENABLED`/`STS2_ANCIENT_RANKER_ALPHA` | 均关闭 | 仅外部挂载对应权重时生效 |
 | 运行与测试 | `STS2_AI_MODEL`、`STS2_GAME_VERSION`、`STS2_STEAM_PATH`、`STS2_SESSION_CACHE_PATH`、`STS2_TELEMETRY_ENABLED`/`DIR`、`STS2_LOG_WRITE_FILES`、`STS2_DOTNET_BIN`、`STS2_STRATEGY_PARAMS_PATH`/`STS2_PARAMS_DIR`/`STS2_SHARED_KNOWLEDGE_PATH`/`STS2_TEST_ISOLATION` | 自动探测 | 模型/版本覆盖与测试路径隔离 |
 
-  - 完整历史实验记录（`R13`–`R28` 消融与基准数据）已归档至 [`docs/experiments.md`](./docs/experiments.md)。
+  - 完整历史实验记录（`R13`–`R29` 消融与基准数据）已归档至 [`docs/experiments.md`](./docs/experiments.md)。
 - **离线单元测试与合规门禁运行**：
 
 ```bash
@@ -222,7 +222,7 @@ python3 tests/sts1_compliance.py
 python3 -m unittest discover -s tests
 ```
 
-全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~10s`（725+ 项）且不污染工作区文件。
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~10s`（728 项）且不污染工作区文件。
 
 ---
 

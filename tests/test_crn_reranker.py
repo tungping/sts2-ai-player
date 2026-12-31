@@ -159,7 +159,7 @@ class TestCrnReranker(unittest.TestCase):
         idx_s, _ = mdl.pick_best_index(cands, hand=hand, hp_before=2, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
         self.assertEqual(idx_s, 0)
 
-        # Shipped default artifact loads cleanly as R28 variance-matched R24 + Set-Attention v3 (d128_L4) blend (eb_only=True, top_k=10)
+        # Shipped default artifact loads cleanly as R29 variance-matched R24 + Set-Attention v4 (d96_L4 + d128_L4) blend (eb_only=True, top_k=10)
         cr._CACHE.clear()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
@@ -170,11 +170,13 @@ class TestCrnReranker(unittest.TestCase):
         self.assertEqual(default_mdl.top_k, 10)
         self.assertTrue(default_mdl.allow_same_card_diff_target)
         from sts2_auto.core import crn_set_attn as sa
-        self.assertEqual(len(default_mdl.models), 3)
+        self.assertEqual(len(default_mdl.models), 4)
         self.assertIsInstance(default_mdl.models[0], sa.CrnPairwiseSetAttnReranker)
         self.assertIsInstance(default_mdl.models[1], cr.CrnPairwiseTwoHeadGbdtReranker)
         self.assertIsInstance(default_mdl.models[2], sa.CrnPairwiseSetAttnReranker)
-        self.assertEqual(default_mdl.models[2].schema_ver, 3)
+        self.assertIsInstance(default_mdl.models[3], sa.CrnPairwiseSetAttnReranker)
+        self.assertEqual(default_mdl.models[2].schema_ver, 4)
+        self.assertEqual(default_mdl.models[3].schema_ver, 4)
         self.assertGreater(len(default_mdl.models[1].trees_win), 100)
         self.assertGreater(len(default_mdl.models[1].trees_hp), 100)
 
@@ -302,11 +304,11 @@ class TestCrnReranker(unittest.TestCase):
         f_obs = cr.extract_obs_v3_features(c0, ck, hand_by_idx=h_obs, obs_state=obs, hp_before=50)
         self.assertEqual(len(f_live), len(cr.build_obs_v3_feature_names()))
         self.assertEqual(f_live, f_obs)
-        # Default promoted R28 blend bundle loads cleanly (3 components: R24 SA + obs_v3 GBDT + R28 d128_L4)
+        # Default promoted R29 v4 blend bundle loads cleanly (4 components: R24 SA + obs_v3 GBDT + R29 v4 d96_L4 + R29 v4 d128_L4)
         art_path = os.path.join(PROJECT_DIR, "sts2_auto", "data", "crn_reranker_v0.115.0.json")
         mdl = cr.load_crn_reranker_from_file(art_path)
         self.assertIsInstance(mdl, cr.CrnPairwiseBlendReranker)
-        self.assertEqual(len(mdl.models), 3)
+        self.assertEqual(len(mdl.models), 4)
         self.assertEqual(mdl.top_k, 10)
         self.assertTrue(getattr(mdl, "allow_same_card_diff_target", False))
         self.assertTrue(getattr(mdl, "needs_obs_state", False))

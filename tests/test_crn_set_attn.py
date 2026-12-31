@@ -639,7 +639,7 @@ class TestCrnSetAttn(unittest.TestCase):
         self.assertEqual(sa._card_live_dmg_range_blk(c_zero), (0.0, 0.0, 0.0))
         self.assertEqual(cr._card_live_dmg_blk(c_zero, None), (0.0, 0.0))
 
-        # Regression: default R28 artifact keeps PIERCING_WAIL on live MCP Phantasmal Gardeners R5
+        # Regression: default R29 v4 artifact keeps PIERCING_WAIL on live MCP Phantasmal Gardeners R5
         mdl = cr.load_active_crn_reranker()
         if mdl is not None:
             pw_en = [
