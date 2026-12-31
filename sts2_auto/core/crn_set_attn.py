@@ -39,6 +39,8 @@ SCHEMA_NAME_V2 = "crn_pairwise_set_attn_v2"
 SCHEMA_VERSION_V2 = "2.0.0"
 SCHEMA_NAME_V3 = "crn_pairwise_set_attn_v3"
 SCHEMA_VERSION_V3 = "3.0.0"
+SCHEMA_NAME_V4 = "crn_pairwise_set_attn_v4"
+SCHEMA_VERSION_V4 = "4.0.0"
 
 # STS2 v0.115.0 native EOT hazard Status/Curse card IDs (aligned with combat_engine._EOT_HAZARD_EXACT_IDS)
 EOT_HAZARD_IDS = frozenset({
@@ -90,6 +92,13 @@ CTX_DIM_V3 = CTX_DIM_V2 + 32              # 94: +11 discrete thresholds/sly, +9 
 ENEMY_DIM_V3 = ENEMY_DIM_V2 + 14          # 45: +5 multi-hit/excess, +7 discrete status thresholds, +2 lethal/doom_gap
 ACT_DIM_V3 = ACT_DIM + 16                 # 38: +1 same_card_diff_tgt, +8 kill/target status, +7 card mech flags
 
+# Schema v4: live star_cost / star_affordable / both_affordable / hit_count / CONQUEROR / SOVEREIGN_BLADE
+CTX_DIM_V4 = CTX_DIM_V3 + 4               # 98: +has_conqueror_enemy, max_conqueror_amt, has_sb_in_hand, sb_live_dmg
+HAND_DIM_V4 = HAND_DIM_V2 + 7             # 92: +star_cost_norm/has/x, star_affordable, both_affordable, hit_count_norm, is_sb
+PILE_DIM_V4 = PILE_DIM_V2 + 3             # 77: +star_cost_norm/has/x
+ENEMY_DIM_V4 = ENEMY_DIM_V3 + 2           # 47: +conqueror_active, conqueror_amt
+ACT_DIM_V4 = ACT_DIM_V3 + 4               # 42: +cand_star_cost_norm, cand_hit_count_norm, cand_sb_x_conq, cand_is_conq
+
 _INV_SQRT_2 = 1.0 / math.sqrt(2.0)
 _dot = math.sumprod if hasattr(math, "sumprod") else (lambda a, b: sum(x * y for x, y in zip(a, b)))
 
@@ -111,6 +120,16 @@ _RE_FOOL_AIM = _re.compile(r'\baim\b')
 
 def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
     ver = int(schema_ver)
+    if ver == 4:
+        return {
+            "ctx": CTX_DIM_V4,
+            "hand": HAND_DIM_V4,
+            "pile": PILE_DIM_V4,
+            "relic": RELIC_DIM,
+            "orb": ORB_DIM,
+            "enemy": ENEMY_DIM_V4,
+            "act": ACT_DIM_V4,
+        }
     if ver == 3:
         return {
             "ctx": CTX_DIM_V3,
@@ -144,7 +163,9 @@ def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
 
 def compute_schema_hash(schema_ver: int = 1) -> str:
     ver = int(schema_ver)
-    if ver == 3:
+    if ver == 4:
+        sname, sver = SCHEMA_NAME_V4, SCHEMA_VERSION_V4
+    elif ver == 3:
         sname, sver = SCHEMA_NAME_V3, SCHEMA_VERSION_V3
     elif ver == 2:
         sname, sver = SCHEMA_NAME_V2, SCHEMA_VERSION_V2
@@ -161,8 +182,10 @@ def compute_schema_hash(schema_ver: int = 1) -> str:
     }
     if ver >= 2:
         body["fool_card_mech_tags"] = list(FOOL_CARD_MECH_TAGS)
-    if ver == 3:
+    if ver >= 3:
         body["eot_hazard_ids"] = sorted(EOT_HAZARD_IDS)
+    if ver >= 4:
+        body["v4_features"] = ["star_cost", "star_affordable", "both_affordable", "hit_count", "conqueror", "sovereign_blade"]
     payload = json.dumps(body, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -274,6 +297,72 @@ def _parse_cost_num(raw_cost: Any) -> Tuple[float, float, float]:
         cv = max(0.0, float(int(s)))
         return min(cv, 6.0) / 4.0, (1.0 if cv == 0.0 else 0.0), 0.0
     return 0.25, 0.0, 0.0
+
+
+def _parse_star_cost_num(card: Optional[Dict[str, Any]]) -> Tuple[float, float, float, float]:
+    """Returns `(star_cost_norm_div4, has_star_cost, is_x, numeric_star_cost)`."""
+    if not isinstance(card, dict):
+        return 0.0, 0.0, 0.0, 0.0
+    raw = card.get("star_cost")
+    if raw is None or raw == "":
+        raw = card.get("current_star_cost")
+    if raw is None or raw == "":
+        return 0.0, 0.0, 0.0, 0.0
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        sv = float(raw)
+        if sv < 0.0:
+            return 0.0, 0.0, 0.0, 0.0
+        return min(sv, 6.0) / 4.0, 1.0, 0.0, sv
+    s = str(raw).strip().upper()
+    if s == "X":
+        return 0.25, 1.0, 1.0, 0.0
+    if s.lstrip("-").isdigit():
+        sv = float(int(s))
+        if sv < 0.0:
+            return 0.0, 0.0, 0.0, 0.0
+        return min(sv, 6.0) / 4.0, 1.0, 0.0, sv
+    return 0.0, 0.0, 0.0, 0.0
+
+
+_RE_DYN_HITS = re.compile(r"\(hits\s+(\d+)\s+times?\)")
+_RE_TIMES_HITS = re.compile(r"\b(\d+)\s+times\b")
+
+
+def _parse_card_hit_count(card: Optional[Dict[str, Any]]) -> float:
+    """Resolve explicit or description-based card hit count without guessing unavailable values."""
+    if not isinstance(card, dict):
+        return 0.0
+    stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    for src in (card, stats):
+        raw_h = src.get("hits")
+        if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and raw_h >= 0:
+            return float(raw_h)
+    dbt = card.get("damage_by_target")
+    if isinstance(dbt, list) and dbt:
+        for row in dbt:
+            if isinstance(row, dict) and isinstance(row.get("hits"), (int, float)) and not isinstance(row.get("hits"), bool):
+                return max(0.0, float(row["hits"]))
+    desc = _RE_RICH_TAG.sub(" ", str(card.get("description") or "")).lower()
+    if desc:
+        m_dyn = _RE_DYN_HITS.search(desc)
+        if m_dyn:
+            return max(0.0, float(int(m_dyn.group(1))))
+        if "twice" in desc and "evoke" not in desc and "lightning" not in desc:
+            return 2.0
+        if "thrice" in desc or "three times" in desc:
+            return 3.0
+        m_d = _RE_CARD_DESC_DMG.search(desc)
+        if m_d and m_d.group(2):
+            return max(1.0, float(int(m_d.group(2))))
+        desc_no_aim = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc)
+        m_t = _RE_TIMES_HITS.search(desc_no_aim)
+        if m_t and "evoke" not in desc:
+            return max(1.0, float(int(m_t.group(1))))
+        if m_d:
+            return 1.0
+    if ("calculateddamage" in stats) or ("damage" in stats) or (isinstance(dbt, list) and dbt):
+        return 1.0
+    return 0.0
 
 
 def _powers_to_dict(raw_powers: Any) -> Dict[str, float]:
@@ -634,7 +723,7 @@ def _group_pile(
 ) -> List[Tuple[List[float], int]]:
     """Order-blind lossless grouping of pile cards by `(card_id, upgraded, enchantment_id)`."""
     n_cards = max(1, len(cards))
-    grouped: Dict[Tuple[str, bool, str], Tuple[Tuple[float, ...], float, int]] = {}
+    grouped: Dict[Tuple[str, bool, str], Tuple[Tuple[float, ...], float, int, Tuple[float, float, float]]] = {}
     for c in cards:
         cid = _norm_id(c.get("id") or c.get("card_id"))
         is_upg = bool(c.get("upgraded") or c.get("is_upgraded") or "+" in str(c.get("name") or ""))
@@ -643,15 +732,16 @@ def _group_pile(
         key = (cid, is_upg, enc_id)
         prev = grouped.get(key)
         if prev is not None:
-            grouped[key] = (prev[0], prev[1], prev[2] + 1)
+            grouped[key] = (prev[0], prev[1], prev[2] + 1, prev[3])
         else:
             base = _resolve_card_base_cached(c, char_l, mech_table, build_id)
             _, is_z, _ = _parse_cost_num(c.get("cost"))
-            grouped[key] = (base, is_z, 1)
+            sc_norm, sc_has, sc_x, _ = _parse_star_cost_num(c) if schema_ver >= 4 else (0.0, 0.0, 0.0, 0.0)
+            grouped[key] = (base, is_z, 1, (sc_norm, sc_has, sc_x))
     # Sort canonically by key for 100% determinism across pile permutations
     out: List[Tuple[List[float], int]] = []
     for key in sorted(grouped.keys()):
-        base, is_z, cnt = grouped[key]
+        base, is_z, cnt, sc_triple = grouped[key]
         cid_idx = (card_vocab.get(key[0], 0) if card_vocab else 0)
         vec = list(base)
         vec.append(math.log1p(float(cnt)) / 3.0)
@@ -659,6 +749,8 @@ def _group_pile(
         vec.append(is_z)
         if schema_ver >= 2:
             vec.extend(_get_fool_card_mech_vec(key[0], key[1], build_id))
+        if schema_ver >= 4:
+            vec.extend(sc_triple)
         out.append((vec, cid_idx))
     return out
 
@@ -779,7 +871,7 @@ def encode_decision_state(
             1.0 if "CHO" in mp_set else 0.0,
             1.0 if "KI" in mp_set else 0.0,
         ])
-    elif schema_ver == 3:
+    elif schema_ver >= 3:
         for pid in ("AIM", "STRETCH"):
             val = p_pmap.get(pid, 0.0)
             ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
@@ -871,7 +963,23 @@ def encode_decision_state(
             float(d_atk) / safe_dn if dn > 0 else 0.0,
             float(d_drw) / safe_dn if dn > 0 else 0.0,
         ])
-    expected_ctx_dim = CTX_DIM_V3 if schema_ver == 3 else (CTX_DIM_V2 if schema_ver == 2 else CTX_DIM)
+        if schema_ver >= 4:
+            max_conq = max((info["pmap"].get("CONQUEROR", 0.0) for info in en_infos), default=0.0)
+            has_sb = 0.0
+            sb_live_dmg = 0.0
+            for c in v["hand"]:
+                if _norm_id(c.get("id") or c.get("card_id")) == "SOVEREIGN_BLADE":
+                    has_sb = 1.0
+                    dmax_sb, _, _ = _card_live_dmg_range_blk(c)
+                    if dmax_sb > sb_live_dmg:
+                        sb_live_dmg = dmax_sb
+            ctx_vec.extend([
+                1.0 if max_conq > 0.0 else 0.0,
+                min(5.0, max(0.0, max_conq)) / 2.0,
+                has_sb,
+                math.log1p(sb_live_dmg) / 4.0,
+            ])
+    expected_ctx_dim = schema_dims(schema_ver)["ctx"]
     assert len(ctx_vec) == expected_ctx_dim
     ctx_pow_pairs = _powers_to_pairs(v["player_powers"], pvocab)
 
@@ -919,6 +1027,15 @@ def encode_decision_state(
         if schema_ver >= 2:
             is_upg = bool(c.get("upgraded") or c.get("is_upgraded") or "+" in str(c.get("name") or ""))
             vec.extend(_get_fool_card_mech_vec(cid, is_upg, build_id))
+        if schema_ver >= 4:
+            sc_norm, sc_has, sc_x, sc_num = _parse_star_cost_num(c)
+            star_aff = 1.0 if (sc_has == 0.0 or sc_x > 0.0 or sc_num <= v["stars"] + 1e-6) else 0.0
+            both_aff = 1.0 if (affordable > 0.0 and star_aff > 0.0) else 0.0
+            hc_norm = min(_parse_card_hit_count(c), 10.0) / 5.0
+            vec.extend([
+                sc_norm, sc_has, sc_x, star_aff, both_aff, hc_norm,
+                1.0 if cid == "SOVEREIGN_BLADE" else 0.0,
+            ])
         hand_toks.append(vec)
         hand_cids.append(card_vocab.get(cid, 0) if card_vocab else 0)
 
@@ -1016,7 +1133,7 @@ def encode_decision_state(
         ])
         if schema_ver >= 2:
             vec.append(min(5.0, pm.get("IMPALED", 0.0)) / 3.0)
-        if schema_ver == 3:
+        if schema_ver >= 3:
             e_art = pm.get("ARTIFACT", 0.0)
             e_vuln = pm.get("VULNERABLE", 0.0)
             e_poison = pm.get("POISON", 0.0)
@@ -1037,7 +1154,13 @@ def encode_decision_state(
                 1.0 if (e_poison + e_doom >= info["hp"] and info["hp"] > 0.0) else 0.0,
                 max(-1.0, min(2.0, (info["hp"] - e_doom) / 50.0)),
             ])
-        expected_en_dim = ENEMY_DIM_V3 if schema_ver == 3 else (ENEMY_DIM_V2 if schema_ver == 2 else ENEMY_DIM)
+        if schema_ver >= 4:
+            e_conq = max(0.0, pm.get("CONQUEROR", 0.0))
+            vec.extend([
+                1.0 if e_conq > 0.0 else 0.0,
+                min(5.0, e_conq) / 2.0,
+            ])
+        expected_en_dim = schema_dims(schema_ver)["enemy"]
         assert len(vec) == expected_en_dim
         en_toks.append(vec)
         en_pow_lists.append(_powers_to_pairs(info["raw"].get("powers") or info["raw"].get("status") or (), pvocab))
@@ -1113,7 +1236,7 @@ def encode_decision_state(
             tgt_vuln,
             tgt_art,
         ]
-        if schema_ver == 3:
+        if schema_ver >= 3:
             is_kill = 1.0 if (einfo is not None and tgt_dmg >= einfo["hp"] + einfo["block"] and einfo["hp"] > 0.0) else 0.0
             card_base = _resolve_card_base_cached(card_obj, char_l, tbl, build_id) if card_obj is not None else None
             epm = einfo["pmap"] if einfo is not None else {}
@@ -1135,7 +1258,17 @@ def encode_decision_state(
                 1.0 if (card_base is not None and card_base[18] > 0.0) else 0.0,
                 1.0 if (card_base is not None and card_base[14] > 0.0) else 0.0,
             ])
-        assert len(af) == (ACT_DIM_V3 if schema_ver == 3 else ACT_DIM)
+        if schema_ver >= 4:
+            sc_norm_cd, _, _, _ = _parse_star_cost_num(card_obj if card_obj is not None else cd)
+            hc_norm_cd = min(_parse_card_hit_count(card_obj if card_obj is not None else cd), 10.0) / 5.0
+            epm_v4 = einfo["pmap"] if einfo is not None else {}
+            af.extend([
+                sc_norm_cd,
+                hc_norm_cd,
+                1.0 if (cid == "SOVEREIGN_BLADE" and epm_v4.get("CONQUEROR", 0.0) > 0.0) else 0.0,
+                1.0 if cid == "CONQUEROR" else 0.0,
+            ])
+        assert len(af) == schema_dims(schema_ver)["act"]
         cand_feats.append(af)
         cand_pair_skips.append([
             bs_rel,
@@ -1144,7 +1277,7 @@ def encode_decision_state(
             tlen / 6.0,
         ])
 
-    if schema_ver == 3:
+    if schema_ver >= 3:
         # Clamp extreme sentinel values (e.g., WATERFALL_GIANT_BOSS 999,999,999 HP during post-death
         # countdown phase) identically to train_r26_distill_v3._clean_vec to prevent float overflow
         # and activation blow-up with zero train/serve skew.
@@ -1493,7 +1626,7 @@ class _SingleSetAttnNet:
 
 
 class CrnPairwiseSetAttnReranker:
-    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`/`v2`/`v3` artifacts (supports bagging)."""
+    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`/`v2`/`v3`/`v4` artifacts (supports bagging)."""
 
     needs_turn_snapshot = False
     needs_obs_state = True
@@ -1506,6 +1639,8 @@ class CrnPairwiseSetAttnReranker:
             self.schema_ver = 2
         elif schema == SCHEMA_NAME_V3:
             self.schema_ver = 3
+        elif schema == SCHEMA_NAME_V4:
+            self.schema_ver = 4
         else:
             raise ValueError(f"Unsupported Set-Attention reranker schema: {schema}")
         expected_hash = compute_schema_hash(self.schema_ver)

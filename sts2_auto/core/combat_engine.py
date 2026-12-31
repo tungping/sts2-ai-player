@@ -226,18 +226,21 @@ def get_enemy_slow_stacks(enemy, player=None) -> int:
         m_pct = re.search(r"receives?\s+(\d+)%\s+more\s+damage", desc.lower())
         if m_pct:
             desc_stacks = max(0, int(m_pct.group(1)) // 10)
-            # Headless sts2-cli keeps static template text ("receives 10% more damage")
-            # and amount=1 while player['cards_played_this_turn'] tracks exact plays.
-            if (
-                desc_stacks == 1
-                and int(amt or 0) == 1
-                and isinstance(player, dict)
-                and player.get("cards_played_this_turn") is not None
-            ):
-                try:
-                    return max(0, int(player["cards_played_this_turn"]))
-                except Exception:
-                    pass
+            # Live STS2_MCP (DisplayAmount=0 at turn start) and headless sts2-cli (amount=1)
+            # can both emit static template text ("receives 10% more damage") while
+            # player['cards_played_this_turn'] tracks exact card plays this turn.
+            is_static_slow_tpl = desc_stacks == 1 and (
+                int(amt or 0) in (0, 1)
+                or "whenever you play a card" in desc.lower()
+            )
+            if is_static_slow_tpl:
+                if isinstance(player, dict) and player.get("cards_played_this_turn") is not None:
+                    try:
+                        return max(0, int(player["cards_played_this_turn"]))
+                    except Exception:
+                        pass
+                if int(amt or 0) == 0:
+                    return 0
             return desc_stacks
     if amt is not None and amt >= 10 and (amt % 10 == 0):
         return amt // 10
@@ -3252,14 +3255,44 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
     cid_up = str((card_or_pot or {}).get("id") or "").upper()
     card_type = str((card_or_pot or {}).get("type") or "")
     play_cost = (card_or_pot or {}).get("cost")
+    if isinstance(play_cost, (int, float)) and not isinstance(play_cost, bool):
+        num_play_cost = max(0, int(play_cost))
+    elif isinstance(play_cost, str) and play_cost.isdigit():
+        num_play_cost = max(0, int(play_cost))
+    else:
+        num_play_cost = 0
     expects_energy_spend = (
         action_kind == "play_card"
         and prev["energy"] is not None
-        and (
-            (isinstance(play_cost, (int, float)) and not isinstance(play_cost, bool) and play_cost >= 1)
-            or (isinstance(play_cost, str) and play_cost.isdigit() and int(play_cost) >= 1)
-        )
+        and num_play_cost >= 1
     )
+    expects_energy_gain = False
+    if (
+        action_kind == "play_card"
+        and prev["energy"] is not None
+        and _is_unconditional_instant_energy_card(card_or_pot or {}, desc_low)
+    ):
+        _c_upg_w = bool((card_or_pot or {}).get("is_upgraded")) or "+" in str((card_or_pot or {}).get("name") or "")
+        _m_eg_w = re.search(r"\bgain\s+(\d+)(?:\s+energy\b|\s*\[[^\]]*energy)", desc_low)
+        _m_egi_w = re.search(r"\bgain\s+((?:\[(?:[a-z_]*_)?energy[^\]]*\]\s*(?:(?:,|and)\s*)?)+)", desc_low)
+        _e_ic_w = len(re.findall(r"\[(?:[a-z_]*_)?energy[^\]]*\]", _m_egi_w.group(1))) if _m_egi_w else 0
+        if _m_eg_w:
+            _est_e_gain = int(_m_eg_w.group(1))
+        elif _e_ic_w > 0:
+            _est_e_gain = _e_ic_w
+        elif "DOUBLE_ENERGY" in cid_up:
+            _est_e_gain = max(0, int(prev["energy"]) - num_play_cost)
+        elif cid_up in ("FORGOTTEN_RITUAL", "NEUROSURGE"):
+            _est_e_gain = 4 if _c_upg_w else 3
+        elif cid_up in ("TURBO", "BLOODLETTING", "ALIGNMENT", "OFFERING", "LUMINESCE"):
+            _est_e_gain = 2
+        elif cid_up in ("ADRENALINE", "BIG_BANG", "WISP"):
+            _est_e_gain = 2 if (cid_up == "ADRENALINE" and _c_upg_w) else 1
+        elif cid_up == "BORROWED_TIME":
+            _est_e_gain = 6 if _c_upg_w else 4
+        else:
+            _est_e_gain = 0
+        expects_energy_gain = _est_e_gain > num_play_cost
     is_aoe = action_kind == "play_card" and (
         (card_or_pot or {}).get("target_type") == "AllEnemies" or "all enemies" in desc_low
     )
@@ -3298,7 +3331,7 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
             ("THORN" in sid or "SPIKE" in sid) and amt > 0
             for sid, amt in prev_enemies_by_id[target_key][3]
         )
-    wait_timeout = max(float(timeout), 1.05) if (is_aoe or expects_hand_add) else float(timeout)
+    wait_timeout = max(float(timeout), 1.05) if (is_aoe or expects_hand_add or expects_energy_gain) else float(timeout)
     started = time.monotonic()
     time.sleep(0.10)
     while time.monotonic() - started < wait_timeout:
@@ -3366,6 +3399,14 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                     or stype_changed
                     or elapsed >= 0.85
                 )
+                energy_gain_ready = (
+                    prev["energy"] is None
+                    or current["energy"] is None
+                    or current["energy"] > prev["energy"]
+                    or modal_opened
+                    or stype_changed
+                    or elapsed >= 0.85
+                )
                 if expects_attack_hit:
                     cur_enemies_by_id = {e[0]: e for e in current["enemies"] if e[0] is not None}
                     target_ready = (
@@ -3398,7 +3439,8 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                     and (not expects_hand_add or hand_add_ready)
                     and (not expects_attack_hit or attack_ready)
                     and (not expects_energy_spend or energy_ready)
-                    and (expects_block or expects_modal or expects_draw or expects_hand_add or expects_attack_hit or current != prev)
+                    and (not expects_energy_gain or energy_gain_ready)
+                    and (expects_block or expects_modal or expects_draw or expects_hand_add or expects_attack_hit or expects_energy_gain or current != prev)
                 ):
                     return
             elif action_kind == "use_potion":
@@ -6718,6 +6760,48 @@ def _decide_combat_potions(
                 )
                 if not has_high_cost_in_hand and not is_emergency:
                     continue
+
+            # Snecko Oil (cost-randomizing Draw 7, q=20): high-variance RNG potion; never dump via
+            # proactive_low_tier in routine hallway fights or with NO_DRAW / near-full hand.
+            is_snecko_oil = "SNECKO_OIL" in pid_up or "snecko oil" in pname
+            if is_snecko_oil:
+                if get_player_status_amount(player, "NO_DRAW") > 0:
+                    continue
+                if len(hand) >= 7 and not is_strict_lethal_incoming:
+                    continue
+                if not is_emergency:
+                    if is_high_stakes:
+                        if not ((round_num <= 2 and energy >= 2 and len(hand) <= 5) or (effective_unblocked_after_hand >= 12 and len(hand) <= 5)):
+                            continue
+                    elif not (potions_full and effective_unblocked_after_hand >= 14 and len(hand) <= 4):
+                        continue
+
+            # Stable Serum ("Retain your Hand for 2 turns", q=64): zero immediate block this turn,
+            # so never burn on strict lethal incoming, when hand lacks retainable cards, or as a
+            # routine hallway panic spend at 0 energy.
+            is_stable_serum = (
+                "STABLE_SERUM" in pid_up
+                or "stable serum" in pname
+                or "retain your hand" in pdesc
+            )
+            if is_stable_serum:
+                if is_strict_lethal_incoming:
+                    continue
+                retainable_cards = sum(
+                    1
+                    for c in hand
+                    if isinstance(c, dict)
+                    and not is_status_or_curse_id(c.get("id", ""), c.get("type", ""))
+                    and "retain" not in str(c.get("description") or "").lower()
+                )
+                if retainable_cards < 2:
+                    continue
+                if is_high_stakes:
+                    if not ((round_num <= 2 and energy <= 1) or (potions_full and retainable_cards >= 3)):
+                        continue
+                else:
+                    if not (potions_full and retainable_cards >= 3):
+                        continue
 
             # Single-hit damage potions: never throw into active SLIPPERY (capped to 1 HP damage)!
             is_single_hit_dmg_pot = (
@@ -11656,6 +11740,31 @@ def _beam_search_best_turn_action_impl(
                                         if re.search(_wv_re, _dk) and not re.search(_wv_re, _d0):
                                             _rr_flipped = False
                                             _rr_idx = 0
+                    # Deterministic CONQUEROR -> SOVEREIGN_BLADE guard (v3 checkpoints lack dynamic Conqueror/Blade features)
+                    if _rr_flipped:
+                        _conq_ids = {
+                            str(hen.get("entity_id") or hen.get("id") or "")
+                            for hen in (alive_enemies or [])
+                            if get_enemy_status_amount(hen, "CONQUEROR") > 0
+                        }
+                        if _conq_ids:
+                            _c0_nd = _ranked_fa[0]
+                            _ck_nd = _ranked_fa[_rr_idx]
+                            _fc0 = _c0_nd.get("first_card") or {}
+                            _fck = _ck_nd.get("first_card") or {}
+                            _tgt0 = str(_c0_nd.get("first_target") or "")
+                            _tgtk = str(_ck_nd.get("first_target") or "")
+                            _c0_sb_on_conq = (
+                                _norm_card_id(_fc0.get("id")) == "SOVEREIGN_BLADE"
+                                and _tgt0 in _conq_ids
+                            )
+                            _ck_sb_on_conq = (
+                                _norm_card_id(_fck.get("id")) == "SOVEREIGN_BLADE"
+                                and _tgtk in _conq_ids
+                            )
+                            if _c0_sb_on_conq and (not _ck_sb_on_conq) and int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0):
+                                _rr_flipped = False
+                                _rr_idx = 0
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
                     _crn_diag = {
                         "applied": True,

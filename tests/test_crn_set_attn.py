@@ -185,7 +185,9 @@ def _make_synthetic_artifact(
     w["skip_win_w"] = _vec(4, scale=0.05)
     w["skip_hp_w"] = _vec(4, scale=0.2)
 
-    if schema_ver == 3:
+    if schema_ver == 4:
+        sname, sver_str = sa.SCHEMA_NAME_V4, sa.SCHEMA_VERSION_V4
+    elif schema_ver == 3:
         sname, sver_str = sa.SCHEMA_NAME_V3, sa.SCHEMA_VERSION_V3
     elif schema_ver == 2:
         sname, sver_str = sa.SCHEMA_NAME_V2, sa.SCHEMA_VERSION_V2
@@ -678,6 +680,108 @@ class TestCrnSetAttn(unittest.TestCase):
                 energy=1.0, stars=0.0, obs_state=pw_obs,
             )
             self.assertEqual(chosen_idx, 0)
+
+    def test_schema_v4_star_cost_hits_conqueror_and_sovereign_blade(self):
+        import math
+        dims4 = sa.schema_dims(4)
+        self.assertEqual(dims4["ctx"], 98)
+        self.assertEqual(dims4["hand"], 92)
+        self.assertEqual(dims4["pile"], 77)
+        self.assertEqual(dims4["enemy"], 47)
+        self.assertEqual(dims4["act"], 42)
+        hashes = {sa.compute_schema_hash(v) for v in (1, 2, 3, 4)}
+        self.assertEqual(len(hashes), 4)
+
+        hand = [
+            {
+                "index": 0, "id": "SOVEREIGN_BLADE", "name": "Sovereign Blade", "type": "Attack",
+                "cost": "2", "can_play": True, "target_type": "AnyEnemy",
+                "description": "Retain. Deal 40 damage.",
+            },
+            {
+                "index": 1, "id": "FALLING_STAR", "name": "Falling Star", "type": "Attack",
+                "cost": "0", "star_cost": "2", "can_play": True, "target_type": "AnyEnemy",
+                "description": "Deal 8 damage. Apply 1 Weak. Apply 1 Vulnerable.",
+            },
+            {
+                "index": 2, "id": "CONQUEROR", "name": "Conqueror", "type": "Skill",
+                "cost": "1", "can_play": True, "target_type": "AnyEnemy",
+                "description": "Forge 3. Sovereign Blade deals double damage to the enemy this turn.",
+            },
+            {
+                "index": 3, "id": "SOLAR_STRIKE", "name": "Solar Strike", "type": "Attack",
+                "cost": "1", "star_cost": "X", "can_play": True, "target_type": "AnyEnemy",
+                "description": "Deal 4 damage 3 times.",
+            },
+        ]
+        obs = {
+            "state_type": "elite",
+            "run": {"act": 1, "floor": 8, "build_id": "v0.115.0"},
+            "battle": {
+                "round": 2,
+                "enemies": [{
+                    "index": 0, "entity_id": "BYGONE_EFFIGY_0", "id": "BYGONE_EFFIGY",
+                    "hp": 100, "max_hp": 130, "block": 0,
+                    "intents": [{"type": "Attack", "label": "18"}],
+                    "status": [{"id": "CONQUEROR_POWER", "amount": 1}],
+                }],
+            },
+            "player": {
+                "character": "The Regent", "character_id": "REGENT",
+                "hp": 49, "max_hp": 75, "block": 0, "energy": 2, "max_energy": 3, "stars": 1,
+                "hand": hand,
+                "draw_pile": [{"id": "FALLING_STAR", "cost": "0", "star_cost": "2", "type": "Attack"}],
+                "discard_pile": [], "exhaust_pile": [], "relics": [], "potions": [], "status": [],
+            },
+        }
+        cands = [
+            {"card_index": 0, "card_id": "SOVEREIGN_BLADE", "cost": "2", "card_type": "Attack", "target_type": "AnyEnemy", "target": "BYGONE_EFFIGY_0", "beam_score": 100.0, "est_unblk": 0},
+            {"card_index": 1, "card_id": "FALLING_STAR", "cost": "0", "star_cost": "2", "card_type": "Attack", "target_type": "AnyEnemy", "target": "BYGONE_EFFIGY_0", "beam_score": 50.0, "est_unblk": 0},
+            {"card_index": 2, "card_id": "CONQUEROR", "cost": "1", "card_type": "Skill", "target_type": "AnyEnemy", "target": "BYGONE_EFFIGY_0", "beam_score": 20.0, "est_unblk": 0},
+        ]
+        enc4 = sa.encode_decision_state(obs, cands, schema_ver=4, power_vocab={"CONQUEROR": 0})
+        # CTX v4 tail: [has_conq, conq_amt, has_sb, sb_live_dmg]
+        self.assertEqual(len(enc4["ctx"]), 98)
+        self.assertEqual(enc4["ctx"][94], 1.0)
+        self.assertAlmostEqual(enc4["ctx"][95], 0.5, places=6)
+        self.assertEqual(enc4["ctx"][96], 1.0)
+        self.assertAlmostEqual(enc4["ctx"][97], math.log1p(40.0) / 4.0, places=6)
+        # HAND v4 tail: [sc_norm, sc_has, sc_x, star_aff, both_aff, hc_norm, is_sb]
+        self.assertEqual(len(enc4["hand"][0]), 92)
+        self.assertEqual(enc4["hand"][0][91], 1.0)  # SOVEREIGN_BLADE flag
+        self.assertAlmostEqual(enc4["hand"][1][85], 0.5, places=6)  # star_cost 2/4
+        self.assertEqual(enc4["hand"][1][86], 1.0)  # has star_cost
+        self.assertEqual(enc4["hand"][1][87], 0.0)  # not X
+        self.assertEqual(enc4["hand"][1][88], 0.0)  # stars=1 < star_cost=2 -> unaffordable!
+        self.assertEqual(enc4["hand"][1][89], 0.0)  # both_affordable = 0
+        self.assertEqual(enc4["hand"][3][87], 1.0)  # X star cost
+        self.assertAlmostEqual(enc4["hand"][3][90], 3.0 / 5.0, places=6)  # 3 hits
+        # PILE v4 tail: [sc_norm, sc_has, sc_x]
+        self.assertEqual(len(enc4["draw"][0]), 77)
+        self.assertAlmostEqual(enc4["draw"][0][74], 0.5, places=6)
+        self.assertEqual(enc4["draw"][0][75], 1.0)
+        # ENEMY v4 tail: [conq_active, conq_amt]
+        self.assertEqual(len(enc4["enemies"][0]), 47)
+        self.assertEqual(enc4["enemies"][0][45], 1.0)
+        self.assertAlmostEqual(enc4["enemies"][0][46], 0.5, places=6)
+        # ACT v4 tail: [cand_sc_norm, cand_hc_norm, cand_sb_x_conq, cand_is_conq]
+        self.assertEqual(len(enc4["cand_feats"][0]), 42)
+        self.assertEqual(enc4["cand_feats"][0][40], 1.0)  # Sovereign Blade into Conqueror enemy
+        self.assertAlmostEqual(enc4["cand_feats"][1][38], 0.5, places=6)  # Falling Star 2/4
+        self.assertEqual(enc4["cand_feats"][2][41], 1.0)  # Conqueror card
+
+        # Artifact round-trip load via crn_reranker.build_crn_reranker
+        art_v4 = _make_synthetic_artifact(schema_ver=4, eb_only=True, tau=0.05)
+        mdl_v4 = cr.build_crn_reranker(art_v4)
+        self.assertEqual(mdl_v4.schema_ver, 4)
+        dw, dh = mdl_v4.predict_all_deltas(obs, cands, room_type="elite", act=1, round_num=2)
+        self.assertEqual(len(dw), 3)
+        self.assertEqual(len(dh), 3)
+        self.assertEqual(dw[0], 0.0)
+        self.assertEqual(dh[0], 0.0)
+        # Verify v3 default artifact remains unchanged (schema_ver=3)
+        art_v3 = _make_synthetic_artifact(schema_ver=3)
+        self.assertEqual(cr.build_crn_reranker(art_v3).schema_ver, 3)
 
 
 if __name__ == "__main__":

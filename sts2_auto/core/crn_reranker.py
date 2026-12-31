@@ -1065,7 +1065,7 @@ def build_crn_reranker(artifact: Dict[str, Any]) -> Any:
         return CrnPairwiseGbdtReranker(artifact)
     if schema == "crn_pairwise_twohead_gbdt_v1":
         return CrnPairwiseTwoHeadGbdtReranker(artifact)
-    if schema in ("crn_pairwise_set_attn_v1", "crn_pairwise_set_attn_v2", "crn_pairwise_set_attn_v3"):
+    if schema in ("crn_pairwise_set_attn_v1", "crn_pairwise_set_attn_v2", "crn_pairwise_set_attn_v3", "crn_pairwise_set_attn_v4"):
         from .crn_set_attn import CrnPairwiseSetAttnReranker
         return CrnPairwiseSetAttnReranker(artifact)
     if schema == "crn_pairwise_blend_v1":

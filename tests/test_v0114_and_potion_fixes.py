@@ -1870,6 +1870,143 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         _wait_for_live_state_after_action(th_before, "play_card", strike_card, timeout=0.95, poll_interval=0.01, api_get_fn=_th_get, target_id="TOADPOLE_0")
         self.assertEqual(th_calls[0], 2)
 
+    def test_regent_luminesce_slow_conqueror_guard_and_potion_gates(self):
+        """
+        Regressions from Regent A10 (1XYVNSHAV3VX), Silent A10 (ND496LDRRH5N, K34QV1NVYH3Q):
+        1) 0-cost Luminesce waits until player energy increases (0 -> 2) before returning;
+        2) Static SlowPower template with DisplayAmount=0 at turn start returns 0 stacks (not 1),
+           preventing Bygone Effigy R5 false Venerate KNAPSACK LETHAL;
+        3) Deterministic Conqueror -> Sovereign Blade CRN guard blocks equal/worse overrides;
+        4) Normal-combat Snecko Oil (q=20) and Stable Serum (q=64, Energy 0) are not wasted.
+        """
+        from unittest.mock import patch
+        from sts2_auto.core import combat_engine as ce
+        from sts2_auto.core.combat_engine import _wait_for_live_state_after_action, beam_search_best_turn_action, get_enemy_slow_stacks, solve_lethal_knapsack
+
+        # 1) Luminesce waits for energy gain 0 -> 2
+        lum = _make_card("LUMINESCE", "Luminesce", ctype="Skill", cost=0, desc="Retain. Gain [colorless_energy_icon.png][colorless_energy_icon.png]. Exhaust.", idx=0, target_type="Self")
+        glit = _make_card("GLITTERSTREAM", "Glitterstream", ctype="Skill", cost=2, desc="Gain 11 Block.", idx=1, target_type="Self")
+        ent = _make_enemy("ENTOMANCER_0", "Entomancer", 140, 140, dmg=16)
+        lum_before = {
+            "state_type": "elite",
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [ent]},
+            "player": {"hp": 59, "max_hp": 75, "block": 0, "energy": 0, "stars": 5, "hand": [lum, glit]},
+        }
+        polls_lum = iter([
+            # Poll 1: Luminesce left hand, energy still stale at 0
+            {"state_type": "elite", "battle": {"round": 1, "is_play_phase": True, "enemies": [ent]}, "player": {"hp": 59, "max_hp": 75, "block": 0, "energy": 0, "stars": 5, "hand": [glit]}},
+            # Poll 2: Energy ticked to 2
+            {"state_type": "elite", "battle": {"round": 1, "is_play_phase": True, "enemies": [ent]}, "player": {"hp": 59, "max_hp": 75, "block": 0, "energy": 2, "stars": 5, "hand": [glit]}},
+        ])
+        lum_calls = [0]
+
+        def _lum_get():
+            lum_calls[0] += 1
+            return next(polls_lum)
+
+        _wait_for_live_state_after_action(lum_before, "play_card", lum, timeout=0.95, poll_interval=0.01, api_get_fn=_lum_get)
+        self.assertEqual(lum_calls[0], 2)
+
+        # 2) Live SlowPower DisplayAmount=0 with static "10% more damage" text returns 0 stacks
+        effigy_s0 = _make_enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", 67, 130, dmg=18,
+            statuses=[
+                {"id": "VULNERABLE_POWER", "name": "Vulnerable", "amount": 2},
+                {"id": "SLOW_POWER", "name": "Slow", "amount": 0, "description": "Whenever you play a card this turn, the enemy receives 10% more damage from Attacks this turn."},
+            ],
+        )
+        self.assertEqual(get_enemy_slow_stacks(effigy_s0, player={"cards_played_this_turn": 0}), 0)
+        self.assertEqual(get_enemy_slow_stacks(effigy_s0, player={}), 0)
+        self.assertEqual(get_enemy_slow_stacks(effigy_s0, player={"cards_played_this_turn": 1}), 1)
+        ven = _make_card("VENERATE", "Venerate", ctype="Skill", cost=1, desc="Gain [star_icon.png][star_icon.png].", idx=0, target_type="Self")
+        sb = _make_card("SOVEREIGN_BLADE", "Sovereign Blade", ctype="Attack", cost=2, desc="Retain. Deal 40 damage.", idx=1, target_type="AnyEnemy")
+        is_l, l_card, l_dmg, _, _ = solve_lethal_knapsack([ven, sb], 3, 3, effigy_s0, player={"hp": 23, "block": 0, "stars": 3, "cards_played_this_turn": 0, "status": []})
+        self.assertFalse(is_l, f"Expected non-lethal (40*1.5*1.1=66 < 67), got {(is_l, l_card, l_dmg)}")
+
+        # 3) Deterministic Conqueror -> Sovereign Blade guard blocks equal/worse CRN overrides
+        effigy_conq = _make_enemy(
+            "BYGONE_EFFIGY_0", "Bygone Effigy", 100, 130, dmg=0,
+            statuses=[{"id": "CONQUEROR_POWER", "name": "Conqueror", "amount": 1}],
+        )
+        sol = _make_card("SOLAR_STRIKE", "Solar Strike", ctype="Attack", cost=1, desc="Deal 9 damage. Gain [star_icon.png].", idx=0, target_type="AnyEnemy")
+        sb2 = _make_card("SOVEREIGN_BLADE", "Sovereign Blade", ctype="Attack", cost=2, desc="Retain. Deal 25 damage.", idx=1, target_type="AnyEnemy")
+
+        class _FlipAwayFromSB:
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            trees = None
+
+            def pick_best_index(self, candidates, **kwargs):
+                for idx, cd in enumerate(candidates):
+                    if cd.get("card_id") != "SOVEREIGN_BLADE":
+                        return idx, 3.0
+                return 0, 0.0
+
+        conq_state = {
+            "state_type": "elite",
+            "run": {"act": 1, "floor": 8},
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [effigy_conq]},
+            "player": {"character": "The Regent", "character_id": "REGENT", "hp": 49, "max_hp": 75, "block": 0, "energy": 2, "stars": 3, "hand": [sol, sb2], "status": []},
+        }
+        details = {}
+        with patch("sts2_auto.core.crn_reranker.load_active_crn_reranker", return_value=_FlipAwayFromSB()):
+            best_c, _, _, _, _ = beam_search_best_turn_action(
+                hand=[sol, sb2], energy=2, stars=3,
+                player=conq_state["player"], alive_enemies=[effigy_conq],
+                enemy_threats={"BYGONE_EFFIGY_0": 0},
+                enemy_priority_fn=lambda e: 0.0, is_minion_fn=lambda e: False,
+                effective_block=0, hand_status_dmg=0, orbs=[], orb_empty_slots=0,
+                round_num=2, is_dps_race=True, has_enrage=False, acceptable_chip=0,
+                has_fogmog_alive=False, session_cache=None, state_bucket="test",
+                combat_state=conq_state, _out_details=details,
+            )
+        self.assertIsNotNone(best_c)
+        self.assertEqual(best_c.get("id"), "SOVEREIGN_BLADE")
+        self.assertFalse(details.get("crn_diag", {}).get("flipped"))
+
+        # 4) Normal-combat potion gates block Snecko Oil (Gremlin Merc R2) and Stable Serum (Inklet R1, Energy 0)
+        reset_run_history()
+        snecko_pot = {"slot": 0, "id": "SNECKO_OIL", "name": "Snecko Oil", "description": "Draw 7 cards. Randomize the cost of cards in your Hand this turn.", "can_use_in_combat": True, "target_type": "Self"}
+        sn_posted = []
+        handle_combat(
+            {
+                "state_type": "monster", "floor": 4,
+                "battle": {"round": 2, "is_play_phase": True, "enemies": [_make_enemy("GREMLIN_MERC_0", "Gremlin Merc", 42, 50, dmg=14)]},
+                "player": {
+                    "character": "The Silent", "hp": 38, "max_hp": 70, "block": 0, "energy": 3,
+                    "potions": [snecko_pot],
+                    "hand": [
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self"),
+                        _make_card("STRIKE_SILENT", "Strike", ctype="Attack", cost=1, desc="Deal 6 damage.", idx=1, target_type="AnyEnemy"),
+                    ],
+                },
+            },
+            api_post_fn=lambda p: (sn_posted.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=True,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in sn_posted))
+
+        reset_run_history()
+        serum_pot = {"slot": 0, "id": "STABLE_SERUM", "name": "Stable Serum", "description": "Retain your Hand for 2 turns.", "can_use_in_combat": True, "target_type": "Self"}
+        sr_posted = []
+        handle_combat(
+            {
+                "state_type": "monster", "floor": 5,
+                "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("INKLET_0", "Inklet", 30, 30, dmg=13)]},
+                "player": {
+                    "character": "The Silent", "hp": 27, "max_hp": 70, "block": 0, "energy": 0,
+                    "potions": [serum_pot],
+                    "hand": [
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=0, target_type="Self"),
+                        _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self"),
+                    ],
+                },
+            },
+            api_post_fn=lambda p: (sr_posted.append(p), {"status": "ok"})[1],
+            allow_proactive_potions=True,
+        )
+        self.assertFalse(any(p.get("action") == "use_potion" for p in sr_posted))
+
 
 
 

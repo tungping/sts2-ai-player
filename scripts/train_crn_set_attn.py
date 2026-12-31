@@ -913,7 +913,7 @@ def main() -> int:
     ap.add_argument("--labels", nargs="+", required=True)
     ap.add_argument("--cache-pt", default="", help="Optional path to cache pre-encoded dataset")
     ap.add_argument("--build-id", default="v0.115.0")
-    ap.add_argument("--schema-ver", type=int, choices=(1, 2), default=1)
+    ap.add_argument("--schema-ver", type=int, choices=(1, 2, 3, 4), default=1)
     ap.add_argument("--rooms", default="elite,boss")
     ap.add_argument("--d-model", type=int, default=48)
     ap.add_argument("--n-heads", type=int, default=4)
@@ -1078,7 +1078,9 @@ def main() -> int:
         "best_eps": best_eps,
     }
     sver = int(args.schema_ver)
-    if sver == 3:
+    if sver == 4:
+        sname, sver_str = sa.SCHEMA_NAME_V4, sa.SCHEMA_VERSION_V4
+    elif sver == 3:
         sname, sver_str = sa.SCHEMA_NAME_V3, sa.SCHEMA_VERSION_V3
     elif sver == 2:
         sname, sver_str = sa.SCHEMA_NAME_V2, sa.SCHEMA_VERSION_V2
