@@ -159,7 +159,7 @@ class TestCrnReranker(unittest.TestCase):
         idx_s, _ = mdl.pick_best_index(cands, hand=hand, hp_before=2, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
         self.assertEqual(idx_s, 0)
 
-        # Shipped default artifact loads cleanly as R26 variance-matched R24 + Set-Attention v3 (d64+d96) blend (eb_only=True, top_k=8)
+        # Shipped default artifact loads cleanly as R27 variance-matched R24 + Set-Attention v3 (d64_L3+d96_L4) blend (eb_only=True, top_k=10)
         cr._CACHE.clear()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
@@ -167,7 +167,7 @@ class TestCrnReranker(unittest.TestCase):
             default_mdl = cr.load_active_crn_reranker()
         self.assertIsInstance(default_mdl, cr.CrnPairwiseBlendReranker)
         self.assertTrue(default_mdl.eb_only)
-        self.assertEqual(default_mdl.top_k, 8)
+        self.assertEqual(default_mdl.top_k, 10)
         self.assertTrue(default_mdl.allow_same_card_diff_target)
         from sts2_auto.core import crn_set_attn as sa
         self.assertIsInstance(default_mdl.models[0], sa.CrnPairwiseSetAttnReranker)
@@ -303,10 +303,13 @@ class TestCrnReranker(unittest.TestCase):
         f_obs = cr.extract_obs_v3_features(c0, ck, hand_by_idx=h_obs, obs_state=obs, hp_before=50)
         self.assertEqual(len(f_live), len(cr.build_obs_v3_feature_names()))
         self.assertEqual(f_live, f_obs)
-        # Default promoted R22 blend bundle loads cleanly (Set-Attention + obs_v3 GBDT matching feature count)
+        # Default promoted R27 blend bundle loads cleanly (4 components: R24 SA + obs_v3 GBDT + R27 d64_L3/d96_L4)
         art_path = os.path.join(PROJECT_DIR, "sts2_auto", "data", "crn_reranker_v0.115.0.json")
         mdl = cr.load_crn_reranker_from_file(art_path)
         self.assertIsInstance(mdl, cr.CrnPairwiseBlendReranker)
+        self.assertEqual(len(mdl.models), 4)
+        self.assertEqual(mdl.top_k, 10)
+        self.assertTrue(getattr(mdl, "allow_same_card_diff_target", False))
         self.assertTrue(getattr(mdl, "needs_obs_state", False))
         self.assertTrue(getattr(mdl, "needs_turn_snapshot", False))
         gbdt = mdl.models[1]
