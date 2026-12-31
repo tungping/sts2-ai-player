@@ -336,7 +336,7 @@ public static partial class McpMod
         }
         catch { }
 
-        return "v0.113.1";
+        return "v0.115.0";
     }
 
     internal static List<NEventOptionButton> GetValidEventOptionButtons(NEventRoom uiRoom)

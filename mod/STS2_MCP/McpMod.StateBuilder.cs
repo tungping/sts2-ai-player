@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Runs;
+using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Entities.Save;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
@@ -1376,7 +1378,7 @@ public static partial class McpMod
         {
             if (creature.IsAlive)
             {
-                enemies.Add(BuildEnemyState(creature, entityCounts, combatState));
+                enemies.Add(BuildEnemyState(creature, entityCounts, combatState, enemies.Count));
                 continue;
             }
             GetStableEnemyEntityId(combatState, creature, entityCounts);
@@ -1511,11 +1513,12 @@ public static partial class McpMod
             catch { /* non-fatal during state transitions */ }
 
             // Hand
+            var aliveEnemies = CombatManager.Instance.DebugOnlyGetState()?.Enemies.Where(e => e.IsAlive).ToList();
             var hand = new List<Dictionary<string, object?>>();
             int cardIndex = 0;
             foreach (var card in combatState.Hand.Cards)
             {
-                hand.Add(BuildCardState(card, cardIndex));
+                hand.Add(BuildCardState(card, cardIndex, aliveEnemies));
                 cardIndex++;
             }
             state["hand"] = hand;
@@ -1591,6 +1594,8 @@ public static partial class McpMod
                 ["counter"] = relic.ShowCounter ? relic.DisplayAmount : null,
                 ["keywords"] = BuildHoverTips(relic.HoverTipsExcludingRelic)
             };
+            if (relic.IsUsedUp)
+                relicEntry["used_up"] = true;
             if (relic is Vambrace vambrace)
             {
                 var bgProp = typeof(Vambrace).GetProperty("BlockGainedThisCombat", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -1677,7 +1682,39 @@ public static partial class McpMod
         return info;
     }
 
-    private static Dictionary<string, object?> BuildCardState(CardModel card, int index)
+    private static object? ToStatNumber(decimal value)
+    {
+        if (value == decimal.Truncate(value) && value >= int.MinValue && value <= int.MaxValue)
+            return (int)value;
+        return (double)value;
+    }
+
+    private static Dictionary<string, object?> BuildCardStats(DynamicVarSet vars)
+    {
+        var stats = new Dictionary<string, object?>();
+        foreach (var kv in vars)
+        {
+            var dv = kv.Value;
+            if (dv is IfUpgradedVar || dv is StringVar || dv is BoolVar)
+                continue;
+            stats[kv.Key.ToLowerInvariant()] = ToStatNumber(dv.PreviewValue);
+        }
+        return stats;
+    }
+
+    private static int ExtractCardRepeat(DynamicVarSet vars)
+    {
+        foreach (var key in new[] { "CalculatedHits", "HitCount", "Repeat" })
+        {
+            if (vars.TryGetValue(key, out var dv) && dv.PreviewValue >= 1m && dv.PreviewValue <= int.MaxValue)
+            {
+                return (int)decimal.Truncate(dv.PreviewValue);
+            }
+        }
+        return 1;
+    }
+
+    private static Dictionary<string, object?> BuildCardState(CardModel card, int index, IReadOnlyList<Creature>? aliveEnemies = null)
     {
         bool canPlayResult = card.CanPlay(out var unplayableReason, out _);
 
@@ -1687,6 +1724,83 @@ public static partial class McpMod
         state["target_type"] = card.TargetType.ToString();
         state["can_play"] = canPlayResult && unplayableReason == UnplayableReason.None;
         state["unplayable_reason"] = (!canPlayResult || unplayableReason != UnplayableReason.None) ? unplayableReason.ToString() : null;
+
+        if (card.DynamicVars != null)
+        {
+            try
+            {
+                var baseVars = card.DynamicVars.Clone(card);
+                card.UpdateDynamicVarPreview(CardPreviewMode.Normal, null, baseVars);
+                var stats = BuildCardStats(baseVars);
+                if (stats.Count > 0)
+                    state["stats"] = stats;
+            }
+            catch { /* non-fatal during state transitions */ }
+
+            if (card.Type == CardType.Attack
+                && aliveEnemies != null
+                && aliveEnemies.Count > 0
+                && card.TargetType is TargetType.AnyEnemy or TargetType.AllEnemies or TargetType.RandomEnemy)
+            {
+                try
+                {
+                    var dbt = new List<Dictionary<string, object?>>();
+                    for (int t = 0; t < aliveEnemies.Count; t++)
+                    {
+                        var targetVars = card.DynamicVars.Clone(card);
+                        card.UpdateDynamicVarPreview(CardPreviewMode.Normal, aliveEnemies[t], targetVars);
+
+                        decimal rawDmg;
+                        if (targetVars.TryGetValue("CalculatedDamage", out var cdv))
+                            rawDmg = cdv.PreviewValue;
+                        else if (targetVars.TryGetValue("Damage", out var dv))
+                            rawDmg = dv.PreviewValue;
+                        else
+                            continue;
+
+                        int dmg = rawDmg <= 0m ? 0 : (rawDmg >= int.MaxValue ? int.MaxValue : (int)decimal.Truncate(rawDmg));
+                        int repeat = ExtractCardRepeat(targetVars);
+                        var row = new Dictionary<string, object?>
+                        {
+                            ["target_index"] = t,
+                            ["damage"] = dmg
+                        };
+                        if (repeat > 1)
+                        {
+                            row["repeat"] = repeat;
+                            row["total_damage"] = (long)dmg * repeat;
+                        }
+                        dbt.Add(row);
+                    }
+                    if (dbt.Count > 0)
+                        state["damage_by_target"] = dbt;
+                }
+                catch { /* non-fatal during state transitions */ }
+            }
+        }
+
+        if (card.IsMutable)
+        {
+            try
+            {
+                var props = card.ToSerializable()?.Props;
+                if (props?.ints is { Count: > 0 })
+                {
+                    var ints = new List<Dictionary<string, object?>>();
+                    foreach (var p in props.ints)
+                    {
+                        ints.Add(new Dictionary<string, object?>
+                        {
+                            ["name"] = p.name,
+                            ["value"] = p.value
+                        });
+                    }
+                    state["props"] = new Dictionary<string, object?> { ["ints"] = ints };
+                }
+            }
+            catch { /* non-fatal during state transitions */ }
+        }
+
         return state;
     }
 
@@ -1783,7 +1897,7 @@ public static partial class McpMod
         }
     }
 
-    private static Dictionary<string, object?> BuildEnemyState(Creature creature, Dictionary<string, int> entityCounts, ICombatState? combatState = null)
+    private static Dictionary<string, object?> BuildEnemyState(Creature creature, Dictionary<string, int> entityCounts, ICombatState? combatState = null, int? index = null)
     {
         var monster = creature.Monster;
         string entityId = GetStableEnemyEntityId(combatState, creature, entityCounts);
@@ -1798,6 +1912,10 @@ public static partial class McpMod
             ["block"] = creature.Block,
             ["status"] = BuildPowersState(creature)
         };
+        if (index.HasValue)
+            state["index"] = index.Value;
+        if (creature.IsSecondaryEnemy || creature.Powers.Any(p => p is MinionPower))
+            state["is_minion"] = true;
 
         // Intents
         bool hasDeathBlowIntent = false;

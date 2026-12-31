@@ -108,7 +108,7 @@ python3 -u autoplay.py 10
 │   ├── AGENTS.md                            # 严格二代机制范围、实机异常与 Bug 交接闭环规范
 │   └── skills/sts2-climb/SKILL.md           # Agent 爬塔协程、JIT 标量量纲锚点、分幕瘦身与战败复盘规范
 ├── mod/
-│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建含卡牌 pool/is_colorless、只读怪物意图/遭遇池暴露与动作执行；含 McpMod.MonsterModel.cs）
+│   └── STS2_MCP/                            # C# 游戏模组源码（HTTP 服务器、状态构建含卡牌 `pool`/`is_colorless`/`stats`/`damage_by_target`/`props`、遗物 `used_up`、敌人 `index`/`is_minion`、只读怪物意图/遭遇池暴露与动作执行；含 `McpMod.MonsterModel.cs`；回退版本 `v0.115.0`）
 ├── sts2_auto/                               # 模块化核心引擎包 (v2.7.0, 对齐游戏 v0.115.0)
 │   ├── __init__.py
 │   ├── config.py                            # 全局路径配置与 STS2 基础常量

@@ -289,7 +289,7 @@ public static partial class McpMod
         {
             if (creature.IsAlive)
             {
-                enemies.Add(BuildEnemyState(creature, entityCounts, combatState));
+                enemies.Add(BuildEnemyState(creature, entityCounts, combatState, enemies.Count));
                 continue;
             }
             GetStableEnemyEntityId(combatState, creature, entityCounts);
