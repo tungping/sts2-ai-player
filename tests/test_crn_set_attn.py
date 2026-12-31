@@ -783,6 +783,74 @@ class TestCrnSetAttn(unittest.TestCase):
         art_v3 = _make_synthetic_artifact(schema_ver=3)
         self.assertEqual(cr.build_crn_reranker(art_v3).schema_ver, 3)
 
+    def test_audit_batch1_batch2_crn_parity_and_clamping(self):
+        # 1) Offline r28 hitcount fields + non-attack "twice"/"repeat" guards
+        self.assertEqual(sa._parse_card_hit_count({"type": "Attack", "stats": {"calculatedhits": 4}}), 4.0)
+        self.assertEqual(sa._parse_card_hit_count({"type": "Attack", "stats": {"hitcount": 3}}), 3.0)
+        self.assertEqual(sa._parse_card_hit_count({"type": "Attack", "stats": {}, "damage_by_target": [{"repeat": 5}]}), 5.0)
+        self.assertEqual(sa._parse_card_hit_count({"type": "Attack", "stats": {"violencehits": 3}}), 3.0)
+        self.assertEqual(sa._parse_card_hit_count({"type": "Power", "stats": {"repeat": 3}}), 0.0)
+        self.assertEqual(sa._parse_card_hit_count({"type": "Skill", "description": "Gain 2 Block 3 times."}), 0.0)
+        self.assertEqual(sa._parse_card_hit_count({"type": "Skill", "description": "Draw twice."}), 0.0)
+        # 2) parse_card_desc_dmg_blk handles twice / thrice
+        self.assertEqual(sa.parse_card_desc_dmg_blk({"description": "Deal 4 damage twice. Gain 3 Block."}), (8.0, 3.0))
+        self.assertEqual(sa.parse_card_desc_dmg_blk({"description": "Deal 5 damage thrice."}), (15.0, None))
+        # 3) Explicit calculateddamage/calculatedblock == 0 must not fall back to base damage/block
+        c_calc0 = {"stats": {"damage": 12, "calculateddamage": 0, "block": 9, "calculatedblock": 0}}
+        self.assertEqual(sa._card_live_dmg_range_blk(c_calc0), (0.0, 0.0, 0.0))
+        self.assertEqual(sa._card_target_dmg(c_calc0, 0), 0.0)
+        self.assertEqual(cr._card_live_dmg_blk(c_calc0, 0), (0.0, 0.0))
+        # 4) Live SlowPower DisplayAmount=0 encodes as present (1.0) in v3/v4, and v2 clamps 999,999,999 HP
+        obs_wf = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48, "build_id": "v0.115.0"},
+            "battle": {
+                "round": 3,
+                "enemies": [{
+                    "index": 0, "entity_id": "WATERFALL_GIANT_0", "id": "WATERFALL_GIANT",
+                    "hp": 999999999, "max_hp": 999999999, "block": 0,
+                    "intents": [{"type": "Attack", "label": "10"}],
+                    "status": [{"id": "SLOW_POWER", "amount": 0}],
+                }],
+            },
+            "player": {
+                "character": "The Silent", "character_id": "SILENT",
+                "hp": 40, "max_hp": 70, "block": 0, "energy": 3, "max_energy": 3, "stars": 0,
+                "hand": [{"index": 0, "id": "STRIKE_SILENT", "type": "Attack", "cost": "1", "is_upgraded": False, "can_play": True, "target_type": "AnyEnemy", "description": "Deal 6 damage."}],
+                "draw_pile": [], "discard_pile": [], "exhaust_pile": [], "relics": [], "potions": [], "status": [],
+            },
+        }
+        cands_wf = [{"card_index": 0, "card_id": "STRIKE_SILENT", "cost": "1", "card_type": "Attack", "target_type": "AnyEnemy", "target": "WATERFALL_GIANT_0", "beam_score": 0.0, "est_unblk": 0}]
+        enc_v2 = sa.encode_decision_state(obs_wf, cands_wf, schema_ver=2, power_vocab={"SLOW": 0})
+        self.assertLessEqual(max(enc_v2["enemies"][0]), 50.0)
+        enc_v3 = sa.encode_decision_state(obs_wf, cands_wf, schema_ver=3, power_vocab={"SLOW": 0})
+        self.assertEqual(enc_v3["enemies"][0][42], 1.0)
+        # 5) Blend rejects NaN component scores and rejects zero_beam on GBDT
+        class _NanComp:
+            top_k = 5
+            needs_obs_state = False
+            needs_turn_snapshot = False
+            def score_all_candidates(self, cands, **kw):
+                return [0.0, float("nan")]
+        blend_nan = object.__new__(cr.CrnPairwiseBlendReranker)
+        blend_nan.weights = [1.0]
+        blend_nan.models = [_NanComp()]
+        blend_nan.zero_beam_flags = [False]
+        blend_nan.tau = 0.05
+        blend_nan.eb_only = True
+        blend_nan.top_k = 5
+        blend_nan.allow_same_card_diff_target = False
+        idx_nan, pred_nan = blend_nan.pick_best_index(
+            [{"card_index": 0, "card_id": "A", "est_unblk": 0}, {"card_index": 1, "card_id": "B", "est_unblk": 0}],
+            hand=[], hp_before=50, max_hp=70, rem_non_minion_hp=50, room_type="boss", act=3, round_num=1,
+        )
+        self.assertEqual((idx_nan, pred_nan), (0, 0.0))
+        with self.assertRaises(ValueError):
+            cr.CrnPairwiseBlendReranker({
+                "schema": "crn_pairwise_blend_v1",
+                "components": [{"weight": 1.0, "zero_beam": True, "model": {"schema": "crn_pairwise_ridge_v1", "feature_names": ["bias"], "weights": {"bias": 0.0}}}],
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

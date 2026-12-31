@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train a pure-JSON pairwise two-head Set-Attention CRN reranker (`crn_pairwise_set_attn_v1`).
+"""Train a pure-JSON pairwise two-head Set-Attention CRN reranker (`crn_pairwise_set_attn_v1`..`v4`).
 
 Designed for Colab GPU (T4/L4/A100) using PyTorch; exports a compact, zero-dependency JSON
 artifact loadable directly by `sts2_auto.core.crn_set_attn.CrnPairwiseSetAttnReranker`
@@ -134,12 +134,28 @@ def _build_or_load_encoded(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, int], Dict[str, int], Dict[str, int]]:
     sver = int(getattr(args, "schema_ver", 1))
     shash = sa.compute_schema_hash(sver)
+    label_sig = []
+    for lp in sorted(args.labels):
+        try:
+            st = os.stat(lp)
+            label_sig.append((os.path.basename(lp), st.st_size, int(st.st_mtime)))
+        except OSError:
+            label_sig.append((os.path.basename(lp), -1, -1))
+    cache_meta_sig = {
+        "schema_hash": shash,
+        "rooms": sorted(want_rooms),
+        "build_id": str(args.build_id),
+        "pow_min_freq": int(args.pow_min_freq),
+        "card_min_freq": int(args.card_min_freq),
+        "relic_min_freq": int(args.relic_min_freq),
+        "labels": label_sig,
+    }
     if args.cache_pt and os.path.isfile(args.cache_pt):
         print(f"[cache] loading pre-encoded dataset from {args.cache_pt}")
         blob = torch.load(args.cache_pt, map_location="cpu", weights_only=False)
-        if blob.get("schema_hash") == shash and blob.get("rooms") == sorted(want_rooms):
+        if blob.get("cache_meta_sig") == cache_meta_sig:
             return blob["enc_rows"], blob["meta"], blob["power_vocab"], blob["card_vocab"], blob["relic_vocab"]
-        print("[cache] schema/rooms mismatch, rebuilding...")
+        print("[cache] cache signature mismatch (schema/rooms/labels/build_id/min_freq), rebuilding...")
 
     t0 = time.time()
     rows = _load_rows(args.labels, want_rooms)
@@ -215,6 +231,7 @@ def _build_or_load_encoded(
             "schema_hash": shash,
             "schema_ver": sver,
             "rooms": sorted(want_rooms),
+            "cache_meta_sig": cache_meta_sig,
             "enc_rows": enc_rows,
             "meta": meta,
             "power_vocab": power_vocab,

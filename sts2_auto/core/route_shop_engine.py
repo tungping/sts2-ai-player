@@ -1467,7 +1467,10 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
                 return
 
             if act == "buy_potion" and step.get("replace_slot") is not None:
-                api_post({"action": "discard_potion", "slot": int(step["replace_slot"])})
+                d_res = api_post({"action": "discard_potion", "slot": int(step["replace_slot"])})
+                if isinstance(d_res, dict) and d_res.get("status") == "error":
+                    log(f"AI Shop Plan: discard_potion failed (slot {step['replace_slot']}): {d_res.get('error')}")
+                    return
                 if _should_sleep:
                     time.sleep(0.4)
 
@@ -1747,14 +1750,28 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         return
 
     # 2. CURSE REMOVAL PRIORITY: Always purge Curses (Clumsy, Injury, Regret, etc.) before buying normal cards/relics!
+    def _record_heuristic_shop_buy(it_obj, label_str: str, is_removal: bool = False):
+        shop_sum = run_history.get("shop_session_summary")
+        if not isinstance(shop_sum, dict) or shop_sum.get("floor") != shop_floor:
+            shop_sum = {"floor": shop_floor, "spent": 0, "bought": [], "removed": [], "expecting_removal": False}
+            run_history["shop_session_summary"] = shop_sum
+        price_val = int((it_obj or {}).get("price") or 0) if isinstance(it_obj, dict) else 0
+        shop_sum["spent"] = int(shop_sum.get("spent") or 0) + price_val
+        if is_removal:
+            shop_sum["expecting_removal"] = True
+        elif label_str:
+            shop_sum.setdefault("bought", []).append(str(label_str).strip())
+
     if removal_item and has_removable_curse:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
+        if isinstance(res, dict) and res.get("status") == "ok":
+            _record_heuristic_shop_buy(removal_item, "Card Removal", is_removal=True)
         log(f"Purchased priority card removal (Curse purge) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)
         return
 
-    floor_key = str(run_history.get("floor", 1))
+    floor_key = str(shop_floor)
     shop_cards_bought = run_history.setdefault("shop_cards_bought_on_floor", {})
     cards_bought_this_floor = shop_cards_bought.get(floor_key, 0)
     # Dynamic card buy threshold: floor goes up with deck size, and if already bought 1 card this shop, only God-tier (>=94) is allowed!
@@ -1765,6 +1782,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
+        if isinstance(res, dict) and res.get("status") == "ok":
+            _record_heuristic_shop_buy(best_relic, rname)
         log(f"Purchased high-tier relic: {rname} (score {best_relic_score}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)
@@ -1779,6 +1798,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             run_history["picked_cards"].append(c["name"])
             run_history["tracked_deck"].append(c)
             shop_cards_bought[floor_key] = cards_bought_this_floor + 1
+            _record_heuristic_shop_buy(it, c["name"])
         if _should_sleep:
             time.sleep(1.0)
         return
@@ -1792,6 +1812,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             run_history["picked_cards"].append(c["name"])
             run_history["tracked_deck"].append(c)
             shop_cards_bought[floor_key] = cards_bought_this_floor + 1
+            _record_heuristic_shop_buy(it, c["name"])
         if _should_sleep:
             time.sleep(1.0)
         return
@@ -1801,6 +1822,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
+        if isinstance(res, dict) and res.get("status") == "ok":
+            _record_heuristic_shop_buy(best_relic, rname)
         log(f"Purchased relic: {rname} (score {best_relic_score}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)
@@ -1813,6 +1836,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         or (rg_recommend_early_removal and len(basic_strikes) >= 1 and len(deck) >= 10)
     ):
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
+        if isinstance(res, dict) and res.get("status") == "ok":
+            _record_heuristic_shop_buy(removal_item, "Card Removal", is_removal=True)
         log(f"Purchased card removal (Strike thinning, strikes={len(basic_strikes)}, deck={len(deck)}, rg_early={rg_recommend_early_removal}) -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)
@@ -1827,6 +1852,7 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             run_history["picked_cards"].append(c["name"])
             run_history["tracked_deck"].append(c)
             shop_cards_bought[floor_key] = cards_bought_this_floor + 1
+            _record_heuristic_shop_buy(it, c["name"])
         if _should_sleep:
             time.sleep(1.0)
         return
@@ -1837,6 +1863,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
         pname = best_pot.get("potion_name") or best_pot.get("name", "Potion")
         if len(potions) < max_potions:
             res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
+            if isinstance(res, dict) and res.get("status") == "ok":
+                _record_heuristic_shop_buy(best_pot, pname)
             log(f"Purchased quality potion from shop: {pname} (q={best_pot_score}) -> {res.get('status')}")
             if _should_sleep:
                 time.sleep(1.0)
@@ -1845,10 +1873,15 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
             worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character))
             worst_q = evaluate_potion_quality(worst_pot, character)
             if best_pot_score >= worst_q + 20 and worst_q < 80:
-                api_post({"action": "discard_potion", "slot": worst_pot.get("slot", 0)})
+                d_res = api_post({"action": "discard_potion", "slot": worst_pot.get("slot", 0)})
+                if isinstance(d_res, dict) and d_res.get("status") == "error":
+                    log(f"Failed to discard potion '{worst_pot.get('name')}' before shop buy: {d_res.get('error')}")
+                    return
                 if _should_sleep:
                     time.sleep(0.4)
                 res = api_post({"action": "shop_purchase", "index": best_pot["index"]})
+                if isinstance(res, dict) and res.get("status") == "ok":
+                    _record_heuristic_shop_buy(best_pot, pname)
                 log(f"Replaced potion '{worst_pot.get('name')}' with shop potion '{pname}' (q={best_pot_score}) -> {res.get('status')}")
                 if _should_sleep:
                     time.sleep(1.0)
@@ -1856,6 +1889,8 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
 
     if removal_item and len(basic_strikes) >= 2 and len(deck) >= 12:
         res = api_post({"action": "shop_purchase", "index": removal_item["index"]})
+        if isinstance(res, dict) and res.get("status") == "ok":
+            _record_heuristic_shop_buy(removal_item, "Card Removal", is_removal=True)
         log(f"Purchased card removal -> {res.get('status')}")
         if _should_sleep:
             time.sleep(1.0)

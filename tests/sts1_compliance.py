@@ -84,7 +84,9 @@ _UPPER_IDS = base64.b64decode(_B64_UPPER_IDS).decode("utf-8").split(",")
 _PHRASE_TERMS = base64.b64decode(_B64_PHRASE_TERMS).decode("utf-8").split(",")
 
 _ID_RE = _build_trie_regex(_UPPER_IDS)
-_PHRASE_RE = _build_trie_regex([t.lower() for t in _PHRASE_TERMS])
+_PHRASE_TERMS_FILTERED = [t.lower() for t in _PHRASE_TERMS if t.lower() != "parasite"]
+_PHRASE_RE = _build_trie_regex(_PHRASE_TERMS_FILTERED)
+_PARASITE_RE = re.compile(r"(?<!phrog\s)(?<!phrog_)\bparasite\b", re.IGNORECASE)
 _LAGAVULIN_RE = re.compile(r"(?<![a-z0-9])lagavulin(?!(?:_|\s+)?matriarch(?![a-z]))", re.IGNORECASE)
 _LOUSE_RE = re.compile(r"(?<![a-z0-9])louse(?!(?:_|\s+)?progenitor(?![a-z]))", re.IGNORECASE)
 _NOB_RE = re.compile(r"\bnob\b", re.IGNORECASE)
@@ -133,7 +135,7 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
             for fname in files:
                 if fname in skip_files or fname.endswith((".pyc", ".lock", ".dll", ".pck", ".log")):
                     continue
-                if fname.endswith((".py", ".cs", ".md", ".json")):
+                if fname.endswith((".py", ".cs", ".md", ".json", ".sh", ".ipynb")):
                     targets.append(os.path.join(root, fname))
 
     violations: List[str] = []
@@ -149,38 +151,41 @@ def get_sts1_violations(pkg_root: Optional[str] = None, force_rescan: bool = Fal
             has_louse = ("louse" in c_low) and bool(_LOUSE_RE.search(c_low))
             has_nob = ("nob" in c_low) and bool(_NOB_RE.search(c_low))
             has_sentry = ("automaton sentry" in c_low) and bool(_AUTOMATON_SENTRY_RE.search(c_low))
+            has_para = ("parasite" in c_low) and bool(_PARASITE_RE.search(c_low))
             has_id = bool(_ID_RE.search(content))
             has_phrase = bool(_PHRASE_RE.search(c_low))
 
-            if not (has_id or has_phrase or has_laga or has_louse or has_nob or has_sentry):
+            if not (has_id or has_phrase or has_para or has_laga or has_louse or has_nob or has_sentry):
                 continue
 
             for lineno, line in enumerate(content.splitlines(), 1):
                 l_low = line.lower()
-                m1 = _ID_RE.search(line)
-                if m1:
+                id_hits = set()
+                for m1 in _ID_RE.finditer(line):
+                    id_hits.add(m1.group(0).lower())
                     violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m1.group(0)}")
-                m2 = _PHRASE_RE.search(l_low)
-                if m2 and (not m1 or m1.group(0).lower() != m2.group(0).lower()):
-                    violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(0)}")
+                for m2 in _PHRASE_RE.finditer(l_low):
+                    if m2.group(0).lower() not in id_hits:
+                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> {m2.group(0)}")
+                if "parasite" in l_low:
+                    for _mp in _PARASITE_RE.finditer(l_low):
+                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> parasite")
                 if "lagavulin" in l_low:
-                    m3 = _LAGAVULIN_RE.search(l_low)
-                    if m3 and not (m1 and "lagavulin" in m1.group(0).lower()):
-                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> lagavulin")
+                    for _m3 in _LAGAVULIN_RE.finditer(l_low):
+                        if not any("lagavulin" in h for h in id_hits):
+                            violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> lagavulin")
                 if "louse" in l_low:
-                    m4 = _LOUSE_RE.search(l_low)
-                    if m4:
+                    for _m4 in _LOUSE_RE.finditer(l_low):
                         violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated louse")
                 if "nob" in l_low:
-                    m5 = _NOB_RE.search(l_low)
-                    if m5 and not (m1 and "nob" in m1.group(0).lower()):
-                        violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated nob")
+                    for _m5 in _NOB_RE.finditer(l_low):
+                        if not any("nob" in h for h in id_hits):
+                            violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> isolated nob")
                 if "automaton sentry" in l_low:
-                    m6 = _AUTOMATON_SENTRY_RE.search(l_low)
-                    if m6:
+                    for _m6 in _AUTOMATON_SENTRY_RE.finditer(l_low):
                         violations.append(f"{os.path.relpath(path, pkg_root)}:{lineno} -> automaton sentry")
-        except Exception:
-            pass
+        except Exception as exc:
+            violations.append(f"{os.path.relpath(path, pkg_root)}:0 -> READ_ERROR: {type(exc).__name__}: {exc}")
 
     _CACHED_VIOLATIONS[cache_key] = violations
     return list(violations)

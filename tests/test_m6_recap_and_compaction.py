@@ -702,8 +702,8 @@ class TestM6RecapAndCompaction(unittest.TestCase):
 
     def test_5_skill_schema_sts2_purity_and_speed_gate(self):
         """
-        Verifies `__version__ == '2.6.0'`, SKILL.md & schema alignment for M6 yields,
-        sub-0.5s suite runtime expectation, and clean repo root without .session_cache.json.
+        Verifies `__version__ == '2.7.0'`, SKILL.md & schema alignment for M6 yields,
+        and clean repo root without .session_cache.json.
         """
         self.assertEqual(PKG_VERSION, "2.7.0")
 

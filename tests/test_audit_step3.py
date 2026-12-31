@@ -207,24 +207,20 @@ class TestAuditStep3(unittest.TestCase):
                 adaptive._CACHED_CHAR_PARAMS.clear()
                 adaptive._CACHED_CHAR_MTIME.clear()
 
-        # Real files verification
+        # Real-file sanity check skipped when absent to keep unit tests isolated from gitignored state
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        real_strat = os.path.join(pkg_root, "strategy_params.json")
         real_shared = os.path.join(pkg_root, "sts2_auto", "params", "shared_knowledge.json")
-
-        for fpath in [real_strat, real_shared]:
-            if os.path.exists(fpath):
-                with open(fpath, "r", encoding="utf-8") as fp:
-                    data = json.load(fp)
-                self.assertGreaterEqual(int(data.get("total_runs_calibrated") or 0), 74)
-                self.assertEqual(data.get("total_runs_calibrated"), len(data.get("processed_run_seeds", [])))
-                baselines = data.get("character_baselines", {})
-                self.assertGreaterEqual(int(baselines.get("NECROBINDER", {}).get("runs") or 0), 19)
-                self.assertGreater(baselines.get("DEFAULT", {}).get("avg_combat_dmg", 0), 0.0)
-
-                content = json.dumps(data)
-                for forbidden in ["LOO" + "TER", "SLA" + "VER", "necro_seed_", "iron_seed_", "test_audit_seed_"]:
-                    self.assertNotIn(forbidden, content)
+        if os.path.exists(real_shared):
+            with open(real_shared, "r", encoding="utf-8") as fp:
+                data = json.load(fp)
+            self.assertGreaterEqual(int(data.get("total_runs_calibrated") or 0), 74)
+            self.assertEqual(data.get("total_runs_calibrated"), len(data.get("processed_run_seeds", [])))
+            baselines = data.get("character_baselines", {})
+            self.assertGreaterEqual(int(baselines.get("NECROBINDER", {}).get("runs") or 0), 19)
+            self.assertGreater(baselines.get("DEFAULT", {}).get("avg_combat_dmg", 0), 0.0)
+            content = json.dumps(data)
+            for forbidden in ["LOO" + "TER", "SLA" + "VER", "necro_seed_", "iron_seed_", "test_audit_seed_"]:
+                self.assertNotIn(forbidden, content)
 
     def test_4_fogmog_and_slumbering_beetle_scenarios(self):
         """

@@ -53,7 +53,7 @@ class TestCrnReranker(unittest.TestCase):
         for g, e in zip(got, expected):
             self.assertAlmostEqual(g, e, places=6)
 
-    def test_tau_gate_target_skip_and_disabled_default(self):
+    def test_tau_gate_target_skip_and_enabled_default(self):
         model = cr.CrnPairwiseReranker({
             "schema": "crn_pairwise_ridge_v1",
             "feature_names": ["bias", "d_pow"],

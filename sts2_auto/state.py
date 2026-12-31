@@ -709,7 +709,7 @@ def write_run_recap(
         or (run_file_data.get("build_id") if isinstance(run_file_data, dict) else None)
         or get_game_version(run_file_data=run_file_data)
     )
-    clean_game_ver = re.sub(r"\s+", " ", str(raw_game_ver or "")).strip() or "v0.114.0"
+    clean_game_ver = re.sub(r"\s+", " ", str(raw_game_ver or "")).strip() or "v0.115.0"
 
     if run_file_data:
         t = _extract_telemetry_from_run_file(run_file_data)
@@ -832,7 +832,8 @@ def write_run_recap(
         if ai_reflection is not None:
             clean_reflection = re.sub(r"\s+", " ", str(ai_reflection)).strip()
             if len(clean_reflection) > 300:
-                clean_reflection = clean_reflection[:300]
+                log(f"[Recap] Truncating AI reflection from {len(clean_reflection)} to 300 chars.")
+                clean_reflection = clean_reflection[:299] + "…"
         reflection_line = f"- **AI 复盘结论**：{clean_reflection}\n" if clean_reflection else ""
         entry = f"""### 对局 {current_count + 1}
 - **开始时间**：{start_time_str}

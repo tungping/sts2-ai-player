@@ -1065,9 +1065,11 @@ class TestFix04InjectionRoutingAndSessionCache(unittest.TestCase):
 
             # Act handoff file write guards: production (is_mock=False) writes default cache,
             # while test environment (is_mock=True) guards default cache but allows isolated temp cache.
-            default_cache = SessionCache()
-            self.assertTrue(autoplay._should_write_handoff_file(default_cache, is_mock=False))
-            self.assertFalse(autoplay._should_write_handoff_file(default_cache, is_mock=True))
+            import types
+            from sts2_auto.core import session_cache as _sc_mod
+            default_cache_stub = types.SimpleNamespace(cache_path=_sc_mod.DEFAULT_SESSION_CACHE_PATH)
+            self.assertTrue(autoplay._should_write_handoff_file(default_cache_stub, is_mock=False))
+            self.assertFalse(autoplay._should_write_handoff_file(default_cache_stub, is_mock=True))
             self.assertTrue(autoplay._should_write_handoff_file(cache, is_mock=True))
 
     def test_seed_switch_preserves_config(self):

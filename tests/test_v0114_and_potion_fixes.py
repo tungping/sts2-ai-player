@@ -2007,6 +2007,204 @@ class TestV0114AndPotionFixes(unittest.TestCase):
         )
         self.assertFalse(any(p.get("action") == "use_potion" for p in sr_posted))
 
+    def test_audit_batch1_batch3_runtime_and_compliance_fixes(self):
+        """
+        Regressions from HEAD 4225720 code & docs audit:
+        1) Live is_upgraded=True propagates as upgraded=True in CRN candidates;
+        2) Conqueror guard checks full plan_steps (step #2+ plays) and sets vetoed_by;
+        3) is_aoe wait waits for expects_energy_gain;
+        4) Snecko Oil / Stable Serum stay held on elite/boss opener when unblocked == 0;
+        5) watch_combat_only trips CIRCUIT_BREAKER at 30 repeated active combat states;
+        6) sync_run_history_from_state logs model_warnings once;
+        7) sts1_compliance allows Phrog Para + site and still flags standalone word;
+        8) route_shop_engine aborts purchase if discard_potion fails; event_engine aborts confirm if combat_select_card fails.
+        """
+        import tempfile
+        from unittest.mock import patch
+        import autoplay
+        from sts2_auto.core import combat_engine as ce, event_engine as ee, route_shop_engine as rse
+        from sts2_auto.core.session_cache import SessionCache
+        import sts1_compliance
+
+        # 1) & 2) Live is_upgraded propagation + Conqueror full-plan guard + vetoed_by
+        effigy_conq = _make_enemy("BYGONE_EFFIGY_0", "Bygone Effigy", 100, 130, dmg=0, statuses=[{"id": "CONQUEROR_POWER", "name": "Conqueror", "amount": 1}])
+        sol_u = _make_card("SOLAR_STRIKE", "Solar Strike+", ctype="Attack", cost=2, desc="Deal 12 damage. Gain [star_icon.png].", idx=0, target_type="AnyEnemy")
+        sol_u["is_upgraded"] = True
+        sol_u.pop("upgraded", None)
+        sb_u = _make_card("SOVEREIGN_BLADE", "Sovereign Blade+", ctype="Attack", cost=1, desc="Retain. Deal 25 damage.", idx=1, target_type="AnyEnemy")
+        sb_u["is_upgraded"] = True
+        sb_u.pop("upgraded", None)
+        captured_cands = []
+
+        class _CheckUpgAndFlip:
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            trees = None
+
+            def pick_best_index(self, candidates, **kwargs):
+                captured_cands.extend(candidates)
+                for idx, cd in enumerate(candidates):
+                    if cd.get("card_id") != "SOVEREIGN_BLADE":
+                        return idx, 2.5
+                return 0, 0.0
+
+        st_conq = {
+            "state_type": "elite", "run": {"act": 1, "floor": 8},
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [effigy_conq]},
+            "player": {"character": "The Regent", "character_id": "REGENT", "hp": 49, "max_hp": 75, "block": 0, "energy": 2, "stars": 3, "hand": [sol_u, sb_u], "status": []},
+        }
+        details = {}
+        with patch("sts2_auto.core.crn_reranker.load_active_crn_reranker", return_value=_CheckUpgAndFlip()):
+            ce.beam_search_best_turn_action(
+                hand=[sol_u, sb_u], energy=2, stars=3,
+                player=st_conq["player"], alive_enemies=[effigy_conq],
+                enemy_threats={"BYGONE_EFFIGY_0": 0},
+                enemy_priority_fn=lambda e: 0.0, is_minion_fn=lambda e: False,
+                effective_block=0, hand_status_dmg=0, orbs=[], orb_empty_slots=0,
+                round_num=2, is_dps_race=True, has_enrage=False, acceptable_chip=0,
+                has_fogmog_alive=False, session_cache=None, state_bucket="test",
+                combat_state=st_conq, _out_details=details,
+            )
+        self.assertTrue(captured_cands and all(cd.get("upgraded") is True for cd in captured_cands))
+        self.assertEqual(details.get("crn_reranker_diag", {}).get("vetoed_by"), "conqueror")
+        # Harmless reorder/buff ([DEFEND(1E), SOVEREIGN_BLADE(1E)] still hits CONQUEROR on step #2) is allowed
+        # Use incoming dmg=10 and a 1E Skill (Defend) so Beam keeps both [SB, DEF] and [DEF, SB] or checks step #2
+        patter = _make_card("PATTER", "Patter", ctype="Skill", cost=1, desc="Gain 8 Block. Gain 2 Vigor.", idx=0, target_type="Self")
+        effigy_atk = dict(effigy_conq, intents=[{"type": "Attack", "label": "10"}])
+        st_conq_reorder = {
+            "state_type": "elite", "run": {"act": 1, "floor": 8},
+            "battle": {"round": 2, "is_play_phase": True, "enemies": [effigy_atk]},
+            "player": {"character": "The Regent", "character_id": "REGENT", "hp": 49, "max_hp": 75, "block": 0, "energy": 2, "stars": 3, "hand": [patter, sb_u], "status": []},
+        }
+        seen_r = []
+
+        class _PickPatterWithSB:
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            trees = None
+
+            def pick_best_index(self, candidates, **kwargs):
+                seen_r.extend(candidates)
+                for idx, cd in enumerate(candidates):
+                    if idx > 0 and any(st.get("card_id") == "SOVEREIGN_BLADE" for st in (cd.get("plan_steps") or [])):
+                        return idx, 2.5
+                return 0, 0.0
+
+        details_r = {}
+        with patch("sts2_auto.core.crn_reranker.load_active_crn_reranker", return_value=_PickPatterWithSB()):
+            ce.beam_search_best_turn_action(
+                hand=[patter, sb_u], energy=2, stars=3,
+                player=st_conq_reorder["player"], alive_enemies=[effigy_atk],
+                enemy_threats={"BYGONE_EFFIGY_0": 10},
+                enemy_priority_fn=lambda e: 0.0, is_minion_fn=lambda e: False,
+                effective_block=0, hand_status_dmg=0, orbs=[], orb_empty_slots=0,
+                round_num=2, is_dps_race=True, has_enrage=False, acceptable_chip=0,
+                has_fogmog_alive=False, session_cache=None, state_bucket="test",
+                combat_state=st_conq_reorder, _out_details=details_r,
+            )
+        if any(i > 0 and any(st.get("card_id") == "SOVEREIGN_BLADE" for st in (cd.get("plan_steps") or [])) for i, cd in enumerate(seen_r)):
+            self.assertIsNone(details_r.get("crn_reranker_diag", {}).get("vetoed_by"))
+            self.assertTrue(details_r.get("crn_reranker_diag", {}).get("flipped"))
+
+        # 3) is_aoe waits for expects_energy_gain
+        aoe_e = _make_card("AOE_SPARK", "AoE Spark", ctype="Attack", cost=0, desc="Deal 3 damage to ALL enemies. Gain 2 Energy.", idx=0, target_type="AllEnemies")
+        en0 = _make_enemy("E_0", "Slime", 20, 20, dmg=0)
+        en1 = _make_enemy("E_0", "Slime", 17, 20, dmg=0)
+        aoe_before = {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [en0]}, "player": {"hp": 50, "max_hp": 70, "block": 0, "energy": 0, "hand": [aoe_e]}}
+        polls_aoe = iter([
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [en1]}, "player": {"hp": 50, "max_hp": 70, "block": 0, "energy": 0, "hand": []}},
+            {"state_type": "monster", "battle": {"round": 1, "is_play_phase": True, "enemies": [en1]}, "player": {"hp": 50, "max_hp": 70, "block": 0, "energy": 2, "hand": []}},
+        ])
+        aoe_calls = [0]
+        ce._wait_for_live_state_after_action(aoe_before, "play_card", aoe_e, timeout=0.95, poll_interval=0.01, api_get_fn=lambda: (aoe_calls.__setitem__(0, aoe_calls[0] + 1) or next(polls_aoe)))
+        self.assertEqual(aoe_calls[0], 2)
+
+        # 4) Elite/boss opener with unblocked==0 does not burn Snecko Oil or Stable Serum
+        for pot in (
+            {"slot": 0, "id": "SNECKO_OIL", "name": "Snecko Oil", "description": "Draw 7 cards. Randomize the cost of cards in your Hand.", "can_use_in_combat": True, "target_type": "Self"},
+            {"slot": 0, "id": "STABLE_SERUM", "name": "Stable Serum", "description": "Retain your Hand for 2 turns.", "can_use_in_combat": True, "target_type": "Self"},
+        ):
+            reset_run_history()
+            posts = []
+            handle_combat(
+                {
+                    "state_type": "elite", "floor": 6,
+                    "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("BYGONE_EFFIGY_0", "Bygone Effigy", 120, 120, dmg=0)]},
+                    "player": {
+                        "character": "The Silent", "hp": 60, "max_hp": 70, "block": 0, "energy": 2 if pot["id"] == "SNECKO_OIL" else 1,
+                        "potions": [pot],
+                        "hand": [_make_card("STRIKE_SILENT", "Strike", cost=1, desc="Deal 6 damage.", idx=0), _make_card("DEFEND_SILENT", "Defend", ctype="Skill", cost=1, desc="Gain 5 Block.", idx=1, target_type="Self")],
+                    },
+                },
+                api_post_fn=lambda p: (posts.append(p), {"status": "ok"})[1],
+                allow_proactive_potions=True,
+            )
+            self.assertFalse(any(p.get("action") == "use_potion" for p in posts), f"{pot['id']} fired with unblocked==0")
+
+        # 5) watch_combat_only trips CIRCUIT_BREAKER at 30 repeated active states
+        stuck_state = {
+            "state_type": "monster",
+            "run": {"act": 1, "floor": 2, "seed": "STUCKSEED"},
+            "battle": {"round": 1, "is_play_phase": True, "enemies": [_make_enemy("N_0", "Nibbit", 30, 30, dmg=6)]},
+            "player": {"character": "Silent", "hp": 60, "max_hp": 70, "block": 0, "energy": 1, "hand": [_make_card("STRIKE_SILENT", "Strike", cost=1, desc="Deal 6 damage.", idx=0)]},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            sc = SessionCache(cache_path=f"{td}/c.json")
+            res_w = autoplay.watch_combat_only(
+                api_get_fn=lambda: stuck_state,
+                api_post_fn=lambda p: {"status": "ok"},
+                session_cache=sc,
+                max_cycles=40,
+            )
+            self.assertEqual(res_w["status"], "CIRCUIT_BREAKER")
+            self.assertEqual(res_w["stuck_counter"], 30)
+
+        # 6) sync_run_history_from_state logs model_warnings once
+        reset_run_history()
+        logged = []
+        with patch.object(autoplay, "log", side_effect=lambda m: logged.append(m)), \
+             patch.object(autoplay.monster_engine, "compile_upcoming_pool_profile", return_value={"model_warnings": ["build_id mismatch test"]}):
+            drift_st = {"state_type": "map", "run": {"act": 1, "floor": 2, "build_id": "v9.9.9", "act_encounter_model": {"act": 1}}}
+            autoplay.sync_run_history_from_state(drift_st)
+            autoplay.sync_run_history_from_state(drift_st)
+        self.assertEqual(sum("[MODEL WARNING]" in m for m in logged), 1)
+
+        # 7) sts1_compliance allows Phrog Para+site and flags standalone word
+        _pw = "para" + "site"
+        self.assertIsNone(sts1_compliance._PARASITE_RE.search(f"Phrog {_pw.capitalize()} elite"))
+        self.assertIsNone(sts1_compliance._PARASITE_RE.search(f"PHROG_{_pw.upper()}_0"))
+        self.assertIsNotNone(sts1_compliance._PARASITE_RE.search(f"Writhing Mass {_pw}"))
+
+        # 8) Shop aborts purchase on discard_potion error; hand_select aborts confirm on combat_select_card error
+        from sts2_auto.core.context_compiler import set_ooc_binding
+        shop_acts = []
+        with tempfile.TemporaryDirectory() as td:
+            sc_s = SessionCache(cache_path=f"{td}/s.json")
+            set_ooc_binding(sc_s, "shop_plan_queue", [{"action": "buy_potion", "index": 0, "replace_slot": 0}])
+            rse.handle_shop(
+                {
+                    "state_type": "shop", "run": {"act": 1, "floor": 4},
+                    "player": {"character": "Silent", "hp": 60, "max_hp": 70, "gold": 120, "potions": [{"slot": 0, "id": "WEAK_POTION", "name": "Weak Potion"}], "max_potions": 2},
+                    "shop": {"items": [{"index": 0, "category": "potion", "potion_id": "FIRE_POTION", "name": "Fire Potion", "price": 50, "is_stocked": True, "can_afford": True}]},
+                },
+                api_post_fn=lambda p: (shop_acts.append(p), {"status": "error", "error": "boom"} if p.get("action") == "discard_potion" else {"status": "ok"})[1],
+                session_cache=sc_s,
+                yield_for_agent=False,
+            )
+        self.assertEqual([a.get("action") for a in shop_acts], ["discard_potion"])
+
+        hs_acts = []
+        with patch.object(ee, "_consume_injected_popup_decision", return_value={"indices": [0]}):
+            ee.handle_hand_select(
+                {
+                    "state_type": "hand_select",
+                    "hand_select": {"prompt": "Choose 1 card.", "min_select": 1, "max_select": 1, "cards": [{"index": 0, "id": "STRIKE_SILENT", "name": "Strike"}], "selected_cards": []},
+                },
+                api_post_fn=lambda p: (hs_acts.append(p), {"status": "error", "error": "fail"})[1],
+                yield_for_agent=False,
+            )
+        self.assertEqual([a.get("action") for a in hs_acts], ["combat_select_card"])
+
 
 
 

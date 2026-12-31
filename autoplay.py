@@ -608,6 +608,15 @@ def sync_run_history_from_state(
                 _rc = run_history.get("route_context")
                 if isinstance(_rc, dict):
                     _rc["upcoming_pool_profile"] = _compiled_pool
+                _seen_mw = run_history.setdefault("_logged_model_warnings", set())
+                if not isinstance(_seen_mw, set):
+                    _seen_mw = set()
+                    run_history["_logged_model_warnings"] = _seen_mw
+                for _mw in (_compiled_pool.get("model_warnings") or ()):
+                    _mw_key = (int(new_act_rh or 0), str(_mw))
+                    if _mw_key not in _seen_mw:
+                        _seen_mw.add(_mw_key)
+                        log(f"[MODEL WARNING] {_mw}")
         if run_data.get("ascension") is not None:
             try:
                 run_history["ascension"] = int(run_data["ascension"])
@@ -3836,6 +3845,7 @@ def run_continuous(target_runs: int = 1) -> None:
                 game_mode=run_history.get("game_mode") or "standard",
                 combat_mode="heuristic",
                 ascension=run_history.get("ascension"),
+                model_version=(run_history.get("model_version") or None),
             )
             try:
                 _advance_game_over_to_main_menu(
@@ -3994,6 +4004,8 @@ def watch_combat_only(
     last_ooc_label: Optional[str] = None
     last_game_over_sig: Optional[str] = None
     disconnected_logged = False
+    last_progress_sig = None
+    stuck_counter = 0
 
     log("=== Slay the Spire 2 Combat-Only Watch Started (user handles out-of-combat, script handles combat) ===")
     try:
@@ -4048,6 +4060,25 @@ def watch_combat_only(
 
             if is_in_combat_context(state):
                 last_ooc_label = None
+                _psig = _compute_progress_sig(state)
+                if _psig == last_progress_sig:
+                    stuck_counter += 1
+                    if stuck_counter >= 30:
+                        log(f"[CIRCUIT_BREAKER] [watch] Combat state repeated {stuck_counter} times ({_psig}); halting.")
+                        return {
+                            "status": "CIRCUIT_BREAKER",
+                            "autonomy_mode": "combat_only",
+                            "combat_mode": "heuristic",
+                            "cycles": cycles,
+                            "combats_acted": combats_acted,
+                            "gold_looted": gold_looted,
+                            "runs_completed": runs_completed,
+                            "stuck_counter": stuck_counter,
+                            "progress_sig": _psig,
+                        }
+                else:
+                    last_progress_sig = _psig
+                    stuck_counter = 0
                 combats_acted += 1
                 dispatch_state(
                     state,
@@ -4062,6 +4093,8 @@ def watch_combat_only(
                 if not is_mock:
                     time.sleep(cmb_delay)
                 continue
+            last_progress_sig = None
+            stuck_counter = 0
 
             if stype == "rewards" and auto_loot_gold:
                 items = (state.get("rewards") or {}).get("items") or []
@@ -4151,6 +4184,8 @@ def watch_ooc_only(
     last_combat_label: Optional[str] = None
     last_game_over_sig: Optional[str] = None
     disconnected_logged = False
+    last_progress_sig = None
+    stuck_counter = 0
 
     log("=== Slay the Spire 2 OOC-Only Watch Started (user handles combat, script handles out-of-combat) ===")
     try:
@@ -4226,6 +4261,8 @@ def watch_ooc_only(
             last_game_over_sig = None
 
             if is_in_combat_context(state):
+                last_progress_sig = None
+                stuck_counter = 0
                 label = f"{stype}:{run_history.get('act', 1)}:{run_history.get('floor', 1)}"
                 if last_combat_label != label:
                     log(f"[watch-ooc] In combat ({stype}, Act {run_history.get('act', 1)} F{run_history.get('floor', 1)}) — waiting for user...")
@@ -4236,6 +4273,25 @@ def watch_ooc_only(
                 continue
 
             last_combat_label = None
+            _psig = _compute_progress_sig(state)
+            if _psig == last_progress_sig:
+                stuck_counter += 1
+                if stuck_counter >= 30:
+                    log(f"[CIRCUIT_BREAKER] [watch-ooc] OOC state repeated {stuck_counter} times ({_psig}); halting.")
+                    return {
+                        "status": "CIRCUIT_BREAKER",
+                        "autonomy_mode": "ooc_only",
+                        "game_mode": eff_gm,
+                        "combat_mode": "manual (ooc_only)",
+                        "cycles": cycles,
+                        "ooc_acted": ooc_acted,
+                        "runs_completed": runs_completed,
+                        "stuck_counter": stuck_counter,
+                        "progress_sig": _psig,
+                    }
+            else:
+                last_progress_sig = _psig
+                stuck_counter = 0
             ooc_acted += 1
             dispatch_state(
                 state,

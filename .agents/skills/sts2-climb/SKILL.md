@@ -10,7 +10,9 @@ description: >
 
 本技能规范供 AI Agent 驱动本地《杀戮尖塔 2》（Slay the Spire 2）自动化引擎 `autoplay.py` 执行断点协程对局：确定性回合与单行道由本地 Python 快速推进，高维度构筑决策与未消解残余机制通过标准化 JSON 挂起报文交由 Agent 裁决并注回。
 
-> **默认主线定位（快与稳）**：`strategy_params.json` 默认关闭全部 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`），实机仅运行纯规则 + 确定性搜索 + Agent 协程；离线 ML 权重与开关作为 `experimental / toy` 能力保留（按环境变量/参数显式开启），其中 `ancient_ranker` R16（拾取后 `gold`/`hp_pct` 泄漏）与 `R6` 商店删牌建议默认禁用。
+> **默认主线定位**：
+> - **默认开启**：战斗成对重排器 `crn_reranker`（**R28 三分量混融** `sts2_auto/data/crn_reranker_v0.115.0.json`，仅在 `elite`/`boss` 介入，设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。
+> - **默认关闭**：其余 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`）在 Python 代码中默认 `False`（`strategy_params.json` 不写 ML 开关键）；其中 `combat_value` 6 职业权重在库但默认关闭，其余 5 套非战斗 ML 权重已移出仓库并自动软降级。`ancient_ranker` R16（拾取后 `gold`/`hp_pct` 泄漏）与 `R6` 商店删牌建议默认禁用。
 
 ---
 
@@ -75,7 +77,7 @@ python3 autoplay.py inject --payload '{"decision": "quit"}'
 - `.session_cache.json` 自动同步绑定 `run_seed` 的持久化结构（顶层键：`static_scalars`、`context_scalars`、`transient_combat_decisions`、`last_yield`、`run_state`）：
   - `static_scalars` / `context_scalars`：静态与上下文敏感的战斗残余牌/敌方状态标量；
   - `transient_combat_decisions` / `last_yield`：瞬时战斗弹窗与药水决议、最近一次挂起上下文；
-  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`start_time`、`seed`、`act`、`floor`、`picked_cards`、`tracked_deck`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`act_bosses`、`act_encounter_model`、`upcoming_pool_profile`、`route_context`、`next_node_is_boss`、`next_node_forced_elite`、`skipped_card_on_floor`、`skipped_card_rewards_floor`、`skipped_card_rewards_count`、`entered_card_reward_screen`、`last_claimed_card_items_count`、`current_pack_rerolled`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`skipped_potion_on_floor`、`skipped_special_card_floor`、`shop_cards_bought_on_floor`、`pending_enchant_type`、`pending_combat_free_select`、`harvest_stall_turns`、`last_enemy`、`death_cause`、`decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act`、`loss_recap_pending`、`last_alive_hp`、`model_version`、`game_version`、`ascension`、`autonomy_mode`、`combat_mode`、`game_mode`、`setup_confirmed`、`target_ascension`、`target_game_mode`、`target_character`、`seen_architect`，以及内部光标/轮次防抖键（`_journal_digest_cursor`、`_pending_map_transition`、`_last_seen_map_act`、`_turn_plan_acted_round`、`_harvest_*`、`_potion_held_rounds`、`_fruit_juice_failed_floor`、`_frond_ooc_failed_floor`）。
+  - `run_state`（`PERSISTENT_RUN_STATE_KEYS`）：包含 `character`、`start_time`、`seed`、`act`、`floor`、`picked_cards`、`tracked_deck`、`tracked_relics`、`events`、`ancient_choice`、`act_boss`、`act_bosses`、`act_encounter_model`、`upcoming_pool_profile`、`route_context`、`next_node_is_boss`、`next_node_forced_elite`、`skipped_card_on_floor`、`skipped_card_rewards_floor`、`skipped_card_rewards_count`、`current_pack_rerolled`、`rerolled_pack_sigs`、`sacrificed_pack_sigs`、`skipped_potion_on_floor`、`skipped_special_card_floor`、`shop_cards_bought_on_floor`、`pending_enchant_type`、`pending_combat_free_select`、`harvest_stall_turns`、`last_enemy`、`death_cause`、`decision_journal`、`combat_entry_snapshot`、`shop_session_summary`、`act_digests`、`last_acknowledged_act`、`loss_recap_pending`、`last_alive_hp`、`model_version`、`game_version`、`ascension`、`autonomy_mode`、`combat_mode`、`game_mode`、`setup_confirmed`、`target_ascension`、`target_game_mode`、`target_character`、`seen_architect`，以及内部光标/轮次防抖键（`_journal_digest_cursor`、`_pending_map_transition`、`_last_seen_map_act`、`_turn_plan_acted_round`、`_harvest_last_stall_round`、`_harvest_prev_round`、`_harvest_encounter_sig`、`_potion_held_rounds`、`_fruit_juice_failed_floor`、`_frond_ooc_failed_floor`）。
   - `run_state` 同步持久化 `combat_mode`（`heuristic` / `smart` / `full_ai`），跨冷进程调用不带 `--combat-mode` 的 `inject` 时自动沿用。
 - 每次新 `seed` 或 `GAME_OVER` 时自动清空旧局残留，Agent 无需跨 CLI 调用手动重传卡组或跳牌计数。
 
@@ -211,7 +213,7 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `RUN_SETUP_PROMPT` | 启动配置挂起（不带 `--mode` 的冷启动或 `--ask-setup`），要求 AI 以单选提问向用户确认运行模式、游戏内模式、角色与进阶（**仅列出当前存档已解锁项**） | `{"run_mode": "coach\|full_auto\|co_pilot\|combat_only\|ooc_only", "game_mode": "standard", "combat_mode": "smart", "character": "<已解锁角色>", "ascension": "MAX", "model": "<实际模型版本>"}` |
 | `USER_IN_COMBAT` | `--mode ooc_only` 下处于战斗或战斗内弹窗（脚本零战斗操作，等玩家手动打完） | 玩家打完战斗后重新运行 `step --mode ooc_only`，或注入 `{"decision": "resume"}` |
 
-### 2.3 `OUT_OF_COMBAT_DECISION`（全 12 类局外与菜单屏幕）
+### 2.3 `OUT_OF_COMBAT_DECISION`（全 13 类局外、弹窗与菜单屏幕）
 
 | `screen_type` | `state_context` 核心字段 | 合法 `inject` 载荷格式 |
 | :--- | :--- | :--- |
@@ -226,15 +228,16 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `hand_select` | `prompt`, `min_select`, `max_select`, 候选手牌池 | `{"indices": [0]}` / `{"indices": []}` / `{"decision": "confirm"}` |
 | `relic_select` | 遗物候选列表、`deck_profile` | `{"relic_index": 0}` 或 `{"decision": "skip"}` |
 | `crystal_sphere` | `clickable_cells`, `grid_width`, `grid_height`, `can_proceed` | `{"action": "crystal_sphere_click_cell", "x": 2, "y": 2}` 或 `{"action": "crystal_sphere_proceed"}` |
+| `popup` | 通用确认弹窗（如放弃/退出二次确认） | `{"decision": "yes"}` / `{"decision": "no"}` |
 | `menu` | `options`（如 `start_new_run`, `continue`, `quit`），含 `default_rules` | `{"decision": "start_run", "character": "RANDOM_CHARACTER \| IRONCLAD \| SILENT \| DEFECT \| REGENT \| NECROBINDER \| FOOL", "game_mode": "standard", "ascension": "MAX", "model": "<实际模型版本>"}` 或 `{"decision": "continue", "model": "<实际模型版本>"}` 或 `{"decision": "quit"}` |
 
 > **商店购物篮说明**：`shop_plan` 支持在单次 `inject` 中串联遗物、卡牌、药水（含 `replace_slot` 替换）、`remove_card`（自动完成后续 `card_select` 勾选并确认）与 `leave_shop`，脚本本地按队列逐步执行并跳过因预算不足或售罄失效的步骤。
 >
-> **分位数风险闸门与 Set-Attention 联动上限头（`actuarial_advisory.risk_gate`）**：当当前职业与 `build_id` 存在已校验权重包（现已覆盖 `IRONCLAD` / `SILENT` / `DEFECT` / `REGENT` / `NECROBINDER` / `FOOL` 全部 6 职业 `v0.115.0`）时，`actuarial_advisory.risk_gate` 会自动附带：
-> 1. **Layer-1 分位数风险闸门**：`room_risks`（普通/精英/Boss 的 P50、Conformal 校准 P90 掉血与致死概率）及全场景反事实风险——`card_reward_counterfactual`（含 `play_for_future_safe_pool` / `crisis_mode` / `min_p90_risk_option`）、`rest_vs_smith`、`shop_card_counterfactual`、`shop_relic_counterfactual`（含卡组↔遗物因果环匹配 `matched_synergy_loops`）与 `shop_removal_counterfactual`（含 `best_removal`）。
-> 2. **Layer-2 Set-Attention 联动上限头（`synergy_head`）**：为卡选与商店卡牌/遗物/删牌候选补充纯卡组+遗物去混淆上尾增量 `delta_upside_p80`、`delta_next_act_prob`、`delta_upside_score`，并在 `card_reward_counterfactual` 中直接给出严格受限在安全池内的 `play_for_future_top_pick`。
+> **分位数风险闸门与 Set-Attention 联动上限头（`actuarial_advisory.risk_gate`，可选实验能力）**：非战斗 ML 权重包（`risk_gate` / `synergy_head` / `draft_ranker` / `ancient_ranker` / `advantage_head`）当前未随仓库保留，默认软降级省略对应字段；仅当外部显式挂载兼容的 `v0.115.0` 权重并开启开关时，`actuarial_advisory.risk_gate` 才会附带：
+> 1. **Layer-1 分位数风险闸门**：`room_risks`（普通/精英/Boss 的 P50、Conformal 校准 P90 掉血与致死概率）及全场景反事实风险（卡选、营火、商店买牌/买遗物/删牌）。
+> 2. **Layer-2 Set-Attention 联动上限头（`synergy_head`）**：在安全池内为候选补充 `delta_upside_p80`、`delta_next_act_prob`、`delta_upside_score` 与 `play_for_future_top_pick`。
 >
-> 宏观决策遵循三层解耦「**先过 P90 安全红线、再在安全池内按构筑上限拍板**」原则；若 `crisis_mode == true`（全员超红线），优先选 `min_p90_risk_option` 或立即回血/避精英保命。版本漂移或无权重职业（如 `FOOL`）自动软降级省略对应字段。
+> 宏观决策遵循三层解耦「**先过 P90 安全红线、再在安全池内按构筑上限拍板**」原则；若 `crisis_mode == true`（全员超红线），优先选 `min_p90_risk_option` 或立即回血/避精英保命。版本漂移或缺失对应权重包时自动软降级省略。
 
 ---
 
@@ -307,7 +310,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
      - 能力系：`Expertise`（加 `Strength` 与 `Dexterity`）、`Curious`（`Powers` 费用 `-1`）、`Improvement`（回合末随机升级 1 张手牌）。
 8. **选卡早停护栏（`up to K` / `any number`）**：
    - 在变形/融合/附魔/删牌等多选界面，选完 `target_card_ids` 满足 `can_confirm == true` 时立即停止并发送 `{"decision": "confirm"}`（若无可选项需跳过则传 `{"indices": []}`）。
-9. **The Fool（愚者，`v0.113.0` 原生职业）核心机制**：
+9. **The Fool（愚者，自 `v0.113.0` 引入、当前基线 `v0.115.0`）核心机制**：
    - **`Arrow`（箭矢）与 `Aim`（瞄准）**：箭矢牌消耗可用的 `arrows` 弹药（`Quiver` / `Nock` / `Lullaby` 等补充弹药）；`Aim` 层数会强化下一张打出的箭矢牌伤害；
    - **`Impaled`（穿刺）**：敌人身上的 `Impaled` 在受到来自 `Shot` / `Arrow` 的命中时触发增伤或翻倍联动，且受到敌人被命中 3 次后脱落（`Dislodged`）；
    - **`Melody`（旋律：`Wah` / `Cho` / `Ki`）**：通过 `Wah`、`Cho`、`Ki` 牌激活与切换音律状态，触发对应音律共鸣（如 `Harmonic Shield`、`Melodic Shot`、`Steady Cadence`、`Wah Cho` / `Cho Ki` 等）；
@@ -363,7 +366,7 @@ Beam Search 的 `utility_delta` 直接按同量级加入策略期望分；切勿
 
 1. **幕间瘦身触发点**：收到 `yield_type == "ACT_TRANSITION"` 时，主 Agent 读取 `act_digest`（上幕结余 HP/金币/卡组核心组件与关键战损/博弈高光 `decision_journal`），结合新幕挑战（例如第 2 幕多怪 AoE 压力 vs 第 3 幕 Boss 终局爆发需求）凝练一句 **30~60 字幕间策略备忘**作为 `act_note`。
 2. **跨平台交接胶囊与子代理接力（Subagent-per-Act）**：
-   - 注入 `python3 autoplay.py inject --payload '{"decision": "ack", "act_note": "..."}' --no-continue` 后，脚本会生成精简 `handoff_summary` 并更新 `.sts2_act_handoff.md`（也可随时执行 `python3 autoplay.py status --handoff` 获取）；
+   - 注入 `python3 autoplay.py inject --payload '{"decision": "ack", "act_note": "..."}' --no-continue` 后，脚本会生成精简 `handoff_summary` 并更新运行时文件 `.sts2_act_handoff.md`（`.gitignore` 忽略，幕间自动生成；也可随时执行 `python3 autoplay.py status --handoff` 获取）；
    - 如当前宿主支持子代理（omp / Claude Code / Codex / Antigravity），推荐主对话只做跨幕总控，直接把 `handoff_summary`（或 `.sts2_act_handoff.md`）交给一个全新子代理接管下一幕，做到每幕上下文零残留；
    - 若在单会话内继续，建议同步触发宿主压缩（如 `/compact` 或 `new_context`），压缩后执行 `python3 autoplay.py status --handoff` 即可零损失恢复全局构筑锚点。
 ---

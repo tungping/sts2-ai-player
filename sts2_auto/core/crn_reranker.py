@@ -1,18 +1,23 @@
 """Runtime pure-stdlib loader & scorer for CRN reranker artifacts.
 
-Supports two pure-JSON schemas (zero numpy/lightgbm runtime dependencies):
-  - `crn_pairwise_ridge_v1` (R17 default linear ridge)
+Supports pure-JSON schemas (zero required numpy/lightgbm runtime dependencies):
+  - `crn_pairwise_ridge_v1` (R17 linear ridge)
   - `crn_pairwise_gbdt_v1`  (R18 nonlinear GBDT + smoothed OOF card_id target encoding)
+  - `crn_pairwise_twohead_gbdt_v1` (R19/R21 dual-head GBDT + optional `obs_v3` features)
+  - `crn_pairwise_set_attn_v1`..`v4` (Set-Attention pairwise rerankers; optional `numpy` accel)
+  - `crn_pairwise_blend_v1` (weighted blend; R28 default: Set-Attn v2 + Two-Head GBDT + Set-Attn v3)
 
-Controlled by environment variables (enabled by default after R17 OOF + 432-fight gates;
-set `STS2_CRN_RERANKER_ENABLED=0` to disable):
+Controlled by environment variables (enabled by default; set `STS2_CRN_RERANKER_ENABLED=0` to disable):
   - `STS2_CRN_RERANKER_ENABLED=0|1`
   - `STS2_CRN_RERANKER_PATH=<path to JSON artifact>`
+  - `STS2_CRN_RERANKER_ELITE_BOSS_ONLY=0|1`
 """
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -581,9 +586,11 @@ def _card_live_dmg_blk(card: Optional[Dict[str, Any]], target_idx: Optional[int]
     if not isinstance(card, dict):
         return 0.0, 0.0
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
-    has_stat_blk = ("calculatedblock" in stats) or ("block" in stats)
-    has_stat_dmg = ("calculateddamage" in stats) or ("damage" in stats)
-    blk = float(stats.get("calculatedblock") or stats.get("block") or 0.0)
+    raw_blk = stats["calculatedblock"] if stats.get("calculatedblock") is not None else stats.get("block")
+    raw_dmg = stats["calculateddamage"] if stats.get("calculateddamage") is not None else stats.get("damage")
+    has_stat_blk = raw_blk is not None
+    has_stat_dmg = raw_dmg is not None
+    blk = float(raw_blk) if has_stat_blk else 0.0
     dmg = 0.0
     dbt = card.get("damage_by_target")
     has_dbt = isinstance(dbt, list) and bool(dbt)
@@ -606,7 +613,7 @@ def _card_live_dmg_blk(card: Optional[Dict[str, Any]], target_idx: Optional[int]
                 for r in dbt if isinstance(r, dict)
             )
     elif has_stat_dmg:
-        dmg = float(stats.get("calculateddamage") or stats.get("damage") or 0.0)
+        dmg = float(raw_dmg)
     elif desc_dmg is not None:
         dmg = desc_dmg
     return max(0.0, dmg), max(0.0, blk)
@@ -860,7 +867,7 @@ class CrnPairwiseTwoHeadGbdtReranker:
         hand_by_idx = {int(c.get("index", -1)): c for c in hand if isinstance(c, dict)}
         a0 = _cand_attrs(c0, hand_by_idx)
         snap = turn_snapshot if isinstance(turn_snapshot, dict) else {}
-        fl = int(snap.get("floor") or 1)
+        fl = int(snap.get("floor") or ((obs_state.get("run") or {}).get("floor") if isinstance(obs_state, dict) else 0) or (obs_state.get("floor") if isinstance(obs_state, dict) else 0) or 1)
         tau = self.tau if tau_override is None else float(tau_override)
         best_k = 0
         best_pred = tau
@@ -926,7 +933,7 @@ class CrnPairwiseTwoHeadGbdtReranker:
         hand_by_idx = {int(c.get("index", -1)): c for c in hand if isinstance(c, dict)}
         a0 = _cand_attrs(c0, hand_by_idx)
         snap = turn_snapshot if isinstance(turn_snapshot, dict) else {}
-        fl = int(snap.get("floor") or 1)
+        fl = int(snap.get("floor") or ((obs_state.get("run") or {}).get("floor") if isinstance(obs_state, dict) else 0) or (obs_state.get("floor") if isinstance(obs_state, dict) else 0) or 1)
         for k in range(1, len(candidates)):
             ck = candidates[k]
             ak = _cand_attrs(ck, hand_by_idx)
@@ -976,9 +983,17 @@ class CrnPairwiseBlendReranker:
             m = build_crn_reranker(comp["model"])
             if not hasattr(m, "score_all_candidates"):
                 raise ValueError(f"Blend component lacks score_all_candidates: {type(m).__name__}")
+            zb = bool(comp.get("zero_beam", False))
+            if zb:
+                _params = inspect.signature(m.score_all_candidates).parameters
+                _accepts_zb = ("zero_beam" in _params) or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()
+                )
+                if not _accepts_zb:
+                    raise ValueError(f"zero_beam=True is not supported by {type(m).__name__}.score_all_candidates")
             self.weights.append(w)
             self.models.append(m)
-            self.zero_beam_flags.append(bool(comp.get("zero_beam", False)))
+            self.zero_beam_flags.append(zb)
         self.tau: float = float(artifact.get("tau", 0.15))
         self.eb_only: bool = bool(artifact.get("eb_only", True))
         self.top_k: int = int(artifact.get("top_k") or max(getattr(m, "top_k", 3) for m in self.models))
@@ -1036,7 +1051,9 @@ class CrnPairwiseBlendReranker:
                 s_kw["zero_beam"] = True
             s_vec = mdl.score_all_candidates(candidates, **s_kw)
             for k in range(1, k_len):
-                scores[k] += wt * s_vec[k]
+                val = s_vec[k]
+                if math.isfinite(val):
+                    scores[k] += wt * val
 
         c0_id = _norm_cid(c0.get("card_id"))
         c0_upg = bool(c0.get("upgraded"))
@@ -1090,7 +1107,12 @@ def load_active_crn_reranker() -> Optional[Any]:
         return None
     try:
         model = load_crn_reranker_from_file(path)
-    except Exception:
+    except Exception as exc:
+        try:
+            from ..state import log
+            log(f"[CRN Reranker] Failed to load '{path}': {type(exc).__name__}: {exc}")
+        except Exception:
+            pass
         model = None
     _CACHE[path] = model
     return model

@@ -219,7 +219,10 @@ def get_enemy_slow_stacks(enemy, player=None) -> int:
             sid = str(s.get("id", "")).upper()
             sname = str(s.get("name", "")).upper()
             if _status_matches_keyword(sid, sname, "SLOW"):
-                amt = int(s.get("amount") or 0)
+                try:
+                    amt = int(s.get("amount") or 0)
+                except (TypeError, ValueError):
+                    amt = 0
                 desc = str(s.get("description") or "")
                 break
     if desc:
@@ -241,6 +244,10 @@ def get_enemy_slow_stacks(enemy, player=None) -> int:
                         pass
                 if int(amt or 0) == 0:
                     return 0
+                if amt is not None and amt >= 10 and (amt % 10 == 0):
+                    return amt // 10
+                if amt is not None and amt >= 2:
+                    return amt
             return desc_stacks
     if amt is not None and amt >= 10 and (amt % 10 == 0):
         return amt // 10
@@ -3267,9 +3274,11 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
         and num_play_cost >= 1
     )
     expects_energy_gain = False
+    is_x_cost_play = isinstance(play_cost, str) and play_cost.strip().upper() == "X"
     if (
         action_kind == "play_card"
         and prev["energy"] is not None
+        and not is_x_cost_play
         and _is_unconditional_instant_energy_card(card_or_pot or {}, desc_low)
     ):
         _c_upg_w = bool((card_or_pot or {}).get("is_upgraded")) or "+" in str((card_or_pot or {}).get("name") or "")
@@ -3284,7 +3293,9 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
             _est_e_gain = max(0, int(prev["energy"]) - num_play_cost)
         elif cid_up in ("FORGOTTEN_RITUAL", "NEUROSURGE"):
             _est_e_gain = 4 if _c_upg_w else 3
-        elif cid_up in ("TURBO", "BLOODLETTING", "ALIGNMENT", "OFFERING", "LUMINESCE"):
+        elif cid_up in ("LUMINESCE", "BLOODLETTING"):
+            _est_e_gain = 3 if _c_upg_w else 2
+        elif cid_up in ("TURBO", "ALIGNMENT", "OFFERING"):
             _est_e_gain = 2
         elif cid_up in ("ADRENALINE", "BIG_BANG", "WISP"):
             _est_e_gain = 2 if (cid_up == "ADRENALINE" and _c_upg_w) else 1
@@ -3429,7 +3440,12 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
                 if is_aoe:
                     if (
                         (enemy_ready or (elapsed >= 0.65 and current != prev))
+                        and (not expects_block or block_ready)
+                        and (not expects_modal or modal_ready)
+                        and (not expects_draw or draw_ready)
+                        and (not expects_hand_add or hand_add_ready)
                         and (not expects_energy_spend or energy_ready)
+                        and (not expects_energy_gain or energy_gain_ready)
                     ):
                         return
                 elif (
@@ -6832,7 +6848,7 @@ def _decide_combat_potions(
 
             # Low-tier potions (q <= 55): preserve baseline tempo in hard hallways while still
             # keeping the 4 verified bugs fixed (PAL gate, per-turn cap, tight is_emergency, Blessing/Power q>=76).
-            proactive_low_tier = (pot_q <= 55) and (
+            proactive_low_tier = (pot_q <= 55) and (not is_snecko_oil) and (
                 effective_unblocked_after_hand >= 5
                 or (
                     round_num <= 2
@@ -6845,7 +6861,7 @@ def _decide_combat_potions(
                 continue
             # Mid-tier potions (q <= 74): keep baseline thresholds (now protected from Blessing/Power mis-scoring,
             # multi-potion turn dumps, and weak-hallway emergency unlocks).
-            proactive_mid_tier = (
+            proactive_mid_tier = (not is_snecko_oil) and (not (is_stable_serum and effective_unblocked_after_hand <= 0)) and (
                 (pot_q <= 68 and (effective_unblocked_after_hand >= 9 or (len(alive_enemies) >= 2 and total_enemy_hp >= 52 and round_num <= 2 and energy >= 2)))
                 or (
                     pot_q <= 74
@@ -6881,10 +6897,16 @@ def _decide_combat_potions(
 
             should_use = (
                 is_emergency
-                or (is_elite_boss_opener and not is_glowwater and not is_frond_protected)
+                or (
+                    is_elite_boss_opener
+                    and not is_glowwater
+                    and not is_frond_protected
+                    and not (is_snecko_oil and effective_unblocked_after_hand <= 0)
+                    and not (is_stable_serum and effective_unblocked_after_hand <= 0)
+                )
                 or proactive_low_tier
                 or proactive_mid_tier
-                or proactive_frond_expendable
+                or (proactive_frond_expendable and not (is_stable_serum and effective_unblocked_after_hand <= 0) and not (is_snecko_oil and effective_unblocked_after_hand <= 0))
                 or (is_mult_block_potion and block >= 6 and effective_unblocked_after_hand >= 12)
                 or (is_dex_potion and has_block_in_hand and (
                     (is_high_stakes and effective_unblocked_after_hand >= 4)
@@ -11412,7 +11434,8 @@ def _beam_search_best_turn_action_impl(
         try:
             from . import crn_reranker as _crn_mod
             _crn_model = _crn_mod.load_active_crn_reranker()
-        except Exception:
+        except Exception as _crn_ld_exc:
+            log(f"[CRN Reranker] Failed to load reranker: {type(_crn_ld_exc).__name__}: {_crn_ld_exc}")
             _crn_model = None
     _capture_top_k_eff = max(_capture_top_k, int(getattr(_crn_model, "top_k", 3) or 3)) if _crn_model is not None else _capture_top_k
     _first_action_best: Optional[Dict[Any, Dict[str, Any]]] = {} if _capture_top_k_eff > 0 else None
@@ -11635,7 +11658,7 @@ def _beam_search_best_turn_action_impl(
                 "card_index": int(_fc.get("index", -1)),
                 "card_id": _norm_card_id(_fc.get("id")),
                 "card_name": str(_fc.get("name") or ""),
-                "upgraded": bool(_fc.get("upgraded")),
+                "upgraded": bool(_fc.get("upgraded") or _fc.get("is_upgraded") or "+" in str(_fc.get("name") or "")),
                 "cost": _fc.get("cost"),
                 "card_type": str(_fc.get("type") or ""),
                 "target_type": str(_fc.get("target_type") or ""),
@@ -11687,6 +11710,7 @@ def _beam_search_best_turn_action_impl(
                         obs_state=(combat_state if getattr(_crn_model, "needs_obs_state", False) else None),
                     )
                     _rr_flipped = 0 < _rr_idx < len(_ranked_fa)
+                    _rr_vetoed_by = None
                     # Deterministic SLOW ordering guard: never let CRN reorder an Attack ahead of a Skill/Power
                     # when both plans play the exact same card multiset with equal/worse unblocked damage.
                     if _rr_flipped and any(enemy_has_status_present(hen, "SLOW") for hen in (alive_enemies or [])):
@@ -11697,11 +11721,12 @@ def _beam_search_best_turn_action_impl(
                             and str((_ck_nd.get("first_card") or {}).get("type") or "") == "Attack"
                             and int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0)
                         ):
-                            _c0_sig = sorted(str(st.get("card_id") or "") for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
-                            _ck_sig = sorted(str(st.get("card_id") or "") for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                            _c0_sig = sorted(_norm_card_id(st.get("card_id")) for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                            _ck_sig = sorted(_norm_card_id(st.get("card_id")) for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
                             if _c0_sig and _c0_sig == _ck_sig:
                                 _rr_flipped = False
                                 _rr_idx = 0
+                                _rr_vetoed_by = "slow"
                     # Deterministic Harvest Exhaust hold guard (FEED / THE_HUNT fatal meta-reward invisible to CRN)
                     if _rr_flipped:
                         _c0_nd = _ranked_fa[0]
@@ -11713,6 +11738,7 @@ def _beam_search_best_turn_action_impl(
                             if _ck_h and not _c0_h:
                                 _rr_flipped = False
                                 _rr_idx = 0
+                                _rr_vetoed_by = "harvest"
                     # Deterministic Artifact strip ordering guard (same multiset, keep non-Weak/Vuln strip ahead of Weak/Vuln)
                     if _rr_flipped:
                         _art_ids = {
@@ -11724,8 +11750,8 @@ def _beam_search_best_turn_action_impl(
                             _c0_nd = _ranked_fa[0]
                             _ck_nd = _ranked_fa[_rr_idx]
                             if int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0):
-                                _c0_sig = sorted(str(st.get("card_id") or "") for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
-                                _ck_sig = sorted(str(st.get("card_id") or "") for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                                _c0_sig = sorted(_norm_card_id(st.get("card_id")) for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
+                                _ck_sig = sorted(_norm_card_id(st.get("card_id")) for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
                                 if _c0_sig and _c0_sig == _ck_sig:
                                     _fc0 = _c0_nd.get("first_card") or {}
                                     _fck = _ck_nd.get("first_card") or {}
@@ -11734,13 +11760,15 @@ def _beam_search_best_turn_action_impl(
                                     _hit_art0 = (_tgt0 in _art_ids) or (str(_fc0.get("target_type") or "") == "AllEnemies")
                                     _hit_artk = (_tgtk in _art_ids) or (str(_fck.get("target_type") or "") == "AllEnemies")
                                     if _hit_art0 and _hit_artk:
-                                        _wv_re = r"\bapply\s+\d+\s+(?:weak(?:\s+and\s+vulnerable)?|vulnerable)\b"
+                                        _wv_re = r"\bapply\s+\d+\s+(?:weak(?:\s+and\s+vulnerable)?|vulnerable(?:\s+and\s+weak)?|poison|doom)\b"
                                         _d0 = str(_fc0.get("description") or "").lower()
                                         _dk = str(_fck.get("description") or "").lower()
-                                        if re.search(_wv_re, _dk) and not re.search(_wv_re, _d0):
+                                        _debuff0 = re.search(r"\bapply\s+\d+\s+", _d0)
+                                        if _debuff0 and re.search(_wv_re, _dk) and not re.search(_wv_re, _d0):
                                             _rr_flipped = False
                                             _rr_idx = 0
-                    # Deterministic CONQUEROR -> SOVEREIGN_BLADE guard (v3 checkpoints lack dynamic Conqueror/Blade features)
+                                            _rr_vetoed_by = "artifact"
+                    # Deterministic CONQUEROR -> SOVEREIGN_BLADE guard (scans full plan_steps, not just step #1)
                     if _rr_flipped:
                         _conq_ids = {
                             str(hen.get("entity_id") or hen.get("id") or "")
@@ -11750,21 +11778,22 @@ def _beam_search_best_turn_action_impl(
                         if _conq_ids:
                             _c0_nd = _ranked_fa[0]
                             _ck_nd = _ranked_fa[_rr_idx]
-                            _fc0 = _c0_nd.get("first_card") or {}
-                            _fck = _ck_nd.get("first_card") or {}
-                            _tgt0 = str(_c0_nd.get("first_target") or "")
-                            _tgtk = str(_ck_nd.get("first_target") or "")
-                            _c0_sb_on_conq = (
-                                _norm_card_id(_fc0.get("id")) == "SOVEREIGN_BLADE"
-                                and _tgt0 in _conq_ids
-                            )
-                            _ck_sb_on_conq = (
-                                _norm_card_id(_fck.get("id")) == "SOVEREIGN_BLADE"
-                                and _tgtk in _conq_ids
-                            )
+                            def _plan_hits_conq_with_sb(nd: Dict[str, Any]) -> bool:
+                                for _st in (nd.get("plan_steps") or ()):
+                                    if _st.get("action") == "play_card" and _norm_card_id(_st.get("card_id")) == "SOVEREIGN_BLADE":
+                                        if str(_st.get("target_id") or _st.get("target") or "") in _conq_ids:
+                                            return True
+                                _fc_loc = nd.get("first_card") or {}
+                                return (
+                                    _norm_card_id(_fc_loc.get("id")) == "SOVEREIGN_BLADE"
+                                    and str(nd.get("first_target") or "") in _conq_ids
+                                )
+                            _c0_sb_on_conq = _plan_hits_conq_with_sb(_c0_nd)
+                            _ck_sb_on_conq = _plan_hits_conq_with_sb(_ck_nd)
                             if _c0_sb_on_conq and (not _ck_sb_on_conq) and int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0):
                                 _rr_flipped = False
                                 _rr_idx = 0
+                                _rr_vetoed_by = "conqueror"
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
                     _crn_diag = {
                         "applied": True,
@@ -11773,6 +11802,8 @@ def _beam_search_best_turn_action_impl(
                         "pred": round(float(_rr_pred), 4),
                         "overrode_cv": _rr_overrode_cv,
                     }
+                    if _rr_vetoed_by:
+                        _crn_diag["vetoed_by"] = _rr_vetoed_by
                     if _rr_flipped:
                         _crn_diag["beam0_unblk"] = int(_ranked_fa[0].get("_unblk") or 0)
                         _crn_diag["chosen_unblk"] = int(_ranked_fa[_rr_idx].get("_unblk") or 0)
@@ -11794,7 +11825,8 @@ def _beam_search_best_turn_action_impl(
                         best_overall = _rr_nd
                         best_overall_score = float(_rr_nd.get("_score", best_overall_score))
                         best_overall_unblk = int(_rr_nd.get("_unblk") or 0)
-            except Exception:
+            except Exception as _rr_exc:
+                log(f"[CRN Reranker] Rerank error (falling back to Beam #0): {type(_rr_exc).__name__}: {_rr_exc}")
                 _crn_diag = None
 
     if isinstance(_out_details, dict):

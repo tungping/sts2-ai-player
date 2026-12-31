@@ -2648,14 +2648,21 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
         targets_to_pick = list(_resolved_hs[:allowed_count])
         targets_to_pick.sort(reverse=True)
         _hs_picked = 0
+        _hs_failed = False
         for _res_idx in targets_to_pick:
-            api_post({"action": "combat_select_card", "card_index": _res_idx})
+            _hs_res = api_post({"action": "combat_select_card", "card_index": _res_idx})
+            if isinstance(_hs_res, dict) and _hs_res.get("status") == "error":
+                log(f"Injected hand select failed (idx {_res_idx}): {_hs_res.get('error')}")
+                _hs_failed = True
+                break
             _hs_picked += 1
-        if _hs_picked > 0 or min_select == 0:
+        if (not _hs_failed) and (_hs_picked > 0 or min_select == 0):
             api_post({"action": "combat_confirm_selection"})
             log(f"Injected hand select confirmed ({_hs_picked} card(s))")
             if _should_sleep:
                 time.sleep(0.5)
+            return
+        if _hs_failed:
             return
 
     def _is_exhaust_pile_replay_card(c):

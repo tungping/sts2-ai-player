@@ -1,6 +1,7 @@
-"""Pure-stdlib Set-Attention pairwise two-head CRN reranker (`crn_pairwise_set_attn_v1`).
+"""Pure-stdlib Set-Attention pairwise two-head CRN reranker (`crn_pairwise_set_attn_v1`..`v4`).
 
-Zero third-party runtime dependencies (uses C-accelerated `math.sumprod` on Python 3.12+).
+Zero required third-party runtime dependencies (uses C-accelerated `math.sumprod` on Python 3.12+
+and optional `numpy` BLAS acceleration when installed).
 Encodes the full order-blind observable combat state into typed tokens:
   - `[CTX]`: global run/combat context + explicit player power scalars + learned power bag
   - `HAND`: one token per card instance (57-dim STS2 mechanism vector + 14 live hand features)
@@ -111,11 +112,10 @@ _REL_MECH_CACHE: Dict[str, Dict[str, Tuple[float, ...]]] = {}
 _FOOL_MECH_CACHE: Dict[str, Dict[str, Tuple[float, ...]]] = {}
 _ZERO_FOOL_MECH: Tuple[float, ...] = (0.0,) * FOOL_CARD_MECH_DIM
 
-import re as _re
-_RE_FOOL_CHO = _re.compile(r'["\u201c\u201d\s]cho["\u201c\u201d\s.,!]|^cho\b')
-_RE_FOOL_WAH = _re.compile(r'["\u201c\u201d\s]wah["\u201c\u201d\s.,!]|^wah\b')
-_RE_FOOL_KI = _re.compile(r'["\u201c\u201d\s]ki["\u201c\u201d\s.,!]|^ki\b')
-_RE_FOOL_AIM = _re.compile(r'\baim\b')
+_RE_FOOL_CHO = re.compile(r'["\u201c\u201d\s]cho["\u201c\u201d\s.,!]|^cho\b')
+_RE_FOOL_WAH = re.compile(r'["\u201c\u201d\s]wah["\u201c\u201d\s.,!]|^wah\b')
+_RE_FOOL_KI = re.compile(r'["\u201c\u201d\s]ki["\u201c\u201d\s.,!]|^ki\b')
+_RE_FOOL_AIM = re.compile(r'\baim\b')
 
 
 def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
@@ -329,38 +329,62 @@ _RE_TIMES_HITS = re.compile(r"\b(\d+)\s+times\b")
 
 
 def _parse_card_hit_count(card: Optional[Dict[str, Any]]) -> float:
-    """Resolve explicit or description-based card hit count without guessing unavailable values."""
+    """Resolve explicit (live/offline) or attack-scoped description card hit count."""
     if not isinstance(card, dict):
         return 0.0
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
-    for src in (card, stats):
-        raw_h = src.get("hits")
-        if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and raw_h >= 0:
-            return float(raw_h)
+    ctype = str(card.get("type") or card.get("card_type") or "").strip().lower()
+    is_atk = ctype == "attack"
+    # Offline r28/headless obs_state exports `stats.calculatedhits`, `stats.hitcount`,
+    # and `damage_by_target[*].repeat` (no `hits` or `description` keys).
+    for key in ("calculatedhits", "hitcount", "hits"):
+        for src in (stats, card):
+            raw_h = src.get(key)
+            if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and raw_h >= 0:
+                return float(raw_h)
     dbt = card.get("damage_by_target")
     if isinstance(dbt, list) and dbt:
-        for row in dbt:
-            if isinstance(row, dict) and isinstance(row.get("hits"), (int, float)) and not isinstance(row.get("hits"), bool):
-                return max(0.0, float(row["hits"]))
+        for key in ("hits", "repeat"):
+            vals = [
+                max(0.0, float(row[key]))
+                for row in dbt
+                if isinstance(row, dict)
+                and isinstance(row.get(key), (int, float))
+                and not isinstance(row.get(key), bool)
+                and row[key] >= 0
+            ]
+            if vals:
+                return max(vals)
+    if is_atk:
+        raw_vh = stats.get("violencehits")
+        if isinstance(raw_vh, (int, float)) and not isinstance(raw_vh, bool) and raw_vh >= 0:
+            return float(raw_vh)
+    has_stat_dmg = (stats.get("calculateddamage") is not None) or (stats.get("damage") is not None)
+    if is_atk and has_stat_dmg:
+        raw_rep = stats.get("repeat")
+        if isinstance(raw_rep, (int, float)) and not isinstance(raw_rep, bool) and raw_rep >= 1:
+            return float(raw_rep)
     desc = _RE_RICH_TAG.sub(" ", str(card.get("description") or "")).lower()
     if desc:
+        has_dmg_ctx = is_atk or ("damage" in desc)
         m_dyn = _RE_DYN_HITS.search(desc)
-        if m_dyn:
+        if m_dyn and has_dmg_ctx:
             return max(0.0, float(int(m_dyn.group(1))))
-        if "twice" in desc and "evoke" not in desc and "lightning" not in desc:
-            return 2.0
-        if "thrice" in desc or "three times" in desc:
-            return 3.0
-        m_d = _RE_CARD_DESC_DMG.search(desc)
-        if m_d and m_d.group(2):
-            return max(1.0, float(int(m_d.group(2))))
-        desc_no_aim = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc)
-        m_t = _RE_TIMES_HITS.search(desc_no_aim)
-        if m_t and "evoke" not in desc:
-            return max(1.0, float(int(m_t.group(1))))
-        if m_d:
-            return 1.0
-    if ("calculateddamage" in stats) or ("damage" in stats) or (isinstance(dbt, list) and dbt):
+        if has_dmg_ctx:
+            if "twice" in desc and "evoke" not in desc and "lightning" not in desc:
+                return 2.0
+            if "thrice" in desc or "three times" in desc:
+                return 3.0
+            m_d = _RE_CARD_DESC_DMG.search(desc)
+            if m_d and m_d.group(2):
+                return max(1.0, float(int(m_d.group(2))))
+            desc_no_aim = re.sub(r"aim\s+affects\s+this\s+card\s+\d+\s+times?", "", desc)
+            m_t = _RE_TIMES_HITS.search(desc_no_aim)
+            if m_t and "evoke" not in desc:
+                return max(1.0, float(int(m_t.group(1))))
+            if m_d:
+                return 1.0
+    if has_stat_dmg or (isinstance(dbt, list) and dbt):
         return 1.0
     return 0.0
 
@@ -442,7 +466,14 @@ def parse_attack_intent_fallback(label: Any, description: Any = "") -> Tuple[flo
         m_d = _RE_INTENT_DESC_DMG.search(desc)
         if m_d:
             base = float(max(0, int(m_d.group(1))))
-            hits = float(max(1, int(m_d.group(2)))) if m_d.group(2) else 1.0
+            if m_d.group(2):
+                hits = float(max(1, int(m_d.group(2))))
+            elif "twice" in desc:
+                hits = 2.0
+            elif "thrice" in desc or "three times" in desc:
+                hits = 3.0
+            else:
+                hits = 1.0
             return base * hits, base, hits
     return 0.0, 0.0, 1.0
 
@@ -459,7 +490,14 @@ def parse_card_desc_dmg_blk(card: Optional[Dict[str, Any]]) -> Tuple[Optional[fl
     m_d = _RE_CARD_DESC_DMG.search(desc)
     if m_d:
         base = float(max(0, int(m_d.group(1))))
-        mult = float(max(1, int(m_d.group(2)))) if m_d.group(2) else 1.0
+        if m_d.group(2):
+            mult = float(max(1, int(m_d.group(2))))
+        elif "twice" in desc and "evoke" not in desc and "lightning" not in desc:
+            mult = 2.0
+        elif "thrice" in desc or "three times" in desc:
+            mult = 3.0
+        else:
+            mult = 1.0
         dmg = base * mult
     m_b = _RE_CARD_DESC_BLK.search(desc)
     if m_b:
@@ -515,9 +553,11 @@ def _card_live_dmg_range_blk(card: Optional[Dict[str, Any]]) -> Tuple[float, flo
     if not isinstance(card, dict):
         return 0.0, 0.0, 0.0
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
-    has_stat_blk = ("calculatedblock" in stats) or ("block" in stats)
-    has_stat_dmg = ("calculateddamage" in stats) or ("damage" in stats)
-    blk = max(0.0, float(stats.get("calculatedblock") or stats.get("block") or 0.0))
+    raw_blk = stats["calculatedblock"] if stats.get("calculatedblock") is not None else stats.get("block")
+    raw_dmg = stats["calculateddamage"] if stats.get("calculateddamage") is not None else stats.get("damage")
+    has_stat_blk = raw_blk is not None
+    has_stat_dmg = raw_dmg is not None
+    blk = max(0.0, float(raw_blk)) if has_stat_blk else 0.0
     dbt = card.get("damage_by_target")
     desc_dmg: Optional[float] = None
     desc_blk: Optional[float] = None
@@ -535,7 +575,7 @@ def _card_live_dmg_range_blk(card: Optional[Dict[str, Any]]) -> Tuple[float, flo
         if vals:
             return max(vals), min(vals), blk
     if has_stat_dmg:
-        dmg = max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+        dmg = max(0.0, float(raw_dmg))
         return dmg, dmg, blk
     dmg = desc_dmg if desc_dmg is not None else 0.0
     return dmg, dmg, blk
@@ -558,8 +598,9 @@ def _card_target_dmg(card: Optional[Dict[str, Any]], target_idx: Optional[int]) 
         if vals:
             return max(vals)
     stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
-    if ("calculateddamage" in stats) or ("damage" in stats):
-        return max(0.0, float(stats.get("calculateddamage") or stats.get("damage") or 0.0))
+    raw_dmg = stats["calculateddamage"] if stats.get("calculateddamage") is not None else stats.get("damage")
+    if raw_dmg is not None:
+        return max(0.0, float(raw_dmg))
     desc_dmg, _ = parse_card_desc_dmg_blk(card)
     return max(0.0, float(desc_dmg)) if desc_dmg is not None else 0.0
 
@@ -860,7 +901,7 @@ def encode_decision_state(
     for pid in CTX_POWER_IDS:
         val = p_pmap.get(pid, 0.0)
         ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
-    if schema_ver == 2:
+    if schema_ver >= 2:
         for pid in ("AIM", "STRETCH"):
             val = p_pmap.get(pid, 0.0)
             ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
@@ -871,17 +912,7 @@ def encode_decision_state(
             1.0 if "CHO" in mp_set else 0.0,
             1.0 if "KI" in mp_set else 0.0,
         ])
-    elif schema_ver >= 3:
-        for pid in ("AIM", "STRETCH"):
-            val = p_pmap.get(pid, 0.0)
-            ctx_vec.append(math.copysign(math.log1p(abs(val)) / 3.0, val) if val != 0.0 else 0.0)
-        mp_set = v["melodies_played"]
-        ctx_vec.extend([
-            v["total_arrows"] / 5.0,
-            1.0 if "WAH" in mp_set else 0.0,
-            1.0 if "CHO" in mp_set else 0.0,
-            1.0 if "KI" in mp_set else 0.0,
-        ])
+    if schema_ver >= 3:
         buf_v = p_pmap.get("BUFFER", 0.0)
         intan_v = p_pmap.get("INTANGIBLE", 0.0)
         art_v = p_pmap.get("ARTIFACT", 0.0)
@@ -1007,8 +1038,8 @@ def encode_decision_state(
         cid = _norm_id(c.get("id") or c.get("card_id"))
         base = _resolve_card_base_cached(c, char_l, tbl, build_id)
         cost_norm, cost_z, cost_x = _parse_cost_num(c.get("cost"))
-        static_cost_norm = base[11] * 3.0 / 4.0  # base[11] = min(cost,4)/3
-        cost_disc = 0.0 if cost_x > 0.0 else (cost_norm - static_cost_norm)
+        static_cost_norm = base[11] * 3.0 / 4.0  # base[11] = min(cost,4)/3 (caps at 1.0)
+        cost_disc = 0.0 if cost_x > 0.0 else (min(cost_norm, 1.0) - static_cost_norm)
         can_play = 1.0 if c.get("can_play", True) else 0.0
         affordable = 1.0 if (cost_x > 0.0 or (cost_norm * 4.0) <= v["energy"] + 1e-6) else 0.0
         is_aff = 1.0 if c.get("affliction") else 0.0
@@ -1150,7 +1181,7 @@ def encode_decision_state(
                 1.0 if e_vuln == 1.0 else 0.0,
                 1.0 if e_vuln >= 2.0 else 0.0,
                 1.0 if pm.get("WEAK", 0.0) >= 1.0 else 0.0,
-                1.0 if pm.get("SLOW", 0.0) >= 1.0 else 0.0,
+                1.0 if "SLOW" in pm else 0.0,
                 1.0 if (e_poison + e_doom >= info["hp"] and info["hp"] > 0.0) else 0.0,
                 max(-1.0, min(2.0, (info["hp"] - e_doom) / 50.0)),
             ])
@@ -1247,7 +1278,7 @@ def encode_decision_state(
                 1.0 if (einfo is not None and einfo["atk_d"] > 0.0) else 0.0,
                 1.0 if epm.get("BUFFER", 0.0) >= 1.0 else 0.0,
                 1.0 if epm.get("INTANGIBLE", 0.0) >= 1.0 else 0.0,
-                1.0 if epm.get("SLOW", 0.0) >= 1.0 else 0.0,
+                1.0 if "SLOW" in epm else 0.0,
                 min(80.0, epm.get("POISON", 0.0)) / 20.0,
                 max(-1.0, min(2.0, (einfo["hp"] - epm.get("DOOM", 0.0)) / 50.0)) if einfo is not None else 0.0,
                 1.0 if (card_base is not None and card_base[27] > 0.0) else 0.0,
@@ -1277,13 +1308,12 @@ def encode_decision_state(
             tlen / 6.0,
         ])
 
-    if schema_ver >= 3:
+    if schema_ver >= 2:
         # Clamp extreme sentinel values (e.g., WATERFALL_GIANT_BOSS 999,999,999 HP during post-death
-        # countdown phase) identically to train_r26_distill_v3._clean_vec to prevent float overflow
-        # and activation blow-up with zero train/serve skew.
+        # countdown phase) defensively across v2/v3/v4 to prevent float overflow and activation blow-up.
         def _clamp50(vec: List[float]) -> List[float]:
             return [
-                0.0 if (math.isnan(x)) else (-50.0 if x < -50.0 else (50.0 if x > 50.0 else x))
+                0.0 if (not math.isfinite(x)) else (-50.0 if x < -50.0 else (50.0 if x > 50.0 else x))
                 for x in vec
             ]
 
