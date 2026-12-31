@@ -949,6 +949,7 @@ class CrnPairwiseBlendReranker:
             raise ValueError("Blend reranker artifact contains no components")
         self.weights: List[float] = []
         self.models: List[Any] = []
+        self.zero_beam_flags: List[bool] = []
         for comp in raw_comps:
             w = float(comp.get("weight", 1.0))
             m = build_crn_reranker(comp["model"])
@@ -956,6 +957,7 @@ class CrnPairwiseBlendReranker:
                 raise ValueError(f"Blend component lacks score_all_candidates: {type(m).__name__}")
             self.weights.append(w)
             self.models.append(m)
+            self.zero_beam_flags.append(bool(comp.get("zero_beam", False)))
         self.tau: float = float(artifact.get("tau", 0.15))
         self.eb_only: bool = bool(artifact.get("eb_only", True))
         self.top_k: int = int(artifact.get("top_k") or max(getattr(m, "top_k", 3) for m in self.models))
@@ -994,22 +996,24 @@ class CrnPairwiseBlendReranker:
 
         k_len = len(candidates)
         scores = [0.0] * k_len
-        for wt, mdl in zip(self.weights, self.models):
-            s_vec = mdl.score_all_candidates(
-                candidates,
-                hand=hand,
-                hp_before=hp_before,
-                max_hp=max_hp,
-                rem_non_minion_hp=rem_non_minion_hp,
-                room_type=room_type,
-                act=act,
-                round_num=round_num,
-                character=character,
-                energy=energy,
-                stars=stars,
-                turn_snapshot=turn_snapshot,
-                obs_state=obs_state,
-            )
+        for wt, mdl, zb in zip(self.weights, self.models, self.zero_beam_flags):
+            s_kw: Dict[str, Any] = {
+                "hand": hand,
+                "hp_before": hp_before,
+                "max_hp": max_hp,
+                "rem_non_minion_hp": rem_non_minion_hp,
+                "room_type": room_type,
+                "act": act,
+                "round_num": round_num,
+                "character": character,
+                "energy": energy,
+                "stars": stars,
+                "turn_snapshot": turn_snapshot,
+                "obs_state": obs_state,
+            }
+            if zb:
+                s_kw["zero_beam"] = True
+            s_vec = mdl.score_all_candidates(candidates, **s_kw)
             for k in range(1, k_len):
                 scores[k] += wt * s_vec[k]
 

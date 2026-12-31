@@ -11523,7 +11523,7 @@ def _beam_search_best_turn_action_impl(
                     # Deterministic Artifact strip ordering guard (same multiset, keep non-Weak/Vuln strip ahead of Weak/Vuln)
                     if _rr_flipped:
                         _art_ids = {
-                            str(hen.get("id") or "")
+                            str(hen.get("entity_id") or hen.get("id") or "")
                             for hen in (alive_enemies or [])
                             if get_enemy_status_amount(hen, "ARTIFACT") > 0
                         }

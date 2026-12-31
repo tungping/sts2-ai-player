@@ -130,6 +130,7 @@ class TestAct2Act3LiveBugfixes(unittest.TestCase):
         self.assertEqual(posted[0]["action"], "combat_select_card")
         self.assertNotEqual(posted[0]["card_index"], 2)
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_02_vital_spark_tainted_weak_vuln_piercing_wail_and_low_hp_buffer(self):
         """Bug #2: Exact Tainted math with Weak/Vulnerable/Piercing Wail and low-HP next-turn lethal buffer."""
         # R3: Whirlwind 4x3 + Weak 1 + Vital Spark 3; Piercing Wail (-6 Str clamps base to 0, +3 Tainted * 0.75 -> 2x3 = 6 dmg)

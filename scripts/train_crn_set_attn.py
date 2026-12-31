@@ -502,8 +502,9 @@ class _PreLNSAB(nn.Module):
         qkv = self.qkv(h).view(b, l, 3, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv[0], qkv[1], qkv[2]  # [B, H, L, hd]
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(float(self.head_dim))
-        scores = scores.masked_fill(~valid_mask[:, None, None, :], -1e9)
-        attn = torch.softmax(scores, dim=-1)
+        mask_val = -1e4 if scores.dtype == torch.float16 else -1e9
+        scores = scores.masked_fill(~valid_mask[:, None, None, :], mask_val)
+        attn = torch.softmax(scores.float(), dim=-1).to(v.dtype)
         attn = self.drop(attn)
         ctx = torch.matmul(attn, v).transpose(1, 2).contiguous().view(b, l, d)
         x = x + self.drop(self.o(ctx))

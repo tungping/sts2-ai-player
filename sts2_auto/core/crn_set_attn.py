@@ -1455,6 +1455,7 @@ class CrnPairwiseSetAttnReranker:
         stars: Optional[float] = None,
         hp_before: Optional[float] = None,
         max_hp: Optional[float] = None,
+        zero_beam: bool = False,
     ) -> Tuple[List[float], List[float]]:
         enc = encode_decision_state(
             obs_or_combat_state,
@@ -1467,6 +1468,15 @@ class CrnPairwiseSetAttnReranker:
             character=character, room_type=room_type, act=act, floor=floor, round_num=round_num,
             energy=energy, stars=stars, hp_before=hp_before, max_hp=max_hp,
         )
+        if zero_beam:
+            for af in enc["cand_feats"]:
+                for j in range(min(7, len(af))):
+                    af[j] = 0.0
+                if len(af) > 22:
+                    af[22] = 0.0
+            for sk in enc["cand_pair_skips"]:
+                for j in range(len(sk)):
+                    sk[j] = 0.0
         return self.predict_encoded_deltas(enc)
 
     def predict_encoded_deltas(self, enc: Dict[str, Any]) -> Tuple[List[float], List[float]]:
@@ -1499,6 +1509,7 @@ class CrnPairwiseSetAttnReranker:
         stars: float = 0.0,
         turn_snapshot: Optional[Dict[str, Any]] = None,
         obs_state: Optional[Dict[str, Any]] = None,
+        zero_beam: bool = False,
     ) -> List[float]:
         if len(candidates) < 2 or not isinstance(obs_state, dict):
             return [0.0] * len(candidates)
@@ -1515,6 +1526,7 @@ class CrnPairwiseSetAttnReranker:
             stars=stars,
             hp_before=hp_before,
             max_hp=max_hp,
+            zero_beam=zero_beam,
         )
         return [0.0] + [self.win_hp_weight * dws[k] - dhs[k] for k in range(1, len(candidates))]
 
