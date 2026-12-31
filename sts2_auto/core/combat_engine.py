@@ -1,3 +1,4 @@
+import os
 import re
 import math
 import time
@@ -5514,6 +5515,9 @@ def _init_turn_action_state(
         ),
         "has_sandpit_enemy": any(en.get("sandpit", 0) > 0 for en in init_enemies),
         "has_withering_presence": any(en.get("withering_presence", 0) > 0 for en in init_enemies),
+        "enrage_scaling_opt_in": os.environ.get("STS2_BEAM_ENRAGE_SCALING", "0") == "1",
+        "withering_presence_opt_in": os.environ.get("STS2_BEAM_WITHERING_PRESENCE", "0") == "1",
+        "vital_spark_penalty_opt_in": os.environ.get("STS2_BEAM_VITAL_SPARK_PENALTY", "0") == "1",
         "has_shiv_gen_in_hand": any(_get_shiv_generator_spec(c) is not None for c in hand),
         "has_precise_cut_in_hand": any(
             _norm_card_id(c.get("id")) == "PRECISE_CUT"
@@ -5619,7 +5623,20 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             if en_atk_inc > 0 and en.get("paper_cuts", 0) > 0:
                 paper_cuts_risk += int(en["paper_cuts"])
             if not en["is_minion"] and not doomed_post and en.get("enrage", 0) > 0 and en.get("str_up", 0) > 0:
-                dmg_score -= float(en["str_up"]) * 5.0
+                if ctx.get("enrage_scaling_opt_in"):
+                    _en_hits_est = max(2.0, float(en.get("hits") or 1))
+                    _turns_rem_est = min(4.0, max(1.0, float(en.get("hp") or 0) / 45.0))
+                    dmg_score -= float(en["str_up"]) * (5.0 + 3.0 * _en_hits_est * _turns_rem_est)
+                else:
+                    dmg_score -= float(en["str_up"]) * 5.0
+            if (
+                ctx.get("vital_spark_penalty_opt_in")
+                and not en["is_minion"]
+                and not doomed_post
+                and en.get("vital_spark", 0) > 0
+                and int(sim.get("tainted_delta", 0)) > 0
+            ):
+                dmg_score -= float(sim["tainted_delta"]) * 3.5
             if doomed_post:
                 if not en["is_minion"]:
                     kills_post_doom += 1
@@ -5710,6 +5727,17 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim) or (is_enemy_doomed_post_attack(en, cur_accel, sim_node=sim) and total_inc <= (sim["block"] + compute_sim_eot_auto_block(sim, player)))
         for en in target_group
     )
+    if (
+        ctx.get("withering_presence_opt_in")
+        and not all_enemies_dead
+        and float(sim.get("wither_penalty") or 0.0) > 0.0
+        and any(
+            int(en.get("withering_presence") or 0) > 0
+            and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+            for en in sim["enemies"]
+        )
+    ):
+        dmg_score -= float(sim["wither_penalty"])
 
     # Split timing adjustment (Gremlin Merc)
     for en in sim["enemies"]:
@@ -7624,6 +7652,19 @@ def _expand_sim_beam_candidates(
                         new_tainted_delta += int(m_tnt.group(1)) * replay_mult
 
             new_sandpit_delta = int(sim.get("sandpit_delta", 0))
+            new_wither_penalty = float(sim.get("wither_penalty", 0.0))
+            if ctx.get("withering_presence_opt_in") and ctx.get("has_withering_presence"):
+                for hen in new_enemies:
+                    _wp_cur = int(hen.get("withering_presence") or 0)
+                    if hen.get("hp", 0) > 0 and _wp_cur > 0:
+                        for _ in range(max(1, replay_mult)):
+                            _wp_cur -= 1
+                            if _wp_cur <= 0:
+                                new_wither_penalty += 24.0
+                                _wp_cur = 6
+                            else:
+                                new_wither_penalty += 3.5
+                        hen["withering_presence"] = _wp_cur
             if norm_cid == "FRANTIC_ESCAPE" or "increase sandpit by" in desc_low:
                 m_sp = re.search(r"increase\s+sandpit\s+by\s+(\d+)", desc_low)
                 sp_gain = (int(m_sp.group(1)) if m_sp else 1) * replay_mult
@@ -10431,6 +10472,7 @@ def _expand_sim_beam_candidates(
                 "str_down": new_str_down,
                 "tainted_delta": new_tainted_delta,
                 "sandpit_delta": new_sandpit_delta,
+                "wither_penalty": new_wither_penalty,
                 "fan_of_knives": new_fan_of_knives,
                 "hand_count": new_hand_count,
                 "remaining": new_rem,
@@ -10685,6 +10727,7 @@ def _beam_search_best_turn_action_impl(
     has_vital_spark_or_tainted = ctx.get("has_vital_spark_or_tainted", False)
     has_sandpit_enemy = ctx.get("has_sandpit_enemy", False)
     has_withering_presence = ctx.get("has_withering_presence", False)
+    withering_presence_opt_in = ctx.get("withering_presence_opt_in", False)
     has_shiv_gen_in_hand = ctx.get("has_shiv_gen_in_hand", False)
     cruelty_pct = ctx["cruelty_pct"]
     has_debuff_in_deck = ctx["has_debuff_in_deck"]
@@ -10967,6 +11010,10 @@ def _beam_search_best_turn_action_impl(
         "sim_pre_attack_hp_loss_fn": _sim_pre_attack_hp_loss,
         "has_split_or_respawn": ctx.get("has_split_or_respawn", False),
         "has_krane": ctx.get("has_krane", False),
+        "has_withering_presence": has_withering_presence,
+        "enrage_scaling_opt_in": ctx.get("enrage_scaling_opt_in", False),
+        "withering_presence_opt_in": withering_presence_opt_in,
+        "vital_spark_penalty_opt_in": ctx.get("vital_spark_penalty_opt_in", False),
     }
     def evaluate_sim_node(sim):
         return _evaluate_turn_sim_state(sim, search_ctx)
@@ -11092,6 +11139,7 @@ def _beam_search_best_turn_action_impl(
             int(sim.get("self_dmg_unblk", 0)),
             int(sim.get("tainted_delta", 0)) if has_vital_spark_or_tainted else 0,
             int(sim.get("sandpit_delta", 0)) if has_sandpit_enemy else 0,
+            round(float(sim.get("wither_penalty") or 0.0), 1) if (withering_presence_opt_in and has_withering_presence) else 0.0,
             bool(sim.get("fan_of_knives", False)),
             int(sim.get("burst_charges", 0)),
             bool(sim.get("armaments_upg", False)),
@@ -11195,6 +11243,7 @@ def _beam_search_best_turn_action_impl(
         "str_down": {},
         "tainted_delta": 0,
         "sandpit_delta": 0,
+        "wither_penalty": 0.0,
         "fan_of_knives": get_player_status_amount(player, "FAN_OF_KNIVES") > 0,
         "burst_charges": get_player_status_amount(player, "BURST"),
         "hand_count": len(hand),

@@ -2205,7 +2205,63 @@ class TestV0114AndPotionFixes(unittest.TestCase):
             )
         self.assertEqual([a.get("action") for a in hs_acts], ["combat_select_card"])
 
+    def test_beam_opt_in_enrage_withering_and_vital_spark_flags(self):
+        import os
+        from unittest.mock import patch
+        from sts2_auto.core import combat_engine as ce
 
+        def _run_beam(hand, en, env, energy=1):
+            player = {"hp": 60, "max_hp": 70, "block": 0, "energy": energy, "stars": 0, "status": []}
+            threats = {en["entity_id"]: sum(int(i.get("damage", 0)) * int(i.get("hits", 1)) for i in (en.get("intents") or []) if i.get("type") == "Attack")}
+            out = {}
+            with patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0", "STS2_COMBAT_VALUE_ENABLED": "0", **env}, clear=False):
+                fc, _, sc, _, _ = ce.beam_search_best_turn_action(
+                    hand=hand, energy=energy, stars=0, player=player,
+                    alive_enemies=[en], enemy_threats=threats,
+                    enemy_priority_fn=lambda _: 0.0, is_minion_fn=lambda _: False,
+                    effective_block=0, hand_status_dmg=0, round_num=1,
+                    _out_details=out,
+                    combat_state={"battle": {"round": 1, "room_type": "boss"}, "run": {"act": 3}},
+                    _disable_crn=True,
+                )
+            return fc, sc, out
+
+        # 1) ENRAGE scaling: Defend (0E, 0 inc dmg) into TEST_SUBJECT ENRAGE=3
+        skill_def0 = {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": 0, "description": "Gain 1 Block.", "can_play": True, "index": 0, "target_type": "Self"}
+        ts_en = {"entity_id": "ts_0", "id": "TEST_SUBJECT", "name": "Test Subject", "hp": 180, "max_hp": 180, "block": 0, "intents": [{"type": "Buff"}], "status": [{"id": "ENRAGE", "amount": 3}]}
+        fc_off, sc_off, _ = _run_beam([skill_def0], ts_en, {"STS2_BEAM_ENRAGE_SCALING": "0"})
+        fc_on, _, _ = _run_beam([skill_def0], ts_en, {"STS2_BEAM_ENRAGE_SCALING": "1"})
+        self.assertIsNone(fc_on)
+        self.assertTrue(fc_off is None or sc_off < 0.0)
+
+        # Verify strictly larger score drop on ENRAGE_SCALING=1 with a rewarding Skill (Gain 5 Block, 0 inc dmg vs 1E Defend)
+        skill_def5 = {"id": "DEFEND_IRONCLAD", "name": "Defend", "type": "Skill", "cost": 1, "description": "Gain 5 Block.", "can_play": True, "index": 0, "target_type": "Self"}
+        ts_atk = {"entity_id": "ts_0", "id": "TEST_SUBJECT", "name": "Test Subject", "hp": 180, "max_hp": 180, "block": 0, "intents": [{"type": "Attack", "damage": 5, "hits": 3}], "status": [{"id": "ENRAGE", "amount": 3}]}
+        fc_e_off, _, _ = _run_beam([skill_def5], ts_atk, {"STS2_BEAM_ENRAGE_SCALING": "0"})
+        fc_e_on, _, _ = _run_beam([skill_def5], ts_atk, {"STS2_BEAM_ENRAGE_SCALING": "1"})
+        self.assertIsNotNone(fc_e_off)
+        self.assertIsNone(fc_e_on)
+
+        # 2) VITAL_SPARK extra penalty: Backflip (5 Block + Draw 2) into 10x1 INFESTED_PRISM VITAL_SPARK=3
+        vs_en = {"entity_id": "vs_0", "id": "INFESTED_PRISM", "name": "Infested Prism", "hp": 150, "max_hp": 150, "block": 0, "intents": [{"type": "Attack", "label": "10", "damage": 10, "hits": 1}], "status": [{"id": "VITAL_SPARK", "amount": 3}]}
+        skill_draw = {"id": "BACKFLIP", "name": "Backflip", "type": "Skill", "cost": 1, "description": "Gain 5 Block. Draw 2 cards.", "can_play": True, "index": 0, "target_type": "Self"}
+        fc_v_off, sc_v_off, out_v_off = _run_beam([skill_draw], vs_en, {"STS2_BEAM_VITAL_SPARK_PENALTY": "0"})
+        fc_v_on, sc_v_on, out_v_on = _run_beam([skill_draw], vs_en, {"STS2_BEAM_VITAL_SPARK_PENALTY": "1"})
+        self.assertIsNotNone(fc_v_off)
+        if fc_v_on is not None:
+            self.assertLess(sc_v_on, sc_v_off - 9.0)
+        else:
+            self.assertLess(out_v_on["best_score"], out_v_off["best_score"])
+
+        # 3) WITHERING_PRESENCE=1 holds non-lethal Defend (0 inc dmg) when flag ON, but never blocks lethal Attack
+        wp_en = {"entity_id": "aeon_0", "id": "AEONGLASS", "name": "Aeonglass", "hp": 300, "max_hp": 300, "block": 0, "intents": [{"type": "Buff"}], "status": [{"id": "WITHERING_PRESENCE", "amount": 1}]}
+        fc_w_on, _, _ = _run_beam([skill_def5], wp_en, {"STS2_BEAM_WITHERING_PRESENCE": "1"})
+        self.assertIsNone(fc_w_on)
+        wp_lethal = {"entity_id": "aeon_0", "id": "AEONGLASS", "name": "Aeonglass", "hp": 6, "max_hp": 300, "block": 0, "intents": [{"type": "Buff"}], "status": [{"id": "WITHERING_PRESENCE", "amount": 1}]}
+        stk = {"id": "STRIKE_IRONCLAD", "name": "Strike", "type": "Attack", "cost": 1, "description": "Deal 6 damage.", "can_play": True, "index": 0, "target_type": "AnyEnemy"}
+        fc_wl, _, out_wl = _run_beam([stk], wp_lethal, {"STS2_BEAM_WITHERING_PRESENCE": "1"})
+        self.assertIsNotNone(fc_wl)
+        self.assertTrue(out_wl["has_guaranteed_lethal"])
 
 
 if __name__ == "__main__":
