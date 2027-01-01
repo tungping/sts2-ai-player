@@ -42,6 +42,8 @@ SCHEMA_NAME_V3 = "crn_pairwise_set_attn_v3"
 SCHEMA_VERSION_V3 = "3.0.0"
 SCHEMA_NAME_V4 = "crn_pairwise_set_attn_v4"
 SCHEMA_VERSION_V4 = "4.0.0"
+SCHEMA_NAME_V5 = "crn_pairwise_set_attn_v5"
+SCHEMA_VERSION_V5 = "5.0.0"
 
 # STS2 v0.115.0 native EOT hazard Status/Curse card IDs (aligned with combat_engine._EOT_HAZARD_EXACT_IDS)
 EOT_HAZARD_IDS = frozenset({
@@ -100,6 +102,9 @@ PILE_DIM_V4 = PILE_DIM_V2 + 3             # 77: +star_cost_norm/has/x
 ENEMY_DIM_V4 = ENEMY_DIM_V3 + 2           # 47: +conqueror_active, conqueror_amt
 ACT_DIM_V4 = ACT_DIM_V3 + 4               # 42: +cand_star_cost_norm, cand_hit_count_norm, cand_sb_x_conq, cand_is_conq
 
+# Schema v5: explicit EndTurn action support (`is_end_turn`, `rem_energy_norm`)
+ACT_DIM_V5 = ACT_DIM_V4 + 2               # 44: +is_end_turn, rem_energy_norm
+
 _INV_SQRT_2 = 1.0 / math.sqrt(2.0)
 _dot = math.sumprod if hasattr(math, "sumprod") else (lambda a, b: sum(x * y for x, y in zip(a, b)))
 
@@ -120,6 +125,16 @@ _RE_FOOL_AIM = re.compile(r'\baim\b')
 
 def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
     ver = int(schema_ver)
+    if ver >= 5:
+        return {
+            "ctx": CTX_DIM_V4,
+            "hand": HAND_DIM_V4,
+            "pile": PILE_DIM_V4,
+            "relic": RELIC_DIM,
+            "orb": ORB_DIM,
+            "enemy": ENEMY_DIM_V4,
+            "act": ACT_DIM_V5,
+        }
     if ver == 4:
         return {
             "ctx": CTX_DIM_V4,
@@ -163,7 +178,9 @@ def schema_dims(schema_ver: int = 1) -> Dict[str, int]:
 
 def compute_schema_hash(schema_ver: int = 1) -> str:
     ver = int(schema_ver)
-    if ver == 4:
+    if ver == 5:
+        sname, sver = SCHEMA_NAME_V5, SCHEMA_VERSION_V5
+    elif ver == 4:
         sname, sver = SCHEMA_NAME_V4, SCHEMA_VERSION_V4
     elif ver == 3:
         sname, sver = SCHEMA_NAME_V3, SCHEMA_VERSION_V3
@@ -186,6 +203,8 @@ def compute_schema_hash(schema_ver: int = 1) -> str:
         body["eot_hazard_ids"] = sorted(EOT_HAZARD_IDS)
     if ver >= 4:
         body["v4_features"] = ["star_cost", "star_affordable", "both_affordable", "hit_count", "conqueror", "sovereign_blade"]
+    if ver >= 5:
+        body["v5_features"] = ["is_end_turn", "rem_energy_norm"]
     payload = json.dumps(body, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -1213,35 +1232,59 @@ def encode_decision_state(
     c0_tgt = str(candidates[0].get("target") or "") if candidates else ""
 
     for k, cd in enumerate(candidates):
-        cidx = int(cd.get("card_index", -1))
-        hpos = hand_pos_by_idx.get(cidx, 0)
-        card_obj = hand_card_by_idx.get(cidx)
-        cid = _norm_id(cd.get("card_id"))
+        cid_raw = _norm_id(cd.get("card_id"))
+        is_et = bool(cd.get("is_end_turn")) or cid_raw == "__END_TURN__"
+        if is_et:
+            cidx = -1
+            hpos = 0
+            card_obj = None
+            cid = "__END_TURN__"
+            tgt_id = ""
+            einfo = None
+            tt = "EndTurn"
+            use_tgt_pos = -1
+            tlen = 0.0
+            cost_n = 0.0
+            is_x_c = 0.0
+            upg = 0.0
+            tgt_dmg = 0.0
+            live_blk = 0.0
+            tgt_hp = 0.0
+            tgt_is_m = 0.0
+            tgt_inc = 0.0
+            tgt_vuln = 0.0
+            tgt_art = 0.0
+            dmg_over_hp = 0.0
+        else:
+            cidx = int(cd.get("card_index", -1))
+            hpos = hand_pos_by_idx.get(cidx, 0)
+            card_obj = hand_card_by_idx.get(cidx)
+            cid = cid_raw
+            tgt_id = str(cd.get("target") or "")
+            einfo = en_info_by_ent.get(tgt_id)
+            tt = str(cd.get("card_type") or "")
+            tgt_type_s = str(cd.get("target_type") or (card_obj.get("target_type") if card_obj else "") or "").lower()
+            use_tgt_pos = -1
+            if einfo is not None and "all" not in tgt_type_s and tgt_type_s != "self":
+                use_tgt_pos = en_pos_by_ent.get(tgt_id, -1)
+            tlen = float(len(cd.get("trace") or ()))
+            cost_n, _, is_x_c = _parse_cost_num(cd.get("cost"))
+            upg = 1.0 if bool(cd.get("upgraded")) else 0.0
+            tgt_dmg = _card_target_dmg(card_obj, einfo["index"] if einfo is not None else None)
+            _, _, live_blk = _card_live_dmg_range_blk(card_obj)
+            tgt_hp = einfo["hp"] if einfo is not None else 0.0
+            tgt_is_m = (1.0 if einfo["is_m"] else 0.0) if einfo is not None else 0.0
+            tgt_inc = einfo["atk_d"] if einfo is not None else 0.0
+            tgt_vuln = (1.0 if einfo["pmap"].get("VULNERABLE", 0.0) > 0.0 else 0.0) if einfo is not None else 0.0
+            tgt_art = (1.0 if einfo["pmap"].get("ARTIFACT", 0.0) > 0.0 else 0.0) if einfo is not None else 0.0
+            dmg_over_hp = min(2.0, tgt_dmg / max(1.0, tgt_hp)) if einfo is not None else 0.0
         cand_cids.append(cid)
-        tgt_id = str(cd.get("target") or "")
-        einfo = en_info_by_ent.get(tgt_id)
-        tt = str(cd.get("card_type") or "")
-        tgt_type_s = str(cd.get("target_type") or (card_obj.get("target_type") if card_obj else "") or "").lower()
-        use_tgt_pos = -1
-        if einfo is not None and "all" not in tgt_type_s and tgt_type_s != "self":
-            use_tgt_pos = en_pos_by_ent.get(tgt_id, -1)
         cand_hand_pos.append(hpos)
         cand_tgt_pos.append(use_tgt_pos)
 
         bs_rel = max(-4.0, min(0.0, (bs_vals[k] - bs_max) / 100.0))
         unb_k = unb_vals[k]
         unb_rel = max(-2.0, min(3.0, (unb_k - unb_min) / 30.0))
-        tlen = float(len(cd.get("trace") or ()))
-        cost_n, _, _ = _parse_cost_num(cd.get("cost"))
-        upg = 1.0 if bool(cd.get("upgraded")) else 0.0
-        tgt_dmg = _card_target_dmg(card_obj, einfo["index"] if einfo is not None else None)
-        _, _, live_blk = _card_live_dmg_range_blk(card_obj)
-        tgt_hp = einfo["hp"] if einfo is not None else 0.0
-        tgt_is_m = (1.0 if einfo["is_m"] else 0.0) if einfo is not None else 0.0
-        tgt_inc = einfo["atk_d"] if einfo is not None else 0.0
-        tgt_vuln = (1.0 if einfo["pmap"].get("VULNERABLE", 0.0) > 0.0 else 0.0) if einfo is not None else 0.0
-        tgt_art = (1.0 if einfo["pmap"].get("ARTIFACT", 0.0) > 0.0 else 0.0) if einfo is not None else 0.0
-        dmg_over_hp = min(2.0, tgt_dmg / max(1.0, tgt_hp)) if einfo is not None else 0.0
 
         af = [
             bs_rel,
@@ -1290,14 +1333,28 @@ def encode_decision_state(
                 1.0 if (card_base is not None and card_base[14] > 0.0) else 0.0,
             ])
         if schema_ver >= 4:
-            sc_norm_cd, _, _, _ = _parse_star_cost_num(card_obj if card_obj is not None else cd)
-            hc_norm_cd = min(_parse_card_hit_count(card_obj if card_obj is not None else cd), 10.0) / 5.0
-            epm_v4 = einfo["pmap"] if einfo is not None else {}
+            if is_et:
+                af.extend([0.0, 0.0, 0.0, 0.0])
+            else:
+                sc_norm_cd, _, _, _ = _parse_star_cost_num(card_obj if card_obj is not None else cd)
+                hc_norm_cd = min(_parse_card_hit_count(card_obj if card_obj is not None else cd), 10.0) / 5.0
+                epm_v4 = einfo["pmap"] if einfo is not None else {}
+                af.extend([
+                    sc_norm_cd,
+                    hc_norm_cd,
+                    1.0 if (cid == "SOVEREIGN_BLADE" and epm_v4.get("CONQUEROR", 0.0) > 0.0) else 0.0,
+                    1.0 if cid == "CONQUEROR" else 0.0,
+                ])
+        if schema_ver >= 5:
+            if is_et:
+                rem_e = max(0.0, v["energy"])
+            elif is_x_c > 0.0:
+                rem_e = 0.0
+            else:
+                rem_e = max(0.0, v["energy"] - cost_n * 4.0)
             af.extend([
-                sc_norm_cd,
-                hc_norm_cd,
-                1.0 if (cid == "SOVEREIGN_BLADE" and epm_v4.get("CONQUEROR", 0.0) > 0.0) else 0.0,
-                1.0 if cid == "CONQUEROR" else 0.0,
+                1.0 if is_et else 0.0,
+                min(8.0, rem_e) / 4.0,
             ])
         assert len(af) == schema_dims(schema_ver)["act"]
         cand_feats.append(af)
@@ -1656,7 +1713,7 @@ class _SingleSetAttnNet:
 
 
 class CrnPairwiseSetAttnReranker:
-    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`/`v2`/`v3`/`v4` artifacts (supports bagging)."""
+    """Pure-stdlib loader & scorer for `crn_pairwise_set_attn_v1`..`v5` artifacts (supports bagging)."""
 
     needs_turn_snapshot = False
     needs_obs_state = True
@@ -1671,8 +1728,11 @@ class CrnPairwiseSetAttnReranker:
             self.schema_ver = 3
         elif schema == SCHEMA_NAME_V4:
             self.schema_ver = 4
+        elif schema == SCHEMA_NAME_V5:
+            self.schema_ver = 5
         else:
             raise ValueError(f"Unsupported Set-Attention reranker schema: {schema}")
+        self.supports_end_turn: bool = (self.schema_ver >= 5)
         expected_hash = compute_schema_hash(self.schema_ver)
         got_hash = str(artifact.get("schema_hash") or "")
         if got_hash != expected_hash:

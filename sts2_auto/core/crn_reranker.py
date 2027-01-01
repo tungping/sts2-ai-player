@@ -1000,6 +1000,43 @@ class CrnPairwiseBlendReranker:
         self.allow_same_card_diff_target: bool = bool(artifact.get("allow_same_card_diff_target", False))
         self.needs_turn_snapshot: bool = any(getattr(m, "needs_turn_snapshot", False) for m in self.models)
         self.needs_obs_state: bool = any(getattr(m, "needs_obs_state", False) for m in self.models)
+        # Optional EndTurn gate: legacy v2-v4/GBDT components rank card candidates with zero shift,
+        # while v5 EndTurn-capable component(s) perform a head-to-head [best_card, EndTurn] check.
+        raw_et_gate = artifact.get("end_turn_gate")
+        self.end_turn_gate: Optional[Dict[str, Any]] = None
+        self.card_component_indices: List[int] = list(range(len(self.models)))
+        if isinstance(raw_et_gate, dict) and raw_et_gate.get("component_indices"):
+            g_indices = [int(i) for i in raw_et_gate["component_indices"]]
+            for gi in g_indices:
+                if gi < 0 or gi >= len(self.models):
+                    raise ValueError(f"end_turn_gate component index out of range: {gi}")
+                if not getattr(self.models[gi], "supports_end_turn", False):
+                    raise ValueError(f"end_turn_gate component {gi} ({type(self.models[gi]).__name__}) does not support EndTurn")
+            g_weights = [float(x) for x in (raw_et_gate.get("weights") or ([1.0 / len(g_indices)] * len(g_indices)))]
+            if len(g_weights) != len(g_indices):
+                raise ValueError("end_turn_gate weights length must match component_indices length")
+            w_sum = sum(g_weights)
+            if w_sum > 0:
+                g_weights = [x / w_sum for x in g_weights]
+            self.end_turn_gate = {
+                "indices": g_indices,
+                "weights": g_weights,
+                "tau": float(raw_et_gate.get("tau", 0.25)),
+                "zero_beam": bool(raw_et_gate.get("zero_beam", True)),
+                "card_skip_indices": set(int(i) for i in (raw_et_gate.get("card_skip_indices") or [])),
+                "mode": str(raw_et_gate.get("mode") or "score"),
+            }
+            if self.end_turn_gate["card_skip_indices"]:
+                self.card_component_indices = [i for i in range(len(self.models)) if i not in self.end_turn_gate["card_skip_indices"]]
+                if not self.card_component_indices:
+                    raise ValueError("end_turn_gate card_skip_indices removed all card-ranking components")
+        self.supports_end_turn: bool = bool(
+            self.end_turn_gate is not None
+            or all(getattr(m, "supports_end_turn", False) for m in self.models)
+        )
+
+    def _is_end_turn_cand(self, cd: Dict[str, Any]) -> bool:
+        return bool(cd.get("is_end_turn")) or _norm_cid(cd.get("card_id")) == "__END_TURN__"
 
     def pick_best_index(
         self,
@@ -1030,23 +1067,94 @@ class CrnPairwiseBlendReranker:
             if candidates[k].get("is_lethal"):
                 return k, 999.0
 
+        s_kw_base: Dict[str, Any] = {
+            "hand": hand,
+            "hp_before": hp_before,
+            "max_hp": max_hp,
+            "rem_non_minion_hp": rem_non_minion_hp,
+            "room_type": room_type,
+            "act": act,
+            "round_num": round_num,
+            "character": character,
+            "energy": energy,
+            "stars": stars,
+            "turn_snapshot": turn_snapshot,
+            "obs_state": obs_state,
+        }
+
+        if getattr(self, "end_turn_gate", None) is not None:
+            et_indices = [i for i, cd in enumerate(candidates) if self._is_end_turn_cand(cd)]
+            card_indices = [i for i, cd in enumerate(candidates) if not self._is_end_turn_cand(cd)]
+            best_card_orig_k = card_indices[0] if card_indices else 0
+            best_card_pred = 0.0
+            if len(card_indices) >= 2:
+                card_cands = [candidates[i] for i in card_indices]
+                c_scores = [0.0] * len(card_cands)
+                c_w_tot = sum(self.weights[ci] for ci in self.card_component_indices) or 1.0
+                for ci in self.card_component_indices:
+                    wt, mdl, zb = self.weights[ci], self.models[ci], self.zero_beam_flags[ci]
+                    s_kw = dict(s_kw_base)
+                    if zb:
+                        s_kw["zero_beam"] = True
+                    s_vec = mdl.score_all_candidates(card_cands, **s_kw)
+                    for k in range(1, len(card_cands)):
+                        val = s_vec[k]
+                        if math.isfinite(val):
+                            c_scores[k] += (wt / c_w_tot) * val
+                cc0 = card_cands[0]
+                c0_id = _norm_cid(cc0.get("card_id"))
+                c0_upg = bool(cc0.get("upgraded"))
+                c0_tgt = str(cc0.get("target") or "")
+                tau = self.tau if tau_override is None else float(tau_override)
+                bk = 0
+                bp = tau
+                for k in range(1, len(card_cands)):
+                    ck = card_cands[k]
+                    if int(ck.get("est_unblk") or 0) >= max(1, int(hp_before)):
+                        continue
+                    if _norm_cid(ck.get("card_id")) == c0_id and bool(ck.get("upgraded")) == c0_upg:
+                        if (not self.allow_same_card_diff_target) or str(ck.get("target") or "") == c0_tgt:
+                            continue
+                    if c_scores[k] > bp:
+                        bp = c_scores[k]
+                        bk = k
+                best_card_orig_k = card_indices[bk]
+                best_card_pred = 0.0 if bk == 0 else bp
+            if et_indices and isinstance(obs_state, dict):
+                et_orig_k = et_indices[0]
+                et_cd = candidates[et_orig_k]
+                if int(et_cd.get("est_unblk") or 0) < max(1, int(hp_before)):
+                    pair = [candidates[best_card_orig_k], et_cd]
+                    gate_score = 0.0
+                    g_zb = bool(self.end_turn_gate["zero_beam"])
+                    g_mode = self.end_turn_gate["mode"]
+                    for gi, gw in zip(self.end_turn_gate["indices"], self.end_turn_gate["weights"]):
+                        gm = self.models[gi]
+                        if g_mode == "dw":
+                            dws, _dhs = gm.predict_all_deltas(
+                                obs_state, pair,
+                                character=character, room_type=room_type, act=act,
+                                floor=int((turn_snapshot or {}).get("floor") or ((obs_state.get("run") or {}).get("floor") or obs_state.get("floor") or 1)),
+                                round_num=round_num, energy=energy, stars=stars,
+                                hp_before=hp_before, max_hp=max_hp, zero_beam=g_zb,
+                            )
+                            val = float(dws[1]) if len(dws) > 1 else 0.0
+                        else:
+                            s_kw = dict(s_kw_base)
+                            if g_zb:
+                                s_kw["zero_beam"] = True
+                            s_vec = gm.score_all_candidates(pair, **s_kw)
+                            val = float(s_vec[1]) if len(s_vec) > 1 else 0.0
+                        if math.isfinite(val):
+                            gate_score += gw * val
+                    if gate_score > float(self.end_turn_gate["tau"]):
+                        return et_orig_k, gate_score
+            return best_card_orig_k, best_card_pred
+
         k_len = len(candidates)
         scores = [0.0] * k_len
         for wt, mdl, zb in zip(self.weights, self.models, self.zero_beam_flags):
-            s_kw: Dict[str, Any] = {
-                "hand": hand,
-                "hp_before": hp_before,
-                "max_hp": max_hp,
-                "rem_non_minion_hp": rem_non_minion_hp,
-                "room_type": room_type,
-                "act": act,
-                "round_num": round_num,
-                "character": character,
-                "energy": energy,
-                "stars": stars,
-                "turn_snapshot": turn_snapshot,
-                "obs_state": obs_state,
-            }
+            s_kw = dict(s_kw_base)
             if zb:
                 s_kw["zero_beam"] = True
             s_vec = mdl.score_all_candidates(candidates, **s_kw)
@@ -1082,7 +1190,7 @@ def build_crn_reranker(artifact: Dict[str, Any]) -> Any:
         return CrnPairwiseGbdtReranker(artifact)
     if schema == "crn_pairwise_twohead_gbdt_v1":
         return CrnPairwiseTwoHeadGbdtReranker(artifact)
-    if schema in ("crn_pairwise_set_attn_v1", "crn_pairwise_set_attn_v2", "crn_pairwise_set_attn_v3", "crn_pairwise_set_attn_v4"):
+    if schema in ("crn_pairwise_set_attn_v1", "crn_pairwise_set_attn_v2", "crn_pairwise_set_attn_v3", "crn_pairwise_set_attn_v4", "crn_pairwise_set_attn_v5"):
         from .crn_set_attn import CrnPairwiseSetAttnReranker
         return CrnPairwiseSetAttnReranker(artifact)
     if schema == "crn_pairwise_blend_v1":

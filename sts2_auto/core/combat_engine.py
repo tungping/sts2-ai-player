@@ -11718,13 +11718,54 @@ def _beam_search_best_turn_action_impl(
                 "plan_steps": list(_nd.get("plan_steps") or []),
                 "trace": list(_nd.get("trace") or []),
             })
+        _crn_supports_et = bool(getattr(_crn_model, "supports_end_turn", False))
+        _rr_nodes = list(_ranked_fa)
+        _rr_cands = list(_top_cands_all)
+        _rr_hp_before = int((player or {}).get("hp") or 50)
         if (
             not _disable_crn
             and _crn_model is not None
             and best_lethal_node is None
             and best_overall.get("first_card") is not None
             and best_overall_score > -50000.0
-            and len(_top_cands_all) >= 2
+            and _crn_supports_et
+            and init_score > -50000.0
+            and int(init_unblk) < max(1, _rr_hp_before)
+            and int(_ranked_fa[0].get("harvest_kills", 0)) == 0
+            and len(_rr_cands) >= 1
+        ):
+            _et_node = dict(init_sim)
+            _et_node["first_card"] = None
+            _et_node["first_target"] = None
+            _et_node["is_turn_ended"] = True
+            _et_node["plan_steps"] = [{"action": "end_turn"}]
+            _et_node["trace"] = ["End Turn"]
+            _et_node["_score"] = float(init_score)
+            _et_node["_unblk"] = int(init_unblk)
+            _rr_nodes.append(_et_node)
+            _rr_cands.append({
+                "card_index": -1,
+                "card_id": "__END_TURN__",
+                "card_name": "End Turn",
+                "upgraded": False,
+                "cost": "0",
+                "card_type": "EndTurn",
+                "target_type": "None",
+                "target": None,
+                "beam_score": round(float(init_score), 2),
+                "est_unblk": int(init_unblk),
+                "is_lethal": False,
+                "is_end_turn": True,
+                "plan_steps": [{"action": "end_turn"}],
+                "trace": ["End Turn"],
+            })
+        if (
+            not _disable_crn
+            and _crn_model is not None
+            and best_lethal_node is None
+            and best_overall.get("first_card") is not None
+            and best_overall_score > -50000.0
+            and len(_rr_cands) >= 2
         ):
             try:
                 import os as _rr_os
@@ -11744,9 +11785,9 @@ def _beam_search_best_turn_action_impl(
                         except Exception:
                             _rr_snap = None
                     _rr_idx, _rr_pred = _crn_model.pick_best_index(
-                        _top_cands_all,
+                        _rr_cands,
                         hand=hand,
-                        hp_before=int((player or {}).get("hp") or 50),
+                        hp_before=_rr_hp_before,
                         max_hp=int((player or {}).get("max_hp") or 80),
                         rem_non_minion_hp=_rr_rem_hp,
                         room_type=_rr_room,
@@ -11758,13 +11799,13 @@ def _beam_search_best_turn_action_impl(
                         turn_snapshot=_rr_snap,
                         obs_state=(combat_state if getattr(_crn_model, "needs_obs_state", False) else None),
                     )
-                    _rr_flipped = 0 < _rr_idx < len(_ranked_fa)
+                    _rr_flipped = 0 < _rr_idx < len(_rr_nodes)
                     _rr_vetoed_by = None
                     # Deterministic SLOW ordering guard: never let CRN reorder an Attack ahead of a Skill/Power
                     # when both plans play the exact same card multiset with equal/worse unblocked damage.
                     if _rr_flipped and any(enemy_has_status_present(hen, "SLOW") for hen in (alive_enemies or [])):
-                        _c0_nd = _ranked_fa[0]
-                        _ck_nd = _ranked_fa[_rr_idx]
+                        _c0_nd = _rr_nodes[0]
+                        _ck_nd = _rr_nodes[_rr_idx]
                         if (
                             str((_c0_nd.get("first_card") or {}).get("type") or "") != "Attack"
                             and str((_ck_nd.get("first_card") or {}).get("type") or "") == "Attack"
@@ -11778,8 +11819,8 @@ def _beam_search_best_turn_action_impl(
                                 _rr_vetoed_by = "slow"
                     # Deterministic Harvest Exhaust hold guard (FEED / THE_HUNT fatal meta-reward invisible to CRN)
                     if _rr_flipped:
-                        _c0_nd = _ranked_fa[0]
-                        _ck_nd = _ranked_fa[_rr_idx]
+                        _c0_nd = _rr_nodes[0]
+                        _ck_nd = _rr_nodes[_rr_idx]
                         if int(_ck_nd.get("harvest_kills", 0)) == 0:
                             _EXH_HARVEST = ("FEED", "THE_HUNT")
                             _c0_h = any(_norm_card_id(st.get("card_id")) in _EXH_HARVEST for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
@@ -11796,8 +11837,8 @@ def _beam_search_best_turn_action_impl(
                             if get_enemy_status_amount(hen, "ARTIFACT") > 0
                         }
                         if _art_ids:
-                            _c0_nd = _ranked_fa[0]
-                            _ck_nd = _ranked_fa[_rr_idx]
+                            _c0_nd = _rr_nodes[0]
+                            _ck_nd = _rr_nodes[_rr_idx]
                             if int(_ck_nd.get("_unblk") or 0) >= int(_c0_nd.get("_unblk") or 0):
                                 _c0_sig = sorted(_norm_card_id(st.get("card_id")) for st in (_c0_nd.get("plan_steps") or []) if st.get("action") == "play_card")
                                 _ck_sig = sorted(_norm_card_id(st.get("card_id")) for st in (_ck_nd.get("plan_steps") or []) if st.get("action") == "play_card")
@@ -11825,8 +11866,8 @@ def _beam_search_best_turn_action_impl(
                             if get_enemy_status_amount(hen, "CONQUEROR") > 0
                         }
                         if _conq_ids:
-                            _c0_nd = _ranked_fa[0]
-                            _ck_nd = _ranked_fa[_rr_idx]
+                            _c0_nd = _rr_nodes[0]
+                            _ck_nd = _rr_nodes[_rr_idx]
                             def _plan_hits_conq_with_sb(nd: Dict[str, Any]) -> bool:
                                 for _st in (nd.get("plan_steps") or ()):
                                     if _st.get("action") == "play_card" and _norm_card_id(_st.get("card_id")) == "SOVEREIGN_BLADE":
@@ -11844,33 +11885,39 @@ def _beam_search_best_turn_action_impl(
                                 _rr_idx = 0
                                 _rr_vetoed_by = "conqueror"
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
+                    _rr_chose_et = bool(_rr_flipped and _rr_nodes[_rr_idx].get("first_card") is None)
                     _crn_diag = {
                         "applied": True,
                         "flipped": bool(_rr_flipped),
                         "chosen_idx": int(_rr_idx),
                         "pred": round(float(_rr_pred), 4),
                         "overrode_cv": _rr_overrode_cv,
+                        "chose_end_turn": _rr_chose_et,
                     }
                     if _rr_vetoed_by:
                         _crn_diag["vetoed_by"] = _rr_vetoed_by
                     if _rr_flipped:
-                        _crn_diag["beam0_unblk"] = int(_ranked_fa[0].get("_unblk") or 0)
-                        _crn_diag["chosen_unblk"] = int(_ranked_fa[_rr_idx].get("_unblk") or 0)
+                        _crn_diag["beam0_unblk"] = int(_rr_nodes[0].get("_unblk") or 0)
+                        _crn_diag["chosen_unblk"] = int(_rr_nodes[_rr_idx].get("_unblk") or 0)
                         _crn_diag["beam0_card_ids"] = [
                             str(st.get("card_id") or "")
-                            for st in (_ranked_fa[0].get("plan_steps") or [])
+                            for st in (_rr_nodes[0].get("plan_steps") or [])
                             if st.get("action") == "play_card"
                         ]
-                        _crn_diag["chosen_card_ids"] = [
-                            str(st.get("card_id") or "")
-                            for st in (_ranked_fa[_rr_idx].get("plan_steps") or [])
-                            if st.get("action") == "play_card"
-                        ]
+                        _crn_diag["chosen_card_ids"] = (
+                            ["END_TURN"]
+                            if _rr_chose_et
+                            else [
+                                str(st.get("card_id") or "")
+                                for st in (_rr_nodes[_rr_idx].get("plan_steps") or [])
+                                if st.get("action") == "play_card"
+                            ]
+                        )
                     if _rr_flipped:
                         if _rr_overrode_cv:
                             _cv_diag = dict(_cv_diag)
                             _cv_diag["overridden_by_crn"] = True
-                        _rr_nd = _ranked_fa[_rr_idx]
+                        _rr_nd = _rr_nodes[_rr_idx]
                         best_overall = _rr_nd
                         best_overall_score = float(_rr_nd.get("_score", best_overall_score))
                         best_overall_unblk = int(_rr_nd.get("_unblk") or 0)
@@ -13266,6 +13313,15 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         if play_card_safely(bs_card, bs_target if bs_target is not None else target_id):
             return
     elif get_macro_param("beam_search_enabled", True) and any(c.get("can_play") for c in hand):
+        _cdiag_et = _bs_det.get("crn_reranker_diag")
+        if isinstance(_cdiag_et, dict) and _cdiag_et.get("flipped") and _cdiag_et.get("chose_end_turn"):
+            _beam0_cards = " -> ".join(str(cid) for cid in (_cdiag_et.get("beam0_card_ids") or [])) or "?"
+            log(
+                f"[CRN Reranker] Overrode Beam #0 [{_beam0_cards}] "
+                f"(unblk={_cdiag_et.get('beam0_unblk', '?')}) -> "
+                f"[END_TURN] (pred={float(_cdiag_et.get('pred') or 0.0):+.3f}, "
+                f"unblk={_cdiag_et.get('chosen_unblk', bs_unblk)})"
+            )
         log("[Beam Search] Intentional hold (respecting non-play optimum). Ending turn.")
         res = api_post({"action": "end_turn"})
         log(f"Ending turn -> {res.get('status')}")

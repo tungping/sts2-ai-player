@@ -930,7 +930,7 @@ def main() -> int:
     ap.add_argument("--labels", nargs="+", required=True)
     ap.add_argument("--cache-pt", default="", help="Optional path to cache pre-encoded dataset")
     ap.add_argument("--build-id", default="v0.115.0")
-    ap.add_argument("--schema-ver", type=int, choices=(1, 2, 3, 4), default=1)
+    ap.add_argument("--schema-ver", type=int, choices=(1, 2, 3, 4, 5), default=1)
     ap.add_argument("--rooms", default="elite,boss")
     ap.add_argument("--d-model", type=int, default=48)
     ap.add_argument("--n-heads", type=int, default=4)

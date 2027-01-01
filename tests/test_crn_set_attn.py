@@ -851,6 +851,138 @@ class TestCrnSetAttn(unittest.TestCase):
                 "components": [{"weight": 1.0, "zero_beam": True, "model": {"schema": "crn_pairwise_ridge_v1", "feature_names": ["bias"], "weights": {"bias": 0.0}}}],
             })
 
+    def test_schema_v5_end_turn_and_gate(self):
+        from sts2_auto.core import crn_set_attn as sa
+        from sts2_auto.core import crn_reranker as cr
+        from sts2_auto.core import combat_engine as ce
+        from unittest import mock
+
+        # 1) v1..v4 dimensions and schema hashes remain intact; v5 only extends act dim +2
+        self.assertEqual(sa.schema_dims(4)["act"], 42)
+        self.assertEqual(sa.schema_dims(5)["act"], 44)
+        self.assertEqual(sa.schema_dims(5)["ctx"], sa.schema_dims(4)["ctx"])
+        self.assertEqual(sa.schema_dims(5)["hand"], sa.schema_dims(4)["hand"])
+        self.assertNotEqual(sa.compute_schema_hash(4), sa.compute_schema_hash(5))
+
+        obs = {
+            "state_type": "boss",
+            "run": {"act": 3, "floor": 48, "build_id": "v0.115.0"},
+            "battle": {
+                "round": 2,
+                "encounter_id": "KNOWLEDGE_DEMON_BOSS",
+                "enemies": [{
+                    "index": 0, "entity_id": "KNOWLEDGE_DEMON_0", "id": "KNOWLEDGE_DEMON",
+                    "name": "Knowledge Demon", "hp": 250, "max_hp": 300, "block": 0,
+                    "intents": [{"type": "Attack", "damage": 10, "hits": 1, "label": "10"}],
+                    "status": [],
+                }],
+            },
+            "player": {
+                "character": "The Silent", "character_id": "SILENT",
+                "hp": 40, "max_hp": 70, "block": 0, "energy": 3, "max_energy": 3, "stars": 0,
+                "hand": [
+                    {"index": 0, "id": "STRIKE_SILENT", "name": "Strike", "type": "Attack", "cost": "1", "is_upgraded": False, "can_play": True, "target_type": "AnyEnemy", "description": "Deal 6 damage."},
+                    {"index": 1, "id": "DEFEND_SILENT", "name": "Defend", "type": "Skill", "cost": "1", "is_upgraded": False, "can_play": True, "target_type": "Self", "description": "Gain 5 Block."},
+                ],
+                "draw_pile": [], "discard_pile": [], "exhaust_pile": [], "relics": [], "potions": [], "status": [],
+            },
+        }
+        cands = [
+            {"card_index": 0, "card_id": "STRIKE_SILENT", "cost": "1", "card_type": "Attack", "target_type": "AnyEnemy", "target": "KNOWLEDGE_DEMON_0", "beam_score": 15.0, "est_unblk": 10, "trace": ["Strike"]},
+            {"card_index": -1, "card_id": "__END_TURN__", "cost": "0", "card_type": "EndTurn", "target_type": "None", "target": None, "beam_score": -20.0, "est_unblk": 10, "is_end_turn": True, "trace": ["End Turn"]},
+        ]
+        enc = sa.encode_decision_state(obs, cands, schema_ver=5)
+        self.assertEqual(enc["cand_hand_pos"], [1, 0])
+        self.assertEqual(enc["cand_tgt_pos"][1], -1)
+        self.assertEqual(enc["cand_feats"][0][42], 0.0)
+        self.assertAlmostEqual(enc["cand_feats"][0][43], 0.5, places=6)  # 3 - 1 = 2 energy left -> 2/4
+        self.assertEqual(enc["cand_feats"][1][42], 1.0)
+        self.assertAlmostEqual(enc["cand_feats"][1][43], 0.75, places=6)  # 3 energy left -> 3/4
+
+        # 2) end_turn_gate keeps legacy card ranker untouched and only lets v5 decide [best_card, EndTurn]
+        class _CardComp:
+            top_k = 5
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            supports_end_turn = False
+            def __init__(self):
+                self.seen_cids = []
+            def score_all_candidates(self, cands_in, **kw):
+                self.seen_cids.append([c.get("card_id") for c in cands_in])
+                return [0.0, 2.0][:len(cands_in)]
+
+        class _V5Gate:
+            top_k = 5
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            supports_end_turn = True
+            def __init__(self, score):
+                self.score = score
+                self.seen_zb = None
+                self.seen_pair = None
+            def score_all_candidates(self, pair, **kw):
+                self.seen_zb = kw.get("zero_beam")
+                self.seen_pair = [c.get("card_id") for c in pair]
+                return [0.0, self.score]
+
+        cc = _CardComp()
+        vg = _V5Gate(score=1.2)
+        blend = object.__new__(cr.CrnPairwiseBlendReranker)
+        blend.weights = [1.0, 0.0]
+        blend.models = [cc, vg]
+        blend.zero_beam_flags = [False, True]
+        blend.tau = 0.05
+        blend.eb_only = True
+        blend.top_k = 5
+        blend.allow_same_card_diff_target = True
+        blend.needs_obs_state = True
+        blend.needs_turn_snapshot = False
+        blend.card_component_indices = [0]
+        blend.end_turn_gate = {"indices": [1], "weights": [1.0], "tau": 0.5, "zero_beam": True, "card_skip_indices": {1}, "mode": "score"}
+        blend.supports_end_turn = True
+
+        three_cands = [
+            cands[0],
+            {"card_index": 1, "card_id": "DEFEND_SILENT", "cost": "1", "card_type": "Skill", "target_type": "Self", "target": None, "beam_score": 10.0, "est_unblk": 5, "trace": ["Defend"]},
+            cands[1],
+        ]
+        idx, pred = blend.pick_best_index(
+            three_cands, hand=obs["player"]["hand"], hp_before=40, max_hp=70,
+            rem_non_minion_hp=250.0, room_type="boss", act=3, round_num=2,
+            character="SILENT", energy=3.0, stars=0.0, obs_state=obs,
+        )
+        # Legacy card ranker never saw __END_TURN__; v5 gate scored [DEFEND_SILENT, __END_TURN__] with zero_beam=True
+        self.assertEqual(cc.seen_cids, [["STRIKE_SILENT", "DEFEND_SILENT"]])
+        self.assertEqual(vg.seen_pair, ["DEFEND_SILENT", "__END_TURN__"])
+        self.assertTrue(vg.seen_zb)
+        self.assertEqual(idx, 2)
+        self.assertAlmostEqual(pred, 1.2, places=6)
+
+        # Anti-suicide guard blocks EndTurn when init_unblk >= hp_before
+        idx_s, _ = blend.pick_best_index(
+            three_cands, hand=obs["player"]["hand"], hp_before=10, max_hp=70,
+            rem_non_minion_hp=250.0, room_type="boss", act=3, round_num=2,
+            character="SILENT", energy=3.0, stars=0.0, obs_state=obs,
+        )
+        self.assertEqual(idx_s, 1)  # falls back to DEFEND_SILENT
+
+        # 3) combat_engine honors EndTurn override cleanly and returns (None, ..., init_unblk)
+        out_det = {}
+        with mock.patch.object(cr, "load_active_crn_reranker", return_value=blend):
+            bs_card, _bs_tgt, _bs_sc, _bs_tr, bs_ub = ce.beam_search_best_turn_action(
+                hand=obs["player"]["hand"], energy=3, stars=0, player=obs["player"],
+                alive_enemies=obs["battle"]["enemies"],
+                enemy_threats={"KNOWLEDGE_DEMON_0": 10},
+                enemy_priority_fn=lambda _: 0.0, is_minion_fn=lambda _: False,
+                effective_block=0, hand_status_dmg=0, round_num=2,
+                combat_state=obs, _disable_crn=False, _out_details=out_det,
+            )
+        self.assertIsNone(bs_card)
+        self.assertEqual(bs_ub, 10)
+        self.assertTrue(out_det["crn_reranker_diag"]["flipped"])
+        self.assertTrue(out_det["crn_reranker_diag"]["chose_end_turn"])
+        self.assertEqual(out_det["crn_reranker_diag"]["chosen_card_ids"], ["END_TURN"])
+
 
 if __name__ == "__main__":
     unittest.main()

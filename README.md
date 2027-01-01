@@ -124,8 +124,8 @@ python3 -u autoplay.py 10
 │       ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
 │       ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
 │       ├── combat_value.py                  # 纯标准库 67 维通用战斗叶节点价值模型 V_theta(s)（默认关闭）
-│       ├── crn_reranker.py                  # 成对 CRN 重排器加载与推理（ridge_v1/gbdt_v1/twohead_gbdt_v1/set_attn_v1..v4/blend_v1；R29 v4 默认开启）
-│       ├── crn_set_attn.py                  # Set-Attention 成对两头重排器（v1..v4 特征编码、可选 numpy BLAS 加速）
+│       ├── crn_reranker.py                  # 成对 CRN 重排器加载与推理（ridge_v1/gbdt_v1/twohead_gbdt_v1/set_attn_v1..v5/blend_v1；支持 `end_turn_gate`；R29 v4 默认开启）
+│       ├── crn_set_attn.py                  # Set-Attention 成对两头重排器（v1..v5 特征编码，v5 原生支持 `EndTurn`、可选 numpy BLAS 加速）
 │       ├── turn_planner.py                  # smart 门控、COMBAT_TURN_PLAN 报文与安全步进执行器
 │       ├── draft_engine.py                  # 卡牌/附魔/药水基础估值与流派画像辅助
 │       ├── event_engine.py                  # 奖励/选牌/多选早停/先古与事件执行器
@@ -145,7 +145,7 @@ python3 -u autoplay.py 10
 │   ├── train_crn_reranker.py                # 纯标准库轻量线性成对 CRN 重排器训练与 5 折 GroupKFold 验证器（R17 基线；自动剔除 `truncated/error/aborted`）
 │   ├── train_crn_gbdt.py                    # R18 纯 JSON 成对 GBDT CRN 重排器训练器（`crn_pairwise_gbdt_v1`；复用 `crn_reranker.py` 共享特征与折内平滑 `card_id` 目标编码，运行时零第三方依赖）
 │   ├── train_crn_twohead.py                 # 成对双头 GBDT CRN 重排器训练器（`crn_pairwise_twohead_gbdt_v1`，支持 `obs_v3`、Huber/L2 目标、`--label-weights`/`--eval-label-idx` 多源加权联训及 `.gz` 标签流直读）
-│   ├── train_crn_set_attn.py                # 轻量 Set-Attention 成对重排器 PyTorch GPU 训练与导出脚本（支持 `--schema-ver {1,2,3,4}`、`--boss-weight`、缓存签名校验及 PyTorch↔stdlib 数值对齐）
+│   ├── train_crn_set_attn.py                # 轻量 Set-Attention 成对重排器 PyTorch GPU 训练与导出脚本（支持 `--schema-ver {1,2,3,4,5}`、`--boss-weight`、缓存签名校验及 PyTorch↔stdlib 数值对齐）
 │   ├── colab_train_crn_set_attn.ipynb       # Colab GPU 消融/训练 Notebook（已对齐 `--schema-ver 4 --top-k 10 --tau 0.05`）
 │   ├── train_a4_trunc_value.py              # 可选 A4 截断值函数训练器
 │   ├── headless_auditor.py                  # 无头战斗/药水/弃牌异常自动巡检器（`CombatAuditTracker`）
@@ -162,7 +162,7 @@ python3 -u autoplay.py 10
 │   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
 ├── docs/
 │   └── experiments.md                       # 历史实验与消融归档日志（自 README 拆出，原文保留）
-├── tests/                                   # 离线全链路回归测试套件（728 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（729 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # STS1 词条静态合规扫描器（扫描 autoplay.py/README.md/sts2_auto/scripts/tests/mod/.agents/skills 的 .py/.cs/.md/.json/.sh/.ipynb）
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -204,6 +204,7 @@ python3 -u autoplay.py 10
 | `risk_gate` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker` | 关闭 | 已移出仓库 | 缺失时自动软降级省略对应字段 |
 
   - **`schema v4`（`crn_pairwise_set_attn_v4`）状态**：已完成 GPU 3 种子训练与冻结 `1,080`+`379` 仲裁并晋升为默认权重（`r29_v4_25_75`，`CTX=98, HAND=92, PILE=77, ENEMY=47, ACT=42`；已对齐离线 `r28` 分片的 `stats.calculatedhits`/`stats.hitcount`/`damage_by_target[*].repeat` 与实机 `description` 回退，并修复 `t_logit=None` / `spire_idx==-1` 候选回收 `+3,082` 条 `S2` 行；注意：`FOOL -3w`、`379 -1w`、`+14.9 MB`、`+17.6 ms/act`，回退仅需 `git checkout bfc97fa -- sts2_auto/data/crn_reranker_v0.115.0.json`）。
+  - **`schema v5`（`crn_pairwise_set_attn_v5` + `end_turn_gate`）状态**：代码与纯 `Stage 1` 训练管线已就绪（仅扩展 `ACT=44` 新增 `is_end_turn` / `rem_energy_norm`，`v1`–`v4` 逐位不变；`CrnPairwiseBlendReranker` 支持可选 `end_turn_gate` 复用既有 `v2`–`v4`/GBDT 排卡零偏移，仅对 `[best_card, EndTurn]` 做 `zero_beam` 门控），待 `R30` Colab GPU 训练与冻结 `1,459` 仲裁完成后评估切换。
   - **实机对齐与安全护栏（`b202fd2` / `4225720` 及审计修复）**：`combat_engine.py` 透传 `is_upgraded` 至 CRN 候选、常驻 `SLOW`/`HARVEST`/`ARTIFACT`/`CONQUEROR → SOVEREIGN_BLADE`（全 `plan_steps` 检查）护栏、补齐 `Luminesce` 净正回能/造牌入手/目标状态/`Thorns`/AoE 等待、修复 `SlowPower` `DisplayAmount=0` 与收紧普通战 `Snecko Oil`/`Stable Serum` 门控；`crn_set_attn.py` 对 `v2`–`v4` 启用 `[-50, 50]` 防爆限幅、`SLOW` 存在性判定与 `calculateddamage`/`calculatedblock == 0` 显式判空。
   - **常用环境变量参考**：
 
@@ -222,7 +223,7 @@ python3 tests/sts1_compliance.py
 python3 -m unittest discover -s tests
 ```
 
-全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~10s`（728 项）且不污染工作区文件。
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~10s`（729 项）且不污染工作区文件。
 
 ---
 
