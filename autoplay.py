@@ -3589,6 +3589,44 @@ def normalize_and_apply_injection(
     }
 
 
+def _is_stale_ooc_yield(
+    last_y: Optional[Dict[str, Any]],
+    current_state: Optional[Dict[str, Any]],
+) -> bool:
+    """Return True when a persisted OUT_OF_COMBAT_DECISION no longer matches live state_type."""
+    if not isinstance(last_y, dict) or not isinstance(current_state, dict):
+        return False
+    if str(last_y.get("yield_type") or "") != "OUT_OF_COMBAT_DECISION":
+        return False
+    ly_screen = str(last_y.get("screen_type") or "").strip().lower()
+    cur_stype = str(current_state.get("state_type") or "").strip().lower()
+    if not ly_screen or not cur_stype:
+        return False
+    checkable = {
+        "map", "shop", "fake_merchant", "rest_site", "event",
+        "card_reward", "relic_select", "crystal_sphere", "menu",
+        "popup", "bundle_select", "card_select",
+    }
+    if ly_screen not in checkable:
+        return False
+    if ly_screen == "card_reward":
+        if cur_stype == "card_reward":
+            return False
+        if bool(current_state.get("card_reward")):
+            return False
+        rewards = current_state.get("rewards")
+        if isinstance(rewards, dict) and isinstance(rewards.get("card_reward"), dict):
+            return False
+        return True
+    if ly_screen == "menu":
+        return cur_stype not in ("menu", "character_select", "main_menu")
+    if ly_screen == "popup":
+        return cur_stype != "popup" and not bool(current_state.get("popup"))
+    if ly_screen == "card_select":
+        return cur_stype != "card_select" and not bool(current_state.get("card_select"))
+    return cur_stype != ly_screen
+
+
 def inject_and_continue(
     payload: Any,
     continue_run: bool = True,
@@ -3632,6 +3670,7 @@ def inject_and_continue(
         save_run_history_to_cache(cache)
     cur_state = None
     last_y = cache.get_last_yield()
+    stale_yield_cleared: Optional[str] = None
 
     if last_y is None and api_get_fn is not None:
         try:
@@ -3639,26 +3678,62 @@ def inject_and_continue(
             sync_run_history_from_state(cur_state, session_cache=cache)
         except Exception:
             cur_state = None
-    elif api_get_fn is None and api_post_fn is None and last_y is None:
+    elif api_get_fn is None and api_post_fn is None:
         try:
             cur_state = _default_api_get()
-            sync_run_history_from_state(cur_state, session_cache=cache)
+            if isinstance(cur_state, dict):
+                sync_run_history_from_state(cur_state, session_cache=cache)
+                last_y = cache.get_last_yield()
+                if last_y is not None and _is_stale_ooc_yield(last_y, cur_state):
+                    stale_yield_cleared = str(last_y.get("screen_type") or "")
+                    log(
+                        f"[Inject] Cleared stale cached yield '{stale_yield_cleared}' "
+                        f"(live state_type='{cur_state.get('state_type')}')."
+                    )
+                    cache.clear_last_yield()
+                    last_y = None
         except Exception:
             cur_state = None
 
-    applied = normalize_and_apply_injection(
-        payload,
-        session_cache=cache,
-        last_yield=last_y,
-        current_state=cur_state,
-        write_handoff=_should_write_handoff_file(cache, is_mock=(api_get_fn is not None or api_post_fn is not None)),
-    )
-    if not continue_run:
-        return {
-            "status": "INJECTED",
-            **applied,
-            "cache_stats": cache.get_stats(),
+    # Avoid writing a clearly mismatched payload into the new screen slot after clearing a stale yield.
+    parsed_payload = json.loads(payload) if isinstance(payload, str) else payload
+    skip_apply = False
+    if stale_yield_cleared and isinstance(cur_state, dict) and isinstance(parsed_payload, dict):
+        has_explicit = bool(parsed_payload.get("yield_type") or parsed_payload.get("screen_type"))
+        if not has_explicit and not any(k in parsed_payload for k in ("act_note", "reflection", "ai_reflection")):
+            inferred_key = _infer_ooc_decision_key(parsed_payload, screen_hint=None)
+            live_stype = str(cur_state.get("state_type") or "").strip().lower()
+            if inferred_key != "out_of_combat" and live_stype and inferred_key != live_stype:
+                skip_apply = True
+
+    if skip_apply:
+        applied: Dict[str, Any] = {
+            "applied_type": "NONE",
+            "stale_yield_cleared": stale_yield_cleared,
+            "live_screen_type": str((cur_state or {}).get("state_type") or ""),
         }
+        if not continue_run:
+            return {
+                "status": "STALE_YIELD_CLEARED",
+                **applied,
+                "cache_stats": cache.get_stats(),
+            }
+    else:
+        applied = normalize_and_apply_injection(
+            parsed_payload,
+            session_cache=cache,
+            last_yield=last_y,
+            current_state=cur_state,
+            write_handoff=_should_write_handoff_file(cache, is_mock=(api_get_fn is not None or api_post_fn is not None)),
+        )
+        if stale_yield_cleared:
+            applied["stale_yield_cleared"] = stale_yield_cleared
+        if not continue_run:
+            return {
+                "status": "INJECTED",
+                **applied,
+                "cache_stats": cache.get_stats(),
+            }
 
     result = step_autopilot(
         mode=mode,

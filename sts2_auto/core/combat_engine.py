@@ -3493,7 +3493,12 @@ def _play_card_safely_core(card, target_id=None, api_post_fn=None):
         if _should_sleep:
             _wait_for_live_state_after_action(before_state, "play_card", card, target_id=target_id if has_tgt else None)
         return True
-    log(f"Failed to play {card.get('name')}: {res.get('error')}")
+    err_str = str(res.get("error") or "")
+    err_low = err_str.lower()
+    if "not found among alive enemies" in err_low or "not in combat" in err_low:
+        log(f"Skipped stale {card.get('name')}: {err_str} (re-syncing state)")
+    else:
+        log(f"Failed to play {card.get('name')}: {err_str}")
     # Return True after brief sleep so handle_combat re-fetches a fresh state snapshot instead of falling through to end_turn on a stale hand!
     if _should_sleep:
         time.sleep(0.35)
