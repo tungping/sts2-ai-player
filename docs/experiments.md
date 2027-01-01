@@ -36,3 +36,28 @@
 | `v4_pure_ens` | `750 (69.44%, 29.89, 138.1)` | `301 (79.42%, 24.36)` | `1051 (72.04%, 28.46)` | `-13w (28W/41L, dHP=+0.21)` | `-69w` |
 
 - **晋升决策与诚实边界**：晋升 **`v4_25_75`**（`sts2_auto/data/crn_reranker_v0.115.0.json`，`41,384,662 B`，SHA-256 `1bcee73859a2e667ec0c9a9a31ddfd5e953b0a9f031f103398a79ece5b237d4c`；四分量 `R24 SA [0.364263] + R24 obs_v3 GBDT [0.138688] + R29 v4 d96_L4 [0.201507] + R29 v4 d128_L4 [0.295542]`，`tau=0.05, eb_only=True, top_k=10, allow_same_card_diff_target=True`）。较 `r28_925ce06` **`+12w (38W/26L, t=+1.50, dHP=-0.12)`**；较 `r28_bfc97fa`：`1,080` **`+9w (28W/19L, t=+1.31)`**、`379` **`-1w (5W/6L, dHP=-0.11)`**、`elite +5w (12W/7L)`、`boss +3w (21W/18L, -0.28)`、`monster +0w`、`NO_POT(1080) +2w (480→482)` / `NO_POT(1459) +3w (683→686)`、`TEST_SUBJECT +2w (-4.18 HP)`；分职业 `IRONCLAD +0w, SILENT +5w (7W/2L), DEFECT +5w (8W/3L, -0.95), REGENT +1w (较 925ce06 +4w), NECROBINDER +0w, FOOL -3w (3W/6L, +0.69)`；相对 `SpireNet v2.2`（`1,080` 全重合）分房型为 `monster -2w, elite -16w, boss -34w`，分职业为 `IRONCLAD -4w, SILENT -8w, DEFECT -8w, REGENT -11w, NECROBINDER -10w, FOOL -11w`。**已知局限**：`FOOL -3w`、`379 -1w`、体积 `+14.9 MB`（`26.48 → 41.38 MB`）、耗时 `+17.6 ms/act`（`131.2 → 148.8 ms/act`）、`t=+1.05`（vs `bfc97fa`）尚未达强显著阈值，且 `EndTurn` 仍未纳入 CRN 候选。**一键回退**：`git checkout bfc97fa -- sts2_auto/data/crn_reranker_v0.115.0.json`（SHA-256 `98c3bfbacb5f8e3bcc0003398b820de04510446ff798a971dd4e030c61ce5c1a`）。
+
+## R30：`schema v5` 原生 `EndTurn` 门控晋升默认、`FOOL -3w` 审计与 `RITUAL` 证伪（`2a17683` → `r30_et_tau18`）
+
+- **Batch 5 实机冒烟（`ea00597` + `8dba414`，`NECROBINDER` A10 种子 `Y2XFWGG09AHR`）**：验证 `build_id=v0.115.0`、`ascension=10`、`player.cards_played_this_turn=0`、`enemies[0].index=0`、`is_minion` 缺省省略、`hand[*].stats`（含 `UNLEASH` 动态 `calculateddamage=7`）、`damage_by_target` 均正常；`R29 v4_25_75` 在 `SKULKING_COLONY_ELITE` `R2` 抢开 `COUNTDOWN`（`pred=+0.589`）绕过 `HardenedShell` 最终斩杀精英存活（`8/66 HP`），零报错零卡死（`props` / `is_minion: true` / `used_up: true` 在前 7 层尚未触发）。
+- **`FOOL -3w` 与 `DEVOTED_SCULPTOR_WEAK`（`RITUAL: 9`）定位**：
+  - `FOOL` `r28` 分片 `t_logit` 回收仅 `51/33,911`（`0.15%`），`HEAVY_SHOT` 等 `stats` 无 `hitcount` 误判（`aimmultiplier: 3`）；`1,459` 上 `dW=-3 (3W/6L, t=-1.00)` 集中于高 `EndTurn` 遭遇（`INFESTED_PRISMS_ELITE -2w`、`THE_INSATIABLE_BOSS -1w`、`AEONGLASS_BOSS -1w`）。
+  - `v4_25_75` 在 `1,459` 的 `524` 场普通战中仅 `6` 场战败，**`6/6`（100%）全部是 `DEVOTED_SCULPTOR_WEAK`**（其余普通战 `468/468`）。本地 `56` 场配对扫描证明单纯放大 `eff_hp_lost` 线性权重会牺牲真实格挡、抬高战损（`w=0.0: +0w, +0.00 HP`；`w=0.10: +0w, +0.46 HP`；`w=0.20: +1w, +0.21 HP`；`w=0.45: +0w, +1.59 HP, t=+1.73`），已干净回滚该探测改动。
+- **`schema v5` 纯 `Stage 1` + `EndTurn` 训练（Colab `L4 24 GB`, `BF16`, 全 `25` 分片零重采，`6/6` 种子 SHA-256 校验通过，已停机清零）**：
+  - 发现全 `25` 份现有分片（`440,561` 行）`100%` 已携带 `full_actions[*]` 中 `'v': 'EndTurn'` 的教师 logit/概率；`r30 v5 encode` 产出 **`s1=371,475`、`et_top1=18,008 (4.85%)`**（含至少 `1` 张可打手牌）。
+  - `r30_v5_et_d96_L4`（`14.5 MB`）：`best_ep1=15, va1_kl=0.17981, ET_P=80.42%, ET_R=74.67%`。
+  - `r30_v5_et_d128_L4`（`23.3 MB`）：`best_ep1=16, va1_kl=0.17507, agree=71.24%, reg=0.0717, ET_P=81.68%, ET_R=74.05%`。
+- **冻结 `1,459` 零重叠仲裁（GCP `n2-custom-12-12288` Spot，`errors=0`，已删机清零）**：
+
+| 方案 | `1,080` OOS (HP / ms) | `379` disjoint (HP) | `1,459` 唯一 (HP) | `vs R29 v4` (`1,080` / `1,459`) | `vs SpireNet v2.2` (`1,080`, `819w`) |
+| --- | --- | --- | --- | --- | --- |
+| `r29_v4_25_75`（旧默认） | `767 (71.02%, 29.62, 148.8)` | `305 (80.47%, 24.16)` | `1072 (73.47%, 28.20)` | `0` | `-52w (-4.81 pp)` |
+| `r30_et_tau00` | `772 (71.48%, 29.83, 319.7)` | — | — | `+5w (16W/11L, t=+0.96)` | `-47w (-4.35 pp)` |
+| `r30_et_tau04` | `772 (71.48%, 29.76, 320.9)` | — | — | `+5w (15W/10L, t=+1.00)` | `-47w (-4.35 pp)` |
+| `r30_et_tau08` | `773 (71.57%, 29.76, 313.5)` | `304 (80.21%, 24.46)` | `1077 (73.82%, 28.38)` | `+6w / +5w (15W/10L, t=+1.00)` | `-46w (-4.26 pp)` |
+| `r30_et_tau12` | `771 (71.39%, 29.71, 315.2)` | — | — | `+4w (12W/8L, t=+0.89)` | `-48w (-4.44 pp)` |
+| **`r30_et_tau18`（新默认）** | **`774 (71.67%, 29.60, 319.9)`** | `305 (80.47%, 24.33)` | **`1079 (73.95%, 28.23)`** | **`+7w (9W/2L, t=+2.11) / +7w (10W/3L, t=+1.94)`** | **`-45w (-4.17 pp)`** |
+| `r30_et_dw05` | `772 (71.48%, 29.71, 316.6)` | — | — | `+5w (14W/9L, t=+1.04)` | `-47w (-4.35 pp)` |
+| `r30_v5_pure_ens` | `751 (69.54%, 30.07, 191.0)` | — | — | `-16w (32W/48L, t=-1.79)` | `-68w (-6.30 pp)` |
+
+- **晋升决策与诚实边界**：晋升 **`r30_et_tau18`**（`sts2_auto/data/crn_reranker_v0.115.0.json`，`80,115,567 B` / `76.4 MiB`，SHA-256 `7a19b099db21a1a5531aa5966a365ade4ac774a24b7c7e219211a5524bf53df4`；`R29 v4` 四分量排卡零偏移 + `v5 d96_L4 [0.4] + d128_L4 [0.6]` `zero_beam=True` `end_turn_gate` `tau=1.8`）。较 `r28_bfc97fa` **`+15w (40W/25L, t=+1.86, dHP=-0.02)`**；较 `r28_925ce06` **`+19w (44W/25L, t=+2.29, dHP=-0.08)`**；全部 `1,459` 场仅变动 `43` 场。分职业（`1,459` vs `R29 v4`）**`6/6` 零倒退**：`IRONCLAD +0w, SILENT +1w, DEFECT +2w (2W/0L), REGENT +2w (3W/1L), NECROBINDER +1w (1W/0L), FOOL +1w (1W/0L)`；分房型：`monster +0w, elite +5w (5W/0L, -0.13 HP), boss +2w (5W/3L, +0.25 HP)`；`NO_POT(1080) +6w (6W/0L)` / `NO_POT(1459) +6w (7W/1L)`；相对 `SpireNet v2.2`（`1,080`）差距为 `monster -2w, elite -11w, boss -32w`（分职业 `IC -4w, DE -6w, SI -7w, RE -9w, NB -9w, FO -10w`）。纯 `v5` 单独排卡显著回落（`-16w`），印证 `end_turn_gate` 解耦设计有效。**已知权衡**：体积 `41.38 → 80.12 MB`（`76.4 MiB`，GitHub 会提示 >50 MiB 但 <100 MiB 可正常推送）、GCP 单步耗时 `148.8 → 319.9 ms/act`（macOS 纯标准库单次加载 `715.4 ms`）；后续可测单 `d96` 门控瘦身。**一键回退**：`git checkout 2a17683 -- sts2_auto/data/crn_reranker_v0.115.0.json`（SHA-256 `1bcee73859a2e667ec0c9a9a31ddfd5e953b0a9f031f103398a79ece5b237d4c`）。

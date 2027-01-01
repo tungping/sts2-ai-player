@@ -11,7 +11,7 @@ description: >
 本技能规范供 AI Agent 驱动本地《杀戮尖塔 2》（Slay the Spire 2）自动化引擎 `autoplay.py` 执行断点协程对局：确定性回合与单行道由本地 Python 快速推进，高维度构筑决策与未消解残余机制通过标准化 JSON 挂起报文交由 Agent 裁决并注回。
 
 > **默认主线定位**：
-> - **默认开启**：战斗成对重排器 `crn_reranker`（**R29 v4 四分量混融** `sts2_auto/data/crn_reranker_v0.115.0.json`，仅在 `elite`/`boss` 介入，设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。
+> - **默认开启**：战斗成对重排器 `crn_reranker`（**R30 v5 六分量混融：R29 v4 排卡 + v5 `EndTurn` 门控 `tau=1.8`**，`sts2_auto/data/crn_reranker_v0.115.0.json`，仅在 `elite`/`boss` 介入，设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。
 > - **默认关闭**：其余 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`）在 Python 代码中默认 `False`（`strategy_params.json` 不写 ML 开关键）；其中 `combat_value` 6 职业权重在库但默认关闭，其余 5 套非战斗 ML 权重已移出仓库并自动软降级。`ancient_ranker` R16（拾取后 `gold`/`hp_pct` 泄漏）与 `R6` 商店删牌建议默认禁用。
 
 ---
