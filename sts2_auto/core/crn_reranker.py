@@ -15,6 +15,7 @@ Controlled by environment variables (enabled by default; set `STS2_CRN_RERANKER_
 
 from __future__ import annotations
 
+import gzip
 import inspect
 import json
 import math
@@ -24,7 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 _DEFAULT_ARTIFACT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data",
-    "crn_reranker_v0.115.0.json",
+    "crn_reranker_v0.115.0.json.gz",
 )
 
 _CACHE: Dict[str, Optional[Any]] = {}
@@ -1199,7 +1200,12 @@ def build_crn_reranker(artifact: Dict[str, Any]) -> Any:
 
 
 def load_crn_reranker_from_file(path: str) -> Any:
-    with open(path, "r", encoding="utf-8") as fp:
+    is_gz = str(path).lower().endswith(".gz")
+    if not is_gz:
+        with open(path, "rb") as raw_fp:
+            is_gz = raw_fp.read(2) == b"\x1f\x8b"
+    opener = gzip.open if is_gz else open
+    with opener(path, "rt", encoding="utf-8") as fp:
         return build_crn_reranker(json.load(fp))
 
 

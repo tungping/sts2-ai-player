@@ -199,12 +199,12 @@ python3 -u autoplay.py 10
 
 | 模块 | 默认状态 | 权重文件状态 | 备注 |
 | --- | :---: | :---: | --- |
-| `crn_reranker`（R30 `r30_et_tau18`：R29 v4 排卡 + v5 `EndTurn` 门控） | **开启** | 在库（`crn_reranker_v0.115.0.json`，`80.12 MB` / `76.4 MiB`） | 排卡复用 `R29 v4` 四分量零偏移；门控叠加 `v5 d96_L4 (0.4) + v5 d128_L4 (0.6)`（`zero_beam=True, mode="score", tau=1.8, eb_only=True, top_k=10`；`319.9 ms/act`）；冻结 `1,080` OOS **`774/1080 (71.67%, 29.60)`** / `379` **`305/379 (80.47%, 24.33)`** / `1,459` **`1,079/1,459 (73.95%, 28.23)`**、`vs SpireNet v2.2 -45w`；SHA-256 `7a19b099...df4`（回退 R29：`1bcee738...d4c`） |
+| `crn_reranker`（R30 `r30_et_tau18`：R29 v4 排卡 + v5 `EndTurn` 门控） | **开启** | 在库（`crn_reranker_v0.115.0.json.gz`，`29.20 MB` / `27.84 MiB`，无损解压 `80.12 MB`） | 排卡复用 `R29 v4` 四分量零偏移；门控叠加 `v5 d96_L4 (0.4) + v5 d128_L4 (0.6)`（`zero_beam=True, mode="score", tau=1.8, eb_only=True, top_k=10`；`319.9 ms/act`）；冻结 `1,080` OOS **`774/1080 (71.67%, 29.60)`** / `379` **`305/379 (80.47%, 24.33)`** / `1,459` **`1,079/1,459 (73.95%, 28.23)`**、`vs SpireNet v2.2 -45w`；gz SHA-256 `a7bc548f...e4da` / 原 JSON SHA-256 `7a19b099...df4`（回退 R29：`1bcee738...d4c`） |
 | `combat_value`（6 职业 67 维） | 关闭 | 在库（`combat_value_v0.115.0_*.json`） | 仅 `STS2_COMBAT_VALUE_ENABLED=1` 启用 |
 | `risk_gate` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker` | 关闭 | 已移出仓库 | 缺失时自动软降级省略对应字段 |
 
   - **`schema v4`（`crn_pairwise_set_attn_v4`）状态**：已作为排卡主干保留（`CTX=98, HAND=92, PILE=77, ENEMY=47, ACT=42`）。
-  - **`schema v5`（`crn_pairwise_set_attn_v5` + `end_turn_gate`）状态**：已完成 Colab `L4` 全 `25` 分片 `3` 种子训练（`371,475` `S1+ET` 行、`18,008` `EndTurn` top-1 行）与冻结 `1,080`+`379` 仲裁并晋升为默认（`r30_et_tau18`：`+7w [9W/2L, t=+2.11]` vs `R29 v4`、`6/6` 职业零倒退、`NO_POT(1080) 6W/0L`、`elite 5W/0L`；权衡：`80.12 MB`、`319.9 ms/act`；回退 `R29 v4`：`git checkout 2a17683 -- sts2_auto/data/crn_reranker_v0.115.0.json`）。
+  - **`schema v5`（`crn_pairwise_set_attn_v5` + `end_turn_gate`）状态**：已完成 Colab `L4` 全 `25` 分片 `3` 种子训练（`371,475` `S1+ET` 行、`18,008` `EndTurn` top-1 行）与冻结 `1,080`+`379` 仲裁并晋升为默认（`r30_et_tau18`：`+7w [9W/2L, t=+2.11]` vs `R29 v4`、`6/6` 职业零倒退、`NO_POT(1080) 6W/0L`、`elite 5W/0L`；已通过无损 `.json.gz` 瘦身至 `29.20 MB` / `27.84 MiB`，加载器兼容 `.json` 与 `.json.gz`；权衡：推理 `319.9 ms/act`；回退 `R29 v4`：`git checkout 2a17683 -- sts2_auto/data/crn_reranker_v0.115.0.json` 并设 `STS2_CRN_RERANKER_PATH=sts2_auto/data/crn_reranker_v0.115.0.json`）。
   - **实机对齐与安全护栏（`b202fd2` / `4225720` 及审计修复）**：`combat_engine.py` 透传 `is_upgraded` 至 CRN 候选、常驻 `SLOW`/`HARVEST`/`ARTIFACT`/`CONQUEROR → SOVEREIGN_BLADE`（全 `plan_steps` 检查）护栏、补齐 `Luminesce` 净正回能/造牌入手/目标状态/`Thorns`/AoE 等待、修复 `SlowPower` `DisplayAmount=0` 与收紧普通战 `Snecko Oil`/`Stable Serum` 门控；`crn_set_attn.py` 对 `v2`–`v4` 启用 `[-50, 50]` 防爆限幅、`SLOW` 存在性判定与 `calculateddamage`/`calculatedblock == 0` 显式判空。
   - **常用环境变量参考**：
 

@@ -312,7 +312,7 @@ class TestCrnReranker(unittest.TestCase):
         self.assertEqual(len(f_live), len(cr.build_obs_v3_feature_names()))
         self.assertEqual(f_live, f_obs)
         # Default promoted R30 v5 blend bundle loads cleanly (4 R29 v4 card rankers + 2 v5 EndTurn gate models)
-        art_path = os.path.join(PROJECT_DIR, "sts2_auto", "data", "crn_reranker_v0.115.0.json")
+        art_path = os.path.join(PROJECT_DIR, "sts2_auto", "data", "crn_reranker_v0.115.0.json.gz")
         mdl = cr.load_crn_reranker_from_file(art_path)
         self.assertIsInstance(mdl, cr.CrnPairwiseBlendReranker)
         self.assertEqual(len(mdl.models), 6)
@@ -407,6 +407,38 @@ class TestCrnReranker(unittest.TestCase):
         )
         self.assertEqual(idx, 1)
         self.assertEqual(captured, [False, True])
+
+    def test_load_crn_reranker_supports_gzip_and_magic_bytes(self):
+        import gzip
+        import json
+        import tempfile
+
+        art = {
+            "schema": "crn_pairwise_ridge_v1",
+            "feature_names": ["bs_diff"],
+            "mu": [0.0],
+            "sd": [1.0],
+            "weights": [0.5],
+            "bias": 0.0,
+            "tau": 0.1,
+            "eb_only": True,
+            "top_k": 3,
+        }
+        raw = json.dumps(art).encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            p_json = os.path.join(tmp, "m.json")
+            p_gz = os.path.join(tmp, "m.json.gz")
+            p_magic = os.path.join(tmp, "m_no_ext")
+            with open(p_json, "wb") as fp:
+                fp.write(raw)
+            gz_raw = gzip.compress(raw, mtime=0)
+            for p in (p_gz, p_magic):
+                with open(p, "wb") as fp:
+                    fp.write(gz_raw)
+            for p in (p_json, p_gz, p_magic):
+                mdl = cr.load_crn_reranker_from_file(p)
+                self.assertIsInstance(mdl, cr.CrnPairwiseReranker)
+                self.assertEqual(mdl.weights, (0.5,))
 
 
 if __name__ == "__main__":
