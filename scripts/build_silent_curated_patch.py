@@ -89,7 +89,8 @@ def _curate_silent_variant(cid: str, raw_desc: str, is_upg: bool) -> Dict[str, A
     elif cid == "HAND_TRICK":
         mechs.append(_make_mech([_make_effect("GAIN_BLOCK", "SELF", n0), _make_effect("SPECIAL_RULE", "HAND", 1, subtype="SKILL")], scope="TURN_LOCAL"))
     elif cid == "KNIFE_TRAP":
-        mechs.append(_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", 4, subtype="SHIV", scaling="PER_EXHAUSTED")], scope="IMMEDIATE", trigger="ON_EXHAUST"))
+        shiv_dmg = 6 if is_upg else 4
+        mechs.append(_make_mech([_make_effect("DEAL_DAMAGE", "SINGLE_ENEMY", shiv_dmg, subtype="SHIV", scaling="PER_EXHAUSTED")], scope="IMMEDIATE"))
     elif cid == "MALAISE":
         bonus = 1 if is_upg else 0
         mechs.append(

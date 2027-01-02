@@ -12,10 +12,13 @@ def _is_turn_transform_prompt(prompt: str) -> bool:
     return bool(re.search(r"\bturn\s+(?:a|an|one|\d+|all|every|your)\b.*\binto\b", p))
 from ..combat import estimate_card_damage, estimate_card_block, solve_lethal_knapsack, beam_search_best_turn_action
 from .combat_engine import (
+    _SHIV_GENERATOR_IDS,
     _card_shoots_arrow,
     _card_dislodges_arrow,
     _is_attack_intent,
+    _is_exhaust_shiv_card,
     _is_sly_card,
+    _norm_card_id,
     player_has_relic,
     get_enemy_status_amount,
     get_player_status_amount,
@@ -2813,6 +2816,23 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     for e in (battle.get("enemies") or [])
                 )
             )
+            exh_shiv_cnt = sum(
+                1 for c_ex in (player_st.get("exhaust_pile") or []) if _is_exhaust_shiv_card(c_ex)
+            )
+            _shiv_pool = (
+                list(deck or [])
+                + list(cards or [])
+                + list(player_st.get("draw_pile") or [])
+                + list(player_st.get("discard_pile") or [])
+            )
+            has_shiv_enabler = any(
+                isinstance(sc, dict)
+                and (
+                    _norm_card_id(sc.get("id")) in _SHIV_GENERATOR_IDS
+                    or _norm_card_id(sc.get("id")) in ("INFINITE_BLADES", "SHIV")
+                )
+                for sc in _shiv_pool
+            )
 
             def _is_ethereal_curse_card(c):
                 if not isinstance(c, dict):
@@ -2919,6 +2939,14 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                         base += 40
                     return base
                 ec_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
+                if _norm_card_id(cid) == "KNIFE_TRAP":
+                    kt_cost = get_card_energy_cost(c, cur_energy)
+                    if exh_shiv_cnt > 0:
+                        ec_val = max(ec_val, (70.0 if is_upg else 56.0) + replay_protect) + 35.0 * min(exh_shiv_cnt, 8)
+                    elif (not is_discard) and has_shiv_enabler:
+                        ec_val = max(ec_val, (70.0 if is_upg else 56.0) + replay_protect) + 40.0
+                    elif is_discard and has_shiv_enabler and cur_energy >= kt_cost:
+                        ec_val = max(ec_val, (70.0 if is_upg else 56.0) + replay_protect) + 55.0 + (15.0 if is_upg else 0.0)
                 # Keep upgraded Bash+ (3 Vulnerable, 2E) over unupgraded 1-Vulnerable AoE (e.g. Thunderclap) when exhausting
                 if (not is_discard) and cid == "BASH" and is_upg:
                     ec_val += 12.0

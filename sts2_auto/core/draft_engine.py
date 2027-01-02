@@ -907,7 +907,7 @@ def analyze_deck_archetype(deck, character=""):
         if any(w in card_id for w in ["DEBILITATE", "ENFEEBLING_TOUCH", "PUTREFY", "SCOURGE", "BLIGHT_STRIKE", "FEAR"]) or any(w in desc for w in ["weak", "vulnerable", "doom", "scourge", "putrefy", "debilitate", "enfeebling", "fear"]):
             analysis["necro_debuffers"] += 1
 
-        if any(w in card_id for w in ["BLADE_DANCE", "SHIV", "ACCURACY", "CLOAK_AND_DAGGER", "AFTERIMAGE", "INFINITE_BLADES", "FAN_OF_KNIVES", "PHANTOM_BLADES", "HIDDEN_DAGGERS"]) or "shiv" in desc:
+        if any(w in card_id for w in ["BLADE_DANCE", "SHIV", "ACCURACY", "CLOAK_AND_DAGGER", "AFTERIMAGE", "INFINITE_BLADES", "FAN_OF_KNIVES", "PHANTOM_BLADES", "HIDDEN_DAGGERS", "UP_MY_SLEEVE", "BLADE_OF_INK", "LEADING_STRIKE", "STORM_OF_STEEL"]) or "shiv" in desc:
             analysis["synergies"].add("SILENT_SHIV")
 
         TRUE_STAR_GEN_IDS = {"VENERATE", "GLOW", "SOLAR_STRIKE", "GATHER_LIGHT", "HIDDEN_CACHE", "CONVERGENCE", "BIG_BANG", "SHINING_STRIKE", "THE_SEALED_THRONE", "KNOCKOUT_BLOW", "GENESIS"}
@@ -1294,6 +1294,12 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         if "SILENT_SHIV" not in synergies:
             return -150
         score += 32
+
+    if not is_reworked and cid == "KNIFE_TRAP":
+        if deck:
+            if "SILENT_SHIV" not in synergies:
+                return -120
+            score += 35
 
     if not is_reworked and cid == "RUPTURE":
         if arch.get("self_hp_loss_enablers", 0) < 1:

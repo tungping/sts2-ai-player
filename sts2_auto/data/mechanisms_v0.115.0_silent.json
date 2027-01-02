@@ -8327,7 +8327,7 @@
       "mechanisms": [
         {
           "scope": "IMMEDIATE",
-          "trigger": "ON_EXHAUST",
+          "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -8367,7 +8367,7 @@
       "mechanisms": [
         {
           "scope": "IMMEDIATE",
-          "trigger": "ON_EXHAUST",
+          "trigger": "ON_PLAY",
           "trigger_filter": "NONE",
           "conditions": [],
           "effects": [
@@ -8375,7 +8375,7 @@
               "action": "DEAL_DAMAGE",
               "target": "SINGLE_ENEMY",
               "subtype": "SHIV",
-              "amount": 4,
+              "amount": 6,
               "scaling": "PER_EXHAUSTED",
               "timing": "NOW"
             }

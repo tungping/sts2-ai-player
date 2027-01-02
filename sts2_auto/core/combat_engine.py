@@ -805,6 +805,72 @@ def _get_shiv_generator_spec(
     return None
 
 
+def _is_exhaust_shiv_card(card: Any) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if _norm_card_id(card.get("id")) == "SHIV":
+        return True
+    tags = card.get("tags") or ()
+    if isinstance(tags, (list, tuple, set)):
+        return any(str(t).upper() == "SHIV" for t in tags)
+    return False
+
+
+def _card_is_upgraded_flag(card: Any) -> bool:
+    if not isinstance(card, dict):
+        return False
+    return bool(
+        card.get("is_upgraded")
+        or int(card.get("upgrades") or 0) > 0
+        or int(card.get("current_upgrade_level") or 0) > 0
+        or "+" in str(card.get("name") or "")
+    )
+
+
+def _get_exhaust_shiv_upgrades(player: Optional[Dict[str, Any]]) -> Tuple[bool, ...]:
+    if not isinstance(player, dict):
+        return ()
+    return tuple(
+        _card_is_upgraded_flag(c)
+        for c in (player.get("exhaust_pile") or ())
+        if _is_exhaust_shiv_card(c)
+    )
+
+
+def _detect_init_shiv_played_this_turn(
+    player: Optional[Dict[str, Any]],
+    hand: Optional[List[Dict[str, Any]]] = None,
+    init_phantom_blades: int = 0,
+) -> bool:
+    if not isinstance(player, dict):
+        return False
+    if player.get("shivs_played_this_turn") is not None:
+        return bool(player.get("shivs_played_this_turn"))
+    atk_cnt = int(player.get("attacks_played_this_turn") or 0)
+    exh_cnt = int(player.get("exhausted_this_turn") or 0)
+    if atk_cnt <= 0 or exh_cnt <= 0:
+        return False
+    if init_phantom_blades > 0 and hand:
+        if (
+            _player_atk_debuff_mult(player) == 1.0
+            and get_player_status_amount(player, "VIGOR") == 0
+            and (
+                not player_has_relic(player, "PEN_NIB")
+                or int((get_player_relic(player, "PEN_NIB") or {}).get("counter") or 0) != 9
+            )
+        ):
+            init_str = get_player_status_amount(player, "STRENGTH")
+            init_acc = get_player_status_amount(player, "ACCURACY")
+            for c in hand:
+                if not isinstance(c, dict) or _norm_card_id(c.get("id")) != "SHIV":
+                    continue
+                m_hit = re.search(r"[Dd]eal\s+(\d+)\s+damage", str(c.get("description") or ""))
+                if m_hit:
+                    base_unbuffed = (6 if _card_is_upgraded_flag(c) else 4) + init_str + init_acc
+                    return int(m_hit.group(1)) <= base_unbuffed
+    return False
+
+
 _INSTANT_ENERGY_CARD_IDS = frozenset({
     "BORROWED_TIME", "DOUBLE_ENERGY", "FORGOTTEN_RITUAL", "NEUROSURGE",
     "TURBO", "OFFERING", "BLOODLETTING", "ALIGNMENT",
@@ -1863,6 +1929,8 @@ def _estimate_card_hit_count(card, current_energy=3, orbs=None, stars_gained_thi
         return 4 if is_upg else 3
     if "CLOAK_AND_DAGGER" in cid:
         return 2 if is_upg else 1
+    if _norm_card_id(cid) == "KNIFE_TRAP":
+        return len(_get_exhaust_shiv_upgrades(player))
     if cid in ["HIDDEN_DAGGERS", "SHIV", "TIMES_UP"]:
         return 1
     if cid == "RADIATE":
@@ -1911,19 +1979,21 @@ def _calc_weak_mult(has_krane: bool = False, has_debilitate: bool = False) -> fl
     return 0.60 if has_krane else 0.75
 
 
-def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, force_weak=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None, slow_override=None, current_stars=None, melodies=None, quietus_bonus_mult=1, dislike_you_pct=0, honing_bonus_pct=0, serrated_arrows_pct=None):
+def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=False, force_weak=False, orbs=None, orb_empty_slots=0, alive_enemies=None, player=None, vigor_consumed=False, osty_hp_bonus=0, accuracy=None, stars_gained_this_turn=0, include_orb_damage=True, attacks_played_this_turn=0, aim_consumed=False, aim_bonus=0, force_impaled=False, apply_enemy_caps=True, bonus_melodies=0, arrows_available=None, flutter_override=None, current_player_block=None, enemy_doom_override=None, slow_override=None, current_stars=None, melodies=None, quietus_bonus_mult=1, dislike_you_pct=0, honing_bonus_pct=0, serrated_arrows_pct=None, exhaust_shivs=None, shiv_played_this_turn=False, phantom_blades=None):
     # Power cards (e.g. Inferno, Panache, Hailstorm, Thunder, Serpent Form) NEVER deal direct instant damage on play!
     if card.get("type") == "Power":
         return 0
     desc = card.get("description", "")
     desc_low = desc.lower()
     cid = card.get("id", "").upper()
+    norm_cid = _norm_card_id(cid)
     # Delayed or reactive Skills NEVER deal immediate direct damage on play (prevents false same-turn lethal hallucinations!)
     if cid in ("THE_BOMB", "GOD_BYRD", "FLAME_BARRIER"):
         return 0
-    is_upg = card.get("is_upgraded", False)
+    is_upg = _card_is_upgraded_flag(card)
     replay_mult = 1 + get_card_replay_count(card)
     acc_val = accuracy if accuracy is not None else (get_player_status_amount(player, "ACCURACY") if player else 0)
+    pb_val = phantom_blades if phantom_blades is not None else (get_player_status_amount(player, "PHANTOM_BLADES") if player else 0)
 
     # Dynamic "(Hits X times)" check (e.g., Radiate / Barrage / Finisher / Rhythm Strike before/after conditions met)
     m_dyn_hits = re.search(r"\(hits\s+(\d+)\s+times?\)", desc_low)
@@ -1953,12 +2023,26 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
     player_str_val = get_player_status_amount(player, "STRENGTH") if player else 0
     if "BLADE_DANCE" in cid:
         hits = 4 if is_upg else 3
-        hit_dmg = int((4 + player_str_val + acc_val) * player_atk_debuff_mult)
-        base_dmg = hit_dmg * hits
+        pb_first = pb_val if not shiv_played_this_turn else 0
+        first_hit = max(0, int((4 + player_str_val + acc_val + pb_first) * player_atk_debuff_mult))
+        other_hit = max(0, int((4 + player_str_val + acc_val) * player_atk_debuff_mult))
+        base_dmg = first_hit + other_hit * (hits - 1)
     elif "CLOAK_AND_DAGGER" in cid:
         hits = 2 if is_upg else 1
-        hit_dmg = int((4 + player_str_val + acc_val) * player_atk_debuff_mult)
-        base_dmg = hit_dmg * hits
+        pb_first = pb_val if not shiv_played_this_turn else 0
+        first_hit = max(0, int((4 + player_str_val + acc_val + pb_first) * player_atk_debuff_mult))
+        other_hit = max(0, int((4 + player_str_val + acc_val) * player_atk_debuff_mult))
+        base_dmg = first_hit + other_hit * (hits - 1)
+    elif norm_cid == "KNIFE_TRAP":
+        exh_shivs = tuple(exhaust_shivs) if exhaust_shivs is not None else _get_exhaust_shiv_upgrades(player)
+        hits = len(exh_shivs)
+        if hits == 0:
+            return 0
+        base_dmg = 0
+        for sh_i, sh_upg in enumerate(exh_shivs):
+            sh_base = 6 if (is_upg or sh_upg) else 4
+            pb_add = pb_val if (sh_i == 0 and not shiv_played_this_turn) else 0
+            base_dmg += max(0, int((sh_base + player_str_val + acc_val + pb_add) * player_atk_debuff_mult))
     elif cid in ["HIDDEN_DAGGERS", "SHIV"]:
         m_calc = re.search(r"\([Dd]eals?\s+(\d+)\s+damage\)", desc)
         m_hit = re.search(r"[Dd]eal\s+(\d+)\s+damage", desc)
@@ -1971,10 +2055,14 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
         if accuracy is not None:
             hit_dmg += accuracy
         # Note: in STS2 v0.115.0 (both live STS2_MCP and headless Sts2Headless),
-        # Shiv cards in hand already format Accuracy and Strength into "Deal X damage.",
-        # so do NOT add player_str_val again when m_hit/m_calc matched the card description.
-        if player and "SHIV" in cid and not m_calc and not m_hit:
-            hit_dmg += player_str_val
+        # Shiv cards in hand already format Accuracy, Strength, and (before 1st Shiv) Phantom Blades
+        # into "Deal X damage.", so only add them here when description did not match.
+        if "SHIV" in cid and not m_calc and not m_hit:
+            if player:
+                hit_dmg += player_str_val
+            if pb_val > 0 and not shiv_played_this_turn:
+                hit_dmg += pb_val
+            hit_dmg = max(0, int(hit_dmg * player_atk_debuff_mult))
         base_dmg = hit_dmg
     elif cid == "RADIATE":
         hits = dyn_hits if dyn_hits is not None else stars_gained_this_turn
@@ -2082,7 +2170,7 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
     ):
         base_dmg += osty_hp_bonus * hits
 
-    if base_dmg > 0 and (card.get("type") == "Attack" or "BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid):
+    if base_dmg > 0 and (card.get("type") == "Attack" or "BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid or norm_cid == "KNIFE_TRAP"):
         # Note: McpMod.StateBuilder.cs renders hand cards with PileType.Hand (without target), so Vulnerable is NOT yet multiplied in `desc`!
         is_vuln = force_vulnerable or enemy_has_status(enemy, "VULNERABLE")
         tracking_pct = get_player_status_amount(player, "TRACKING") if player else 0
@@ -2201,6 +2289,27 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                     v_mult *= 0.5
                 aim_delta = int(init_aim * aim_mult * player_atk_debuff_mult * v_mult)
 
+        pb_replay_delta = 0
+        if (
+            pb_val > 0
+            and not shiv_played_this_turn
+            and ("BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid or norm_cid in ("KNIFE_TRAP", "SHIV"))
+        ):
+            is_vuln_pb = force_vulnerable or (enemy_has_status(enemy, "VULNERABLE") if enemy else False)
+            v_mult_pb = _calc_vuln_mult(
+                is_vuln_pb,
+                get_player_status_amount(player, "CRUELTY") if player else 0,
+                bool(enemy is not None and enemy_has_status(enemy, "DEBILITATE")),
+            )
+            eff_flut_pb = (
+                max(0, int(flutter_override))
+                if flutter_override is not None
+                else (get_enemy_status_amount(enemy, "FLUTTER") if enemy is not None else 0)
+            )
+            if eff_flut_pb > 0:
+                v_mult_pb *= 0.5
+            pb_replay_delta = int(pb_val * player_atk_debuff_mult * v_mult_pb)
+
         if _card_shoots_arrow(card):
             eff_arrows = arrows_available
             if eff_arrows is None and isinstance(player, dict) and player.get("arrows") is not None:
@@ -2211,10 +2320,10 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
             if eff_arrows is not None and eff_arrows <= 1:
                 dmg_replay = 0
             else:
-                dmg_no_bonuses = max(0, base_dmg - vigor_delta - aim_delta)
+                dmg_no_bonuses = max(0, base_dmg - vigor_delta - aim_delta - pb_replay_delta)
                 dmg_replay = _apply_hit_caps(dmg_no_bonuses)
         else:
-            dmg_no_bonuses = max(0, base_dmg - vigor_delta - aim_delta)
+            dmg_no_bonuses = max(0, base_dmg - vigor_delta - aim_delta - pb_replay_delta)
             dmg_replay = _apply_hit_caps(dmg_no_bonuses)
 
         res_dmg = dmg_cast1 + (replay_mult - 1) * dmg_replay + orb_dmg
@@ -2655,19 +2764,21 @@ def _solve_lethal_knapsack_impl(
         )
         c_hits = max(1, _estimate_card_hit_count(c, current_energy=rem_e, orbs=cur_orbs if cur_orbs is not None else orbs, stars_gained_this_turn=stars_gained_this_turn, attacks_played_this_turn=attacks_played_this_turn, bonus_melodies=bonus_melodies, player=player, current_stars=rem_s, melodies=melodies_set))
         c_replay = 1 + get_card_replay_count(c)
+        is_kt_knap = (_norm_card_id(c.get("id")) == "KNIFE_TRAP")
         next_pen = cur_pen_nib
         next_pen_cons = pen_nib_consumed
         pen_nib_active_knap = (c.get("type") == "Attack" and cur_pen_nib == 9)
-        if c.get("type") == "Attack":
-            if pen_nib_baked_knap and pen_nib_consumed and cur_pen_nib != 9:
-                dmg = dmg // 2
-            if cur_pen_nib == 9:
-                if not (pen_nib_baked_knap and not pen_nib_consumed):
-                    dmg *= 2
-                next_pen = 0
-                next_pen_cons = True
-            elif cur_pen_nib >= 0:
-                next_pen += 1
+        if c.get("type") == "Attack" or is_kt_knap:
+            if c.get("type") == "Attack":
+                if pen_nib_baked_knap and pen_nib_consumed and cur_pen_nib != 9:
+                    dmg = dmg // 2
+                if cur_pen_nib == 9:
+                    if not (pen_nib_baked_knap and not pen_nib_consumed):
+                        dmg *= 2
+                    next_pen = 0
+                    next_pen_cons = True
+                elif cur_pen_nib >= 0:
+                    next_pen += 1
             if dmg > 0 and str_delta != 0 and not is_osty_attack(c):
                 v_mult_k = (1.5 + (cruelty_pct_knap / 100.0)) if cur_vuln else 1.0
                 w_mult_k = 0.75 if player_weak_knap else 1.0
@@ -2798,7 +2909,11 @@ def _solve_lethal_knapsack_impl(
                 aoe_to_allies_s = (b_dmg if is_aoe_s else 0) + vc_aoe_s + tot_evoke_aoe
                 if any(aoe_to_allies_s >= int(oe.get("hp") or 0) + int(oe.get("block") or 0) for oe in other_alive_allies):
                     extra_blk_s += 99
-            if curl_up_blk > 0 and c.get("type") == "Attack" and b_dmg > 0:
+            is_kt_s = (_norm_card_id(cid_s) == "KNIFE_TRAP")
+            c_hits_s_kt = _estimate_card_hit_count(c, current_energy=energy, orbs=orbs, player=player) if is_kt_s else 0
+            if is_kt_s and max_cards_to_play is not None and (1 + c_hits_s_kt * c_replay_s) > max_cards_to_play:
+                continue
+            if curl_up_blk > 0 and (c.get("type") == "Attack" or is_kt_s) and b_dmg > 0:
                 c_hits_s = max(1, _estimate_card_hit_count(c, current_energy=energy, orbs=orbs, player=player))
                 hit1_s = b_dmg // max(1, c_hits_s * c_replay_s)
                 if max(0, hit1_s - enemy_blk) + d_hp < enemy_hp:
@@ -2807,7 +2922,7 @@ def _solve_lethal_knapsack_impl(
             if ok:
                 c_atk_hits = (
                     max(1, _estimate_card_hit_count(c, current_energy=energy, orbs=orbs, player=player) * c_replay_s)
-                    if (c.get("type") == "Attack" and b_dmg > 0)
+                    if ((c.get("type") == "Attack" or is_kt_s) and b_dmg > 0)
                     else 0
                 )
                 single_lethals.append((c_cost, s_cost, overkill, tot_dmg, c, c_cost, c_atk_hits))
@@ -3074,10 +3189,14 @@ def _solve_lethal_knapsack_impl(
                 player=player,
                 melodies=melodies_set,
             ))
+            is_kt_dfs = (_norm_card_id(cid) == "KNIFE_TRAP")
             next_atk_hits = atk_hits + (
-                max(1, c_hits_knap) * c_replay_knap if (c.get("type") == "Attack" and b_dmg > 0) else 0
+                max(1, c_hits_knap) * c_replay_knap if ((c.get("type") == "Attack" or is_kt_dfs) and b_dmg > 0) else 0
             )
-            next_attacks_played = attacks_played + ((1 + get_card_replay_count(c)) if c.get("type") == "Attack" else 0)
+            next_attacks_played = attacks_played + (
+                (1 + get_card_replay_count(c)) if c.get("type") == "Attack"
+                else (c_hits_knap * c_replay_knap if is_kt_dfs else 0)
+            )
             next_bound_played = bound_played or _is_bound_card(c)
             pre_impaled = cur_impaled
             next_arrows = arrows_rem
@@ -3123,7 +3242,14 @@ def _solve_lethal_knapsack_impl(
                 next_e += c_replay_knap
             if cid == "EPIC_RETRIEVAL" and dislodged_now > 0:
                 next_e += _epic_retrieval_energy_gain(c) * dislodged_now
-            next_plays_cap = (rem_plays_cap - 1) if rem_plays_cap is not None else None
+            _plays_used_k = 1 + (c_hits_knap * c_replay_knap if is_kt_dfs else 0)
+            if is_kt_dfs and rem_plays_cap is not None and _plays_used_k > rem_plays_cap:
+                next_plays_cap = None
+                b_dmg = 0
+                next_atk_hits = atk_hits
+                next_attacks_played = attacks_played
+            else:
+                next_plays_cap = (rem_plays_cap - _plays_used_k) if rem_plays_cap is not None else None
             _card_cap = _card_post_play_limit(c)
             if _card_cap is not None:
                 next_plays_cap = _card_cap if next_plays_cap is None else min(next_plays_cap, _card_cap)
@@ -5524,6 +5650,15 @@ def _init_turn_action_state(
         "withering_presence_opt_in": os.environ.get("STS2_BEAM_WITHERING_PRESENCE", "0") == "1",
         "vital_spark_penalty_opt_in": os.environ.get("STS2_BEAM_VITAL_SPARK_PENALTY", "0") == "1",
         "has_shiv_gen_in_hand": any(_get_shiv_generator_spec(c) is not None for c in hand),
+        "has_knife_trap_in_hand": any(_norm_card_id(c.get("id")) == "KNIFE_TRAP" for c in hand),
+        "has_phantom_blades_or_shiv": (
+            (get_player_status_amount(player, "PHANTOM_BLADES") > 0)
+            or any(
+                _norm_card_id(c.get("id")) in ("PHANTOM_BLADES", "SHIV", "KNIFE_TRAP")
+                or _get_shiv_generator_spec(c) is not None
+                for c in hand
+            )
+        ),
         "has_precise_cut_in_hand": any(
             _norm_card_id(c.get("id")) == "PRECISE_CUT"
             or "less damage for each other card in your hand" in (c.get("description") or "").lower()
@@ -6970,26 +7105,29 @@ _decide_proactive_potions = _decide_combat_potions
 decide_proactive_potions = _decide_combat_potions
 decide_combat_potions = _decide_combat_potions
 
-def _simulate_shiv_generation_in_beam(
-    shiv_spec: Tuple[int, bool, bool, int],
+def _simulate_shiv_plays_in_beam(
+    shiv_upgrades_seq: List[bool],
     new_fan_of_knives: bool,
-    post_play_hand_count: int,
     next_plays_cap: Optional[int],
     st: Dict[str, Any],
+    *,
+    emit_steps: bool = True,
     applies_weak: int = 0,
-) -> Tuple[List[Dict[str, Any]], int, int, bool]:
+    allow_retarget: bool = True,
+) -> Tuple[List[Dict[str, Any]], int, bool]:
     """
-    Simulates spawned Shivs inside beam search: enforces 10-card hand cap,
-    re-targets or halts on death, ticks relics/powers, and emits SHIV play_card steps.
-    Returns (generated_steps, actual_shivs_added, shivs_played, pruned_by_thorns).
+    Simulates playing a sequence of Shivs inside beam search:
+    - Hand-generated Shivs (`emit_steps=True`, `allow_retarget=True`): manual targets,
+      re-targets on enemy death, emits SHIV play_card steps.
+    - Knife Trap Exhaust-pile AutoPlay Shivs (`emit_steps=False`, `allow_retarget=False`):
+      replays onto cardPlay.Target (or ALL enemies under Fan of Knives); if the fixed
+      target dies while other enemies survive, remaining AutoPlay Shivs still trigger
+      card/attack/exhaust hooks without retargeting damage (matching sts2.dll KnifeTrap +
+      AttackCommand.ExecuteInternal).
+    Returns (generated_steps, shivs_played, pruned_by_thorns).
     """
-    spawn_count, shiv_upg, _, disc_space = shiv_spec
-    space_hand = max(0, post_play_hand_count - min(post_play_hand_count, disc_space))
-    actual_shivs_added = min(spawn_count, max(0, 10 - space_hand))
-    overflow_cnt = max(0, spawn_count - actual_shivs_added)
-    if overflow_cnt > 0:
-        st["util"] -= overflow_cnt * 18.0
-    shivs_to_play = actual_shivs_added if next_plays_cap is None else min(actual_shivs_added, max(0, next_plays_cap))
+    seq_len = len(shiv_upgrades_seq)
+    shivs_to_play = seq_len if next_plays_cap is None else min(seq_len, max(0, next_plays_cap))
 
     player = st["player"]
     enemies = st["enemies"]
@@ -7003,18 +7141,19 @@ def _simulate_shiv_generation_in_beam(
     track_pct = get_player_status_amount(player, "TRACKING") if player else 0
     cruelty_pct = st["cruelty_pct"]
     init_acc = st["init_accuracy"]
-    base_shiv_card_dmg = 6 if shiv_upg else 4
+    init_pb = int(st.get("init_phantom_blades", 0))
+    pb_delta = int(st.get("phantom_blades_delta", 0))
     generated_steps: List[Dict[str, Any]] = []
     shivs_played = 0
 
-    for _ in range(shivs_to_play):
+    for shiv_upg in shiv_upgrades_seq[:shivs_to_play]:
         cur_t = st["t_en"]
         if new_fan_of_knives:
             hit_list = [hen for hen in enemies if hen.get("hp", 0) > 0]
             if not hit_list:
                 break
             sh_t = None
-        else:
+        elif allow_retarget:
             if cur_t is not None and cur_t.get("hp", 0) > 0:
                 sh_t = cur_t
             elif has_split_or_respawn:
@@ -7035,6 +7174,15 @@ def _simulate_shiv_generation_in_beam(
                     break
                 st["t_en"] = sh_t
             hit_list = [sh_t]
+        else:
+            if not any(hen.get("hp", 0) > 0 for hen in enemies):
+                break
+            if cur_t is not None and cur_t.get("hp", 0) > 0:
+                sh_t = cur_t
+                hit_list = [sh_t]
+            else:
+                sh_t = None
+                hit_list = []
 
         vigor_bonus = get_player_status_amount(player, "VIGOR") if (player and not st["vigor_used"]) else 0
         st["vigor_used"] = True
@@ -7048,7 +7196,14 @@ def _simulate_shiv_generation_in_beam(
             st["blk"] += st["rage"]
             st["orichalcum"] = False
 
-        base_hit = max(0, base_shiv_card_dmg + init_str + st["str"] + init_acc + st["accuracy_delta"] + vigor_bonus)
+        pb_bonus = (init_pb + pb_delta) if not st.get("shiv_played_this_turn", False) else 0
+        st["shiv_played_this_turn"] = True
+        leth_amt = int(st.get("lethality_amt", 0))
+        if leth_amt > 0:
+            st["lethality_amt"] = 0
+
+        base_shiv_card_dmg = 6 if shiv_upg else 4
+        base_hit = max(0, base_shiv_card_dmg + init_str + st["str"] + init_acc + st["accuracy_delta"] + vigor_bonus + pb_bonus)
         for hen in hit_list:
             vuln_m = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
             track_m = (1.0 + track_pct / 100.0) if (track_pct > 0 and hen["weak"] > 0) else 1.0
@@ -7056,6 +7211,8 @@ def _simulate_shiv_generation_in_beam(
             d_shiv = int(base_hit * p_weak_m * vuln_m * track_m * slow_m)
             if pen_double:
                 d_shiv *= 2
+            if leth_amt > 0:
+                d_shiv = int(d_shiv * (1.0 + leth_amt / 100.0))
             st["_apply_sim_damage_to_enemy"](hen, d_shiv, hits=1, blockable=True, is_powered_attack=True)
             if applies_weak > 0 and hen.get("hp", 0) > 0:
                 if hen.get("artifact", 0) > 0:
@@ -7070,7 +7227,7 @@ def _simulate_shiv_generation_in_beam(
                 unblk_th = th_dmg - blk_abs
                 if unblk_th > 0:
                     if st["hp"] - (st["self_hp"] + st["self_dmg_unblk"] + unblk_th) <= 0:
-                        return generated_steps, actual_shivs_added, shivs_played, True
+                        return generated_steps, shivs_played, True
                     st["self_dmg_unblk"] += unblk_th
             if hen.get("personal_hive", 0) > 0:
                 st["dazed_added"] += int(hen["personal_hive"])
@@ -7122,8 +7279,9 @@ def _simulate_shiv_generation_in_beam(
                 hen_sl["slow"] = int(hen_sl.get("slow") or 0) + 1
         if st["kusa_cnt"] >= 0:
             if st["kusa_cnt"] == 2:
-                tgt_kusa = sh_t or hit_list[0]
-                st["_apply_sim_damage_to_enemy"](tgt_kusa, 6, hits=1, blockable=True)
+                tgt_kusa = sh_t or (hit_list[0] if hit_list else next((e for e in enemies if e.get("hp", 0) > 0), None))
+                if tgt_kusa is not None:
+                    st["_apply_sim_damage_to_enemy"](tgt_kusa, 6, hits=1, blockable=True)
                 st["kusa_cnt"] = 0
             else:
                 st["kusa_cnt"] += 1
@@ -7138,20 +7296,52 @@ def _simulate_shiv_generation_in_beam(
                 if st["arrows"] is not None:
                     st["arrows"] += rem_arr
 
-        sh_name = "Shiv+" if shiv_upg else "Shiv"
-        generated_steps.append({
-            "action": "play_card",
-            "card_id": "SHIV",
-            "name": sh_name,
-            "upgraded": bool(shiv_upg),
-            "enchantment": None,
-            "current_cost": 0,
-            "target_id": None if new_fan_of_knives else sh_t["id"],
-            "label": sh_name if new_fan_of_knives else f"{sh_name}->{sh_t['name']}",
-        })
+        if emit_steps:
+            sh_name = "Shiv+" if shiv_upg else "Shiv"
+            generated_steps.append({
+                "action": "play_card",
+                "card_id": "SHIV",
+                "name": sh_name,
+                "upgraded": bool(shiv_upg),
+                "enchantment": None,
+                "current_cost": 0,
+                "target_id": None if new_fan_of_knives else sh_t["id"],
+                "label": sh_name if new_fan_of_knives else f"{sh_name}->{sh_t['name']}",
+            })
         shivs_played += 1
 
-    return generated_steps, actual_shivs_added, shivs_played, False
+    return generated_steps, shivs_played, False
+
+
+def _simulate_shiv_generation_in_beam(
+    shiv_spec: Tuple[int, bool, bool, int],
+    new_fan_of_knives: bool,
+    post_play_hand_count: int,
+    next_plays_cap: Optional[int],
+    st: Dict[str, Any],
+    applies_weak: int = 0,
+) -> Tuple[List[Dict[str, Any]], int, int, bool]:
+    """
+    Simulates spawned Shivs inside beam search: enforces 10-card hand cap,
+    re-targets or halts on death, ticks relics/powers, and emits SHIV play_card steps.
+    Returns (generated_steps, actual_shivs_added, shivs_played, pruned_by_thorns).
+    """
+    spawn_count, shiv_upg, _, disc_space = shiv_spec
+    space_hand = max(0, post_play_hand_count - min(post_play_hand_count, disc_space))
+    actual_shivs_added = min(spawn_count, max(0, 10 - space_hand))
+    overflow_cnt = max(0, spawn_count - actual_shivs_added)
+    if overflow_cnt > 0:
+        st["util"] -= overflow_cnt * 18.0
+    generated_steps, shivs_played, pruned_by_thorns = _simulate_shiv_plays_in_beam(
+        shiv_upgrades_seq=[bool(shiv_upg)] * actual_shivs_added,
+        new_fan_of_knives=new_fan_of_knives,
+        next_plays_cap=next_plays_cap,
+        st=st,
+        emit_steps=True,
+        applies_weak=applies_weak,
+        allow_retarget=True,
+    )
+    return generated_steps, actual_shivs_added, shivs_played, pruned_by_thorns
 
 
 def _expand_sim_beam_candidates(
@@ -7204,6 +7394,8 @@ def _expand_sim_beam_candidates(
     begone_skip = ctx.get("begone_skip", False)
     init_unblk = ctx.get("init_unblk", 0)
     init_accuracy = ctx.get("init_accuracy", 0)
+    init_phantom_blades = int(ctx.get("init_phantom_blades", 0))
+    init_shiv_played_this_turn = bool(ctx.get("init_shiv_played_this_turn", False))
     nunchaku_init = ctx.get("nunchaku_init", 0)
     pen_nib_baked_in = ctx.get("pen_nib_baked_in", False)
     has_bound_in_hand = ctx.get("has_bound_in_hand", False)
@@ -7404,7 +7596,7 @@ def _expand_sim_beam_candidates(
                     return True
                 if _is_harvest_bs_pre and not en_obj.get("is_minion"):
                     return True
-                return (not en_obj.get("is_minion")) and has_live_minion_threat and ctype == "Attack"
+                return (not en_obj.get("is_minion")) and has_live_minion_threat and (ctype == "Attack" or norm_cid_pre == "KNIFE_TRAP")
 
             t_indices = [
                 i for i in cand_target_indices
@@ -7417,7 +7609,7 @@ def _expand_sim_beam_candidates(
                 ]
             if not t_indices and (has_eot_hazard_bs or (is_shiv_targeted and is_block_card(card))):
                 t_indices = [0]
-            if has_live_minion_threat and ctype == "Attack":
+            if has_live_minion_threat and (ctype == "Attack" or norm_cid_pre == "KNIFE_TRAP"):
                 for _mi, _men in enumerate(sim["enemies"]):
                     if _men.get("hp", 0) > 0 and (not _men.get("is_minion")) and _mi not in t_indices:
                         t_indices.append(_mi)
@@ -7451,7 +7643,7 @@ def _expand_sim_beam_candidates(
                 (not target_en.get("is_minion"))
                 and target_en.get("hp", 0) > 0
                 and (
-                    (has_live_minion_threat and ctype == "Attack")
+                    (has_live_minion_threat and (ctype == "Attack" or norm_cid_pre == "KNIFE_TRAP"))
                     or (norm_cid_pre in _HARVEST_CARD_IDS)
                 )
             )
@@ -7871,7 +8063,12 @@ def _expand_sim_beam_candidates(
             new_accuracy_delta = sim.get("accuracy_delta", 0)
             if cid == "ACCURACY" or norm_cid == "ACCURACY":
                 new_accuracy_delta += (6 if is_upg else 4) * replay_mult
-            eff_acc = (init_accuracy + new_accuracy_delta) if ("BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid) else new_accuracy_delta
+            new_phantom_blades_delta = int(sim.get("phantom_blades_delta", 0))
+            if norm_cid == "PHANTOM_BLADES":
+                new_phantom_blades_delta += (11 if is_upg else 8) * replay_mult
+            new_exhaust_shivs = tuple(sim.get("exhaust_shivs") or ())
+            new_shiv_played_this_turn = bool(sim.get("shiv_played_this_turn", False))
+            eff_acc = (init_accuracy + new_accuracy_delta) if ("BLADE_DANCE" in cid or "CLOAK_AND_DAGGER" in cid or norm_cid == "KNIFE_TRAP") else new_accuracy_delta
 
             # Energy & Star gain (current turn + next-turn energy tracking)
             new_next_turn_energy = int(sim.get("next_turn_energy") or 0)
@@ -8239,10 +8436,26 @@ def _expand_sim_beam_candidates(
                         _dcid = _norm_card_id(dc.get("id"))
                         if _dcid == "INFINITE_BLADES":
                             _shiv_src += 2
-                        elif _dcid in ("BLADE_DANCE", "CLOAK_AND_DAGGER", "STORM_OF_STEEL", "HIDDEN_DAGGERS", "LEADING_STRIKE") or "shiv" in str(dc.get("description") or "").lower():
+                        elif _dcid in ("BLADE_DANCE", "CLOAK_AND_DAGGER", "STORM_OF_STEEL", "HIDDEN_DAGGERS", "LEADING_STRIKE", "FAN_OF_KNIVES", "UP_MY_SLEEVE", "BLADE_OF_INK", "KNIFE_TRAP") or "shiv" in str(dc.get("description") or "").lower():
                             _shiv_src += 1
                     if _shiv_src > 0:
                         util += min(48.0, _shiv_src * (12.0 if is_upg else 8.0)) * replay_mult
+                elif norm_cid == "PHANTOM_BLADES" and _rem_nm_hp_pow >= 35:
+                    _pb_piles = [
+                        playable_cards[idx2] for idx2 in sim["remaining"] if idx2 != c_idx
+                    ] + [
+                        dc for dc in ((player.get("draw_pile") or []) + (player.get("discard_pile") or []))
+                        if isinstance(dc, dict)
+                    ]
+                    _pb_src = 0
+                    for dc in _pb_piles:
+                        _dcid = _norm_card_id(dc.get("id"))
+                        if _dcid == "INFINITE_BLADES":
+                            _pb_src += 2
+                        elif _dcid in ("BLADE_DANCE", "CLOAK_AND_DAGGER", "STORM_OF_STEEL", "HIDDEN_DAGGERS", "LEADING_STRIKE", "FAN_OF_KNIVES", "UP_MY_SLEEVE", "BLADE_OF_INK", "KNIFE_TRAP", "SHIV") or "shiv" in str(dc.get("description") or "").lower():
+                            _pb_src += 1
+                    if _pb_src > 0:
+                        util += min(44.0, _pb_src * (11.0 if is_upg else 8.0)) * replay_mult
                 elif norm_cid == "FEEL_NO_PAIN" and _rem_nm_hp_pow >= 40:
                     _fnp_pool = [
                         playable_cards[idx2]
@@ -8601,6 +8814,8 @@ def _expand_sim_beam_candidates(
                 card_hits = 2 if is_upg else 1
             elif cid == "HIDDEN_DAGGERS" or cid == "SHIV":
                 card_hits = 1
+            elif norm_cid == "KNIFE_TRAP":
+                card_hits = max(1, len(new_exhaust_shivs))
             elif cid == "RADIATE":
                 card_hits = max(1, (int(m_dyn_hits.group(1)) if m_dyn_hits else 0) + new_stars_gained)
             elif cid == "BARRAGE":
@@ -8655,7 +8870,7 @@ def _expand_sim_beam_candidates(
             pre_explosive_arrows = int(sim.get("explosive_arrows_amt") or 0)
             new_explosive_arrows = pre_explosive_arrows
             _is_arrow_shot_card = _card_shoots_arrow(card)
-            dmg_dealt = 0 if (shiv_spec is not None and ctype != "Attack") else estimate_card_damage(
+            dmg_dealt = 0 if ((shiv_spec is not None and ctype != "Attack") or norm_cid == "KNIFE_TRAP") else estimate_card_damage(
                 card,
                 current_energy=sim["energy"],
                 enemy=t_en["raw_ref"],
@@ -8687,6 +8902,7 @@ def _expand_sim_beam_candidates(
                 dislike_you_pct=int(t_en.get("dislike_you") or 0),
                 honing_bonus_pct=pre_honing_pct,
                 serrated_arrows_pct=pre_serrated_pct,
+                shiv_played_this_turn=new_shiv_played_this_turn,
             )
             if replay_mult > _pre_kv_mult and dmg_dealt > 0:
                 dmg_dealt = (dmg_dealt * replay_mult) // max(1, _pre_kv_mult)
@@ -8742,6 +8958,26 @@ def _expand_sim_beam_candidates(
                     _sb_pool = [playable_cards[i2] for i2 in sim["remaining"] if i2 != c_idx] + list(player.get("draw_pile") or []) + list(player.get("discard_pile") or [])
                     if any(isinstance(dc, dict) and "forge" in str(dc.get("description") or "").lower() for dc in _sb_pool):
                         util -= 18.0
+
+            if norm_cid == "SHIV":
+                _pre_sh_played = new_shiv_played_this_turn
+                new_shiv_played_this_turn = True
+                new_exhaust_shivs = new_exhaust_shivs + (bool(is_upg),)
+                if t_en:
+                    _pb_v_m = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
+                    _pb_tr_pct = get_player_status_amount(player, "TRACKING") if player else 0
+                    _pb_tr_m = (1.0 + _pb_tr_pct / 100.0) if (_pb_tr_pct > 0 and t_en["weak"] > 0) else 1.0
+                    _pb_w_m = _player_atk_debuff_mult(player)
+                    _pb_fl_m = 0.5 if int(t_en.get("flutter") or 0) > 0 else 1.0
+                    _sh_desc_has_num = bool(re.search(r"[Dd]eals?\s+\d+\s+damage", desc))
+                    if not _pre_sh_played:
+                        if new_phantom_blades_delta > 0:
+                            dmg_dealt += int(new_phantom_blades_delta * _pb_w_m * _pb_v_m * _pb_tr_m * t_slow_m * _pb_fl_m)
+                    elif _sh_desc_has_num and init_phantom_blades > 0 and not init_shiv_played_this_turn:
+                        dmg_dealt = max(
+                            0,
+                            dmg_dealt - int(init_phantom_blades * _pb_w_m * _pb_v_m * _pb_tr_m * t_slow_m * _pb_fl_m) * replay_mult,
+                        )
 
             _is_osty_atk_bs = is_osty_attack(card)
             new_pen_nib = sim.get("pen_nib_cnt", -1)
@@ -8809,7 +9045,7 @@ def _expand_sim_beam_candidates(
             if jit_dmg_delta != 0:
                 dmg_dealt = max(0, dmg_dealt + jit_dmg_delta)
 
-            is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low)
+            is_aoe = (card.get("target_type") == "AllEnemies") or ("all enemies" in desc_low) or (norm_cid == "SHIV" and new_fan_of_knives)
             is_random_multi_bs = (
                 (card.get("target_type") == "RandomEnemy" or "random enemy" in desc_low)
                 and card_hits >= 2
@@ -8962,7 +9198,7 @@ def _expand_sim_beam_candidates(
             is_blossom_stretch = (norm_cid == "BLOSSOM_SHOT") or ("gain stretch equal to" in desc_low and "damage dealt" in desc_low)
             _pre_t_hp_blossom = t_en["hp"] if (is_blossom_stretch and t_en) else 0
             pre_target_intangible = bool(t_en and (t_en.get("intangible", 0) > 0 or enemy_has_status(t_en["raw_ref"], "INTANGIBLE")))
-            is_powered_atk_bs = (ctype == "Attack") or ("BLADE_DANCE" in cid) or ("CLOAK_AND_DAGGER" in cid)
+            is_powered_atk_bs = (ctype == "Attack") or ("BLADE_DANCE" in cid) or ("CLOAK_AND_DAGGER" in cid) or (norm_cid == "KNIFE_TRAP")
 
             _thorns_pruned = False
             if dmg_dealt > 0:
@@ -10097,13 +10333,24 @@ def _expand_sim_beam_candidates(
                     if _unpl_fodder > 0:
                         rem_disc_slots = max(0, rem_disc_slots - _unpl_fodder)
                     if rem_disc_slots > 0 and new_rem:
-                        _drop_order = sorted(
-                            range(len(new_rem)),
-                            key=lambda _p: (
-                                0 if _norm_card_id(playable_cards[new_rem[_p]].get("id")).startswith(("STRIKE_", "DEFEND_")) else 1,
-                                evaluate_card(playable_cards[new_rem[_p]]),
-                            ),
-                        )
+                        _drop_deck_bs = (
+                            player.get("deck")
+                            or (list(hand) + list(player.get("draw_pile") or []) + list(player.get("discard_pile") or []))
+                        ) if isinstance(player, dict) else None
+                        _drop_char_bs = str(player.get("character") or "") if isinstance(player, dict) else ""
+
+                        def _drop_rank_bs(_p):
+                            _dc = playable_cards[new_rem[_p]]
+                            _dcid = _norm_card_id(_dc.get("id"))
+                            _base_tier = 0 if _dcid.startswith(("STRIKE_", "DEFEND_")) else 1
+                            _val = evaluate_card(_dc, deck=_drop_deck_bs, character=_drop_char_bs, include_duplicate_penalty=False)
+                            if _dcid == "KNIFE_TRAP":
+                                _kt_exh = len(new_exhaust_shivs) + (int(shiv_spec[0]) if shiv_spec is not None else 0)
+                                if _kt_exh > 0:
+                                    _val = max(_val, 70.0 if _card_is_upgraded_flag(_dc) else 56.0) + 40.0 + 25.0 * min(_kt_exh, 8)
+                            return (_base_tier, _val)
+
+                        _drop_order = sorted(range(len(new_rem)), key=_drop_rank_bs)
                         _drop_pos = set(_drop_order[:rem_disc_slots])
                         new_rem = tuple(idx2 for _p, idx2 in enumerate(new_rem) if _p not in _drop_pos)
             new_bad_statuses_tuple = tuple(new_bad_statuses)
@@ -10310,7 +10557,7 @@ def _expand_sim_beam_candidates(
                 post_play_hand_bs = len(new_rem) + new_unplayable_all
             new_hand_count = max(0, post_play_hand_bs - cho_chorus_dropped_cnt + (1 if _keep_in_hand_pw else 0))
 
-            if shiv_spec is not None and not is_turn_ended:
+            if (shiv_spec is not None or norm_cid == "KNIFE_TRAP") and not is_turn_ended:
                 shiv_sim_st = {
                     "player": player,
                     "enemies": new_enemies,
@@ -10323,6 +10570,10 @@ def _expand_sim_beam_candidates(
                     "cruelty_pct": cruelty_pct,
                     "init_accuracy": init_accuracy,
                     "accuracy_delta": new_accuracy_delta,
+                    "init_phantom_blades": init_phantom_blades,
+                    "phantom_blades_delta": new_phantom_blades_delta,
+                    "shiv_played_this_turn": new_shiv_played_this_turn,
+                    "lethality_amt": new_lethality_amt,
                     "str": new_str,
                     "dex": new_dex,
                     "blk": new_blk,
@@ -10357,41 +10608,89 @@ def _expand_sim_beam_candidates(
                     "resolve_deaths_fn": _resolve_enemy_deaths_post_dmg,
                     "_apply_sim_damage_to_enemy": _apply_sim_damage_to_enemy,
                 }
-                generated_shiv_steps, act_shiv_add, act_shiv_play, shiv_th_pruned = _simulate_shiv_generation_in_beam(
-                    shiv_spec=shiv_spec,
-                    new_fan_of_knives=new_fan_of_knives,
-                    post_play_hand_count=post_play_hand_bs,
-                    next_plays_cap=next_plays_cap_bs,
-                    st=shiv_sim_st,
-                    applies_weak=(1 if norm_cid == "BLADE_OF_INK" else 0),
-                )
-                if shiv_th_pruned:
-                    continue
-                new_str = shiv_sim_st["str"]
-                new_dex = shiv_sim_st["dex"]
-                new_blk = shiv_sim_st["blk"]
-                new_orichalcum = shiv_sim_st["orichalcum"]
-                new_vigor_used = shiv_sim_st["vigor_used"]
-                new_pen_nib = shiv_sim_st["pen_nib"]
-                new_pen_nib_consumed = shiv_sim_st["pen_nib_consumed"]
-                new_kusa_cnt = shiv_sim_st["kusa_cnt"]
-                new_attacks_played = shiv_sim_st["attacks_played"]
-                new_exhausted = int(shiv_sim_st.get("exhausted", new_exhausted))
-                rem_e = shiv_sim_st["rem_e"]
-                new_thorns = shiv_sim_st["thorns"]
-                new_self_dmg_unblk = shiv_sim_st["self_dmg_unblk"]
-                new_dazed_added = shiv_sim_st["dazed_added"]
-                new_arrows_bs = shiv_sim_st["arrows"]
-                new_yah_pending = shiv_sim_st["yah_pending"]
-                util = shiv_sim_st["util"]
-                if shiv_sim_st.get("withers_spawned", 0) > 0:
-                    _bs_tmp = list(new_bad_statuses_tuple)
-                    _bs_tmp.extend([wither_tok] * int(shiv_sim_st["withers_spawned"]))
-                    new_bad_statuses_tuple = tuple(_bs_tmp)
-                if next_plays_cap_bs is not None:
-                    next_plays_cap_bs = max(0, next_plays_cap_bs - act_shiv_play)
-                space_after_disc = max(0, post_play_hand_bs - min(post_play_hand_bs, shiv_spec[3]))
-                new_hand_count = max(0, space_after_disc + act_shiv_add - act_shiv_play)
+                if shiv_spec is not None:
+                    generated_shiv_steps, act_shiv_add, act_shiv_play, shiv_th_pruned = _simulate_shiv_generation_in_beam(
+                        shiv_spec=shiv_spec,
+                        new_fan_of_knives=new_fan_of_knives,
+                        post_play_hand_count=post_play_hand_bs,
+                        next_plays_cap=next_plays_cap_bs,
+                        st=shiv_sim_st,
+                        applies_weak=(1 if norm_cid == "BLADE_OF_INK" else 0),
+                    )
+                    if shiv_th_pruned:
+                        continue
+                    new_str = shiv_sim_st["str"]
+                    new_dex = shiv_sim_st["dex"]
+                    new_blk = shiv_sim_st["blk"]
+                    new_orichalcum = shiv_sim_st["orichalcum"]
+                    new_vigor_used = shiv_sim_st["vigor_used"]
+                    new_pen_nib = shiv_sim_st["pen_nib"]
+                    new_pen_nib_consumed = shiv_sim_st["pen_nib_consumed"]
+                    new_kusa_cnt = shiv_sim_st["kusa_cnt"]
+                    new_attacks_played = shiv_sim_st["attacks_played"]
+                    new_exhausted = int(shiv_sim_st.get("exhausted", new_exhausted))
+                    new_lethality_amt = int(shiv_sim_st.get("lethality_amt", new_lethality_amt))
+                    new_shiv_played_this_turn = bool(shiv_sim_st.get("shiv_played_this_turn", new_shiv_played_this_turn))
+                    rem_e = shiv_sim_st["rem_e"]
+                    new_thorns = shiv_sim_st["thorns"]
+                    new_self_dmg_unblk = shiv_sim_st["self_dmg_unblk"]
+                    new_dazed_added = shiv_sim_st["dazed_added"]
+                    new_arrows_bs = shiv_sim_st["arrows"]
+                    new_yah_pending = shiv_sim_st["yah_pending"]
+                    util = shiv_sim_st["util"]
+                    if shiv_sim_st.get("withers_spawned", 0) > 0:
+                        _bs_tmp = list(new_bad_statuses_tuple)
+                        _bs_tmp.extend([wither_tok] * int(shiv_sim_st["withers_spawned"]))
+                        new_bad_statuses_tuple = tuple(_bs_tmp)
+                    if next_plays_cap_bs is not None:
+                        next_plays_cap_bs = max(0, next_plays_cap_bs - act_shiv_play)
+                    if act_shiv_play > 0:
+                        new_exhaust_shivs = new_exhaust_shivs + (bool(shiv_spec[1]),) * act_shiv_play
+                    space_after_disc = max(0, post_play_hand_bs - min(post_play_hand_bs, shiv_spec[3]))
+                    new_hand_count = max(0, space_after_disc + act_shiv_add - act_shiv_play)
+                elif norm_cid == "KNIFE_TRAP":
+                    eff_exh_shivs = tuple(True for _ in new_exhaust_shivs) if is_upg else tuple(new_exhaust_shivs)
+                    replay_seq = list(eff_exh_shivs) * replay_mult
+                    if not replay_seq:
+                        util -= 25.0
+                    else:
+                        _, act_kt_play, kt_th_pruned = _simulate_shiv_plays_in_beam(
+                            shiv_upgrades_seq=replay_seq,
+                            new_fan_of_knives=new_fan_of_knives,
+                            next_plays_cap=next_plays_cap_bs,
+                            st=shiv_sim_st,
+                            emit_steps=False,
+                            applies_weak=0,
+                            allow_retarget=False,
+                        )
+                        if kt_th_pruned:
+                            continue
+                        new_str = shiv_sim_st["str"]
+                        new_dex = shiv_sim_st["dex"]
+                        new_blk = shiv_sim_st["blk"]
+                        new_orichalcum = shiv_sim_st["orichalcum"]
+                        new_vigor_used = shiv_sim_st["vigor_used"]
+                        new_pen_nib = shiv_sim_st["pen_nib"]
+                        new_pen_nib_consumed = shiv_sim_st["pen_nib_consumed"]
+                        new_kusa_cnt = shiv_sim_st["kusa_cnt"]
+                        new_attacks_played = shiv_sim_st["attacks_played"]
+                        new_exhausted = int(shiv_sim_st.get("exhausted", new_exhausted))
+                        new_lethality_amt = int(shiv_sim_st.get("lethality_amt", new_lethality_amt))
+                        new_shiv_played_this_turn = bool(shiv_sim_st.get("shiv_played_this_turn", new_shiv_played_this_turn))
+                        rem_e = shiv_sim_st["rem_e"]
+                        new_thorns = shiv_sim_st["thorns"]
+                        new_self_dmg_unblk = shiv_sim_st["self_dmg_unblk"]
+                        new_dazed_added = shiv_sim_st["dazed_added"]
+                        new_arrows_bs = shiv_sim_st["arrows"]
+                        new_yah_pending = shiv_sim_st["yah_pending"]
+                        util = shiv_sim_st["util"]
+                        if shiv_sim_st.get("withers_spawned", 0) > 0:
+                            _bs_tmp = list(new_bad_statuses_tuple)
+                            _bs_tmp.extend([wither_tok] * int(shiv_sim_st["withers_spawned"]))
+                            new_bad_statuses_tuple = tuple(_bs_tmp)
+                        if next_plays_cap_bs is not None:
+                            next_plays_cap_bs = max(0, next_plays_cap_bs - act_kt_play)
+                        new_exhaust_shivs = eff_exh_shivs
 
             _pre_cur_accel = accel_amt + sim["bonus_accel"]
             _pre_non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
@@ -10514,6 +10813,9 @@ def _expand_sim_beam_candidates(
                 "hp_lost_this_turn": sim["hp_lost_this_turn"] + (new_self_hp - sim["self_hp_loss"]) + (new_self_dmg_unblk - int(sim.get("self_dmg_unblk", 0))),
                 "gambit_played": new_gambit_played,
                 "accuracy_delta": new_accuracy_delta,
+                "phantom_blades_delta": new_phantom_blades_delta,
+                "exhaust_shivs": new_exhaust_shivs,
+                "shiv_played_this_turn": new_shiv_played_this_turn,
                 "danse_macabre": new_danse,
                 "lethality_amt": new_lethality_amt,
                 "pen_nib_cnt": new_pen_nib,
@@ -11146,6 +11448,8 @@ def _beam_search_best_turn_action_impl(
             int(sim.get("sandpit_delta", 0)) if has_sandpit_enemy else 0,
             round(float(sim.get("wither_penalty") or 0.0), 1) if (withering_presence_opt_in and has_withering_presence) else 0.0,
             bool(sim.get("fan_of_knives", False)),
+            (len(sim.get("exhaust_shivs") or ()), sum(1 for _u in (sim.get("exhaust_shivs") or ()) if _u)) if ctx.get("has_knife_trap_in_hand", False) else (0, 0),
+            (int(sim.get("phantom_blades_delta", 0)), bool(sim.get("shiv_played_this_turn", False))) if ctx.get("has_phantom_blades_or_shiv", False) else (0, False),
             int(sim.get("burst_charges", 0)),
             bool(sim.get("armaments_upg", False)),
             bool(sim.get("retain_hand", False)),
@@ -11213,6 +11517,11 @@ def _beam_search_best_turn_action_impl(
         and init_melody_count_bs < 3
     )
     init_accuracy = get_player_status_amount(player, "ACCURACY") if player else 0
+    init_phantom_blades = get_player_status_amount(player, "PHANTOM_BLADES") if player else 0
+    init_exhaust_shivs = _get_exhaust_shiv_upgrades(player)
+    init_shiv_played_this_turn = _detect_init_shiv_played_this_turn(
+        player, hand=hand, init_phantom_blades=init_phantom_blades
+    )
 
     init_sim = {
         "energy": int(energy),
@@ -11283,6 +11592,9 @@ def _beam_search_best_turn_action_impl(
         "skills_played_this_turn": 0,
         "hp_lost_this_turn": 0,
         "accuracy_delta": 0,
+        "phantom_blades_delta": 0,
+        "exhaust_shivs": init_exhaust_shivs,
+        "shiv_played_this_turn": init_shiv_played_this_turn,
         "danse_macabre": get_player_status_amount(player, "DANSE_MACABRE"),
         "lethality_amt": (
             get_player_status_amount(player, "LETHALITY")
@@ -11416,6 +11728,8 @@ def _beam_search_best_turn_action_impl(
         "init_melody_count_bs": init_melody_count_bs,
         "track_arrows_bs": track_arrows_bs,
         "init_accuracy": init_accuracy,
+        "init_phantom_blades": init_phantom_blades,
+        "init_shiv_played_this_turn": init_shiv_played_this_turn,
         "nunchaku_init": nunchaku_init,
         "atk3_relic_init": atk3_relic_init,
         "init_attacks_played": init_attacks_played_bs,
