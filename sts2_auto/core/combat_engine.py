@@ -5635,6 +5635,20 @@ def _init_turn_action_state(
         "_has_finisher": _has_finisher,
         "max_cards_to_play": max_cards_to_play,
         "has_krane": player_has_relic(player, "PAPER_KRANE"),
+        "relic_hooks_on": os.environ.get("STS2_RELIC_HOOKS_V1", "1") != "0",
+        "has_parrying_shield": player_has_relic(player, "PARRYING_SHIELD"),
+        "has_gremlin_horn": player_has_relic(player, "GREMLIN_HORN"),
+        "has_permafrost": player_has_relic(player, "PERMAFROST"),
+        "has_tuning_fork": player_has_relic(player, "TUNING_FORK"),
+        "has_iron_club": player_has_relic(player, "IRON_CLUB"),
+        "has_galactic_dust": player_has_relic(player, "GALACTIC_DUST"),
+        "has_daughter_of_the_wind": player_has_relic(player, "DAUGHTER_OF_THE_WIND"),
+        "has_helical_dart": player_has_relic(player, "HELICAL_DART"),
+        "has_lost_wisp": player_has_relic(player, "LOST_WISP"),
+        "has_game_piece": player_has_relic(player, "GAME_PIECE"),
+        "has_mummified_hand": player_has_relic(player, "MUMMIFIED_HAND"),
+        "has_tingsha": player_has_relic(player, "TINGSHA"),
+        "has_tough_bandages": player_has_relic(player, "TOUGH_BANDAGES"),
         "has_split_or_respawn": any(
             monster_engine.does_enemy_split_on_death(en.get("raw_ref") or {})
             or monster_engine.does_enemy_respawn_on_death(en.get("raw_ref") or {})
@@ -5972,6 +5986,7 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     init_buf_total = get_player_status_amount(player, "BUFFER") + int(sim.get("buffer_delta", 0))
     rem_buf = max(0, int(init_buf_total))
     eff_eot_hp_loss = eot_hp_loss
+    _rh_eval_on = bool(ctx.get("relic_hooks_on", True))
     if rem_buf > 0 and not all_enemies_dead:
         _rem_blk_b = total_blk
         _rem_osty_b = osty_pool
@@ -6009,6 +6024,11 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         unblk = combat_unblk + sim["self_hp_loss"] + eff_eot_hp_loss
     else:
         unblk = combat_unblk + sim["self_hp_loss"] + eot_hp_loss
+
+    # Parrying Shield (EOT Block >= 10 -> 6 Unpowered dmg to random enemy)
+    if _rh_eval_on and not all_enemies_dead:
+        if ctx.get("has_parrying_shield") and total_blk >= 10:
+            dmg_score += 14.0
 
     # ReflectPower (STS2 v0.115.0 IL): reflects blocked powered-attack damage back to each attacker (Unpowered, blockable).
     if int(sim.get("reflect_turns") or 0) > 0 and not combat_killed_by_player_now and enemy_atk_events and total_blk > 0:
@@ -7258,6 +7278,12 @@ def _simulate_shiv_plays_in_beam(
         if st.get("afterimage", 0) > 0:
             st["blk"] += int(st["afterimage"]) * int(st.get("sm_inc", 1))
             st["orichalcum"] = False
+        if st.get("relic_hooks_on", False):
+            if st.get("has_daughter_of_the_wind", False):
+                st["blk"] += 1
+                st["orichalcum"] = False
+            if st.get("has_helical_dart", False):
+                st["dex"] += 1
         if (st.get("atk3_relic_init", 0) + (st["attacks_played"] - int(st.get("init_attacks_played", 0)))) % 3 == 0:
             if player_has_relic(player, "SHURIKEN"):
                 st["str"] += 1
@@ -7409,6 +7435,16 @@ def _expand_sim_beam_candidates(
     wither_spawn_dmg = int(ctx.get("wither_spawn_dmg", 3))
     has_krane_bs = ctx.get("has_krane", False)
     weak_mult_bs = 0.60 if has_krane_bs else 0.75
+    relic_hooks_on = bool(ctx.get("relic_hooks_on", True))
+    has_gremlin_horn_bs = relic_hooks_on and bool(ctx.get("has_gremlin_horn", False))
+    has_permafrost_bs = relic_hooks_on and bool(ctx.get("has_permafrost", False))
+    has_daughter_of_the_wind_bs = relic_hooks_on and bool(ctx.get("has_daughter_of_the_wind", False))
+    has_helical_dart_bs = relic_hooks_on and bool(ctx.get("has_helical_dart", False))
+    has_lost_wisp_bs = relic_hooks_on and bool(ctx.get("has_lost_wisp", False))
+    has_game_piece_bs = relic_hooks_on and bool(ctx.get("has_game_piece", False))
+    has_mummified_hand_bs = relic_hooks_on and bool(ctx.get("has_mummified_hand", False))
+    has_tingsha_bs = relic_hooks_on and bool(ctx.get("has_tingsha", False))
+    has_tough_bandages_bs = relic_hooks_on and bool(ctx.get("has_tough_bandages", False))
 
     _apply_sim_damage_to_enemy = helpers["_apply_sim_damage_to_enemy"]
     _evaluate_tutor_candidates = helpers["_evaluate_tutor_candidates"]
@@ -7668,9 +7704,10 @@ def _expand_sim_beam_candidates(
             if is_targeted and new_facing in ("left", "right") and t_en.get("back_side") in ("left", "right"):
                 new_facing = t_en["back_side"]
             crab_rage_triggered_ids = set()
+            gremlin_horn_kills = 0
 
             def _resolve_enemy_deaths_post_dmg():
-                nonlocal new_facing
+                nonlocal new_facing, gremlin_horn_kills
                 newly_dead = [
                     hen["id"] for hen in new_enemies
                     if hen["id"] in pre_card_alive_ids
@@ -7679,6 +7716,8 @@ def _expand_sim_beam_candidates(
                 ]
                 if newly_dead:
                     crab_rage_triggered_ids.update(newly_dead)
+                    if has_gremlin_horn_bs:
+                        gremlin_horn_kills += len(newly_dead)
                     for oe in new_enemies:
                         if oe["hp"] > 0 and oe.get("crab_rage"):
                             oe["block"] += 99
@@ -7736,6 +7775,11 @@ def _expand_sim_beam_candidates(
             rem_s = sim["stars"] - s_cost
             new_blk = sim["block"]
             new_orichalcum = sim["orichalcum_active"]
+            new_permafrost_ready = bool(sim.get("permafrost_ready", False))
+            new_tuning_fork_cnt = int(sim.get("tuning_fork_cnt", -1))
+            new_iron_club_cnt = int(sim.get("iron_club_cnt", -1))
+            new_galactic_dust_cnt = int(sim.get("galactic_dust_cnt", -1))
+            new_cards_played_bs = int(sim.get("cards_played_this_turn", 0)) + replay_mult
             new_unmovable = sim["unmovable_ready"]
             new_colossus = sim["colossus"] or (cid == "COLOSSUS")
             new_str = sim["str"]
@@ -8151,6 +8195,13 @@ def _expand_sim_beam_candidates(
                 if new_child_of_stars > 0:
                     new_blk += new_child_of_stars * s_cost
                     new_orichalcum = False
+                if relic_hooks_on and new_galactic_dust_cnt >= 0:
+                    new_galactic_dust_cnt += s_cost
+                    if new_galactic_dust_cnt >= 10:
+                        _gd_trigs = new_galactic_dust_cnt // 10
+                        new_blk += 10 * _gd_trigs
+                        new_orichalcum = False
+                        new_galactic_dust_cnt %= 10
                 if new_black_hole > 0:
                     for hen in new_enemies:
                         if hen.get("hp", 0) > 0:
@@ -8165,6 +8216,39 @@ def _expand_sim_beam_candidates(
 
             new_attacks_played = sim["attacks_played_this_turn"]
             new_skills_played = int(sim.get("skills_played_this_turn", 0)) + (1 if ctype == "Skill" else 0)
+            if relic_hooks_on:
+                if ctype == "Skill" and new_tuning_fork_cnt >= 0:
+                    new_tuning_fork_cnt += replay_mult
+                    if new_tuning_fork_cnt >= 10:
+                        _tf_trigs = new_tuning_fork_cnt // 10
+                        new_blk += 7 * _tf_trigs
+                        new_orichalcum = False
+                        new_tuning_fork_cnt %= 10
+                if ctype == "Power":
+                    if has_permafrost_bs and new_permafrost_ready:
+                        new_blk += 7
+                        new_orichalcum = False
+                        new_permafrost_ready = False
+                    if has_lost_wisp_bs:
+                        for _ in range(replay_mult):
+                            for hen in new_enemies:
+                                if hen.get("hp", 0) > 0:
+                                    _apply_sim_damage_to_enemy(hen, 8, hits=1, blockable=True)
+                        _resolve_enemy_deaths_post_dmg()
+                    if has_game_piece_bs and not sim["no_draw"]:
+                        util += (6.5 + 1.5 * min(rem_e, 2)) * replay_mult
+                    if has_mummified_hand_bs:
+                        _mh_costs = []
+                        for _mi2 in sim["remaining"]:
+                            if _mi2 == c_idx or _mi2 in sly_discard_only_indices:
+                                continue
+                            _mc = playable_cards[_mi2]
+                            _mec = get_card_energy_cost(_mc, rem_e)
+                            _msc = get_card_star_cost(_mc)
+                            if _mec > 0 or _msc > 0:
+                                _mh_costs.append(max(_mec, _msc))
+                        if _mh_costs:
+                            util += min(11.0, (sum(_mh_costs) / len(_mh_costs)) * 6.0) * replay_mult
             new_osty_attacks = int(sim.get("osty_attacks_this_turn", 0))
             new_exhausted = sim["exhausted_this_turn"]
             new_fnp_delta = int(sim.get("fnp_delta") or 0)
@@ -9018,9 +9102,14 @@ def _expand_sim_beam_candidates(
                         dmg_dealt = int(dmg_dealt * (1.0 + new_lethality_amt / 100.0))
                         new_lethality_amt = 0
 
-                # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku)
+                # Attack-count relics (Shuriken, Kunai, Ornamental Fan, Kusarigama, Nunchaku, Daughter of the Wind, Helical Dart)
                 for _ in range(replay_mult):
                     new_attacks_played += 1
+                    if has_daughter_of_the_wind_bs:
+                        new_blk += 1
+                        new_orichalcum = False
+                    if has_helical_dart_bs and norm_cid == "SHIV":
+                        new_dex += 1
                     if (atk3_relic_init + (new_attacks_played - init_attacks_played_bs)) % 3 == 0:
                         if player_has_relic(player, "SHURIKEN"):
                             new_str += 1
@@ -10296,6 +10385,11 @@ def _expand_sim_beam_candidates(
                             if sly_card.get("type") == "Attack":
                                 new_vigor_used = True
                                 new_attacks_played += 1
+                                if has_daughter_of_the_wind_bs:
+                                    new_blk += 1
+                                    new_orichalcum = False
+                                if has_helical_dart_bs and sly_cid == "SHIV":
+                                    new_dex += 1
                                 if (atk3_relic_init + (new_attacks_played - init_attacks_played_bs)) % 3 == 0:
                                     if player_has_relic(player, "SHURIKEN"):
                                         new_str += 1
@@ -10353,6 +10447,19 @@ def _expand_sim_beam_candidates(
                         _drop_order = sorted(range(len(new_rem)), key=_drop_rank_bs)
                         _drop_pos = set(_drop_order[:rem_disc_slots])
                         new_rem = tuple(idx2 for _p, idx2 in enumerate(new_rem) if _p not in _drop_pos)
+                if relic_hooks_on and (has_tough_bandages_bs or has_tingsha_bs):
+                    _tot_disc_rel = min(disc_slots, len(sim["remaining"]) - 1 + len(sim.get("bad_statuses", ())) + int(sim.get("unplayable_all_cnt", init_unplayable_all)))
+                    if _tot_disc_rel > 0:
+                        if has_tough_bandages_bs:
+                            new_blk += 3 * _tot_disc_rel
+                            new_orichalcum = False
+                        if has_tingsha_bs:
+                            _alive_tsh = [hen for hen in new_enemies if hen.get("hp", 0) > 0]
+                            if len(_alive_tsh) == 1:
+                                _apply_sim_damage_to_enemy(_alive_tsh[0], 3 * _tot_disc_rel, hits=1, blockable=True)
+                                _resolve_enemy_deaths_post_dmg()
+                            elif _alive_tsh:
+                                util += 6.3 * _tot_disc_rel
             new_bad_statuses_tuple = tuple(new_bad_statuses)
 
             # JIT Sequence hooks applied for subsequent cards in this turn
@@ -10598,6 +10705,9 @@ def _expand_sim_beam_candidates(
                     "exhausted": new_exhausted,
                     "sm_inc": _sm_inc,
                     "atk3_relic_init": atk3_relic_init,
+                    "relic_hooks_on": relic_hooks_on,
+                    "has_daughter_of_the_wind": has_daughter_of_the_wind_bs,
+                    "has_helical_dart": has_helical_dart_bs,
                     "tender_active": tender_amt_bs > 0,
                     "withers_spawned": 0,
                     "arrows": new_arrows_bs,
@@ -10646,6 +10756,7 @@ def _expand_sim_beam_candidates(
                         next_plays_cap_bs = max(0, next_plays_cap_bs - act_shiv_play)
                     if act_shiv_play > 0:
                         new_exhaust_shivs = new_exhaust_shivs + (bool(shiv_spec[1]),) * act_shiv_play
+                        new_cards_played_bs += act_shiv_play
                     space_after_disc = max(0, post_play_hand_bs - min(post_play_hand_bs, shiv_spec[3]))
                     new_hand_count = max(0, space_after_disc + act_shiv_add - act_shiv_play)
                 elif norm_cid == "KNIFE_TRAP":
@@ -10690,7 +10801,24 @@ def _expand_sim_beam_candidates(
                             new_bad_statuses_tuple = tuple(_bs_tmp)
                         if next_plays_cap_bs is not None:
                             next_plays_cap_bs = max(0, next_plays_cap_bs - act_kt_play)
+                        if act_kt_play > 0:
+                            new_cards_played_bs += act_kt_play
                         new_exhaust_shivs = eff_exh_shivs
+
+            # Unified post-card relic triggers: Iron Club & Gremlin Horn
+            if relic_hooks_on:
+                _cards_delta_ic = max(0, new_cards_played_bs - int(sim.get("cards_played_this_turn", 0)))
+                if new_iron_club_cnt >= 0 and _cards_delta_ic > 0:
+                    new_iron_club_cnt += _cards_delta_ic
+                    if new_iron_club_cnt >= 4:
+                        _ic_trigs = new_iron_club_cnt // 4
+                        if not new_no_draw:
+                            util += 6.5 * _ic_trigs
+                        new_iron_club_cnt %= 4
+                if gremlin_horn_kills > 0:
+                    rem_e += gremlin_horn_kills
+                    if not new_no_draw:
+                        util += 6.0 * gremlin_horn_kills
 
             _pre_cur_accel = accel_amt + sim["bonus_accel"]
             _pre_non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
@@ -10862,6 +10990,11 @@ def _expand_sim_beam_candidates(
                 "shoot_played_to_discard": new_shoot_played_to_discard,
                 "bounce_returned": new_bounce_returned,
                 "burst_charges": new_burst_charges,
+                "cards_played_this_turn": new_cards_played_bs,
+                "permafrost_ready": new_permafrost_ready,
+                "tuning_fork_cnt": new_tuning_fork_cnt,
+                "iron_club_cnt": new_iron_club_cnt,
+                "galactic_dust_cnt": new_galactic_dust_cnt,
             }
             candidates.append(child_sim)
 
@@ -11317,6 +11450,8 @@ def _beam_search_best_turn_action_impl(
         "sim_pre_attack_hp_loss_fn": _sim_pre_attack_hp_loss,
         "has_split_or_respawn": ctx.get("has_split_or_respawn", False),
         "has_krane": ctx.get("has_krane", False),
+        "relic_hooks_on": ctx.get("relic_hooks_on", True),
+        "has_parrying_shield": ctx.get("has_parrying_shield", False),
         "has_withering_presence": has_withering_presence,
         "enrage_scaling_opt_in": ctx.get("enrage_scaling_opt_in", False),
         "withering_presence_opt_in": withering_presence_opt_in,
@@ -11505,6 +11640,15 @@ def _beam_search_best_turn_action_impl(
     nunchaku_r = get_player_relic(player, "NUNCHAKU")
     nunchaku_init = int(nunchaku_r.get("counter", 0)) if nunchaku_r else -1
     kusa_init = _safe_kusarigama_init(player, len(alive_enemies))
+    _rh_init_on = bool(ctx.get("relic_hooks_on", True))
+    init_cards_played_bs = max(0, int(player.get("cards_played_this_turn") or 0)) if player else 0
+    _tf_r = get_player_relic(player, "TUNING_FORK") if _rh_init_on else None
+    tuning_fork_init = int(_tf_r.get("counter") or 0) if _tf_r else -1
+    _ic_r = get_player_relic(player, "IRON_CLUB") if _rh_init_on else None
+    iron_club_init = int(_ic_r.get("counter") or 0) if _ic_r else -1
+    _gd_r = get_player_relic(player, "GALACTIC_DUST") if _rh_init_on else None
+    galactic_dust_init = int(_gd_r.get("counter") or 0) if _gd_r else -1
+    permafrost_init_ready = bool(_rh_init_on and ctx.get("has_permafrost") and round_num == 1 and init_cards_played_bs == 0)
     init_parry_amt = get_player_status_amount(player, "PARRY") if player else 0
     init_shadowmeld_mult = 2 ** min(4, get_player_status_amount(player, "SHADOWMELD")) if player else 1
     track_arrows_bs, init_arrows_bs = _get_initial_arrow_state(player, hand)
@@ -11645,6 +11789,11 @@ def _beam_search_best_turn_action_impl(
         "shoot_played_to_discard": False,
         "bounce_returned": 0,
         "armaments_upg": False,
+        "cards_played_this_turn": init_cards_played_bs,
+        "permafrost_ready": permafrost_init_ready,
+        "tuning_fork_cnt": tuning_fork_init,
+        "iron_club_cnt": iron_club_init,
+        "galactic_dust_cnt": galactic_dust_init,
     }
 
     init_score, init_unblk = evaluate_sim_node(init_sim)
