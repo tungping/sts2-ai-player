@@ -123,6 +123,7 @@ python3 -u autoplay.py 10
 │       ├── session_cache.py                 # .session_cache.json（Seed 绑定双轨标量、瞬时决策与 run_state）
 │       ├── context_compiler.py              # 局外情报汇总（卡组画像、升级对比、DAG 路线、商店清单）
 │       ├── combat_engine.py                 # 实时牌堆超几何期望、JIT 序列钩子、Beam Search 与 5 大战术
+│       ├── potion_engine.py                 # STS2 v0.115.0 ΔBeam 战斗药水引擎、统一跨层保留价与药水-遗物联动（STS2_POTION_DBEAM_V1=1）
 │       ├── combat_value.py                  # 纯标准库 67 维通用战斗叶节点价值模型 V_theta(s)（默认关闭）
 │       ├── crn_reranker.py                  # 成对 CRN 重排器加载与推理（ridge_v1/gbdt_v1/twohead_gbdt_v1/set_attn_v1..v5/blend_v1；支持 `end_turn_gate`；R30 v5 默认开启）
 │       ├── crn_set_attn.py                  # Set-Attention 成对两头重排器（v1..v5 特征编码，v5 原生支持 `EndTurn`、可选 numpy BLAS 加速）
@@ -162,7 +163,7 @@ python3 -u autoplay.py 10
 │   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
 ├── docs/
 │   └── experiments.md                       # 历史实验与消融归档日志（自 README 拆出，原文保留）
-├── tests/                                   # 离线全链路回归测试套件（779 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（789 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # STS1 词条静态合规扫描器（扫描 autoplay.py/README.md/sts2_auto/scripts/tests/mod/.agents/skills 的 .py/.cs/.md/.json/.sh/.ipynb）
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -173,6 +174,7 @@ python3 -u autoplay.py 10
 │   ├── test_handover_regent_fixes.py        # Regent v0.115.0 实机 7 项 Bug 回归（Ravenous/Crash Landing Debris & Forge/Shriek+Kusarigama/The Gambit/Parry+Sovereign Blade/Bombardment & Beat Down & Pyramid/Heirloom Hammer+is_colorless）
 │   ├── test_handover_silent_fixes.py        # Silent A10 v0.115.0 实机 17 项 Bug 回归（The Hunt Harvest/Swift Power/Constrict EOT/Abundance+/Dex+Toric Toughness/Minion & Illusion & Weak/Fan of Knives+/0E re-yield/Burst+/Backflip/Sandpit/Wish/Ice Cream/Survivor/Nightmare/Wither draw risk）
 │   ├── test_v0114_and_potion_fixes.py       # v0.114.0/v0.115.0 战斗算牌、毒杀防溢出、遗物/事件与药水门禁回归
+│   ├── test_relic_hooks_v1.py / test_potion_dbeam_v1.py # Phase 1a 13 遗物联动与 Phase 1b ΔBeam 药水引擎回归（各 10 项）
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
 ├── handover.md                              # 本地现场定位与 Bug 交接记录（.gitignore 忽略）
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
@@ -186,7 +188,7 @@ python3 -u autoplay.py 10
 ## 4. 核心机制与单测门禁
 
 - **原子词条消去 + JIT 残余定量**：`semantic_sieve` 精确剥离原子伤害/格挡/多图标能量与星能/`Channel N`/`X times`/`Replay K` 并拆分 `"this turn"` 临时增益（`temp_strength`/`temp_dexterity`/`temp_focus`，其中 `temp_strength` 权重 `4.5`）且在局外同步提取 `turn_cost_delta`（供 `draft_engine` 动态折算 `Borrowed Time` 等增费卡并阻断缺能加分双计）；`draft_engine` 协同集合采用精确卡牌 ID（杜绝 `COLD_SNAP`/`PAGESTORM`/`THUNDERCLAP` 等子串跨职业误匹配），且 `Ironclad`/`Defect` 残差与协同门控排除 `"this turn"` 与 `"lose ... focus"`；未知残余效果按需挂起交由 Agent 按 `.agents/skills/sts2-climb/SKILL.md` 标量锚点定量后写入 `SessionCache`。
-- **战斗药水与单卡斩杀守卫**：`_decide_combat_potions` 限制非致死单回合最多 1 瓶、收紧弱/普通房 `is_emergency`（防低血绕过 `allow_proactive_potions=False` 与 S 级锁）、将 `POTION-ASSISTED LETHAL` 纳入房型/主动用药门控与 `SLIPPERY` 伤害截断（并修正 `BLESSING_OF_THE_FORGE`/`POWER_POTION` 评级至 `76`），且 `_max_playable_hand_block` 接入 `get_remaining_card_play_limit` 3D DP（修复 `RINGING_POWER`/`SLOTH_POWER` 等限牌回合低估未挡伤害、压制救命药水）；`solve_lethal_knapsack` 单卡斩杀在尚有其他活敌时优先省下星耗与 Vulnerable/Weak 牌。
+- **战斗药水（ΔBeam + 统一跨层保留价）与单卡斩杀守卫**：`sts2_auto/core/potion_engine.py`（`STS2_POTION_DBEAM_V1=1` 默认开启；设 `0` 可回退旧启发式）将回合级克隆态 `ΔBeam`（注入 Turn-0 `_sim_str_delta`/`_sim_dex_delta`/`_sim_focus_delta`/`_sim_aim_delta` 并在 `combat_engine.py` 补齐 `DUPLICATION`/`GIGANTIFICATION` 束搜索钩子）、多回合缩放与统一 HP 等价跨层保留价合一，原生建模二代药水-遗物联动（`REPTILE_TRINKET` / `BELT_BUCKLE` / `DELICATE_FROND` / `WHITE_BEAST_STATUE` / `PETRIFIED_TOAD` / `SOZU`）、多目标精准优选、`Fortifier` 先叠甲等待护栏及 `SLIPPERY` 截断；`_decide_combat_potions` 仍保留非致死单回合最多 1 瓶、S 级锁与 `_max_playable_hand_block` 3D DP 限牌守卫。经 GCP `648` 场真实药水快照（`324 dev + 324` 盲测，R30，`errors=0`）验证达 **`548/648 (84.57%, 20.99 HP)`**（较旧启发式 `542/648` **`+6w [13W/7L], ΔHP=-0.835, t=-2.39, Δpot=-0.028`** 严格帕累托支配，盲测 `+3w, -1.296 HP, t=-2.56`），并在 **`1,200` 局 A10 全程爬塔（`600 dev + 600` 未触碰盲测，`n=1,192` 配对）** 取得 **`20.674 → 21.289 (+0.616 ± 0.162, t=+3.80, 287W/218L)`**、Act 1 通关 **`510 → 570 (+60)`**、全 6 职业齐涨且 `POTION_RED_LINE` 异常由 `11 → 2 (-81.8%)`（盲测归 `0`）。`solve_lethal_knapsack` 单卡斩杀在尚有其他活敌时优先省下星耗与 Vulnerable/Weak 牌。
 - **完整二代原生战斗与构筑支持**：区分 `Poison`（敌回合初）与 `Doom`（敌回合末与阈值处决），精准建模 `Vantom`/`Inklets` 的 `SLIPPERY`（先扣格挡再限伤 1 点/层，且覆盖 Orb/Poison/EOT 防误判斩杀）、`Bygone Effigy` 的 `SLOW`（每牌 +10% 攻伤与出牌排序/0 费技能斩杀）、延迟/反伤技能牌（`The Bomb`/`God Byrd`/`Flame Barrier` 区分 0 即时伤害与束搜索延迟/反伤效用），支持 Regent `Stars` 跨回合蓄力、Necrobinder `Osty` 护盾承伤与资产保留、`Sly` 弃牌免费触发、`Glass`/`Dark` 充能球、多包卡选、`Driftwood` 重随、`Pael's Wing` 献祭、`Tinker Time` 自定义 `Mad Science` 及各类附魔交互。
 - **只读零透视怪物意图与遭遇分布建模**：`McpMod.MonsterModel.cs` 基于 `MoveStateMachine`、`StateLog`、各幕公开遭遇池与 `MapPointHistory` 已访问历史暴露下回合招式概率分布与剩余遭遇先验，严禁偷看未揭晓房间队列；Python 侧据此提供战中跨回合击杀/防守修正与道中弱/强池及剩余精英后验画像，并在 `build_id` 变更时自动告警。
 - **离线分位数风险闸门（5 职业双轨接入，含商店全场景反事实）**：`risk_gate.py` 以纯 Python 标准库加载 Colab 离线训练的 LightGBM 扁平 JSON 树（现已覆盖 `IRONCLAD`、`SILENT`、`DEFECT`、`REGENT`、`NECROBINDER` 全部 5 职业 `v0.115.0`，单次推理 `0.18~0.22 ms`，A10 测试集致死 AUROC `0.947~0.980`、Conformal P90 违约率 `5.6%~11.9%`），并在版本、特征 Schema 漂移或未建档职业（`FOOL`）时自动软降级。主轨经 `context_compiler.safe_advisory` 向外部 Coach / `ooc_only` Agent 暴露分房型 P50/P90 战损与卡选/营火/商店买牌·买遗物·删牌反事实风险；副轨经 `STS2_RISK_GATE_ENABLED=1` 或 `risk_gate_enabled` 为本地巡航提供精英一票否决、营火反事实 Rest/Smith 门控、选牌与商店（买牌/遗物因果环匹配/提前删打击）风险修正。
@@ -211,7 +213,7 @@ python3 -u autoplay.py 10
 | 分类 | 变量 | 默认 | 说明 |
 | --- | --- | :---: | --- |
 | CRN 重排 | `STS2_CRN_RERANKER_ENABLED` / `STS2_CRN_RERANKER_PATH` / `STS2_CRN_RERANKER_ELITE_BOSS_ONLY` / `STS2_CRN_FA_ROLLOUT` | `1` / 默认 `.json.gz` / `0` / `0` | 开关默认 R30 v5、指定权重、强制仅限 E/B、可选 rollout |
-| 战斗护栏与选牌 | `STS2_DEFER_PARTIAL_KNAPSACK` / `STS2_PREEMPT_RESPAWN_GUARD` / `STS2_CARD_SELECT_V2` / `STS2_RELIC_HOOKS_V1` | `1` / `1` / `1` / `1` | 手术式多怪 Knapsack 延后（`0`/`1`/`2`）、复活/分裂防伪终结抢占、STS2 `v0.115.0` 全量上下文选牌、13 枚确定性遗物-卡牌联动束搜索钩子 |
+| 战斗护栏与选牌 | `STS2_DEFER_PARTIAL_KNAPSACK` / `STS2_PREEMPT_RESPAWN_GUARD` / `STS2_CARD_SELECT_V2` / `STS2_RELIC_HOOKS_V1` / `STS2_POTION_DBEAM_V1` | `1` / `1` / `1` / `1` / `1` | 手术式多怪 Knapsack 延后（`0`/`1`/`2`）、复活/分裂防伪终结抢占、STS2 `v0.115.0` 全量上下文选牌、13 枚确定性遗物-卡牌联动钩子、ΔBeam 战斗药水与跨层保留价引擎 |
 | Beam 实验开关 | `STS2_BEAM_ENRAGE_SCALING` / `STS2_BEAM_WITHERING_PRESENCE` / `STS2_BEAM_VITAL_SPARK_PENALTY` | `0` / `0` / `0` | 默认关闭；用于 A/B 验证 Boss/精英反过牌惩罚（`TEST_SUBJECT` / `AEONGLASS` / `INFESTED_PRISMS`） |
 | 可选 ML 头 | `STS2_COMBAT_VALUE_ENABLED`（及 `BLEND_WEIGHT`/`DEATH_WEIGHT`/`UNBLK_WEIGHT`/`HORIZON_MIN_HP`/`ROOM_SCOPE`）、`STS2_RISK_GATE_ENABLED`、`STS2_SYNERGY_HEAD_ENABLED`/`STS2_SYNERGY_SCALE`、`STS2_ADV_HEAD_ENABLED`/`STS2_ADV_CHARS`/`STS2_ADV_MIN_FLOOR`/`STS2_ADV_MODEL_PATH`/`STS2_ADV_SCALE`、`STS2_DRAFT_RANKER_ENABLED`/`STS2_DRAFT_RANKER_SCHEDULE`/`STS2_DRAFT_RANKER_ALPHA`、`STS2_ANCIENT_RANKER_ENABLED`/`STS2_ANCIENT_RANKER_ALPHA` | 均关闭 | 仅外部挂载对应权重时生效 |
 | 运行与测试 | `STS2_AI_MODEL`、`STS2_GAME_VERSION`、`STS2_STEAM_PATH`、`STS2_SESSION_CACHE_PATH`、`STS2_TELEMETRY_ENABLED`/`DIR`、`STS2_LOG_WRITE_FILES`、`STS2_DOTNET_BIN`、`STS2_STRATEGY_PARAMS_PATH`/`STS2_PARAMS_DIR`/`STS2_SHARED_KNOWLEDGE_PATH`/`STS2_TEST_ISOLATION` | 自动探测 | 模型/版本覆盖与测试路径隔离 |
@@ -224,7 +226,7 @@ python3 tests/sts1_compliance.py
 python3 -m unittest discover -s tests
 ```
 
-全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~10s`（779 项）且不污染工作区文件。
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~12s`（789 项）且不污染工作区文件。
 
 ---
 

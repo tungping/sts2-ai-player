@@ -147,6 +147,7 @@ _FREE_PLAY_DISCOVER_TRIGGER_CARDS = frozenset({
     "POWER_POTION",
     "COLORLESS_POTION",
     "LIQUID_MEMORIES",
+    "TOUCH_OF_INSANITY",
 })
 
 _POSITIVE_HAND_SELECT_TRIGGERS = (
@@ -2543,7 +2544,7 @@ def run_single_episode(config: Dict[str, Any]) -> Dict[str, Any]:
                                     lethal=_lethal_pot,
                                     strict_lethal_incoming=bool((_bdet or {}).get("strict_lethal_incoming", False)),
                                 )
-                        last_played_card_id = ""
+                        last_played_card_id = str((pot_obj or {}).get("id") or "")
                         dispatched["called"] = True
                         dispatched["next_state"] = resp
                         return {"status": "ok"}

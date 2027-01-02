@@ -377,6 +377,7 @@ _W_HYDRATOR: Optional[hs.CatalogHydrator] = None
 _W_DLL: str = DEFAULT_DLL
 _W_TIMEOUT: float = 20.0
 _W_AUDIT_ANOMALIES: bool = False
+_W_USE_POTIONS: bool = False
 
 
 def _init_worker(
@@ -385,8 +386,9 @@ def _init_worker(
     env_overrides: Dict[str, str],
     timeout_sec: float = 20.0,
     audit_anomalies: bool = False,
+    use_potions: bool = False,
 ) -> None:
-    global _W_HYDRATOR, _W_DLL, _W_TIMEOUT, _W_AUDIT_ANOMALIES
+    global _W_HYDRATOR, _W_DLL, _W_TIMEOUT, _W_AUDIT_ANOMALIES, _W_USE_POTIONS
     for k, v in env_overrides.items():
         os.environ[k] = v
     set_log_options(stream=io.StringIO(), write_files=False)
@@ -394,6 +396,7 @@ def _init_worker(
     _W_HYDRATOR = hs.CatalogHydrator(catalog_path)
     _W_TIMEOUT = max(2.0, float(timeout_sec))
     _W_AUDIT_ANOMALIES = bool(audit_anomalies)
+    _W_USE_POTIONS = bool(use_potions)
 
 
 def _close_sim() -> None:
@@ -474,6 +477,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
     last_played_card_id = ""
     last_hand_ids: List[str] = []
     last_combat_adapted: Optional[Dict[str, Any]] = None
+    potions_used_log: List[str] = []
     max_steps = 220
     audit_tracker = (
         CombatAuditTracker(context={
@@ -491,6 +495,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
         r0 = _sim_send(sim, {"cmd": "start_run", "character": ch, "ascension": int(sc["ascension"]), "seed": sc["seed"]})
         if r0.get("type") == "error":
             return {"scenario_id": sc["scenario_id"], "error": f"start_run: {r0.get('message')}"}
+        sp_pots = list(sc.get("potions") or []) if _W_USE_POTIONS else []
         sp = _sim_send(sim, {
             "cmd": "set_player",
             "hp": int(sc["hp_before"]),
@@ -498,7 +503,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
             "gold": int(sc.get("gold") or 0),
             "relics": list(sc.get("relics") or []),
             "deck": list(sc.get("deck") or []),
-            "potions": [],
+            "potions": sp_pots,
         })
         if sp.get("type") == "error":
             return {"scenario_id": sc["scenario_id"], "error": f"set_player: {sp.get('message')}"}
@@ -589,6 +594,23 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                                     audit_tracker.note_attack_played(r_num)
                         box["next"] = resp
                         return {"status": "ok"}
+                    if act == "use_potion":
+                        slot = int(payload.get("slot", 0))
+                        sim_args = {"potion_index": slot}
+                        tgt = payload.get("target")
+                        pot_obj = next((p for p in (adapted["player"].get("potions") or []) if int(p.get("slot", -1)) == slot), None)
+                        if tgt is not None and tgt in ent_to_idx:
+                            sim_args["target_index"] = ent_to_idx[tgt]
+                        elif ent_to_idx and pot_obj and pot_obj.get("target_type") == "AnyEnemy":
+                            sim_args["target_index"] = 0
+                        resp = _sim_send(sim, {"cmd": "action", "action": "use_potion", "args": sim_args})
+                        if resp.get("type") == "error":
+                            box["err"] = resp.get("message")
+                            return {"status": "error", "error": resp.get("message", "use_potion_error")}
+                        potions_used_log.append(str((pot_obj or {}).get("id") or "POTION"))
+                        last_played_card_id = str((pot_obj or {}).get("id") or "")
+                        box["next"] = resp
+                        return {"status": "ok"}
                     if act == "end_turn":
                         last_played_card_id = ""
                         resp = _sim_send(sim, {"cmd": "action", "action": "end_turn"})
@@ -599,7 +621,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                     return {"status": "ok"} if resp.get("type") != "error" else {"status": "error", "error": resp.get("message")}
 
                 tc0 = time.monotonic()
-                ce.handle_combat(adapted, api_post_fn=_post, yield_for_agent=False, allow_proactive_potions=False, beam_details=bdet)
+                ce.handle_combat(adapted, api_post_fn=_post, yield_for_agent=False, allow_proactive_potions=_W_USE_POTIONS, beam_details=bdet)
                 turn_calc_sec += time.monotonic() - tc0
                 decision_turns += 1
                 if box["called"] and box["next"] is not None:
@@ -681,6 +703,9 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
             "human_hp_loss": int(sc["human_hp_loss"]),
             "human_turns": int(sc["human_turns"]),
             "human_used_potion": bool(sc["human_used_potion"]),
+            "potions_carried": list(sp_pots),
+            "potions_used": list(potions_used_log),
+            "potions_used_count": len(potions_used_log),
         }
         if _W_AUDIT_ANOMALIES and audit_tracker is not None:
             result["audit_findings"] = audit_tracker.finalize()
@@ -702,8 +727,12 @@ def _fmt_group(rows: List[Dict[str, Any]], label: str) -> str:
     ht = sum(r["human_turns"] for r in rows) / n
     calls = sum(r["decision_calls"] for r in rows)
     ms_per = sum(r["calc_ms"] for r in rows) / max(1, calls)
+    pots_str = ""
+    if any(r.get("potions_carried") for r in rows):
+        bp = sum(int(r.get("potions_used_count") or 0) for r in rows) / n
+        pots_str = f" pot={bp:.2f}"
     return (
-        f"  {label:14s} n={n:3d} | bot win={bw:5.1f}% loss={bl:5.1f} t={bt:4.1f} ({ms_per:5.1f}ms/act) "
+        f"  {label:14s} n={n:3d} | bot win={bw:5.1f}% loss={bl:5.1f} t={bt:4.1f}{pots_str} ({ms_per:5.1f}ms/act) "
         f"| human win={hw:5.1f}% loss={hl:5.1f} t={ht:4.1f}"
     )
 
@@ -736,7 +765,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     with concurrent.futures.ProcessPoolExecutor(
         max_workers=int(args.workers),
         initializer=_init_worker,
-        initargs=(args.dll, args.catalog, env_overrides, float(args.timeout), bool(args.audit_anomalies)),
+        initargs=(args.dll, args.catalog, env_overrides, float(args.timeout), bool(args.audit_anomalies), bool(args.use_potions)),
     ) as ex:
         futs = [ex.submit(_run_one_scenario, sc) for sc in scenarios]
         done_cnt = 0
@@ -814,6 +843,7 @@ def main() -> int:
     pr.add_argument("--crn-reranker-path", default="")
     pr.add_argument("--crn-reranker-eb-only", action="store_true")
     pr.add_argument("--output-jsonl", default="")
+    pr.add_argument("--use-potions", action="store_true", help="Inject scenario carried potions and enable proactive combat potion usage")
     pr.add_argument("--audit-anomalies", action="store_true", help="Print opt-in combat anomaly/invariant audit counts")
 
     args = ap.parse_args()

@@ -6684,6 +6684,60 @@ def _decide_combat_potions(
                     _hpots.remove(_name)
                 _csnap["held_potions"] = _hpots
 
+        if (not _turn_cap_hit) and os.environ.get("STS2_POTION_DBEAM_V1", "1") != "0":
+            import sys as _sys
+            from sts2_auto.core import potion_engine as _pe
+            _dbeam_pick = _pe.choose_combat_potion_dbeam(
+                state=state,
+                player=player,
+                alive_enemies=alive_enemies,
+                attack_target=attack_target,
+                target_id=target_id,
+                hand=hand,
+                energy=energy,
+                stars=stars,
+                unblocked=unblocked,
+                effective_block=effective_block,
+                hand_status_dmg=hand_status_dmg,
+                round_num=round_num,
+                is_dps_race=is_dps_race,
+                has_enrage_enemy=has_enrage_enemy,
+                has_fogmog_alive=has_fogmog_alive,
+                allow_proactive_potions=allow_proactive_potions,
+                enemy_priority_fn=enemy_priority_fn,
+                is_minion_fn=is_minion_fn,
+                enemy_threats=enemy_threats,
+                enemy_will_die_before_attack_fn=enemy_will_die_before_attack_fn,
+                potions=potions,
+                orbs=orbs,
+                orb_empty_slots=orb_empty_slots,
+                rem_card_plays_pot=rem_card_plays_pot,
+                playable_hand_block=playable_hand_block,
+                effective_unblocked_after_hand=effective_unblocked_after_hand,
+                is_strict_lethal_incoming=is_strict_lethal_incoming,
+                is_near_lethal_incoming=is_near_lethal_incoming,
+                is_emergency=is_emergency,
+                enemy_already_doomed_post_attack_fn=enemy_already_doomed_post_attack_fn,
+                ce=_sys.modules[__name__],
+            )
+            if _dbeam_pick is not None:
+                _dpot, _dtid, _dreason = _dbeam_pick
+                payload = {"action": "use_potion", "slot": _dpot["slot"]}
+                if _dpot.get("target_type") == "AnyEnemy" and _dtid is not None:
+                    payload["target"] = _dtid
+                res = api_post_fn(payload)
+                if isinstance(res, dict) and res.get("status") == "ok":
+                    _sync_potion_use_to_snapshot(_dpot["slot"], _dpot)
+                    _dp_id = str(_dpot.get("id") or "").upper()
+                    _dp_desc = str(_dpot.get("description") or "").lower()
+                    if "LIQUID_MEMORIES" in _dp_id or "free to play" in _dp_desc or "costs 0" in _dp_desc or "cost 0" in _dp_desc:
+                        run_history["pending_combat_free_select"] = True
+                    log(f"Combat Potion used [ΔBeam]: {_dpot.get('name')} ({_dreason}) -> ok")
+                    if _should_sleep:
+                        _wait_for_live_state_after_action(state, "use_potion", _dpot)
+                    return True
+            return None
+
         if (not _turn_cap_hit) and can_attack and not is_lethal_primary and not enemy_will_die_before_attack_fn(attack_target):
             for pot in potions:
                 if not pot.get("can_use_in_combat"):
@@ -7424,6 +7478,7 @@ def _expand_sim_beam_candidates(
     init_shiv_played_this_turn = bool(ctx.get("init_shiv_played_this_turn", False))
     nunchaku_init = ctx.get("nunchaku_init", 0)
     pen_nib_baked_in = ctx.get("pen_nib_baked_in", False)
+    gigantification_baked_in = ctx.get("gigantification_baked_in", False)
     has_bound_in_hand = ctx.get("has_bound_in_hand", False)
     violent_chord_amt_bs = ctx.get("violent_chord_amt_bs", 0)
     tender_amt_bs = get_player_status_amount(player, "TENDER") if player else 0
@@ -7751,6 +7806,11 @@ def _expand_sim_beam_candidates(
                 new_ki_verse_charges -= 1
             if norm_cid == "KI_VERSE":
                 new_ki_verse_charges += (2 if is_upg else 1) * replay_mult
+            # DuplicationPower (STS2 v0.115.0 IL, Duplicator potion): additive +1 play on next card played this turn.
+            new_duplication_charges = int(sim.get("duplication_charges") or 0)
+            if new_duplication_charges > 0:
+                replay_mult += 1
+                new_duplication_charges -= 1
             rem_e = 0 if str(card.get("cost", "")).upper() == "X" else (sim["energy"] - c_cost)
             # OrbitPower (STS2 v0.115.0 IL): gain +Amount Energy every 4 Energy spent AFTER Orbit is active.
             new_orbit_amt = int(sim.get("orbit_amt") or 0)
@@ -9069,6 +9129,11 @@ def _expand_sim_beam_candidates(
             pre_pen_nib_cnt = new_pen_nib
             pre_pen_nib_consumed = new_pen_nib_consumed
             pen_nib_active_on_this_card = (ctype == "Attack" and pre_pen_nib_cnt == 9)
+            new_gig_charges = int(sim.get("gigantification_charges") or 0)
+            new_gig_consumed = bool(sim.get("gigantification_consumed", False))
+            pre_gig_charges = new_gig_charges
+            pre_gig_consumed = new_gig_consumed
+            gig_active_on_this_card = (ctype == "Attack" and not _is_osty_atk_bs and pre_gig_charges > 0)
             new_kusa_cnt = sim.get("kusa_cnt", -1)
             new_lethality_amt = int(sim.get("lethality_amt") or 0)
             if ctype == "Attack":
@@ -9081,6 +9146,14 @@ def _expand_sim_beam_candidates(
                     new_pen_nib_consumed = True
                 elif new_pen_nib >= 0:
                     new_pen_nib += 1
+                if not _is_osty_atk_bs:
+                    if gigantification_baked_in and new_gig_consumed and new_gig_charges == 0:
+                        dmg_dealt = dmg_dealt // 3
+                    if new_gig_charges > 0:
+                        if not (gigantification_baked_in and not new_gig_consumed):
+                            dmg_dealt *= 3
+                        new_gig_charges -= 1
+                        new_gig_consumed = True
 
                 if dmg_dealt > 0:
                     if not _is_osty_atk_bs:
@@ -9097,6 +9170,8 @@ def _expand_sim_beam_candidates(
                             str_add = math.floor(pre_card_str * w_mult * v_mult * t_slow_m) * card_hits * replay_mult
                         if pen_nib_active_on_this_card:
                             str_add *= 2
+                        if gig_active_on_this_card:
+                            str_add *= 3
                         dmg_dealt = max(0, dmg_dealt + str_add)
                     if new_lethality_amt > 0:
                         dmg_dealt = int(dmg_dealt * (1.0 + new_lethality_amt / 100.0))
@@ -9358,6 +9433,11 @@ def _expand_sim_beam_candidates(
                                 eff_d = eff_d // 2
                             if pre_pen_nib_cnt == 9 and not (pen_nib_baked_in and not pre_pen_nib_consumed):
                                 eff_d *= 2
+                            if not _is_osty_atk_bs:
+                                if gigantification_baked_in and pre_gig_consumed and pre_gig_charges == 0:
+                                    eff_d = eff_d // 3
+                                if pre_gig_charges > 0 and not (gigantification_baked_in and not pre_gig_consumed):
+                                    eff_d *= 3
                         if pre_card_str != 0 and ctype == "Attack" and not _is_osty_atk_bs:
                             hen_v_mult = _calc_vuln_mult(hen["vuln"] > 0, cruelty_pct, int(hen.get("debilitate") or 0) > 0)
                             hen_w_mult = _player_atk_debuff_mult(player)
@@ -10990,6 +11070,9 @@ def _expand_sim_beam_candidates(
                 "shoot_played_to_discard": new_shoot_played_to_discard,
                 "bounce_returned": new_bounce_returned,
                 "burst_charges": new_burst_charges,
+                "duplication_charges": new_duplication_charges,
+                "gigantification_charges": new_gig_charges,
+                "gigantification_consumed": new_gig_consumed,
                 "cards_played_this_turn": new_cards_played_bs,
                 "permafrost_ready": new_permafrost_ready,
                 "tuning_fork_cnt": new_tuning_fork_cnt,
@@ -11053,6 +11136,7 @@ def beam_search_best_turn_action(
             _out_details=_out_details,
             max_cards_to_play=max_cards_to_play,
             combat_state=combat_state,
+            _disable_crn=_disable_crn,
         )
     finally:
         _exit_lookup_cache()
@@ -11586,6 +11670,9 @@ def _beam_search_best_turn_action_impl(
             (len(sim.get("exhaust_shivs") or ()), sum(1 for _u in (sim.get("exhaust_shivs") or ()) if _u)) if ctx.get("has_knife_trap_in_hand", False) else (0, 0),
             (int(sim.get("phantom_blades_delta", 0)), bool(sim.get("shiv_played_this_turn", False))) if ctx.get("has_phantom_blades_or_shiv", False) else (0, False),
             int(sim.get("burst_charges", 0)),
+            int(sim.get("duplication_charges", 0)),
+            int(sim.get("gigantification_charges", 0)),
+            bool(sim.get("gigantification_consumed", False)),
             bool(sim.get("armaments_upg", False)),
             bool(sim.get("retain_hand", False)),
             int(sim.get("hand_count", 0)) if (has_shiv_gen_in_hand or ctx.get("has_precise_cut_in_hand", False)) else 0,
@@ -11637,6 +11724,8 @@ def _beam_search_best_turn_action_impl(
     pen_nib_r = get_player_relic(player, "PEN_NIB")
     pen_nib_init = int(pen_nib_r.get("counter", 0)) if pen_nib_r else -1
     pen_nib_baked_in = (pen_nib_init == 9)
+    gigantification_init = get_player_status_amount(player, "GIGANTIFICATION") if player else 0
+    gigantification_baked_in = bool(gigantification_init > 0 and not (player and player.get("_sim_gigantification_unbaked")))
     nunchaku_r = get_player_relic(player, "NUNCHAKU")
     nunchaku_init = int(nunchaku_r.get("counter", 0)) if nunchaku_r else -1
     kusa_init = _safe_kusarigama_init(player, len(alive_enemies))
@@ -11675,9 +11764,9 @@ def _beam_search_best_turn_action_impl(
         "unmovable_ready": get_player_status_amount(player, "UNMOVABLE") > 0,
         "shadowmeld_mult": 2 ** min(4, get_player_status_amount(player, "SHADOWMELD")),
         "colossus": get_player_status_amount(player, "COLOSSUS") > 0,
-        "str": 0,
-        "dex": 0,
-        "focus": 0,
+        "str": int(player.get("_sim_str_delta") or 0) if player else 0,
+        "dex": int(player.get("_sim_dex_delta") or 0) if player else 0,
+        "focus": int(player.get("_sim_focus_delta") or 0) if player else 0,
         "rage": get_player_status_amount(player, "RAGE"),
         "afterimage": get_player_status_amount(player, "AFTERIMAGE"),
         "atk3_relic_init": atk3_relic_init,
@@ -11704,6 +11793,9 @@ def _beam_search_best_turn_action_impl(
         "wither_penalty": 0.0,
         "fan_of_knives": get_player_status_amount(player, "FAN_OF_KNIVES") > 0,
         "burst_charges": get_player_status_amount(player, "BURST"),
+        "duplication_charges": get_player_status_amount(player, "DUPLICATION") if player else 0,
+        "gigantification_charges": gigantification_init,
+        "gigantification_consumed": False,
         "hand_count": len(hand),
         "remaining": tuple(range(len(playable_cards))),
         "played_ids_tuple": (),
@@ -11763,7 +11855,7 @@ def _beam_search_best_turn_action_impl(
         "arrows": init_arrows_bs if track_arrows_bs else None,
         "aim_used": False,
         "next_turn_energy": 0,
-        "aim_bonus": 0,
+        "aim_bonus": int(player.get("_sim_aim_delta") or 0) if player else 0,
         "rem_plays_cap": max_cards_to_play,
         "melodies": init_melodies_bs,
         "new_melodies_cnt": 0,
@@ -11884,6 +11976,7 @@ def _beam_search_best_turn_action_impl(
         "init_attacks_played": init_attacks_played_bs,
         "wither_spawn_dmg": _wither_max_dmg,
         "pen_nib_baked_in": pen_nib_baked_in,
+        "gigantification_baked_in": gigantification_baked_in,
         "has_bound_in_hand": any(_is_bound_card(c) for c in hand),
         "violent_chord_amt_bs": violent_chord_amt_bs,
         "begone_skip": begone_skip,
@@ -12402,11 +12495,23 @@ def _beam_search_best_turn_action_impl(
 
     if isinstance(_out_details, dict):
         _out_details.clear()
+        _best_accel_out = accel_amt + int(best_overall.get("bonus_accel", 0))
+        _best_nm_kills = sum(
+            1 for en in (best_overall.get("enemies") or ())
+            if not en.get("is_minion") and is_enemy_dead_pre_attack(en, _best_accel_out, sim_node=best_overall)
+        )
+        _best_tot_dmg = sum(
+            max(0, (int(en.get("init_hp") or 0) + int(en.get("init_block") or 0)) - (max(0, int(en.get("hp") or 0)) + max(0, int(en.get("block") or 0))))
+            for en in (best_overall.get("enemies") or ())
+            if not en.get("is_minion")
+        )
         _out_details.update({
             "best_plan_steps": list(best_overall.get("plan_steps") or []),
             "best_score": round(best_overall_score, 1) if best_overall.get("first_card") is not None else round(init_score, 1),
             "best_unblocked": int(best_overall_unblk),
             "init_unblk": int(init_unblk),
+            "best_non_minion_kills": int(_best_nm_kills),
+            "best_total_dmg": int(_best_tot_dmg),
             "has_guaranteed_lethal": bool(best_lethal_node is not None),
             "lethal_plan_steps": list(best_lethal_node.get("plan_steps") or []) if best_lethal_node is not None else [],
             "harvest_ctx": dict(harvest_ctx),
