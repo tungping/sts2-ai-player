@@ -757,7 +757,7 @@ def _is_summon_only_card(card: Dict[str, Any]) -> bool:
 
 _SHIV_GENERATOR_IDS = frozenset({
     "BLADE_DANCE", "CLOAK_AND_DAGGER", "HIDDEN_DAGGERS", "FAN_OF_KNIVES",
-    "UP_MY_SLEEVE", "BLADE_OF_INK", "LEADING_STRIKE", "STORM_OF_STEEL",
+    "UP_MY_SLEEVE", "BLADE_OF_INK", "LEADING_STRIKE", "STORM_OF_STEEL", "THE_MOON",
 })
 
 
@@ -802,6 +802,10 @@ def _get_shiv_generator_spec(
         cnt = max(0, int(discard_hand_count))
         # Hand is already discarded once by batch_hand_reset, so Replay spawns 0 extra Shivs.
         return cnt, is_upg, False, 0
+    if nid == "THE_MOON":
+        # sts2.dll IL: MaxCardsInHand (10) - Hand.Count Shivs (upgraded if The Moon+).
+        cnt = max(0, 10 - int(discard_hand_count))
+        return cnt, is_upg, False, 0
     return None
 
 
@@ -834,6 +838,42 @@ def _get_exhaust_shiv_upgrades(player: Optional[Dict[str, Any]]) -> Tuple[bool, 
         _card_is_upgraded_flag(c)
         for c in (player.get("exhaust_pile") or ())
         if _is_exhaust_shiv_card(c)
+    )
+
+
+def _is_playable_ethereal_card(card: Any) -> bool:
+    """STS2 v0.115.0 Eidolon filter: Keywords.Contains(Ethereal) && !Keywords.Contains(Unplayable)."""
+    if not isinstance(card, dict):
+        return False
+    cid = _norm_card_id(card.get("id"))
+    if cid == "EIDOLON":
+        return False
+    ctype = str(card.get("type") or "")
+    if is_status_or_curse_id(cid, ctype):
+        return False
+    kws = card.get("keywords") or ()
+    has_eth = False
+    has_unplay = False
+    for kw in kws:
+        ks = str(kw.get("name") or kw.get("id") or "" if isinstance(kw, dict) else kw).lower()
+        if "ethereal" in ks:
+            has_eth = True
+        if "unplayable" in ks:
+            has_unplay = True
+    desc_l = str(card.get("description") or "").lower()
+    if not has_eth and re.search(r"(?:^|[.;\n,])\s*ethereal\s*(?:$|[.;\n,])", desc_l):
+        has_eth = True
+    if not has_unplay and "unplayable" in desc_l:
+        has_unplay = True
+    return bool(has_eth and not has_unplay)
+
+
+def _get_exhaust_playable_ethereals(player: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], ...]:
+    if not isinstance(player, dict):
+        return ()
+    return tuple(
+        c for c in (player.get("exhaust_pile") or ())
+        if _is_playable_ethereal_card(c)
     )
 
 
@@ -1100,7 +1140,7 @@ def _estimate_card_block_applications(card, player=None, arrows_available=None, 
         return max(1, int(m_bt.group(1)))
     return 1
 
-def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None, arrows_available=None, melody_count=None):
+def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None, current_player_block=None, arrows_available=None, melody_count=None, osty_max_hp=None, osty_alive=None, discard_count=None):
     if player and get_player_status_amount(player, "NO_BLOCK") > 0:
         return 0
     if card.get("type") == "Power":
@@ -1108,6 +1148,7 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
     desc = card.get("description", "")
     desc_low = desc.lower()
     cid = card.get("id", "").upper()
+    norm_cid_b = _norm_card_id(cid)
     cname = card.get("name", "").lower()
     is_upg = card.get("is_upgraded", False)
     replay_mult = 1 + get_card_replay_count(card)
@@ -1124,6 +1165,25 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
             total_poison = sum(get_enemy_status_amount(e, "POISON") for e in alive_enemies)
             return total_poison * replay_mult
         return 0
+
+    if norm_cid_b == "SACRIFICE" and os.environ.get("STS2_P0_MECHANICS_V1", "1") != "0":
+        # sts2.dll Sacrifice.cs: CalculatedBlockVar(ValueProp.Move) = Osty.MaxHp * 3 if IsOstyAlive else 0.
+        _osty_d = (player.get("osty") if isinstance(player, dict) and isinstance(player.get("osty"), dict) else {})
+        _eff_o_hp = int((player or {}).get("osty_hp") or _osty_d.get("hp") or 0)
+        _eff_o_alive = bool(osty_alive) if osty_alive is not None else bool((player or {}).get("osty_alive") or _osty_d.get("alive") or _eff_o_hp > 0)
+        _eff_o_max = int(osty_max_hp) if osty_max_hp is not None else int((player or {}).get("osty_max_hp") or _osty_d.get("max_hp") or _eff_o_hp or 0)
+        if not _eff_o_alive or _eff_o_max <= 0:
+            return 0
+        _dex_s = get_player_status_amount(player, "DEXTERITY") if player else 0
+        _frail_s = 0.75 if (player and get_player_status_amount(player, "FRAIL") > 0) else 1.0
+        return max(0, int((_eff_o_max * 3 + _dex_s) * _frail_s)) * replay_mult
+
+    if norm_cid_b == "STACK" and os.environ.get("STS2_P0_MECHANICS_V1", "1") != "0":
+        # sts2.dll Stack.cs: CalculatedBlockVar(ValueProp.Move) = (3 if upg else 0) + DiscardPile.Count.
+        _disc_n = int(discard_count) if discard_count is not None else len((player or {}).get("discard_pile") or ())
+        _dex_st = get_player_status_amount(player, "DEXTERITY") if player else 0
+        _frail_st = 0.75 if (player and get_player_status_amount(player, "FRAIL") > 0) else 1.0
+        return max(0, int(((3 if is_upg else 0) + _disc_n + _dex_st) * _frail_st)) * replay_mult
 
     blk_apps = _estimate_card_block_applications(card, player=player, arrows_available=arrows_available, melody_count=melody_count)
     m_calc = re.search(r"\([Gg]ain\s+(\d+)\s+[Bb]lock\)", desc)
@@ -1435,11 +1495,16 @@ def advance_orb_queue(orbs_tuple, max_slots, card, target_enemy=None, alive_enem
 
 
 def _is_exhaust_pile_replay_card_ce(card):
+    """Returns True ONLY for cards that auto-play themselves from the Exhaust Pile (Howl from Beyond / Bombardment), NOT Eidolon or Knife Trap."""
     if not isinstance(card, dict):
         return False
-    cid_e = str(card.get("id") or "").upper()
+    cid_e = _norm_card_id(card.get("id"))
+    if cid_e in ("HOWL_FROM_BEYOND", "BOMBARDMENT"):
+        return True
+    if cid_e in ("EIDOLON", "KNIFE_TRAP"):
+        return False
     desc_e = str(card.get("description") or "").lower()
-    return ("HOWL_FROM_BEYOND" in cid_e) or ("exhaust pile" in desc_e and "play" in desc_e)
+    return ("if this is in your exhaust pile, play it" in desc_e)
 
 
 _KNOWN_COLORLESS_CARD_IDS = frozenset({
@@ -2126,6 +2191,10 @@ def estimate_card_damage(card, current_energy=3, enemy=None, force_vulnerable=Fa
                     hit_dmg += _ws_per * _ws_cnt
             if cid == "NAIL" and not (force_impaled or enemy_has_status(enemy, "IMPALED")):
                 return 0
+            if norm_cid == "PACTS_END" and os.environ.get("STS2_P0_MECHANICS_V1", "1") != "0":
+                if isinstance(player, dict) and "exhaust_pile" in player:
+                    if len(player.get("exhaust_pile") or ()) < 3:
+                        return 0
             if cid == "WAH_HAMMER" and force_impaled and not enemy_has_status(enemy, "IMPALED"):
                 hit_dmg *= 2
             if dyn_hits is not None:
@@ -4560,6 +4629,15 @@ def _is_pure_temp_mitigation_exhaust_skill(
             "exhaust up to",
             "exhaust your hand",
             "next turn",
+            "permanently",
+            "procure",
+            "potion",
+            "heal",
+            "extra turn",
+            "play all",
+            "set their hp",
+            "fill your hand",
+            "random cards from your hand",
         )
     ):
         return False
@@ -5636,6 +5714,17 @@ def _init_turn_action_state(
         "max_cards_to_play": max_cards_to_play,
         "has_krane": player_has_relic(player, "PAPER_KRANE"),
         "relic_hooks_on": os.environ.get("STS2_RELIC_HOOKS_V1", "1") != "0",
+        "p0_mechanics_on": os.environ.get("STS2_P0_MECHANICS_V1", "1") != "0",
+        "has_hand_drill": player_has_relic(player, "HAND_DRILL"),
+        "has_screaming_flagon": player_has_relic(player, "SCREAMING_FLAGON"),
+        "has_eidolon_in_hand": any(_norm_card_id(c.get("id")) == "EIDOLON" for c in hand),
+        "has_stack_in_hand": any(_norm_card_id(c.get("id")) == "STACK" for c in hand),
+        "has_ethereal_scaler_in_hand": any(_norm_card_id(c.get("id")) in ("PULL_FROM_BELOW", "BANSHEES_CRY", "EIDOLON") for c in hand),
+        "has_soul_storm_in_hand": any(_norm_card_id(c.get("id")) == "SOUL_STORM" for c in hand),
+        "init_hand_skills_cnt": sum(1 for hc in hand if isinstance(hc, dict) and str(hc.get("type") or "") == "Skill"),
+        "unplayable_hand_skills_cnt": sum(1 for hc in hand if isinstance(hc, dict) and (not hc.get("can_play")) and str(hc.get("type") or "") == "Skill"),
+        "init_exhaust_pile_cnt": len(player.get("exhaust_pile") or ()) if isinstance(player, dict) else 0,
+        "init_exhausted_this_turn": max(0, int(player.get("exhausted_this_turn") or 0)) if isinstance(player, dict) else 0,
         "has_parrying_shield": player_has_relic(player, "PARRYING_SHIELD"),
         "has_gremlin_horn": player_has_relic(player, "GREMLIN_HORN"),
         "has_permafrost": player_has_relic(player, "PERMAFROST"),
@@ -5972,7 +6061,18 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         eot_hp_loss += debuff_hp_loss
 
     enemy_inc = total_inc
-    total_inc += eot_status_dmg
+    _p0_eval_on = bool(ctx.get("p0_mechanics_on", True))
+    _player_intangible_now = _p0_eval_on and (
+        (get_player_status_amount(player, "INTANGIBLE") + int(sim.get("intangible_delta", 0))) > 0
+    )
+    if _player_intangible_now and not combat_killed_by_player_now:
+        enemy_hit_events = [min(1, _hd) for _hd in enemy_hit_events]
+        enemy_inc = sum(enemy_hit_events)
+        if eot_status_dmg > 0:
+            eot_status_dmg = 1
+        if eot_hp_loss > 0:
+            eot_hp_loss = 1
+    total_inc = enemy_inc + eot_status_dmg
 
     # Incoming damage is absorbed first by Osty (meat shield), then by player block
     osty_pool = sim["osty_hp"] if sim.get("osty_alive") else 0
@@ -6029,6 +6129,20 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
     if _rh_eval_on and not all_enemies_dead:
         if ctx.get("has_parrying_shield") and total_blk >= 10:
             dmg_score += 14.0
+    # Screaming Flagon (sts2.dll IL: BeforeSideTurnEnd empty hand -> 20 unpowered AoE to ALL enemies)
+    if _p0_eval_on and not all_enemies_dead and ctx.get("has_screaming_flagon"):
+        if len(sim["remaining"]) == 0 and int(sim.get("unplayable_all_cnt", 0)) == 0:
+            for _sfe in sim["enemies"]:
+                if _sfe["hp"] > 0 and not is_enemy_dead_pre_attack(_sfe, cur_accel, sim_node=sim):
+                    _sf_d = 1 if int(_sfe.get("intangible") or 0) > 0 else 20
+                    _sf_hp = min(_sfe["hp"], max(0, _sf_d - int(_sfe.get("block") or 0)))
+                    _sf_htk = int(_sfe.get("hard_to_kill_cap") or 0)
+                    if _sf_htk > 0:
+                        _sf_hp = min(_sf_hp, _sf_htk)
+                    if _sf_hp > 0:
+                        dmg_score += _sf_hp * (2.4 if not _sfe["is_minion"] else 0.9)
+                        if (not _sfe["is_minion"]) and _sf_hp >= _sfe["hp"]:
+                            dmg_score += 140.0
 
     # ReflectPower (STS2 v0.115.0 IL): reflects blocked powered-attack damage back to each attacker (Unpowered, blockable).
     if int(sim.get("reflect_turns") or 0) > 0 and not combat_killed_by_player_now and enemy_atk_events and total_blk > 0:
@@ -6085,10 +6199,11 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
         struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
         return -150000.0 - max(unblk, hp) * 200.0 + struggle_tiebreak, max(unblk, hp)
 
-    if unblk >= hp:
+    eff_hp_for_lethal = hp + (int(sim.get("heal_gained", 0)) if _p0_eval_on else 0)
+    if unblk >= eff_hp_for_lethal:
         # If immediate self HP loss / unblocked self damage caused an otherwise survivable turn to become fatal, penalize heavily
         immediate_self_loss = sim["self_hp_loss"] + int(sim.get("self_dmg_unblk", 0))
-        if immediate_self_loss > 0 and (unblk - immediate_self_loss) < hp:
+        if immediate_self_loss > 0 and (unblk - immediate_self_loss) < eff_hp_for_lethal:
             return -150000.0 - unblk * 200.0, unblk
         struggle_tiebreak = min(150.0, max(0.0, (dmg_score + sim["utility_bonus"]) * 0.05)) - len(sim["trace"]) * 0.01
         return -100000.0 - unblk * 200.0 + struggle_tiebreak, unblk
@@ -6124,6 +6239,10 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             osty_lost = max(0, int(osty_hp or 0) - (int(sim.get("osty_hp", 0)) if sim.get("osty_alive") else 0))
             if osty_lost > 0:
                 preservation_bonus -= osty_lost * 2.6
+            # Sacrifice has Retain and permanently kills Osty for the turn; reserve it for lethal/heavy hits,
+            # not routine ~10-dmg chip over core scaling Powers.
+            if _p0_eval_on and any(_norm_card_id(p[0]) == "SACRIFICE" for p in (sim.get("played_ids_tuple") or ()) if p and p[0]):
+                preservation_bonus -= max(95.0, float(osty_lost) * 6.0)
         focus_tot = get_player_status_amount(player, "FOCUS") + sim["focus"]
         for _o in sim.get("orbs", ()):
             _ok = _orb_kind(_o)
@@ -6165,6 +6284,23 @@ def _evaluate_turn_sim_state(sim: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[
             preservation_bonus += float(sim["bounce_returned"]) * 3.5
         if track_arrows_bs and sim.get("arrows") is not None and sim["arrows"] > 0:
             preservation_bonus += float(sim["arrows"]) * 3.0
+        if _p0_eval_on:
+            # Cross-turn Forge credit ONLY for The Smith (30/40 Forge) when Sovereign Blade was NOT played this turn
+            _played_ids_p0 = {_norm_card_id(p[0]) for p in (sim.get("played_ids_tuple") or ()) if p and p[0]}
+            if "THE_SMITH" in _played_ids_p0 and "SOVEREIGN_BLADE" not in _played_ids_p0 and int(sim.get("forge_bonus", 0)) > 0:
+                _rem_nm_fg = sum(
+                    max(0, int(en["hp"]))
+                    for en in sim["enemies"]
+                    if (not en["is_minion"]) and not is_enemy_dead_pre_attack(en, cur_accel, sim_node=sim)
+                )
+                if _rem_nm_fg >= 35:
+                    preservation_bonus += min(46.0, float(sim["forge_bonus"]) * 1.35)
+            # Slumbering Essence: small tie-breaker for leaving cost>=1 enchanted card unplayed to reduce its cost by 1
+            for _se_i in sim.get("remaining", ()):
+                if _se_i < len(playable_cards):
+                    _se_c = playable_cards[_se_i]
+                    if "SLUMBERING_ESSENCE" in _extract_card_enchantment(_se_c) and get_card_energy_cost(_se_c, 3) >= 1:
+                        preservation_bonus += 2.5
 
         # Next-turn intent forecast preservation adjustments
         surviving_fc = [
@@ -7491,6 +7627,13 @@ def _expand_sim_beam_candidates(
     has_krane_bs = ctx.get("has_krane", False)
     weak_mult_bs = 0.60 if has_krane_bs else 0.75
     relic_hooks_on = bool(ctx.get("relic_hooks_on", True))
+    p0_on = bool(ctx.get("p0_mechanics_on", True))
+    is_final_boss_bs = bool(ctx.get("is_final_boss", False))
+    has_eidolon_in_hand_bs = p0_on and bool(ctx.get("has_eidolon_in_hand", False))
+    init_hand_skills_cnt = int(ctx.get("init_hand_skills_cnt", 0))
+    unplayable_hand_skills_cnt = int(ctx.get("unplayable_hand_skills_cnt", 0))
+    init_exhaust_pile_cnt = int(ctx.get("init_exhaust_pile_cnt", 0))
+    init_exhausted_this_turn = int(ctx.get("init_exhausted_this_turn", 0))
     has_gremlin_horn_bs = relic_hooks_on and bool(ctx.get("has_gremlin_horn", False))
     has_permafrost_bs = relic_hooks_on and bool(ctx.get("has_permafrost", False))
     has_daughter_of_the_wind_bs = relic_hooks_on and bool(ctx.get("has_daughter_of_the_wind", False))
@@ -7565,6 +7708,8 @@ def _expand_sim_beam_candidates(
             c_cost = max(0, c_cost - int(sim.get("skills_played_this_turn") or 0))
         elif norm_cid_pre == "FLATTEN" and int(sim.get("osty_attacks_this_turn") or 0) > 0:
             c_cost = 0
+        elif p0_on and norm_cid_pre == "BANSHEES_CRY" and int(sim.get("ethereals_played_delta") or 0) > 0:
+            c_cost = max(0, c_cost - 2 * int(sim.get("ethereals_played_delta") or 0))
         if str(card.get("cost", "")).upper() != "X":
             _atk_disc_c = int(sim.get("atk_cost_delta") or 0) if ctype == "Attack" else 0
             c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"] + _atk_disc_c)
@@ -7811,6 +7956,22 @@ def _expand_sim_beam_candidates(
             if new_duplication_charges > 0:
                 replay_mult += 1
                 new_duplication_charges -= 1
+            # OneTwoPunchPower (STS2 v0.115.0 IL): additive +1 play on next 1(2) Attack(s) played this turn.
+            new_otp_charges = int(sim.get("one_two_punch_charges") or 0)
+            if p0_on and ctype == "Attack" and new_otp_charges > 0:
+                replay_mult += 1
+                new_otp_charges -= 1
+            if p0_on and norm_cid == "ONE_TWO_PUNCH":
+                new_otp_charges += (2 if is_upg else 1) * replay_mult
+            new_intangible_delta = int(sim.get("intangible_delta") or 0)
+            new_heal_gained = int(sim.get("heal_gained") or 0)
+            new_discard_delta = int(sim.get("discard_delta") or 0)
+            new_souls_exh_delta = int(sim.get("souls_exhausted_delta") or 0)
+            new_ethereals_played_delta = int(sim.get("ethereals_played_delta") or 0)
+            new_exhaust_ethereals = tuple(sim.get("exhaust_ethereals") or ())
+            new_meta_gain = float(sim.get("meta_gain") or 0.0)
+            new_show_off_active = bool(sim.get("show_off_active", False))
+            new_brightest_used = int(sim.get("brightest_used") or 0)
             rem_e = 0 if str(card.get("cost", "")).upper() == "X" else (sim["energy"] - c_cost)
             # OrbitPower (STS2 v0.115.0 IL): gain +Amount Energy every 4 Energy spent AFTER Orbit is active.
             new_orbit_amt = int(sim.get("orbit_amt") or 0)
@@ -7930,9 +8091,14 @@ def _expand_sim_beam_candidates(
                 )
                 new_non_rng_ordinary_played = sim.get("non_rng_ordinary_played", False) or (not is_pure_free_accel)
 
-            # Tactic 4: Goopy block enchantment bonus during harvest stall window
-            if harvest_ctx.get("active") and _card_has_goopy_enchant(card):
-                util += 25.0
+            # Tactic 4: Goopy block enchantment bonus (harvest stall window + always-on permanent scaling)
+            if _card_has_goopy_enchant(card):
+                if harvest_ctx.get("active"):
+                    util += 25.0
+                elif p0_on and not is_final_boss_bs:
+                    util += 6.0
+                if p0_on and not is_final_boss_bs:
+                    new_meta_gain += 0.8
 
             # Unknown enemy Skill enrage status scalar, native ENRAGE, and VITAL_SPARK (Tainted)
             new_tainted_delta = int(sim.get("tainted_delta", 0))
@@ -8064,9 +8230,11 @@ def _expand_sim_beam_candidates(
             new_bad_statuses_tuple = tuple(new_bad_statuses)
 
             # Osty sacrifice, summon, or heal (e.g. Spur: Summon 3. Osty heals 5 HP.)
+            pre_osty_alive_bs = bool(sim["osty_alive"])
+            pre_osty_max_hp_bs = int(sim.get("osty_max_hp", sim["osty_hp"]))
             new_osty_hp = sim["osty_hp"]
-            new_osty_max_hp = int(sim.get("osty_max_hp", new_osty_hp))
-            new_osty_alive = sim["osty_alive"]
+            new_osty_max_hp = pre_osty_max_hp_bs
+            new_osty_alive = pre_osty_alive_bs
             new_osty_sacrificed = bool(sim.get("osty_sacrificed", False))
             if "osty dies" in desc_low or "he dies" in desc_low or cid in ["BONE_SHARDS", "SACRIFICE"]:
                 new_osty_alive = False
@@ -8327,8 +8495,103 @@ def _expand_sim_beam_candidates(
                 new_exhausted += replay_mult
                 if _is_exhaust_pile_replay_card_ce(card):
                     new_howl_in_exhaust = True
+                if p0_on:
+                    if norm_cid == "SOUL":
+                        new_souls_exh_delta += replay_mult
+                    if has_eidolon_in_hand_bs and _is_playable_ethereal_card(card):
+                        new_exhaust_ethereals = new_exhaust_ethereals + (card,)
             elif norm_cid in ("BURNING_PACT", "TRUE_GRIT", "HAVOC", "PURITY"):
                 new_exhausted += replay_mult
+            elif p0_on and ctype != "Power":
+                new_discard_delta += 1
+            if p0_on and _card_has_keyword(card, "ethereal"):
+                new_ethereals_played_delta += replay_mult
+            # Enchantment: Corrupted (+50% dmg baked in; sts2.dll OnPlay deals 2 unblockable HP loss)
+            if p0_on and "CORRUPTED" in _extract_card_enchantment(card):
+                new_self_hp += 2 * replay_mult
+                if hp + new_heal_gained - (new_self_hp + new_self_dmg_unblk) <= 0:
+                    continue
+            # P0 utility / meta-value cards (One-Two Punch, Apparition, Not Yet, Alchemize, The Hanged Man, The World)
+            if p0_on:
+                if norm_cid == "ONE_TWO_PUNCH":
+                    _rem_atks_otp = sum(
+                        1 for idx2 in sim["remaining"]
+                        if idx2 != c_idx and str(playable_cards[idx2].get("type") or "") == "Attack"
+                    )
+                    if _rem_atks_otp > 0:
+                        util += (8.0 if c_cost == 0 else 3.0) * replay_mult
+                    else:
+                        util -= 14.0
+                elif norm_cid == "APPARITION" or "gain 1 intangible" in desc_low:
+                    if init_raw_threat_sum <= 1 and init_unblk <= 1:
+                        util -= 50.0 * replay_mult
+                    else:
+                        new_intangible_delta += 1 * replay_mult
+                        # Non-Ethereal Apparition+ (or Bellows-upgraded Apparition+) stays in the deck if unplayed:
+                        # reserve its 1-use Exhaust Intangible for big hits (>= ~14 unblocked dmg) or lethal saves!
+                        if not _card_has_keyword(card, "ethereal"):
+                            util -= 140.0 * replay_mult
+                elif norm_cid == "NOT_YET":
+                    _ny_max_hp = int((player or {}).get("max_hp") or max(hp, 75))
+                    _ny_amt = (13 if is_upg else 10) * replay_mult
+                    _ny_eff = min(max(0, _ny_max_hp - (hp + new_heal_gained)), _ny_amt)
+                    new_heal_gained += _ny_eff
+                    util += _ny_eff * 4.5
+                    if _ny_eff > 0:
+                        new_meta_gain += 1.0
+                elif norm_cid == "ALCHEMIZE":
+                    if (not player_has_relic(player, "SOZU")) and len((player or {}).get("potions") or ()) < int((player or {}).get("max_potion_slots") or 3):
+                        util += 32.0 * replay_mult
+                        new_meta_gain += 1.2 * replay_mult
+                elif norm_cid == "GENETIC_ALGORITHM":
+                    if not is_final_boss_bs:
+                        util += (10.0 if is_upg else 8.0) * replay_mult
+                        new_meta_gain += (1.2 if is_upg else 1.0) * replay_mult
+                elif norm_cid == "THE_SCYTHE":
+                    if not is_final_boss_bs:
+                        util += (15.0 if is_upg else 12.0) * replay_mult
+                        new_meta_gain += (1.2 if is_upg else 1.0) * replay_mult
+                elif norm_cid == "ROYALTIES":
+                    if not is_final_boss_bs:
+                        util += (8.0 if is_upg else 6.0) * replay_mult
+                        new_meta_gain += (1.2 if is_upg else 1.0) * replay_mult
+                elif norm_cid == "FORBIDDEN_GRIMOIRE":
+                    if not is_final_boss_bs:
+                        util += (10.0 if is_upg else 8.0) * replay_mult
+                        new_meta_gain += 1.5 * replay_mult
+                elif norm_cid == "SHOW_OFF":
+                    new_show_off_active = True
+                elif norm_cid == "BRIGHTEST_FLAME":
+                    if max_hp <= 2 * replay_mult:
+                        continue
+                    _bf_new_mhp = max(1, max_hp - 2 * replay_mult)
+                    _bf_cur_hp = hp + new_heal_gained - new_self_hp
+                    if _bf_cur_hp > _bf_new_mhp:
+                        new_self_hp += (_bf_cur_hp - _bf_new_mhp)
+                    if hp + new_heal_gained - (new_self_hp + new_self_dmg_unblk) <= 0:
+                        continue
+                    util -= (12.0 if not is_final_boss_bs else 2.0) * replay_mult
+                    new_brightest_used += replay_mult
+                    new_meta_gain -= 1.0 * replay_mult
+                elif norm_cid == "THE_HANGED_MAN":
+                    _hm_loss = (3 if is_upg else 6) * replay_mult
+                    new_self_hp += _hm_loss
+                    if hp + new_heal_gained - (new_self_hp + new_self_dmg_unblk) <= 0:
+                        continue
+                    util += 115.0 * replay_mult
+                elif norm_cid == "THE_WORLD":
+                    _tw_pull = min(
+                        (7 if is_upg else 5) * replay_mult,
+                        max(0, 10 - max(0, int(sim.get("hand_count", len(hand))) - 1)),
+                        len((player or {}).get("discard_pile") or ()),
+                    )
+                    if _tw_pull > 0:
+                        util += _tw_pull * (5.5 if rem_e >= 1 else 2.2)
+                elif norm_cid == "THE_FOOL":
+                    _tf_rem = [idx2 for idx2 in sim["remaining"] if idx2 != c_idx]
+                    _tf_n = min((3 if is_upg else 2) * replay_mult, len(_tf_rem))
+                    if _tf_n > 0 and rem_e == 0:
+                        util += _tf_n * 14.0
 
             # Capture pre-card Strength so self-buffing Attacks (e.g. Fight Me!) do NOT apply their own Str gain to their own damage
             pre_card_str = new_str
@@ -8482,7 +8745,11 @@ def _expand_sim_beam_candidates(
                 if _m_fg:
                     new_forge_bonus += int(_m_fg.group(1)) * replay_mult
             if norm_cid == "CONQUEROR" and t_en and t_en.get("id") is not None:
-                new_conqueror_targets = new_conqueror_targets | {t_en["id"]}
+                # sts2.dll ConquerorPower is PowerType.Debuff -> blocked by enemy Artifact!
+                if p0_on and int(t_en.get("artifact") or 0) > 0:
+                    t_en["artifact"] = max(0, int(t_en["artifact"]) - 1)
+                else:
+                    new_conqueror_targets = new_conqueror_targets | {t_en["id"]}
             if norm_cid == "PARRY":
                 m_par = re.search(r"\bgains?\s+(\d+)\s+block\b", desc_low)
                 new_parry_amt += (int(m_par.group(1)) if m_par else (14 if is_upg else 10)) * replay_mult
@@ -8822,10 +9089,21 @@ def _expand_sim_beam_candidates(
             new_stretch = int(sim.get("stretch", 0))
             new_vambrace_active = bool(sim.get("vambrace_active", False))
             deferred_post_dmg_blk = 0
-            is_fisticuffs_blk = (norm_cid == "FISTICUFFS" or "gain block equal to" in desc_low)
+            is_fisticuffs_blk = (norm_cid == "FISTICUFFS" or ("gain block equal to" in desc_low and "damage" in desc_low))
             _cur_mel_cnt_bs = init_melody_count_bs + int(sim.get("new_melodies_cnt") or 0)
             if is_block_card(card) and not _is_summon_only_card(card):
-                blk_gain = estimate_card_block(card, current_energy=sim["energy"], player=player, alive_enemies=alive_enemies, current_player_block=new_blk, arrows_available=sim.get("arrows"), melody_count=_cur_mel_cnt_bs)
+                blk_gain = estimate_card_block(
+                    card,
+                    current_energy=sim["energy"],
+                    player=player,
+                    alive_enemies=alive_enemies,
+                    current_player_block=new_blk,
+                    arrows_available=sim.get("arrows"),
+                    melody_count=_cur_mel_cnt_bs,
+                    osty_max_hp=pre_osty_max_hp_bs,
+                    osty_alive=pre_osty_alive_bs,
+                    discard_count=(len((player or {}).get("discard_pile") or ()) + int(sim.get("discard_delta") or 0)),
+                )
                 if _burst_doubled_card and blk_gain > 0:
                     blk_gain *= 2
                 if replay_mult > _pre_kv_mult and blk_gain > 0:
@@ -8916,6 +9194,9 @@ def _expand_sim_beam_candidates(
                 if get_player_status_amount(player, "FRAIL") > 0:
                     _tt_snap_blk = int(_tt_snap_blk * 0.75)
                 util += _tt_snap_blk * _tt_turns * replay_mult * 2.6
+            # Prolong(+): sts2.dll IL applies BlockNextTurnPower(player.Block) — value scales with current Block!
+            if p0_on and norm_cid == "PROLONG" and new_blk > 0 and any(en["hp"] > 0 for en in new_enemies):
+                util += min(40.0, float(new_blk) * 2.2) * replay_mult
             if norm_cid == "SOVEREIGN_BLADE" and new_parry_amt > init_parry_amt:
                 _parry_delta = new_parry_amt - init_parry_amt
                 _frail_m_p = 0.75 if get_player_status_amount(player, "FRAIL") > 0 else 1.0
@@ -9084,6 +9365,60 @@ def _expand_sim_beam_candidates(
             elif cid == "MAUL":
                 v_mult = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                 dmg_dealt += int(sim.get("maul_bonus", 0) * 2 * replay_mult * _player_atk_debuff_mult(player) * v_mult * t_slow_m)
+            elif p0_on and norm_cid == "PACTS_END":
+                # sts2.dll PactsEnd.cs: 18(24) AoE ONLY if ExhaustPile.Count >= 3; otherwise deals 0!
+                _cur_exh_pe = init_exhaust_pile_cnt + max(0, sim["exhausted_this_turn"] - init_exhausted_this_turn)
+                if (not card.get("can_play")) and _cur_exh_pe < 3:
+                    dmg_dealt = 0
+                elif dmg_dealt == 0:
+                    _pe_v = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
+                    _pe_w = _player_atk_debuff_mult(player)
+                    _pe_s = get_player_status_amount(player, "STRENGTH") if player else 0
+                    dmg_dealt = max(0, int(((24 if is_upg else 18) + _pe_s) * _pe_w * _pe_v * t_slow_m)) * replay_mult
+            elif p0_on and norm_cid == "ASHEN_STRIKE":
+                _exh_d_as = max(0, sim["exhausted_this_turn"] - init_exhausted_this_turn)
+                if _exh_d_as > 0 and dmg_dealt > 0:
+                    _as_v = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
+                    _as_w = _player_atk_debuff_mult(player)
+                    dmg_dealt += int(_exh_d_as * (4 if is_upg else 3) * replay_mult * _as_w * _as_v * t_slow_m)
+            elif p0_on and norm_cid == "SOUL_STORM":
+                _ss_d = int(sim.get("souls_exhausted_delta") or 0)
+                if _ss_d > 0 and dmg_dealt > 0:
+                    _ss_v = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
+                    _ss_w = _player_atk_debuff_mult(player)
+                    dmg_dealt += int(_ss_d * (6 if is_upg else 4) * replay_mult * _ss_w * _ss_v * t_slow_m)
+            elif p0_on and norm_cid == "FLECHETTES":
+                # sts2.dll Flechettes.cs: hits = count of Skills currently in Hand (drops when Skills are played first!)
+                _cur_sk_fl = sum(
+                    1 for idx2 in sim["remaining"]
+                    if idx2 != c_idx and str(playable_cards[idx2].get("type") or "") == "Skill"
+                ) + unplayable_hand_skills_cnt
+                if _cur_sk_fl <= 0:
+                    card_hits = 0
+                    dmg_dealt = 0
+                elif _cur_sk_fl != init_hand_skills_cnt:
+                    _fl_per = (dmg_dealt // max(1, card_hits)) if (card_hits > 0 and dmg_dealt > 0) else max(
+                        0,
+                        int(((7 if is_upg else 5) + (get_player_status_amount(player, "STRENGTH") if player else 0)) * _player_atk_debuff_mult(player) * _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0) * t_slow_m),
+                    )
+                    card_hits = _cur_sk_fl
+                    dmg_dealt = _fl_per * _cur_sk_fl * replay_mult
+            elif p0_on and norm_cid == "PULL_FROM_BELOW":
+                _eth_d_pb = int(sim.get("ethereals_played_delta") or 0)
+                if _eth_d_pb > 0:
+                    _pb_per = (dmg_dealt // max(1, card_hits)) if (card_hits > 0 and dmg_dealt > 0) else max(
+                        0,
+                        int(((7 if is_upg else 5) + (get_player_status_amount(player, "STRENGTH") if player else 0)) * _player_atk_debuff_mult(player) * _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0) * t_slow_m),
+                    )
+                    card_hits += _eth_d_pb
+                    dmg_dealt += _pb_per * _eth_d_pb * replay_mult
+            elif p0_on and norm_cid == "JUDGEMENT" and t_en:
+                # sts2.dll Judgement.cs: if Target.CurrentHp <= 30(40), SetCurrentHp(target, 0) bypassing Block/Slippery/Intangible!
+                _j_thr = 40 if is_upg else 30
+                if int(t_en.get("hp") or 0) > 0 and int(t_en["hp"]) <= _j_thr:
+                    t_en["hp"] = 0
+                else:
+                    util -= 12.0
             if _arm_dmg_bonus > 0 and dmg_dealt > 0:
                 _av_m = _calc_vuln_mult(t_en["vuln"] > 0, cruelty_pct, int(t_en.get("debilitate") or 0) > 0)
                 _aw_m = _player_atk_debuff_mult(player)
@@ -9696,6 +10031,13 @@ def _expand_sim_beam_candidates(
                     util -= 25.0
             if not _weak_before_vuln:
                 _apply_weak_str_bs()
+            # Enchantment: Inky (sts2.dll IL: applies 1 Weak to target or all enemies if AllEnemies)
+            if p0_on and "INKY" in _extract_card_enchantment(card):
+                for hen in hit_targets:
+                    if hen.get("artifact", 0) > 0:
+                        hen["artifact"] -= 1
+                    else:
+                        hen["weak"] += 1 * replay_mult
 
             if norm_cid == "DISLIKE_YOU" and t_en and t_en.get("hp", 0) > 0:
                 if t_en.get("artifact", 0) > 0:
@@ -9798,6 +10140,20 @@ def _expand_sim_beam_candidates(
                             _apply_sim_damage_to_enemy(_een, _exp_aoe_dmg, hits=1, blockable=True, count_hit=False)
                 new_aim_used_bs = True
                 new_aim_bonus_bs = 0
+                if p0_on and new_show_off_active:
+                    _so_killed = any(
+                        pe.get("hp", 0) > 0
+                        and ne.get("hp", 0) <= 0
+                        and not enemy_has_status(ne.get("raw_ref") or {}, "ILLUSION")
+                        for pe, ne in zip(sim["enemies"], new_enemies)
+                    )
+                    if not is_final_boss_bs:
+                        if _so_killed:
+                            util += 26.0
+                            new_meta_gain += 1.2
+                        else:
+                            util -= 10.0
+                    new_show_off_active = False
             elif _card_dislodges_arrow(card) and t_en:
                 if pre_target_impaled > 0:
                     t_en["impaled"] = max(0, pre_target_impaled - 3)
@@ -9963,7 +10319,8 @@ def _expand_sim_beam_candidates(
                 rem_e = 0
                 rem_s = 0
             if ctype == "Power":
-                util += max(18.0, evaluate_card(card) * 0.32)
+                if not (p0_on and is_final_boss_bs and norm_cid in ("ROYALTIES", "FORBIDDEN_GRIMOIRE")):
+                    util += max(18.0, evaluate_card(card) * 0.32)
             elif is_scaling_or_engine_skill(card, alive_enemies=alive_enemies, orbs=orbs, hand=hand, energy=sim["energy"], player=player):
                 util += 11.0 * replay_mult
             # Accurate delayed / reactive Skill utility in Beam Search (keeps estimate_card_damage == 0
@@ -10024,6 +10381,9 @@ def _expand_sim_beam_candidates(
                     util += 6.0
             if norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low:
                 sieve_draw_cnt = min(3, init_melody_count_bs + new_melodies_cnt_bs)
+            elif p0_on and norm_cid == "SCRAWL":
+                # sts2.dll Scrawl.cs: Draw MaxCardsInHand(10) - Hand.Count cards.
+                sieve_draw_cnt = max(0, 10 - max(0, int(sim.get("hand_count", len(hand))) - 1))
             elif (
                 norm_cid in ("WREST", "KI_HOP")
                 or "if the enemy is impaled" in desc_low
@@ -10900,6 +11260,79 @@ def _expand_sim_beam_candidates(
                     if not new_no_draw:
                         util += 6.0 * gremlin_horn_kills
 
+            # P0 post-card mechanics: Eidolon ExhaustPile Ethereal replay, The Devil
+            if p0_on:
+                if norm_cid == "THE_DEVIL":
+                    _td_exh = len(new_rem) + new_unplayable_all
+                    _td_dp = len((player or {}).get("draw_pile") or ())
+                    if _td_exh > 0 and _td_dp > 0:
+                        new_rem = ()
+                        new_unplayable_all = 0
+                        new_unplayable_non_atk = 0
+                        new_bad_statuses_tuple = ()
+                        new_exhausted += _td_exh
+                        new_hand_count = 0
+                        util += min(_td_exh, _td_dp) * 14.0
+                    else:
+                        util -= 12.0
+                if norm_cid == "EIDOLON":
+                    # sts2.dll Eidolon.cs: AutoPlay ALL Ethereal && !Unplayable cards in ExhaustPile.
+                    if not new_exhaust_ethereals:
+                        util -= 25.0
+                    else:
+                        for _ in range(replay_mult):
+                            for _ec in new_exhaust_ethereals:
+                                _ec_id = _norm_card_id(_ec.get("id"))
+                                _ec_dl = str(_ec.get("description") or "").lower()
+                                _alive_ec = [e for e in new_enemies if e["hp"] > 0]
+                                if not _alive_ec:
+                                    break
+                                if _ec_id == "APPARITION" or "gain 1 intangible" in _ec_dl:
+                                    new_intangible_delta += 1
+                                if is_block_card(_ec):
+                                    _eb = estimate_card_block(_ec, current_energy=0, player=player, alive_enemies=alive_enemies)
+                                    if _eb > 0:
+                                        new_blk += _eb * _sm_inc
+                                        new_orichalcum = False
+                                _ec_aoe = (_ec.get("target_type") == "AllEnemies") or ("all enemies" in _ec_dl)
+                                _ec_d = estimate_card_damage(_ec, current_energy=0, enemy=_alive_ec[0]["raw_ref"], player=player, apply_enemy_caps=False)
+                                if _ec_d > 0:
+                                    if _ec_aoe:
+                                        for _e_t in _alive_ec:
+                                            _apply_sim_damage_to_enemy(_e_t, _ec_d, hits=1, blockable=True)
+                                    elif len(_alive_ec) == 1:
+                                        _apply_sim_damage_to_enemy(_alive_ec[0], _ec_d, hits=1, blockable=True)
+                                    else:
+                                        util += _ec_d * 1.9
+                                if _ec_id == "ENFEEBLING_TOUCH":
+                                    _et_amt = 11 if _card_is_upgraded_flag(_ec) else 8
+                                    if len(_alive_ec) == 1 and _alive_ec[0].get("artifact", 0) <= 0:
+                                        new_str_down[_alive_ec[0]["id"]] = new_str_down.get(_alive_ec[0]["id"], 0) + _et_amt
+                                    else:
+                                        util += 14.0
+                                elif _ec_id == "FEAR":
+                                    if len(_alive_ec) == 1 and _alive_ec[0].get("artifact", 0) <= 0:
+                                        _alive_ec[0]["vuln"] += (3 if _card_is_upgraded_flag(_ec) else 2)
+                                    else:
+                                        util += 10.0
+                                elif _ec_id == "DEFY":
+                                    if len(_alive_ec) == 1 and _alive_ec[0].get("artifact", 0) <= 0:
+                                        _alive_ec[0]["weak"] += (2 if _card_is_upgraded_flag(_ec) else 1)
+                                    else:
+                                        util += 8.0
+                                elif _ec_id == "DEMESNE":
+                                    util += 38.0
+                                elif _ec_id == "LETHALITY":
+                                    util += 20.0
+                                elif _ec_id in ("SPIRIT_OF_ASH", "PAGESTORM"):
+                                    util += 18.0
+                                elif _ec_id == "PARSE":
+                                    if not new_no_draw:
+                                        util += 14.0
+                                elif _ec_d <= 0 and not is_block_card(_ec):
+                                    util += 10.0
+                        _resolve_enemy_deaths_post_dmg()
+
             _pre_cur_accel = accel_amt + sim["bonus_accel"]
             _pre_non_minions = [en for en in sim["enemies"] if not en["is_minion"]]
             _pre_target_group = _pre_non_minions if _pre_non_minions else [en for en in sim["enemies"] if not en["is_eye"]]
@@ -11071,6 +11504,16 @@ def _expand_sim_beam_candidates(
                 "bounce_returned": new_bounce_returned,
                 "burst_charges": new_burst_charges,
                 "duplication_charges": new_duplication_charges,
+                "one_two_punch_charges": new_otp_charges,
+                "intangible_delta": new_intangible_delta,
+                "heal_gained": new_heal_gained,
+                "discard_delta": new_discard_delta,
+                "souls_exhausted_delta": new_souls_exh_delta,
+                "ethereals_played_delta": new_ethereals_played_delta,
+                "exhaust_ethereals": new_exhaust_ethereals,
+                "meta_gain": new_meta_gain,
+                "show_off_active": new_show_off_active,
+                "brightest_used": new_brightest_used,
                 "gigantification_charges": new_gig_charges,
                 "gigantification_consumed": new_gig_consumed,
                 "cards_played_this_turn": new_cards_played_bs,
@@ -11261,6 +11704,8 @@ def _beam_search_best_turn_action_impl(
     _has_finisher = ctx["_has_finisher"]
     max_cards_to_play = ctx["max_cards_to_play"]
 
+    has_hand_drill_bs = bool(ctx.get("p0_mechanics_on", True) and ctx.get("has_hand_drill", False))
+
     def _apply_sim_damage_to_enemy(hen, raw_dmg, hits=1, blockable=True, count_hit=True, is_powered_attack=False):
         if not hen or raw_dmg <= 0:
             return
@@ -11269,6 +11714,12 @@ def _beam_search_best_turn_action_impl(
         intan = int(hen.get("intangible") or 0)
         slip = int(hen.get("slippery") or 0)
         orig_b = int(hen.get("block") or 0) if blockable else 0
+        def _maybe_hand_drill():
+            if has_hand_drill_bs and blockable and orig_b > 0 and int(hen.get("block") or 0) == 0:
+                if hen.get("artifact", 0) > 0:
+                    hen["artifact"] -= 1
+                else:
+                    hen["vuln"] += 2
         if intan > 0:
             eff = min(eff, max(1, int(hits)))
             if blockable:
@@ -11280,9 +11731,11 @@ def _beam_search_best_turn_action_impl(
                     hen["stunned"] = True
                 if eff <= orig_b:
                     hen["block"] = orig_b - eff
+                    _maybe_hand_drill()
                     return
                 hp_loss = eff - orig_b
                 hen["block"] = 0
+                _maybe_hand_drill()
             else:
                 hp_loss = eff
         elif slip > 0:
@@ -11296,6 +11749,7 @@ def _beam_search_best_turn_action_impl(
                     hen["hits"] = 1
                     hen["stunned"] = True
                 hen["block"] = next_b
+                _maybe_hand_drill()
                 blk_broken_s = orig_b - next_b
                 hp_loss = max(0, eff_slip - blk_broken_s)
                 if hp_loss <= 0:
@@ -11313,9 +11767,11 @@ def _beam_search_best_turn_action_impl(
                     hen["stunned"] = True
                 if eff <= orig_b:
                     hen["block"] = orig_b - eff
+                    _maybe_hand_drill()
                     return
                 hp_loss = eff - orig_b
                 hen["block"] = 0
+                _maybe_hand_drill()
             else:
                 hp_loss = eff
         if htk_cap > 0:
@@ -11504,7 +11960,10 @@ def _beam_search_best_turn_action_impl(
             osty_hp = int(p.get("hp", 0) + p.get("block", 0))
             osty_max_hp = max(osty_hp, int(p.get("max_hp", osty_hp) or osty_hp))
             break
-    if osty_hp == 0 and any(k in str(player.get("character", "")).lower() for k in ("osty", "necro")):
+    if osty_hp == 0 and (
+        any(k in str(player.get("character", "")).lower() for k in ("osty", "necro"))
+        or int(player.get("osty_hp") or 0) > 0
+    ):
         osty_hp = int(player.get("osty_hp", 0))
         osty_max_hp = max(osty_hp, int(player.get("osty_max_hp", osty_hp) or osty_hp))
     osty_alive = (osty_hp > 0)
@@ -11535,6 +11994,8 @@ def _beam_search_best_turn_action_impl(
         "has_split_or_respawn": ctx.get("has_split_or_respawn", False),
         "has_krane": ctx.get("has_krane", False),
         "relic_hooks_on": ctx.get("relic_hooks_on", True),
+        "p0_mechanics_on": ctx.get("p0_mechanics_on", True),
+        "has_screaming_flagon": ctx.get("has_screaming_flagon", False),
         "has_parrying_shield": ctx.get("has_parrying_shield", False),
         "has_withering_presence": has_withering_presence,
         "enrage_scaling_opt_in": ctx.get("enrage_scaling_opt_in", False),
@@ -11671,6 +12132,13 @@ def _beam_search_best_turn_action_impl(
             (int(sim.get("phantom_blades_delta", 0)), bool(sim.get("shiv_played_this_turn", False))) if ctx.get("has_phantom_blades_or_shiv", False) else (0, False),
             int(sim.get("burst_charges", 0)),
             int(sim.get("duplication_charges", 0)),
+            int(sim.get("one_two_punch_charges", 0)),
+            int(sim.get("intangible_delta", 0)) if init_raw_threat_sum > 1 else 0,
+            int(sim.get("heal_gained", 0)),
+            int(sim.get("discard_delta", 0)) if ctx.get("has_stack_in_hand", False) else 0,
+            int(sim.get("souls_exhausted_delta", 0)) if ctx.get("has_soul_storm_in_hand", False) else 0,
+            int(sim.get("ethereals_played_delta", 0)) if ctx.get("has_ethereal_scaler_in_hand", False) else 0,
+            len(sim.get("exhaust_ethereals") or ()) if ctx.get("has_eidolon_in_hand", False) else 0,
             int(sim.get("gigantification_charges", 0)),
             bool(sim.get("gigantification_consumed", False)),
             bool(sim.get("armaments_upg", False)),
@@ -11756,6 +12224,9 @@ def _beam_search_best_turn_action_impl(
         player, hand=hand, init_phantom_blades=init_phantom_blades
     )
 
+    _p0_init_on = bool(ctx.get("p0_mechanics_on", True))
+    _init_exh_eths = _get_exhaust_playable_ethereals(player) if (_p0_init_on and ctx.get("has_eidolon_in_hand")) else ()
+
     init_sim = {
         "energy": int(energy),
         "stars": int(stars),
@@ -11794,6 +12265,16 @@ def _beam_search_best_turn_action_impl(
         "fan_of_knives": get_player_status_amount(player, "FAN_OF_KNIVES") > 0,
         "burst_charges": get_player_status_amount(player, "BURST"),
         "duplication_charges": get_player_status_amount(player, "DUPLICATION") if player else 0,
+        "one_two_punch_charges": get_player_status_amount(player, "ONE_TWO_PUNCH") if (_p0_init_on and player) else 0,
+        "intangible_delta": 0,
+        "heal_gained": 0,
+        "discard_delta": 0,
+        "souls_exhausted_delta": 0,
+        "ethereals_played_delta": 0,
+        "exhaust_ethereals": _init_exh_eths,
+        "meta_gain": 0.0,
+        "show_off_active": bool(_p0_init_on and get_player_status_amount(player, "SHOW_OFF") > 0),
+        "brightest_used": 0,
         "gigantification_charges": gigantification_init,
         "gigantification_consumed": False,
         "hand_count": len(hand),
@@ -11818,7 +12299,7 @@ def _beam_search_best_turn_action_impl(
         "turn_cost_delta": 0,
         "atk_cost_delta": 0,
         "free_hand": False,
-        "no_draw": False,
+        "no_draw": bool(get_player_status_amount(player, "NO_DRAW") > 0),
         "stars_gained_this_turn": 0,
         "exhausted_this_turn": max(0, int(player.get("exhausted_this_turn") or 0)) if player else 0,
         "fnp_delta": 0,
@@ -11934,9 +12415,27 @@ def _beam_search_best_turn_action_impl(
     best_lethal_node = init_sim if _is_guaranteed_lethal_sim(init_sim, init_unblk) else None
     best_lethal_score = init_score if best_lethal_node is not None else -1e18
 
-    has_meta_heal_in_hand = (hp < max_hp) and any(
+    _cs_act_meta = int((combat_state or {}).get("act") or ((combat_state or {}).get("run") or {}).get("act") or 0)
+    _cs_room_meta = str((combat_state or {}).get("room_type") or (combat_state or {}).get("screen_type") or ((combat_state or {}).get("battle") or {}).get("room_type") or "").strip().lower()
+    _is_final_boss_meta = (_cs_act_meta >= 3 and _cs_room_meta == "boss")
+    _open_pot_slot_meta = (not player_has_relic(player, "SOZU")) and (len((player or {}).get("potions") or ()) < int((player or {}).get("max_potion_slots") or 3))
+    has_meta_heal_in_hand = ((hp < max_hp) and any(
         ("heal " in (c.get("description") or "").lower() and "hp" in (c.get("description") or "").lower())
         for c in playable_cards
+    )) or (
+        _p0_init_on
+        and any(
+            (
+                _norm_card_id(c.get("id")) == "ALCHEMIZE" and _open_pot_slot_meta
+            ) or (
+                not _is_final_boss_meta
+                and (
+                    _norm_card_id(c.get("id")) in ("GENETIC_ALGORITHM", "ROYALTIES", "FORBIDDEN_GRIMOIRE")
+                    or _card_has_goopy_enchant(c)
+                )
+            )
+            for c in playable_cards
+        )
     )
     if best_lethal_node is init_sim and not has_meta_heal_in_hand:
         if isinstance(_out_details, dict):
@@ -11981,6 +12480,7 @@ def _beam_search_best_turn_action_impl(
         "violent_chord_amt_bs": violent_chord_amt_bs,
         "begone_skip": begone_skip,
         "init_unblk": init_unblk,
+        "is_final_boss": _is_final_boss_meta,
     })
 
     card_fast_meta = []
@@ -12163,15 +12663,10 @@ def _beam_search_best_turn_action_impl(
                         else:
                             _cur_hk = int(child_sim.get("harvest_kills", 0))
                             _best_hk = int(best_lethal_node.get("harvest_kills", 0))
-                            if _cur_hk > _best_hk or (
-                                _cur_hk == _best_hk
-                                and (
-                                    len(child_sim["trace"]) < len(best_lethal_node["trace"])
-                                    or (
-                                        len(child_sim["trace"]) == len(best_lethal_node["trace"])
-                                        and sc > best_lethal_score
-                                    )
-                                )
+                            _cur_mg = round(float(child_sim.get("meta_gain", 0.0)), 3) if _p0_init_on else 0.0
+                            _best_mg = round(float(best_lethal_node.get("meta_gain", 0.0)), 3) if _p0_init_on else 0.0
+                            if (_cur_hk, _cur_mg, -len(child_sim["trace"]), sc) > (
+                                _best_hk, _best_mg, -len(best_lethal_node["trace"]), best_lethal_score
                             ):
                                 best_lethal_node = child_sim
                                 best_lethal_score = sc
@@ -12397,6 +12892,22 @@ def _beam_search_best_turn_action_impl(
                                     _rr_flipped = False
                                     _rr_idx = 0
                                     _rr_vetoed_by = "harvest_stall"
+                    # Deterministic Meta-Scaling / Max-HP Guard (hallway monsters only; Elite/Boss stays R30 survival-first)
+                    if _rr_flipped and _p0_init_on and _cs_room_meta not in ("elite", "boss"):
+                        _c0_nd = _rr_nodes[0]
+                        _ck_nd = _rr_nodes[_rr_idx]
+                        if int(_c0_nd.get("_unblk") or 0) == 0:
+                            if int(_ck_nd.get("brightest_used") or 0) > int(_c0_nd.get("brightest_used") or 0):
+                                _rr_flipped = False
+                                _rr_idx = 0
+                                _rr_vetoed_by = "brightest_flame"
+                            elif float(_c0_nd.get("meta_gain") or 0.0) > float(_ck_nd.get("meta_gain") or 0.0) + 1e-6:
+                                _c0_nmk_m = sum(1 for _en in (_c0_nd.get("enemies") or []) if not _en.get("is_minion") and int(_en.get("hp") or 0) <= 0)
+                                _ck_nmk_m = sum(1 for _en in (_ck_nd.get("enemies") or []) if not _en.get("is_minion") and int(_en.get("hp") or 0) <= 0)
+                                if _ck_nmk_m <= _c0_nmk_m:
+                                    _rr_flipped = False
+                                    _rr_idx = 0
+                                    _rr_vetoed_by = "meta_gain"
                     # Deterministic Artifact strip ordering guard (same multiset, keep non-Weak/Vuln strip ahead of Weak/Vuln)
                     if _rr_flipped:
                         _art_ids = {
@@ -12492,6 +13003,18 @@ def _beam_search_best_turn_action_impl(
             except Exception as _rr_exc:
                 log(f"[CRN Reranker] Rerank error (falling back to Beam #0): {type(_rr_exc).__name__}: {_rr_exc}")
                 _crn_diag = None
+
+    if (
+        _p0_init_on
+        and best_lethal_node is not None
+        and best_lethal_node is not init_sim
+        and best_overall.get("_is_lethal")
+        and int(best_overall_unblk or 0) == 0
+        and round(float(best_lethal_node.get("meta_gain", 0.0)), 3) > round(float(best_overall.get("meta_gain", 0.0)), 3)
+    ):
+        best_overall = best_lethal_node
+        best_overall_score = float(best_lethal_score)
+        best_overall_unblk = 0
 
     if isinstance(_out_details, dict):
         _out_details.clear()
@@ -12622,9 +13145,9 @@ def _handle_combat_stage1_accelerators(
                 continue
             # Side effect cards (draw ban, card cost change, osty death, sacrifice, self harm, discard, exhaust)
             # must be sequenced by Beam Search, NOT fired in Stage 1!
-            if any(w in desc for w in ["cannot draw", "additional", "osty dies", "he dies", "lose hp", "lose [hp", "damage to yourself", "discard", "exhaust", "double your energy", "into your discard", "into your draw"]):
+            if any(w in desc for w in ["cannot draw", "additional", "osty dies", "he dies", "lose hp", "lose [hp", "max hp", "damage to yourself", "discard", "exhaust", "double your energy", "into your discard", "into your draw"]) or re.search(r"(?<!enemy\s)(?<!enemies\s)\blose\s+\d+\s+(?:max\s+)?hp\b", desc):
                 continue
-            if cid in ["BATTLE_TRANCE", "BORROWED_TIME", "BONE_SHARDS", "SACRIFICE", "PREPARED", "BEGONE", "BLOODLETTING", "OFFERING", "TURBO", "DOUBLE_ENERGY", "OVERCLOCK"]:
+            if _norm_card_id(cid) in ("BATTLE_TRANCE", "BORROWED_TIME", "BONE_SHARDS", "SACRIFICE", "PREPARED", "BEGONE", "BLOODLETTING", "OFFERING", "TURBO", "DOUBLE_ENERGY", "OVERCLOCK", "BRIGHTEST_FLAME"):
                 continue
             if is_osty_attack(card) and any(
                 x.get("index") != card.get("index") and x.get("can_play") and x.get("id", "").upper() == "SIC_EM"
@@ -13868,6 +14391,37 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
             enemy_will_die_before_attack_fn=enemy_will_die_before_attack,
         )
     )
+    if (
+        not _defer_primary_knap
+        and can_attack
+        and is_lethal_primary
+        and lethal_card_primary
+        and not _skip_non_harvest_preempt
+        and os.environ.get("STS2_P0_MECHANICS_V1", "1") != "0"
+    ):
+        _act_k_meta = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
+        _is_fb_k = (_act_k_meta >= 3 and stype == "boss")
+        _open_pot_k = (not player_has_relic(player, "SOZU")) and (len(potions) < int(player.get("max_potion_slots") or 3))
+        _lc_cost_k = get_card_energy_cost(lethal_card_primary, energy)
+        for _mc in hand:
+            if not _mc.get("can_play") or _mc.get("index") == lethal_card_primary.get("index"):
+                continue
+            _mc_id = _norm_card_id(_mc.get("id"))
+            _mc_cost = get_card_energy_cost(_mc, energy)
+            _is_meta_c = (
+                (_mc_id == "ALCHEMIZE" and _open_pot_k)
+                or (_mc_id == "NOT_YET" and hp < max_hp)
+                or (
+                    not _is_fb_k
+                    and (
+                        _mc_id in ("GENETIC_ALGORITHM", "ROYALTIES", "FORBIDDEN_GRIMOIRE", "THE_SCYTHE")
+                        or _card_has_goopy_enchant(_mc)
+                    )
+                )
+            )
+            if _is_meta_c and (_mc_cost + _lc_cost_k <= energy or (_mc_id == "THE_SCYTHE" and _mc_cost <= energy)):
+                _defer_primary_knap = True
+                break
     if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt and not _defer_primary_knap:
         if len(alive_enemies) == 1 and player_has_relic(player, "DELICATE_FROND"):
             _fl_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)

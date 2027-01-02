@@ -606,7 +606,7 @@ def choose_combat_potion_dbeam(
     has_belt_buckle = ce.player_has_relic(player, "BELT_BUCKLE")
     has_krane = ce.player_has_relic(player, "PAPER_KRANE")
     has_snecko_skull = ce.player_has_relic(player, "SNECKO_SKULL")
-    no_draw_active = ce.get_player_status_amount(player, "NO_DRAW") > 0
+    no_draw_active = (ce.get_player_status_amount(player, "NO_DRAW") > 0) or ce.player_has_relic(player, "FIDDLE")
 
     all_deck_cards = list(hand or []) + list(player.get("draw_pile") or []) + list(player.get("discard_pile") or [])
     has_alchemize = any(

@@ -1186,6 +1186,23 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
         ):
             return -500
 
+    # === EIDOLON Ethereal Synergy (Necrobinder) ===
+    if cid == "EIDOLON":
+        _eth_cnt_d = sum(
+            1 for dc in (deck or [])
+            if isinstance(dc, dict)
+            and str(dc.get("id") or "").upper().replace("CARD.", "").strip() != "EIDOLON"
+            and (
+                any("ethereal" in str(k.get("name") or k.get("id") or "" if isinstance(k, dict) else k).lower() for k in (dc.get("keywords") or ()))
+                or "ethereal" in str(dc.get("description") or "").lower()
+            )
+            and not is_status_or_curse_id(dc.get("id", ""), dc.get("type", ""))
+        )
+        if _eth_cnt_d >= 3:
+            score += min(24.0, 6.0 * _eth_cnt_d)
+        elif _eth_cnt_d == 0:
+            score -= 22.0
+
     # === THE_GAMBIT Retention Synergy ===
     if cid == "THE_GAMBIT":
         held_rids = {str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper() for r in (relics or [])}
@@ -1600,6 +1617,19 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
 
     if tempo_atks < tempo_sat_cnt and ctype == "Skill" and "block" in desc and "draw" not in desc and "vulnerable" not in desc and "weak" not in desc and "vigor" not in desc and "star_icon" not in desc and c_cost >= 1:
         score -= 10
+
+    # === EGG RELIC UPGRADE BONUS (Molten Egg / Toxic Egg / Frozen Egg) ===
+    if relics and not c.get("is_upgraded"):
+        _egg_rids = {
+            str(r.get("id") or r.get("name") if isinstance(r, dict) else r).upper()
+            for r in (relics or [])
+        }
+        if (
+            (ctype == "Attack" and any("MOLTEN_EGG" in r for r in _egg_rids))
+            or (ctype == "Skill" and any("TOXIC_EGG" in r for r in _egg_rids))
+            or (ctype == "Power" and any("FROZEN_EGG" in r for r in _egg_rids))
+        ):
+            score += 5.5
 
     # === DIMENSION 2: POWER STARTUP DENSITY CAP (Unlocked by Power Relics / Synergies) ===
     if ctype == "Power":

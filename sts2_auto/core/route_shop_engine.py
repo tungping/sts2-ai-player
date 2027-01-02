@@ -355,6 +355,9 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
                 return 260 + rg_rest_bonus
             return (140 if hp_pct < rest_hp_thresh else 98) + rg_rest_bonus
         if ntype == "Shop":
+            # Lord's Parasol (sts2.dll IL): entering MerchantRoom auto-purchases ALL cards/relics/potions/removal for FREE!
+            if player_has_relic(player, "LORDS_PARASOL"):
+                return 210 if not is_lookahead else 140
             # Shop is a 0-damage combat-avoidance floor, Curse purge stop, potion stop, and early deck-power spike!
             safety_bonus = 35 if hp_pct < 0.58 else (18 if hp_pct < 0.70 else 0)
             if rg_map_risks is not None and rg_map_risks["monster"]["lethal_prob"] >= 0.10 and gold >= 50:
@@ -592,6 +595,13 @@ def _get_rest_site_relic_flags(player):
     has_fake_blood_vial = any("FAKE_BLOOD_VIAL" in x for x in r_ids)
     has_royal_poison = any("ROYAL_POISON" in x for x in r_ids)
     has_stone_cracker = any("STONE_CRACKER" in x and "FAKE" not in x for x in r_ids)
+    has_bath_robes = any(
+        isinstance(r, dict)
+        and "BATH_ROBES" in str(r.get("id") or r.get("relic_id") or r.get("name") or "").upper().replace(" ", "_")
+        and not r.get("used_up")
+        and str(r.get("status") or "").lower() != "disabled"
+        for r in relics
+    ) or any("BATH_ROBES" in x for x in r_ids if not any(isinstance(r, dict) and "BATH_ROBES" in str(r.get("id") or r.get("relic_id") or r.get("name") or "").upper().replace(" ", "_") for r in relics))
     return {
         "relic_ids": r_ids,
         "has_tent": has_tent,
@@ -606,6 +616,7 @@ def _get_rest_site_relic_flags(player):
         "has_tea_set": has_tea_set,
         "has_feather": has_feather,
         "has_pantograph": has_pantograph,
+        "has_bath_robes": has_bath_robes,
         "has_blood_vial": has_blood_vial,
         "has_fake_blood_vial": has_fake_blood_vial,
         "has_royal_poison": has_royal_poison,
@@ -651,6 +662,9 @@ def _is_rest_site_boss_ahead(state, current_floor: int) -> bool:
 
 
 def _compute_combat_entry_hp(hp: int, max_hp: int, relic_flags: dict, boss_ahead: bool) -> int:
+    if boss_ahead and relic_flags.get("has_bath_robes"):
+        # sts2.dll BathRobes.cs: BeforeCombatStart in Boss room heals to full MaxHP!
+        return max(1, int(max_hp))
     delta = 0
     if boss_ahead and relic_flags.get("has_pantograph"):
         delta += 25
@@ -1735,6 +1749,15 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
 
     has_delicate_frond = player_has_relic(player, "DELICATE_FROND")
     has_sozu = player_has_relic(player, "SOZU")
+    # Maw Bank (sts2.dll IL): +12 Gold per room until first gold spent in a Shop; protect early in Act 1/2 unless buying S-tier!
+    has_active_maw_bank = any(
+        isinstance(r, dict)
+        and "MAW_BANK" in str(r.get("id") or r.get("relic_id") or r.get("name") or "").upper().replace(" ", "_")
+        and not r.get("used_up")
+        and str(r.get("status") or "").lower() != "disabled"
+        for r in (player.get("relics") or [])
+    )
+    maw_bank_hurdle = 10.0 if (has_active_maw_bank and shop_floor < 30 and hp_pct >= 0.58) else 0.0
     # 1. CRITICAL SURVIVAL POTION FIRST: When at critical HP (<=22 HP or <=35% HP) or moderate HP (<58%) with open slots,
     #    buy any combat-saving / healing / block / scaling potion BEFORE spending gold on cards!
     min_emergency_pot_q = 50 if (hp <= 22 or hp_pct <= 0.35) else (70 if hp_pct < 0.58 else 85)
@@ -1775,10 +1798,10 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     shop_cards_bought = run_history.setdefault("shop_cards_bought_on_floor", {})
     cards_bought_this_floor = shop_cards_bought.get(floor_key, 0)
     # Dynamic card buy threshold: floor goes up with deck size, and if already bought 1 card this shop, only God-tier (>=94) is allowed!
-    min_shop_card_score = (72.0 + max(0, len(deck) - 16) * 2.5) if cards_bought_this_floor == 0 else 94.0
+    min_shop_card_score = (72.0 + max(0, len(deck) - 16) * 2.5 + maw_bank_hurdle) if cards_bought_this_floor == 0 else 94.0
 
     # 3. S-Tier Relics: Core relics (score >= 84) decoupled from card score!
-    if best_relic_score >= 84:
+    if best_relic_score >= (84 + maw_bank_hurdle * 0.5):
         best_relic = scored_relics[0][2]
         res = api_post({"action": "shop_purchase", "index": best_relic["index"]})
         rname = best_relic.get("relic_name") or best_relic.get("name", "Relic")
