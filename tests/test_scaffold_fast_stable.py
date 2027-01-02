@@ -8,6 +8,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import autoplay
 from sts2_auto.core import combat_engine as ce
@@ -58,6 +59,9 @@ def _make_enemy(eid, name, hp, max_hp, dmg=0, block=0, statuses=None, is_minion=
 class TestScaffoldFastStable(unittest.TestCase):
     def setUp(self):
         set_log_options(stream=io.StringIO(), write_files=False)
+        self._crn_patch = patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
+        self._crn_patch.start()
+        self.addCleanup(self._crn_patch.stop)
 
     def test_known_enemy_statuses_include_imbalanced_and_hatch(self):
         self.assertIn("IMBALANCED", me.KNOWN_ENEMY_STATUS_IDS)

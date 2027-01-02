@@ -535,6 +535,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                     last_round = r_num
                     cards_played_this_turn = 0
                     attacks_played_this_turn = 0
+                    last_played_card_id = ""
                 adapted, ent_to_idx = hs.adapt_combat_state(
                     state,
                     _W_HYDRATOR,
@@ -589,6 +590,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                         box["next"] = resp
                         return {"status": "ok"}
                     if act == "end_turn":
+                        last_played_card_id = ""
                         resp = _sim_send(sim, {"cmd": "action", "action": "end_turn"})
                         box["next"] = resp
                         return {"status": "ok"} if resp.get("type") != "error" else {"status": "error", "error": resp.get("message")}
@@ -604,6 +606,7 @@ def _run_one_scenario(sc: Dict[str, Any]) -> Dict[str, Any]:
                     state = box["next"]
                 else:
                     box["act"] = "end_turn"
+                    last_played_card_id = ""
                     state = _sim_send(sim, {"cmd": "action", "action": "end_turn"})
                 if audit_tracker is not None:
                     rp_after = state.get("player") or {}

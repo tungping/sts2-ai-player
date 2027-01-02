@@ -1874,7 +1874,10 @@ def combat_card_select_score(c, state, deck=None, character="", is_to_draw_pile=
         if (cid.startswith("DEFEND_") or cname.replace("+", "").strip() == "Defend") and replay_mult == 1:
             return -200 if unblocked == 0 else 15
         # evaluate_card already includes upgrade (+15) and enchantment bonuses
-        return evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
+        base_td = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)
+        if ctype == "Power" and round_num <= 5:
+            base_td += 20.0
+        return base_td
 
     score = 0.0
     can_afford_now = (c_cost <= energy and s_cost <= stars)
@@ -2783,6 +2786,28 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 for oc in cards
             )
             cur_energy = int(player_st.get("energy", 3) or 0)
+            cur_stars = int(player_st.get("stars", 0) or 0)
+            has_retain_hand = (
+                get_player_status_amount(player_st, "WELL_LAID_PLANS") > 0
+                or get_player_status_amount(player_st, "RETAIN_HAND") > 0
+                or get_player_status_amount(player_st, "EQUILIBRIUM") > 0
+            )
+            has_energy_cheat_in_hand = any(
+                isinstance(oc, dict)
+                and get_card_energy_cost(oc, cur_energy) <= cur_energy
+                and (
+                    str(oc.get("id") or "").upper() in (
+                        "ADRENALINE", "ALIGNMENT", "BIG_BANG", "BLOODLETTING", "BORROWED_TIME",
+                        "BRIGHTEST_FLAME", "BULLET_TIME", "ENLIGHTENMENT", "EXPECT_A_FIGHT",
+                        "FORGOTTEN_RITUAL", "FUEL", "JOY", "LUMINESCE", "NEUROSURGE",
+                        "OFFERING", "PRODUCTION", "SUPERCRITICAL", "THE_EMPEROR", "THE_SUN",
+                        "TURBO", "VENERATE", "WISP",
+                    )
+                    or "gain [" in str(oc.get("description") or "").lower()
+                    or "free to play" in str(oc.get("description") or "").lower()
+                )
+                for oc in cards
+            )
             incoming_now = 0
             for e in (battle.get("enemies") or []):
                 if e.get("hp", 0) > 0:
@@ -2926,6 +2951,16 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                             return 300
                         rescue_val = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect + (60.0 if ctype == "Power" else 0.0)
                         return -1500.0 - rescue_val
+                # 3c. When discarding (no Hex, no Retain Hand, no playable energy/cost cheat in hand),
+                #     a non-Retain card we CANNOT afford this turn goes to the discard pile at EOT anyway!
+                #     Prefer discarding it over playable cards we can actually cast this turn.
+                if is_discard and (not has_hex) and (not has_retain_hand) and (not has_energy_cheat_in_hand):
+                    is_card_retain = ("retain" in cdesc) or any("retain" in k for k in kw_names)
+                    c_ecost = get_card_energy_cost(c, cur_energy)
+                    c_scost = get_card_star_cost(c)
+                    if (not is_card_retain) and (c_ecost > cur_energy or c_scost > cur_stars):
+                        unaff_q = evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False) + replay_protect
+                        return -350.0 + min(120.0, max(-50.0, unaff_q * 0.25))
                 # 4. Protect Replay / Enchanted starter cards so Replay Defend/Strike is NEVER discarded/exhausted as fodder!
                 if cid.startswith("STRIKE_") or cname.replace("+", "").strip() == "Strike":
                     if replay_cnt > 0 or enc_bonus > 0:

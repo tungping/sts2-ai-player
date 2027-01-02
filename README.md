@@ -5,13 +5,13 @@
 - **本地执行引擎**：毫秒级原子词条剥离、实时抽/弃牌堆超几何过牌期望、能量/星能双约束束搜索（Beam Search）与背包斩杀求解、DAG 寻路、局外情报汇总与多步弹窗执行器；并内置零 RNG 透视的 STS2 原生怪物下回合意图分布（`next_turn_forecast`）与无放回抽袋分幕遭遇分布模型（`upcoming_pool_profile`）。
 - **断点协程 CLI（Autopilot & Yield）**：确定性战斗与单行道本地极速推演，高维构筑/残余机制自动以纯 JSON 报文挂起，供外部 AI Agent 按 `.agents/skills/sts2-climb/SKILL.md` 注入标量与战略指令后无缝续跑。
 - **零外部 LLM API 调用**：`sts2_auto` 与 `autoplay.py` 本体不发起任何外部大模型网络请求，仅在本地无第三方依赖运行。
-- **默认开启与可选 ML 边界**：战斗成对重排器 **`crn_reranker`（R30 `r30_et_tau18`：R29 v4 四分量排卡 + R30 v5 双模型 `EndTurn` 门控，仅在 `elite`/`boss` 介入）默认开启**（设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。其余 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`）在 Python 代码中默认 `False`（`strategy_params.json` 不含 ML 开关键）；当前仓库 `sts2_auto/data/` 仅保留 `crn_reranker` 与 `combat_value` 权重，其余 5 套非战斗 ML 权重已移出仓库并自动软降级。其中 `ancient_ranker` R16 存在拾取后 `gold`/`hp_pct` 特征泄漏、`R6` 商店删牌倾向误删 Power，默认严禁接入实机决策。
+- **默认开启与可选 ML 边界**：战斗成对重排器 **`crn_reranker`（R30 `r30_et_tau18`：R29 v4 四分量全房型排卡 `eb_only=False` + R30 v5 双模型 `EndTurn` 门控仅 `elite`/`boss` 介入 `end_turn_gate.eb_only=True`）默认开启**（设 `STS2_CRN_RERANKER_ENABLED=0` 可切回纯 Beam）。其余 6 个离线 ML 辅助头（`risk_gate` / `combat_value` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker`）在 Python 代码中默认 `False`（`strategy_params.json` 不含 ML 开关键）；当前仓库 `sts2_auto/data/` 仅保留 `crn_reranker` 与 `combat_value` 权重，其余 5 套非战斗 ML 权重已移出仓库并自动软降级。其中 `ancient_ranker` R16 存在拾取后 `gold`/`hp_pct` 特征泄漏、`R6` 商店删牌倾向误删 Power，默认严禁接入实机决策。
 
 ---
 
 ## 1. 环境依赖与前置条件
 
-1. **Python 环境**：Python 3.9+（核心引擎仅使用标准库，零硬依赖）。可选安装 `numpy`（或在项目根目录创建带 `numpy` 的 `.venv`）可将精英/Boss 战默认 R30 神经网络重排器提速约 `~10×`（`~1.3s → ~0.13s/步`）；当当前 `python3` 缺少 `numpy` 且存在 `.venv` 时，`autoplay.py` 会在进入战斗 CLI 时自动切换至 `.venv` 运行（设 `STS2_NO_VENV_REEXEC=1` 可关闭）。
+1. **Python 环境**：Python 3.9+（核心引擎仅使用标准库，零硬依赖）。可选安装 `numpy`（或在项目根目录创建带 `numpy` 的 `.venv`）可将全房型默认 R30 神经网络重排器提速约 `~10×`（`~1.3s → ~0.13s/步`，普通怪约 `~40ms/步`）；当当前 `python3` 缺少 `numpy` 且存在 `.venv` 时，`autoplay.py` 会在进入战斗 CLI 时自动切换至 `.venv` 运行（设 `STS2_NO_VENV_REEXEC=1` 可关闭）。
 2. **游戏与模组**：
    - 启动《杀戮尖塔 2》（macOS Steam 版，当前支持基线 `v0.115.0`），并加载 **STS2 MCP Mod**（`STS2_MCP.dll`）。
    - 游戏启动后会在本地监听单人模式、档案与百科 REST API：
@@ -199,18 +199,19 @@ python3 -u autoplay.py 10
 
 | 模块 | 默认状态 | 权重文件状态 | 备注 |
 | --- | :---: | :---: | --- |
-| `crn_reranker`（R30 `r30_et_tau18`：R29 v4 排卡 + v5 `EndTurn` 门控） | **开启** | 在库（`crn_reranker_v0.115.0.json.gz`，`29.20 MB` / `27.84 MiB`，无损解压 `80.12 MB`） | 排卡复用 `R29 v4` 四分量零偏移；门控叠加 `v5 d96_L4 (0.4) + v5 d128_L4 (0.6)`（`zero_beam=True, mode="score", tau=1.8, eb_only=True, top_k=10`；`319.9 ms/act`）；冻结 `1,080` OOS **`774/1080 (71.67%, 29.60)`** / `379` **`305/379 (80.47%, 24.33)`** / `1,459` **`1,079/1,459 (73.95%, 28.23)`**、`vs SpireNet v2.2 -45w`；gz SHA-256 `a7bc548f...e4da` / 原 JSON SHA-256 `7a19b099...df4`（回退 R29：`1bcee738...d4c`） |
+| `crn_reranker`（R30 `r30_et_tau18`：全房型排卡 + E/B `EndTurn` 门控） | **开启** | 在库（`crn_reranker_v0.115.0.json.gz`，`29.20 MB` / `27.84 MiB`，无损解压 `80.12 MB`） | 排卡复用 `R29 v4` 四分量（`eb_only=False` 全房型启用）；门控叠加 `v5 d96_L4 (0.4) + v5 d128_L4 (0.6)`（`zero_beam=True, mode="score", tau=1.8, end_turn_gate.eb_only=True, top_k=10`）；配手术式多怪 Knapsack 延后（`STS2_DEFER_PARTIAL_KNAPSACK=1`）、多阶段复活护栏（`STS2_PREEMPT_RESPAWN_GUARD=1`）与 STS2 `v0.115.0` 全量选牌对齐（`STS2_CARD_SELECT_V2=1`），冻结 `1,080` OOS **`795/1080 (73.61%, 27.93)`** / `379` 盲测 **`310/379 (81.79%, 23.23)`** / `1,459` 唯一 **`1,105/1,459 (75.74%, 26.71)`**（普通怪 **`524/524 = 100.0%`**, `loss=8.71`；相对 `dac3add` 基线 **`+26w [43W/17L], ΔHP=-1.36, t=-5.46`**；纯净 `n=1,052` 较 `SpireNet v2.2` 仅 **`-16w (-1.52 pp)`**）；gz SHA-256 `bd6b5c13...f1c1` / JSON SHA-256 `f237b92e...e2ae` |
 | `combat_value`（6 职业 67 维） | 关闭 | 在库（`combat_value_v0.115.0_*.json`） | 仅 `STS2_COMBAT_VALUE_ENABLED=1` 启用 |
 | `risk_gate` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker` | 关闭 | 已移出仓库 | 缺失时自动软降级省略对应字段 |
 
   - **`schema v4`（`crn_pairwise_set_attn_v4`）状态**：已作为排卡主干保留（`CTX=98, HAND=92, PILE=77, ENEMY=47, ACT=42`）。
-  - **`schema v5`（`crn_pairwise_set_attn_v5` + `end_turn_gate`）状态**：已完成 Colab `L4` 全 `25` 分片 `3` 种子训练（`371,475` `S1+ET` 行、`18,008` `EndTurn` top-1 行）与冻结 `1,080`+`379` 仲裁并晋升为默认（`r30_et_tau18`：`+7w [9W/2L, t=+2.11]` vs `R29 v4`、`6/6` 职业零倒退、`NO_POT(1080) 6W/0L`、`elite 5W/0L`；已通过无损 `.json.gz` 瘦身至 `29.20 MB` / `27.84 MiB`，加载器兼容 `.json` 与 `.json.gz`；权衡：推理 `319.9 ms/act`；回退 `R29 v4`：`git checkout 2a17683 -- sts2_auto/data/crn_reranker_v0.115.0.json` 并设 `STS2_CRN_RERANKER_PATH=sts2_auto/data/crn_reranker_v0.115.0.json`）。
+  - **`schema v5`（`crn_pairwise_set_attn_v5` + `end_turn_gate`）状态**：已完成 Colab `L4` 全 `25` 分片 `3` 种子训练（`371,475` `S1+ET` 行、`18,008` `EndTurn` top-1 行）与冻结 `1,459` 仲裁并晋升为默认；随后开启全房型排卡（`eb_only=False` + `end_turn_gate.eb_only=True`），叠加手术式多怪 Knapsack 延后（`STS2_DEFER_PARTIAL_KNAPSACK=1`）、多阶段复活/分裂防伪斩杀护栏与 STS2 `v0.115.0` 全量选牌对齐，使 `1,459` 场战绩由 `1,079 (73.95%, 28.07)` 跃升至 **`1,105 (75.74%, 26.71)`（`+26w, t=-5.46`）**，全 `524` 场普通怪达成 **`100.0%` 零败绩**，与 `SpireNet v2.2` 纯净差距收窄至 **`-16w (-1.52 pp)`**。
   - **实机对齐与安全护栏（`b202fd2` / `4225720` 及审计修复）**：`combat_engine.py` 透传 `is_upgraded` 至 CRN 候选、常驻 `SLOW`/`HARVEST`/`ARTIFACT`/`CONQUEROR → SOVEREIGN_BLADE`（全 `plan_steps` 检查）护栏、补齐 `Luminesce` 净正回能/造牌入手/目标状态/`Thorns`/AoE 等待、修复 `SlowPower` `DisplayAmount=0` 与收紧普通战 `Snecko Oil`/`Stable Serum` 门控；`crn_set_attn.py` 对 `v2`–`v4` 启用 `[-50, 50]` 防爆限幅、`SLOW` 存在性判定与 `calculateddamage`/`calculatedblock == 0` 显式判空。
   - **常用环境变量参考**：
 
 | 分类 | 变量 | 默认 | 说明 |
 | --- | --- | :---: | --- |
-| CRN 重排 | `STS2_CRN_RERANKER_ENABLED` / `STS2_CRN_RERANKER_PATH` / `STS2_CRN_RERANKER_ELITE_BOSS_ONLY` / `STS2_CRN_FA_ROLLOUT` | `1` / 默认 JSON / `0` / `0` | 开关默认 R30 v5、指定权重、限 E/B、可选 rollout |
+| CRN 重排 | `STS2_CRN_RERANKER_ENABLED` / `STS2_CRN_RERANKER_PATH` / `STS2_CRN_RERANKER_ELITE_BOSS_ONLY` / `STS2_CRN_FA_ROLLOUT` | `1` / 默认 `.json.gz` / `0` / `0` | 开关默认 R30 v5、指定权重、强制仅限 E/B、可选 rollout |
+| 战斗护栏与选牌 | `STS2_DEFER_PARTIAL_KNAPSACK` / `STS2_PREEMPT_RESPAWN_GUARD` / `STS2_CARD_SELECT_V2` | `1` / `1` / `1` | 手术式多怪 Knapsack 延后（`0`/`1`/`2`）、复活/分裂防伪终结抢占、STS2 `v0.115.0` 全量上下文选牌 |
 | Beam 实验开关 | `STS2_BEAM_ENRAGE_SCALING` / `STS2_BEAM_WITHERING_PRESENCE` / `STS2_BEAM_VITAL_SPARK_PENALTY` | `0` / `0` / `0` | 默认关闭；用于 A/B 验证 Boss/精英反过牌惩罚（`TEST_SUBJECT` / `AEONGLASS` / `INFESTED_PRISMS`） |
 | 可选 ML 头 | `STS2_COMBAT_VALUE_ENABLED`（及 `BLEND_WEIGHT`/`DEATH_WEIGHT`/`UNBLK_WEIGHT`/`HORIZON_MIN_HP`/`ROOM_SCOPE`）、`STS2_RISK_GATE_ENABLED`、`STS2_SYNERGY_HEAD_ENABLED`/`STS2_SYNERGY_SCALE`、`STS2_ADV_HEAD_ENABLED`/`STS2_ADV_CHARS`/`STS2_ADV_MIN_FLOOR`/`STS2_ADV_MODEL_PATH`/`STS2_ADV_SCALE`、`STS2_DRAFT_RANKER_ENABLED`/`STS2_DRAFT_RANKER_SCHEDULE`/`STS2_DRAFT_RANKER_ALPHA`、`STS2_ANCIENT_RANKER_ENABLED`/`STS2_ANCIENT_RANKER_ALPHA` | 均关闭 | 仅外部挂载对应权重时生效 |
 | 运行与测试 | `STS2_AI_MODEL`、`STS2_GAME_VERSION`、`STS2_STEAM_PATH`、`STS2_SESSION_CACHE_PATH`、`STS2_TELEMETRY_ENABLED`/`DIR`、`STS2_LOG_WRITE_FILES`、`STS2_DOTNET_BIN`、`STS2_STRATEGY_PARAMS_PATH`/`STS2_PARAMS_DIR`/`STS2_SHARED_KNOWLEDGE_PATH`/`STS2_TEST_ISOLATION` | 自动探测 | 模型/版本覆盖与测试路径隔离 |
@@ -223,7 +224,7 @@ python3 tests/sts1_compliance.py
 python3 -m unittest discover -s tests
 ```
 
-全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~10s`（729 项）且不污染工作区文件。
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~9s`（769 项）且不污染工作区文件。
 
 ---
 

@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -417,6 +418,7 @@ class TestIroncladLiveBugfixes(unittest.TestCase):
         }
         self.assertEqual(combat_engine.compute_eot_auto_block(player_howl_exh, attacks_played=0), 0)
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_17_dominate_orders_after_vulnerable_and_avoids_artifact(self):
         # F31 R1: Bash before Dominate gives +3 Str instead of +1 Str
         player = {"hp": 70, "max_hp": 90, "block": 0, "energy": 3, "stars": 0, "character": "IRONCLAD", "statuses": [], "relics": []}

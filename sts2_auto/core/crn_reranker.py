@@ -1027,6 +1027,7 @@ class CrnPairwiseBlendReranker:
                 "zero_beam": bool(raw_et_gate.get("zero_beam", True)),
                 "card_skip_indices": set(int(i) for i in (raw_et_gate.get("card_skip_indices") or [])),
                 "mode": str(raw_et_gate.get("mode") or "score"),
+                "eb_only": bool(raw_et_gate.get("eb_only", False)),
             }
             if self.end_turn_gate["card_skip_indices"]:
                 self.card_component_indices = [i for i in range(len(self.models)) if i not in self.end_turn_gate["card_skip_indices"]]
@@ -1122,7 +1123,11 @@ class CrnPairwiseBlendReranker:
                         bk = k
                 best_card_orig_k = card_indices[bk]
                 best_card_pred = 0.0 if bk == 0 else bp
-            if et_indices and isinstance(obs_state, dict):
+            if (
+                et_indices
+                and isinstance(obs_state, dict)
+                and not (self.end_turn_gate.get("eb_only") and str(room_type or "").lower() not in ("elite", "boss"))
+            ):
                 et_orig_k = et_indices[0]
                 et_cd = candidates[et_orig_k]
                 if int(et_cd.get("est_unblk") or 0) < max(1, int(hp_before)):

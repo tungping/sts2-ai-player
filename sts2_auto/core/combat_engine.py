@@ -12136,7 +12136,7 @@ def _beam_search_best_turn_action_impl(
                                 _rr_flipped = False
                                 _rr_idx = 0
                                 _rr_vetoed_by = "slow"
-                    # Deterministic Harvest Exhaust hold guard (FEED / THE_HUNT fatal meta-reward invisible to CRN)
+                    # Deterministic Harvest Exhaust hold & stall guard (FEED / THE_HUNT / HAND_OF_GREED meta-reward invisible to CRN)
                     if _rr_flipped:
                         _c0_nd = _rr_nodes[0]
                         _ck_nd = _rr_nodes[_rr_idx]
@@ -12148,6 +12148,13 @@ def _beam_search_best_turn_action_impl(
                                 _rr_flipped = False
                                 _rr_idx = 0
                                 _rr_vetoed_by = "harvest"
+                            elif harvest_ctx.get("active") and can_zero_dmg_stall:
+                                _c0_nmk = sum(1 for _en in (_c0_nd.get("enemies") or []) if not _en.get("is_minion") and int(_en.get("hp") or 0) <= 0)
+                                _ck_nmk = sum(1 for _en in (_ck_nd.get("enemies") or []) if not _en.get("is_minion") and int(_en.get("hp") or 0) <= 0)
+                                if _ck_nmk > _c0_nmk:
+                                    _rr_flipped = False
+                                    _rr_idx = 0
+                                    _rr_vetoed_by = "harvest_stall"
                     # Deterministic Artifact strip ordering guard (same multiset, keep non-Weak/Vuln strip ahead of Weak/Vuln)
                     if _rr_flipped:
                         _art_ids = {
@@ -12426,6 +12433,99 @@ def _handle_combat_stage1_accelerators(
     return False
 
 
+_PARTIAL_KNAPSACK_ACCEL_IDS = frozenset({
+    "APOTHEOSIS", "ARMAMENTS", "SEEK", "OMNISCIENCE", "ADRENALINE",
+    "OFFERING", "MASTER_OF_STRATEGY", "SCRAWL", "CALCULATED_GAMBLE",
+})
+_PARTIAL_KNAPSACK_HAND_LOSS_IDS = frozenset({
+    "HIDDEN_DAGGERS", "SURVIVOR", "STORM_OF_STEEL", "FIEND_FIRE",
+    "SECOND_WIND", "BURNING_PACT", "TRUE_GRIT", "CONCENTRATE",
+})
+
+
+def _should_defer_partial_knapsack_to_beam(
+    *,
+    target_enemy: Dict[str, Any],
+    lethal_card: Optional[Dict[str, Any]],
+    hand: List[Dict[str, Any]],
+    energy: int,
+    effective_block: int,
+    hand_status_dmg: int,
+    alive_enemies: List[Dict[str, Any]],
+    enemy_threats: Dict[str, int],
+    is_minion_fn: Any,
+    enemy_will_die_before_attack_fn: Any = None,
+    mode_override: Optional[int] = None,
+) -> bool:
+    """Decide whether a single-target Knapsack Lethal should defer to Beam Search + CRN.
+
+    Never defers when killing `target_enemy` ends combat outright (no surviving non-minion
+    enemies and target neither splits nor respawns). When other enemies survive:
+      mode 0: legacy (never defer)
+      mode 1: surgical (defer on playable hand/deck accelerators like Apotheosis, discard-cost
+              lethal cards like Hidden Daggers, or surviving unblocked damage with playable Block/AoE)
+      mode 2: full multi-enemy deferral (always defer unless killing target ends combat)
+    """
+    if not target_enemy:
+        return False
+    raw_mode = mode_override if mode_override is not None else os.environ.get("STS2_DEFER_PARTIAL_KNAPSACK", "1")
+    try:
+        mode = int(raw_mode)
+    except (TypeError, ValueError):
+        mode = 0
+
+    splits_or_respawns = (
+        monster_engine.does_enemy_split_on_death(target_enemy)
+        or monster_engine.does_enemy_respawn_on_death(target_enemy)
+    )
+    if splits_or_respawns and os.environ.get("STS2_PREEMPT_RESPAWN_GUARD", "1") != "0":
+        return True
+    if mode <= 0:
+        return False
+
+    def _will_die(e: Dict[str, Any]) -> bool:
+        return bool(enemy_will_die_before_attack_fn(e)) if enemy_will_die_before_attack_fn else False
+
+    tid = target_enemy.get("entity_id")
+    other_live = [
+        oe for oe in (alive_enemies or ())
+        if oe.get("entity_id") != tid and not _will_die(oe) and not is_enemy_dying_or_untargetable(oe)
+    ]
+    if is_minion_fn(target_enemy):
+        combat_ends_on_kill = (len(other_live) == 0)
+    else:
+        other_live_leaders = [oe for oe in other_live if not is_minion_fn(oe)]
+        combat_ends_on_kill = (len(other_live_leaders) == 0) and (not splits_or_respawns)
+    if combat_ends_on_kill:
+        return False
+
+    if mode >= 2:
+        return True
+
+    lc_id = _norm_card_id(lethal_card.get("id")) if isinstance(lethal_card, dict) else ""
+    lc_desc = str((lethal_card or {}).get("description") or "").lower()
+    if lc_id in _PARTIAL_KNAPSACK_HAND_LOSS_IDS or "discard " in lc_desc:
+        return True
+    for c in (hand or ()):
+        if not isinstance(c, dict) or not c.get("can_play"):
+            continue
+        cid_c = _norm_card_id(c.get("id"))
+        if cid_c in _PARTIAL_KNAPSACK_ACCEL_IDS and get_card_energy_cost(c, energy) <= energy:
+            return True
+    other_dmg = sum(int(enemy_threats.get(oe.get("entity_id"), 0) or 0) for oe in other_live)
+    other_unblk = max(0, other_dmg + int(hand_status_dmg or 0) - int(effective_block or 0))
+    if other_unblk > 0:
+        for c in (hand or ()):
+            if not isinstance(c, dict) or not c.get("can_play"):
+                continue
+            if get_card_energy_cost(c, energy) > energy:
+                continue
+            desc_c = str(c.get("description") or "").lower()
+            if is_block_card(c) or c.get("target_type") == "AllEnemies" or "all enemies" in desc_c:
+                return True
+    return False
+
+
 def _handle_combat_stage2_knapsack(
     can_attack: bool,
     is_lethal_primary: bool,
@@ -12454,6 +12554,8 @@ def _handle_combat_stage2_knapsack(
     enemy_already_doomed_post_attack_fn: Any = None,
     max_cards_to_play: Optional[int] = None,
     battle: Optional[Dict[str, Any]] = None,
+    effective_block: int = 0,
+    hand_status_dmg: int = 0,
 ) -> Tuple[bool, bool, bool, Optional[Dict[str, Any]], int]:
     harvest_suppressed_kill = False
 
@@ -12490,10 +12592,22 @@ def _handle_combat_stage2_knapsack(
             harvest_suppressed_kill = True
 
     if can_attack and is_lethal_primary and lethal_card_primary and not skip_non_harvest_preempt:
-        target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
-        log_fn(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}, Energy {energy}) ***")
-        if play_card_safely_fn(lethal_card_primary, target_id):
-            return True, harvest_suppressed_kill, is_lethal_primary, lethal_card_primary, lethal_dmg_primary
+        if not _should_defer_partial_knapsack_to_beam(
+            target_enemy=attack_target,
+            lethal_card=lethal_card_primary,
+            hand=hand,
+            energy=energy,
+            effective_block=effective_block,
+            hand_status_dmg=hand_status_dmg,
+            alive_enemies=alive_enemies,
+            enemy_threats=enemy_threats,
+            is_minion_fn=is_minion_enemy,
+            enemy_will_die_before_attack_fn=enemy_will_die_before_attack_fn,
+        ):
+            target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
+            log_fn(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}, Energy {energy}) ***")
+            if play_card_safely_fn(lethal_card_primary, target_id):
+                return True, harvest_suppressed_kill, is_lethal_primary, lethal_card_primary, lethal_dmg_primary
 
     for other_e in alive_non_thorns:
         other_id = other_e.get("entity_id")
@@ -12532,6 +12646,19 @@ def _handle_combat_stage2_knapsack(
                 # 仅 0 费 0 星 低伤单卡 (dmg <= 8) 顺手点破才允许，否则跳过，集火 Fogmog 本体！
                 if not (get_card_energy_cost(lethal_card_sec, energy) == 0 and get_card_star_cost(lethal_card_sec) == 0 and lethal_dmg_sec <= 8):
                     continue
+            if _should_defer_partial_knapsack_to_beam(
+                target_enemy=other_e,
+                lethal_card=lethal_card_sec,
+                hand=hand,
+                energy=energy,
+                effective_block=effective_block,
+                hand_status_dmg=hand_status_dmg,
+                alive_enemies=alive_enemies,
+                enemy_threats=enemy_threats,
+                is_minion_fn=is_minion_enemy,
+                enemy_will_die_before_attack_fn=enemy_will_die_before_attack_fn,
+            ):
+                continue
             other_ehp = other_e.get("hp", 0) + other_e.get("block", 0)
             log_fn(f"*** KNAPSACK LETHAL on secondary {other_e.get('name')} (EHP {other_ehp} <= Constrained Dmg {lethal_dmg_sec}) ***")
             if play_card_safely_fn(lethal_card_sec, other_id):
@@ -13469,7 +13596,25 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         and _norm_card_id(lethal_card_primary.get("id")) not in _HARVEST_CARD_IDS
     )
     _harvest_suppressed_kill = bool(can_attack and is_lethal_primary and _skip_non_harvest_preempt)
-    if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt:
+    _defer_primary_knap = bool(
+        can_attack
+        and is_lethal_primary
+        and lethal_card_primary
+        and not _skip_non_harvest_preempt
+        and _should_defer_partial_knapsack_to_beam(
+            target_enemy=attack_target,
+            lethal_card=lethal_card_primary,
+            hand=hand,
+            energy=energy,
+            effective_block=effective_block,
+            hand_status_dmg=hand_status_dmg,
+            alive_enemies=alive_enemies,
+            enemy_threats=enemy_threats,
+            is_minion_fn=is_minion_enemy,
+            enemy_will_die_before_attack_fn=enemy_will_die_before_attack,
+        )
+    )
+    if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt and not _defer_primary_knap:
         if len(alive_enemies) == 1 and player_has_relic(player, "DELICATE_FROND"):
             _fl_num = int(state.get("floor") or (state.get("run") or {}).get("floor") or run_history.get("floor", 1) or 1)
             _act_num_l = int(state.get("act") or (state.get("run") or {}).get("act") or run_history.get("act") or 0)
@@ -13487,7 +13632,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
                             if _should_sleep:
                                 time.sleep(0.4)
                             return
-    if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt:
+    if can_attack and is_lethal_primary and lethal_card_primary and not _skip_non_harvest_preempt and not _defer_primary_knap:
         target_ehp = attack_target.get("hp", 0) + attack_target.get("block", 0)
         _passive_note = " incl. passive/poison" if int(lethal_dmg_primary or 0) < int(target_ehp or 0) else ""
         log(f"*** KNAPSACK LETHAL on {attack_target.get('name')} (EHP {target_ehp} <= Constrained Dmg {lethal_dmg_primary}{_passive_note}, Energy {energy}) ***")
@@ -13548,6 +13693,8 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         enemy_already_doomed_post_attack_fn=enemy_already_doomed_post_attack,
         max_cards_to_play=_rem_card_plays,
         battle=battle,
+        effective_block=effective_block,
+        hand_status_dmg=hand_status_dmg,
     )
     if _s2_h_supp:
         _harvest_suppressed_kill = True

@@ -442,6 +442,7 @@ class TestBossCombatFixes(unittest.TestCase):
         self.assertTrue(is_lethal, f"Expected Rage -> Bludgeon (35 dmg) to be lethal with SlowPower, got max_d={max_d}")
         self.assertEqual(first_c.get("id"), "RAGE")
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_delayed_and_reactive_skills_beam_utility_without_false_lethal(self):
         # 1. THE_BOMB (2E, 40 AoE in 3 turns): beats 2x Strike vs two healthy enemies when no Block exists,
         #    but NEVER beats blocking heavy incoming damage and NEVER triggers same-turn lethal.

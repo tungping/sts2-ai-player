@@ -66,18 +66,21 @@ DEFAULT_HEADLESS_DEBUG_DLL = os.path.join(
     "Sts2Headless.dll",
 )
 
-# Silent & shared in-combat hand-discard card IDs (for card_select intent disambiguation)
+# STS2 v0.115.0 exhaustive in-combat card_select trigger sets (verified against catalog_v0.115.0.json)
 _DISCARD_TRIGGER_CARDS = frozenset({
     "SURVIVOR",
     "PREPARED",
     "ACROBATICS",
     "DAGGER_THROW",
+    "HIDDEN_DAGGERS",
+    "THE_HERMIT",
     "TOOLS_OF_THE_TRADE",
-    "CALCULATED_GAMBLE",
     "GAMBLING_CHIP",
+    "GAMBLERS_BREW",
 })
 
 _RETAIN_TRIGGER_CARDS = frozenset({
+    "SNAP",
     "WELL_LAID_PLANS",
     "EQUILIBRIUM",
 })
@@ -86,20 +89,91 @@ _EXHAUST_TRIGGER_CARDS = frozenset({
     "TRUE_GRIT",
     "BURNING_PACT",
     "PURITY",
-    "SECOND_WIND",
     "CLEANSE",
+    "BRAND",
+    "SCAVENGE",
+    "TYRANNY",
+    "TOASTY_MITTENS",
+    "ASHWATER",
 })
 
 _TRANSFORM_TRIGGER_CARDS = frozenset({
     "BEGONE",
+    "FLORESCENCE",
+    "GUARDS",
+    "CHARGE",
+    "SEANCE",
+    "ENTROPY",
 })
 
-_TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
-    "HEADBUTT",
-    "HOLOGRAM",
+_UPGRADE_IN_HAND_TRIGGER_CARDS = frozenset({
+    "ARMAMENTS",
+})
+
+_REPLAY_ENCHANT_IN_HAND_TRIGGER_CARDS = frozenset({
+    "TRANSFIGURE",
+})
+
+_COPY_OR_REPLAY_IN_HAND_TRIGGER_CARDS = frozenset({
+    "NIGHTMARE",
+    "DECISIONS_DECISIONS",
+    "DUAL_WIELD",
+    "HEIRLOOM_HAMMER",
+})
+
+_HAND_TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
     "PHOTON_CUT",
+    "GLIMMER",
     "THINKING_AHEAD",
 })
+
+# Discard/Draw pile -> next turn (top of draw pile or next-turn hand).
+# NOTE: HOLOGRAM puts the card into your HAND (this turn), NOT the draw pile!
+_DISCARD_TO_DRAW_PILE_TRIGGER_CARDS = frozenset({
+    "HEADBUTT",
+    "COSMIC_INDIFFERENCE",
+    "WAH_KI",
+    "FOREGONE_CONCLUSION",
+})
+
+_TO_DRAW_PILE_TRIGGER_CARDS = _DISCARD_TO_DRAW_PILE_TRIGGER_CARDS | _HAND_TO_DRAW_PILE_TRIGGER_CARDS
+
+_FREE_PLAY_DISCOVER_TRIGGER_CARDS = frozenset({
+    "ABUNDANCE",
+    "DISCOVERY",
+    "SPLASH",
+    "ATTACK_POTION",
+    "SKILL_POTION",
+    "POWER_POTION",
+    "COLORLESS_POTION",
+    "LIQUID_MEMORIES",
+})
+
+_POSITIVE_HAND_SELECT_TRIGGERS = (
+    _RETAIN_TRIGGER_CARDS
+    | _UPGRADE_IN_HAND_TRIGGER_CARDS
+    | _REPLAY_ENCHANT_IN_HAND_TRIGGER_CARDS
+    | _COPY_OR_REPLAY_IN_HAND_TRIGGER_CARDS
+    | _HAND_TO_DRAW_PILE_TRIGGER_CARDS
+    | _TO_DRAW_PILE_TRIGGER_CARDS
+    | _FREE_PLAY_DISCOVER_TRIGGER_CARDS
+    | frozenset({
+        "HOLOGRAM",
+        "GRAVEBLAST",
+        "DREDGE",
+        "NEOWS_FURY",
+        "WISH",
+        "LOCKED_IN",
+        "SECRET_TECHNIQUE",
+        "SECRET_WEAPON",
+        "SEEKER_STRIKE",
+        "KI_CHANT",
+        "QUASAR",
+        "STRATAGEM",
+        "TOOLBOX",
+        "DROPLET_OF_PRECOGNITION",
+    })
+)
 
 _SLY_OR_DISCARD_PAYOFF_IDS = frozenset({
     "REFLEX",
@@ -1256,7 +1330,19 @@ def choose_card_select_indices(
     # 3. In-Combat Card Selection
     if in_combat:
         import sts2_auto.state as sts_state
-        from sts2_auto.core.combat_engine import get_enemy_status_amount
+        from sts2_auto.core.combat_engine import (
+            get_card_energy_cost,
+            get_card_star_cost,
+            get_enemy_status_amount,
+            get_player_status_amount,
+            is_block_card,
+        )
+        from sts2_auto.core.draft_engine import (
+            get_card_enchantment_bonus,
+            get_card_replay_count,
+        )
+
+        use_v2 = os.environ.get("STS2_CARD_SELECT_V2", "1") != "0"
 
         # 3a. Free-cost selection (Touch of Insanity / Liquid Memories / etc.): pick highest-cost impactful card!
         if sts_state.run_history.pop("pending_combat_free_select", False):
@@ -1285,8 +1371,63 @@ def choose_card_select_indices(
         hand_overlap = sum(1 for cid in cand_ids if cid in last_hand_ids)
         looks_like_hand = bool(last_hand_ids) and hand_overlap >= max(1, len(cand_ids) // 2) and len(cand_ids) <= max(10, len(last_hand_ids))
 
+        # Build an accurate post-play combat state (deducting the trigger card's energy/star cost
+        # and applying live HP/Block from `raw_resp["player"]`) so Hologram/Discard/Hand-to-Draw
+        # see true remaining resources instead of stale pre-play energy!
+        _lc_state = last_combat_adapted_state or {}
+        _lc_player = dict(_lc_state.get("player") or player or {})
+        _lc_battle = dict(_lc_state.get("battle") or {})
+        _lc_enemies = _lc_battle.get("enemies") or []
+        _raw_p = raw_resp.get("player") or {}
+        if _raw_p.get("block") is not None:
+            _lc_player["block"] = int(_raw_p.get("block") or 0)
+        if _raw_p.get("hp") is not None:
+            _lc_player["hp"] = int(_raw_p.get("hp") or 0)
+        _pre_energy = int(_lc_player.get("energy") if _lc_player.get("energy") is not None else 3)
+        _pre_stars = int(_lc_player.get("stars") if _lc_player.get("stars") is not None else 0)
+        _rem_energy = _pre_energy
+        _rem_stars = _pre_stars
+        _post_hand = list(_lc_player.get("hand") or [])
+        if use_v2 and trig and _post_hand:
+            _match_idx = None
+            for _hi, _hc in enumerate(_post_hand):
+                if isinstance(_hc, dict) and norm_id(_hc.get("id")) == trig:
+                    _match_idx = _hi
+                    if _hc.get("can_play"):
+                        break
+            if _match_idx is not None:
+                _played_c = _post_hand.pop(_match_idx)
+                _p_ec = get_card_energy_cost(_played_c, _pre_energy)
+                _p_sc = get_card_star_cost(_played_c)
+                _rem_energy = max(0, _pre_energy - max(0, int(_p_ec)))
+                _rem_stars = max(0, _pre_stars - max(0, int(_p_sc)))
+        if use_v2:
+            _lc_player["energy"] = _rem_energy
+            _lc_player["stars"] = _rem_stars
+            _lc_player["hand"] = _post_hand
+
+        # Incoming damage & live unblocked calculation
+        _incoming_now = 0
+        for _e in _lc_enemies:
+            if int(_e.get("hp") or 0) > 0:
+                if _e.get("threat") is not None:
+                    _incoming_now += int(_e.get("threat") or 0)
+                else:
+                    for _intent in (_e.get("intents") or []):
+                        _itype = str(_intent.get("type") or "").lower()
+                        _lbl = str(_intent.get("label") or "").strip()
+                        if ("attack" in _itype or "blow" in _itype) and any(ch.isdigit() for ch in _lbl):
+                            _mx = re.match(r"^(\d+)\s*[xX×]\s*(\d+)", _lbl)
+                            if _mx:
+                                _incoming_now += int(_mx.group(1)) * int(_mx.group(2))
+                            else:
+                                _mn = re.match(r"^(\d+)\b", _lbl)
+                                _incoming_now += int(_mn.group(1)) if _mn else 6
+        _live_block = int(_lc_player.get("block") or 0)
+        _live_unblocked = max(0, _incoming_now - _live_block)
+        _live_hp = int(_lc_player.get("hp") or 50)
+
         # Check live enemy Sandpit so Frantic Escape is NEVER discarded during The Insatiable!
-        _lc_enemies = ((last_combat_adapted_state or {}).get("battle") or {}).get("enemies") or []
         min_sandpit = min(
             (
                 get_enemy_status_amount(e, "SANDPIT")
@@ -1295,22 +1436,143 @@ def choose_card_select_indices(
             ),
             default=0,
         )
+        _has_hex = (
+            get_player_status_amount(_lc_player, "HEX") > 0
+            or any(
+                int(e.get("hp") or 0) > 0 and get_enemy_status_amount(e, "HEX") > 0
+                for e in _lc_enemies
+            )
+        )
+        _has_retain_hand = (
+            get_player_status_amount(_lc_player, "WELL_LAID_PLANS") > 0
+            or get_player_status_amount(_lc_player, "RETAIN_HAND") > 0
+            or get_player_status_amount(_lc_player, "EQUILIBRIUM") > 0
+        )
+        _player_relic_ids = {
+            norm_id(r.get("id") if isinstance(r, dict) else r)
+            for r in ((_raw_p.get("relics") or []) + (_lc_player.get("relics") or []))
+        }
+
+        # Start-of-turn / passive trigger disambiguation when trig == ""
+        _sot_intent = ""
+        if use_v2 and not trig:
+            if min_sel == 0 and max_sel >= len(cards) and ("GAMBLING_CHIP" in _player_relic_ids or looks_like_hand):
+                _sot_intent = "discard"
+            elif len(cards) == 3 and (not looks_like_hand) and ("TOOLBOX" in _player_relic_ids):
+                _sot_intent = "discover"
+            elif get_player_status_amount(_lc_player, "TOOLS_OF_THE_TRADE") > 0 and min_sel == 1 and max_sel == 1:
+                _sot_intent = "discard"
+            elif (
+                (get_player_status_amount(_lc_player, "TYRANNY") > 0 or "TOASTY_MITTENS" in _player_relic_ids)
+                and min_sel == 1 and max_sel == 1
+            ):
+                _sot_intent = "exhaust"
+            elif get_player_status_amount(_lc_player, "ENTROPY") > 0 and min_sel == 1 and max_sel == 1:
+                _sot_intent = "transform"
+
+        cs_state = {"player": _lc_player, "battle": _lc_battle, "unblocked": _live_unblocked} if use_v2 else (last_combat_adapted_state or {"player": player, "battle": {}})
+
+        if use_v2 and trig in _UPGRADE_IN_HAND_TRIGGER_CARDS:
+            def _upg_hand_score(c: Dict[str, Any]) -> Tuple[int, float]:
+                if is_status_or_curse_id(c["id"], c.get("type", "")):
+                    return (-1, -1000.0)
+                can_u = 1 if is_card_upgradable(c) else 0
+                sc = float(evaluate_card_upgrade(c, deck=deck, character=character))
+                if get_card_energy_cost(c, _rem_energy) <= _rem_energy and get_card_star_cost(c) <= _rem_stars:
+                    sc += 15.0
+                return (can_u, sc)
+
+            scored = sorted(cards, key=_upg_hand_score, reverse=True)
+            k = max(min_sel, min(max_sel, 1))
+            return "select_cards", [int(c["index"]) for c in scored[:k]]
+
+        if use_v2 and trig in _REPLAY_ENCHANT_IN_HAND_TRIGGER_CARDS:
+            def _transfigure_score(c: Dict[str, Any]) -> float:
+                cid = c["id"]
+                ctype = str(c.get("type") or "")
+                if is_status_or_curse_id(cid, ctype) or ctype == "Power":
+                    return -5000.0
+                base = float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                if cid.startswith("STRIKE_") or cid.startswith("DEFEND_"):
+                    base -= 45.0
+                c_ec = get_card_energy_cost(c, _rem_energy)
+                # Transfigure adds +1 Energy cost: strongly prefer 0-1 cost high-impact cards
+                if c_ec <= 0:
+                    base += 35.0
+                elif c_ec == 1:
+                    base += 15.0
+                elif c_ec >= 3:
+                    base -= 40.0
+                return base
+
+            scored = sorted(cards, key=_transfigure_score, reverse=True)
+            k = max(min_sel, min(max_sel, 1))
+            return "select_cards", [int(c["index"]) for c in scored[:k]]
+
+        if use_v2 and trig in _COPY_OR_REPLAY_IN_HAND_TRIGGER_CARDS:
+            is_free_replay = (trig == "DECISIONS_DECISIONS")
+            is_next_turn_copy = (trig == "NIGHTMARE")
+            scored = sorted(
+                cards,
+                key=lambda c: combat_card_select_score(
+                    c,
+                    cs_state,
+                    deck=deck,
+                    character=character,
+                    is_to_draw_pile=is_next_turn_copy,
+                    free_play=is_free_replay,
+                ),
+                reverse=True,
+            )
+            k = max(min_sel, min(max_sel, 1))
+            return "select_cards", [int(c["index"]) for c in scored[:k]]
 
         if trig in _RETAIN_TRIGGER_CARDS:
             scored = sorted(
                 cards,
-                key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=last_combat_adapted_state or {}),
+                key=lambda c: evaluate_retain_target(c, deck=deck, character=character, state=cs_state),
                 reverse=True,
             )
             chosen = [int(c["index"]) for c in scored[:max_sel]]
             return ("select_cards", chosen) if chosen else ("skip_select", [])
 
-        if trig in _TRANSFORM_TRIGGER_CARDS:
+        if use_v2 and trig in _HAND_TO_DRAW_PILE_TRIGGER_CARDS:
+            def _hand_to_draw_score(c: Dict[str, Any]) -> float:
+                cid = c["id"]
+                ctype = str(c.get("type") or "")
+                desc = str(c.get("description") or "").lower()
+                if is_status_or_curse_id(cid, ctype):
+                    return -5000.0
+                q = float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                if cid.startswith("STRIKE_"):
+                    q = min(q, 10.0)
+                elif cid.startswith("DEFEND_"):
+                    q = min(q, 15.0)
+                c_ec = get_card_energy_cost(c, _rem_energy)
+                c_sc = get_card_star_cost(c)
+                unaffordable = (c_ec > _rem_energy or c_sc > _rem_stars)
+                if unaffordable:
+                    # Putting an unaffordable high-value card on top of Draw Pile costs 0 tempo now and guarantees drawing it next turn!
+                    return 400.0 + q + (25.0 if ctype == "Power" else 0.0)
+                # Otherwise we CAN play it now: avoid removing needed Block when facing unblocked damage
+                if _live_unblocked > 0 and is_block_card(c):
+                    return q - 120.0
+                # If no incoming damage, putting a redundant Defend/Block card on top of Draw Pile is safer than binning our best Attack
+                if _live_unblocked == 0 and is_block_card(c):
+                    return 120.0 + q * 0.5
+                return q
+
+            scored = sorted(cards, key=_hand_to_draw_score, reverse=True)
+            k = max(min_sel, min(max_sel, 1))
+            return "select_cards", [int(c["index"]) for c in scored[:k]]
+
+        if trig in _TRANSFORM_TRIGGER_CARDS or _sot_intent == "transform":
             def _tr_prio(c: Dict[str, Any]) -> float:
                 cid = c["id"]
                 ctype = str(c.get("type") or "")
                 desc = str(c.get("description") or "").lower()
                 kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
+                replay_protect = get_card_replay_count(c) * 150.0 + get_card_enchantment_bonus(c)
                 if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
                     return 10000.0
                 if cid == "SOVEREIGN_BLADE":
@@ -1324,10 +1586,10 @@ def choose_card_select_indices(
                 if is_status_or_curse_id(cid, ctype):
                     return -5000.0
                 if cid.startswith("STRIKE_"):
-                    return -300.0
+                    return -300.0 + replay_protect
                 if cid.startswith("DEFEND_"):
-                    return -200.0
-                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                    return (-150.0 if (use_v2 and _live_unblocked > 0 and _rem_energy >= 1) else -200.0) + replay_protect
+                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)) + replay_protect
 
             scored = sorted(cards, key=_tr_prio)
             if min_sel == 0:
@@ -1335,20 +1597,27 @@ def choose_card_select_indices(
                 return ("select_cards", chosen) if chosen else ("skip_select", [])
             return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
 
-        if trig in _EXHAUST_TRIGGER_CARDS:
+        if trig in _EXHAUST_TRIGGER_CARDS or _sot_intent == "exhaust":
             def _ex_prio(c: Dict[str, Any]) -> float:
                 cid = c["id"]
+                ctype = str(c.get("type") or "")
+                desc = str(c.get("description") or "").lower()
+                replay_protect = get_card_replay_count(c) * 150.0 + get_card_enchantment_bonus(c)
+                if "HOWL_FROM_BEYOND" in cid or ("exhaust pile" in desc and "play" in desc):
+                    return -6000.0
+                if cid in ("BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"):
+                    return -5500.0 if _live_hp <= 12 else -4500.0
                 if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
                     return 10000.0
-                if is_status_or_curse_id(cid, c.get("type", "")):
+                if is_status_or_curse_id(cid, ctype):
                     return -2000.0
                 if _is_sly_card(c):
                     return 8000.0
                 if cid.startswith("STRIKE_"):
-                    return -300.0
+                    return -300.0 + replay_protect
                 if cid.startswith("DEFEND_"):
-                    return -200.0
-                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                    return (-140.0 if (use_v2 and _live_unblocked > 0 and _rem_energy >= 1) else -200.0) + replay_protect
+                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)) + replay_protect
 
             scored = sorted(cards, key=_ex_prio)
             if min_sel == 0:
@@ -1357,29 +1626,56 @@ def choose_card_select_indices(
             return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
 
         _is_opening_optional_discard = (not trig and min_sel == 0 and max_sel >= len(cards))
+        _fallback_hand_discard = (
+            looks_like_hand
+            and trig not in (_POSITIVE_HAND_SELECT_TRIGGERS if use_v2 else _TO_DRAW_PILE_TRIGGER_CARDS)
+            and len(cards) != 3
+            and _sot_intent != "discover"
+        )
         if (
             trig in _DISCARD_TRIGGER_CARDS
+            or _sot_intent == "discard"
             or _is_opening_optional_discard
-            or (looks_like_hand and trig not in _TO_DRAW_PILE_TRIGGER_CARDS and len(cards) != 3)
+            or _fallback_hand_discard
         ):
+            _has_energy_cheat = use_v2 and any(
+                get_card_energy_cost(oc, _rem_energy) <= _rem_energy
+                and (
+                    oc["id"] in (
+                        "ADRENALINE", "ALIGNMENT", "BIG_BANG", "BLOODLETTING", "BORROWED_TIME",
+                        "BRIGHTEST_FLAME", "BULLET_TIME", "ENLIGHTENMENT", "EXPECT_A_FIGHT",
+                        "FORGOTTEN_RITUAL", "FUEL", "JOY", "LUMINESCE", "NEUROSURGE",
+                        "OFFERING", "PRODUCTION", "SUPERCRITICAL", "THE_EMPEROR", "THE_SUN",
+                        "TURBO", "VENERATE", "WISP",
+                    )
+                    or "gain [" in str(oc.get("description") or "").lower()
+                    or "free to play" in str(oc.get("description") or "").lower()
+                )
+                for oc in cards
+            )
+
             def _discard_prio(c: Dict[str, Any]) -> float:
                 cid = c["id"]
                 ctype = str(c.get("type") or "")
                 desc = str(c.get("description") or "").lower()
                 kw_names = [str(k.get("name", "")).lower() for k in (c.get("keywords") or []) if isinstance(k, dict)]
+                replay_protect = get_card_replay_count(c) * 150.0 + get_card_enchantment_bonus(c)
                 # 1. End-of-turn self-harm statuses (Wither/Burn/Decay/Beckon/Regret/Toxic)
                 if cid in ("BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"):
-                    return -4500.0
+                    return -5500.0 if _live_hp <= 12 else -4500.0
                 # 2. Sly / discard-triggered cards FIRST!
                 if (
                     _is_sly_card(c)
                     or "when discarded" in desc
                     or "if this card is discarded" in desc
                 ):
-                    return -3000.0
+                    return -5000.0 if use_v2 else -3000.0
                 # 3. NEVER discard Frantic Escape while Sandpit is active!
                 if "FRANTIC_ESCAPE" in cid and min_sandpit > 0:
                     return 10000.0
+                # 3b. THE_HERMIT exhausts discarded Curses -> gladly discard Curses!
+                if use_v2 and trig == "THE_HERMIT" and ctype == "Curse":
+                    return -4000.0
                 # 4. Ethereal Curses (Ascender's Bane, Clumsy) naturally exhaust at EOT -> protect from cycling back into discard pile
                 if (ctype == "Curse" or "ASCENDERS_BANE" in cid) and (
                     "ASCENDERS_BANE" in cid or "ethereal" in kw_names or "ethereal" in desc
@@ -1387,11 +1683,22 @@ def choose_card_select_indices(
                     return 500.0
                 if is_status_or_curse_id(cid, ctype):
                     return -1500.0
+                # 5. Live-context unaffordable non-Retain cards: if we cannot cast a card this turn
+                #    (and no Retain / Hex / energy cheat), discarding it costs 0 tempo vs losing a playable card!
+                if use_v2 and (not _has_hex) and (not _has_retain_hand) and (not _has_energy_cheat) and (not _is_opening_optional_discard):
+                    is_retain = ("retain" in desc) or any("retain" in k for k in kw_names)
+                    c_ec = get_card_energy_cost(c, _rem_energy)
+                    c_sc = get_card_star_cost(c)
+                    if (not is_retain) and (c_ec > _rem_energy or c_sc > _rem_stars):
+                        unaff_q = float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)) + replay_protect
+                        return -350.0 + min(120.0, max(-50.0, unaff_q * 0.25))
                 if cid.startswith("STRIKE_"):
-                    return -300.0
+                    return (-300.0 if replay_protect == 0 else (65.0 + replay_protect))
                 if cid.startswith("DEFEND_"):
-                    return -180.0
-                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                    if replay_protect > 0:
+                        return 80.0 + replay_protect + (30.0 if _live_unblocked > 0 else 0.0)
+                    return (-120.0 if (use_v2 and _live_unblocked > 0 and _rem_energy >= 1) else -180.0)
+                return float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False)) + replay_protect
 
             scored = sorted(cards, key=_discard_prio)
             if min_sel == 0:
@@ -1401,13 +1708,34 @@ def choose_card_select_indices(
             return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
 
         # Otherwise: discover / potion / fetch from draw or discard pile -> pick highest combat score
-        is_to_draw = trig in _TO_DRAW_PILE_TRIGGER_CARDS
-        cs_state = last_combat_adapted_state or {"player": player, "battle": {}}
+        if use_v2:
+            is_to_draw = trig in _TO_DRAW_PILE_TRIGGER_CARDS
+            is_free_play = trig in _FREE_PLAY_DISCOVER_TRIGGER_CARDS
+        else:
+            is_to_draw = trig in frozenset({"HEADBUTT", "HOLOGRAM", "PHOTON_CUT", "THINKING_AHEAD"})
+            is_free_play = False
         scored = sorted(
             cards,
-            key=lambda c: combat_card_select_score(c, cs_state, deck=deck, character=character, is_to_draw_pile=is_to_draw),
+            key=lambda c: combat_card_select_score(
+                c,
+                cs_state,
+                deck=deck,
+                character=character,
+                is_to_draw_pile=is_to_draw,
+                free_play=is_free_play,
+            ),
             reverse=True,
         )
+        if use_v2 and min_sel == 0 and max_sel > 1:
+            # Optional multi-fetch (e.g. Neow's Fury: put up to 2/3 cards from Discard Pile into Hand)
+            chosen = [
+                int(c["index"]) for c in scored
+                if not is_status_or_curse_id(c["id"], c.get("type", ""))
+                and combat_card_select_score(
+                    c, cs_state, deck=deck, character=character, is_to_draw_pile=is_to_draw, free_play=is_free_play
+                ) > -350.0
+            ][:max_sel]
+            return ("select_cards", chosen) if chosen else ("skip_select", [])
         k = max(min_sel, 1) if max_sel >= 1 else 0
         chosen = [int(c["index"]) for c in scored[:k]]
         return ("select_cards", chosen) if chosen else ("skip_select", [])

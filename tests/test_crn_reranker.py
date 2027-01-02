@@ -159,18 +159,19 @@ class TestCrnReranker(unittest.TestCase):
         idx_s, _ = mdl.pick_best_index(cands, hand=hand, hp_before=2, max_hp=80, rem_non_minion_hp=120.0, room_type="elite", act=2, round_num=1)
         self.assertEqual(idx_s, 0)
 
-        # Shipped default artifact loads cleanly as R30 (R29 v4 card ranker + v5 EndTurn gate, tau=1.8, eb_only=True, top_k=10)
+        # Shipped default artifact loads cleanly as R30 (R29 v4 all-room card ranker + v5 E/B EndTurn gate, tau=1.8, top_k=10)
         cr._CACHE.clear()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("STS2_CRN_RERANKER_ENABLED", None)
             os.environ.pop("STS2_CRN_RERANKER_PATH", None)
             default_mdl = cr.load_active_crn_reranker()
         self.assertIsInstance(default_mdl, cr.CrnPairwiseBlendReranker)
-        self.assertTrue(default_mdl.eb_only)
+        self.assertFalse(default_mdl.eb_only)
         self.assertEqual(default_mdl.top_k, 10)
         self.assertTrue(default_mdl.allow_same_card_diff_target)
         self.assertTrue(default_mdl.supports_end_turn)
         self.assertIsNotNone(default_mdl.end_turn_gate)
+        self.assertTrue(bool(default_mdl.end_turn_gate.get("eb_only")))
         self.assertAlmostEqual(default_mdl.end_turn_gate["tau"], 1.8, places=6)
         from sts2_auto.core import crn_set_attn as sa
         self.assertEqual(len(default_mdl.models), 6)
@@ -514,6 +515,70 @@ class TestCrnReranker(unittest.TestCase):
                 self.assertIsNotNone(cr.load_active_crn_reranker())
             no_np_logs = [x for x in logs if "lacks numpy" in x]
             self.assertEqual(len(no_np_logs), 1, logs)
+
+    def test_end_turn_gate_eb_only_skips_monsters_when_blend_all_rooms(self):
+        calls = []
+
+        class _SpyCardModel:
+            top_k = 10
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            supports_end_turn = False
+
+            def score_all_candidates(self, cands, **_kw):
+                calls.append(("card", _kw.get("room_type")))
+                return [0.0, 0.5] + [0.0] * max(0, len(cands) - 2)
+
+        class _SpyEtModel:
+            top_k = 10
+            needs_obs_state = True
+            needs_turn_snapshot = False
+            supports_end_turn = True
+
+            def score_all_candidates(self, cands, **_kw):
+                calls.append(("et", _kw.get("room_type")))
+                return [0.0, 5.0]
+
+        built = [_SpyCardModel(), _SpyEtModel()]
+        with mock.patch.object(cr, "build_crn_reranker", side_effect=built):
+            blend = cr.CrnPairwiseBlendReranker({
+                "schema": "crn_pairwise_blend_v1",
+                "tau": 0.05,
+                "eb_only": False,
+                "top_k": 10,
+                "components": [
+                    {"weight": 1.0, "model": {}},
+                    {"weight": 0.0, "model": {}, "zero_beam": True},
+                ],
+                "end_turn_gate": {
+                    "component_indices": [1],
+                    "card_skip_indices": [1],
+                    "weights": [1.0],
+                    "tau": 1.0,
+                    "zero_beam": True,
+                    "mode": "score",
+                    "eb_only": True,
+                },
+            })
+        cands = [
+            {"card_index": 0, "card_id": "STRIKE_IRONCLAD", "upgraded": False, "est_unblk": 0},
+            {"card_index": 1, "card_id": "DEFEND_IRONCLAD", "upgraded": False, "est_unblk": 0},
+            {"card_index": -1, "card_id": "__END_TURN__", "is_end_turn": True, "upgraded": False, "est_unblk": 0},
+        ]
+        idx_mon, _ = blend.pick_best_index(
+            cands, hand=[], hp_before=50, max_hp=80, rem_non_minion_hp=40.0,
+            room_type="monster", act=1, round_num=1, obs_state={"player": {}, "battle": {}},
+        )
+        self.assertEqual(idx_mon, 1, "Monster room should rerank cards (idx 1) and skip EndTurn gate")
+        self.assertEqual(calls, [("card", "monster")])
+
+        calls.clear()
+        idx_boss, _ = blend.pick_best_index(
+            cands, hand=[], hp_before=50, max_hp=80, rem_non_minion_hp=40.0,
+            room_type="boss", act=1, round_num=1, obs_state={"player": {}, "battle": {}},
+        )
+        self.assertEqual(idx_boss, 2, "Boss room should run EndTurn gate and pick __END_TURN__ (idx 2)")
+        self.assertEqual(calls, [("card", "boss"), ("et", "boss")])
 
 
 if __name__ == "__main__":

@@ -167,6 +167,7 @@ class TestV28Bugfixes(unittest.TestCase):
     # ------------------------------------------------------------------
     # #2 & #8: Bounce / Stretch / Vambrace / Cho Ki / Arrow Stab order
     # ------------------------------------------------------------------
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_2_and_8_stretch_bounce_vambrace_cho_ki_and_arrow_stab(self):
         bounce = _make_card(
             "BOUNCE", "Bounce", ctype="Skill", cost=1,

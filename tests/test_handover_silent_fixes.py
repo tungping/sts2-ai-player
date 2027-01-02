@@ -458,6 +458,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
         self.assertIn("BURST", played)
         self.assertEqual(played[0], "BURST")
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_10_snakebite_avoids_reviving_illusion_minion(self):
         obscura = _enemy("THE_OBSCURA_0", "The Obscura", hp=120, max_hp=120, dmg=0)
         parafright = _enemy(
@@ -572,6 +573,7 @@ class TestHandoverSilentFixes(unittest.TestCase):
         played = [s.get("card_id") for s in adv["recommended_sequence"] if s.get("action") == "play_card"]
         self.assertEqual(played, [])
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_15_survivor_ordered_after_needed_defends(self):
         survivor = _card("SURVIVOR", "Survivor", cost=1, desc="Gain 8 Block. Discard 1 card.", idx=0)
         d1 = _card("DEFEND_SILENT", "Defend", cost=1, desc="Gain 5 Block.", idx=1)

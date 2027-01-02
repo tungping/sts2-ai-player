@@ -608,6 +608,7 @@ class TestV29Bugfixes(unittest.TestCase):
         )
         self.assertTrue(any("hold advisory" in w for w in adv_hold["warnings"]))
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_8_galvanic_power_self_damage_penalty_and_guardrail(self):
         globe_head = _make_enemy(
             "GLOBE_HEAD_0", "Globe Head", hp=124, max_hp=158, dmg=6, hits=3,

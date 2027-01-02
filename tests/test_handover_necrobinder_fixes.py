@@ -1,7 +1,8 @@
 """Regression tests for the 16 [非熔断] bugs collected during the Necrobinder A10 run (v0.115.0, Seed E7T6S879S4TS)."""
 
+import os
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from sts2_auto.core import combat_engine as ce
 from sts2_auto.core import event_engine as ee
@@ -127,6 +128,7 @@ class TestHandoverNecrobinderFixes(unittest.TestCase):
         self.assertIn("Defend+", played_names)
         self.assertNotIn("Defend", played_names)
 
+    @patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "0"})
     def test_04_07_10_12_danse_macabre_not_treated_as_afterimage(self):
         dm_desc = "Whenever you play a card that costs [necrobinder_energy_icon.png][necrobinder_energy_icon.png] or more, gain 4 Block."
         dmp_desc = "Whenever you play a card that costs [necrobinder_energy_icon.png][necrobinder_energy_icon.png] or more, gain 6 Block."
