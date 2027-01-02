@@ -213,10 +213,11 @@ Inject 载荷结构（支持 `card_scalars`、`enemy_statuses` 或单卡直写�
 | `RUN_SETUP_PROMPT` | 启动配置挂起（不带 `--mode` 的冷启动或 `--ask-setup`），要求 AI 以单选提问向用户确认运行模式、游戏内模式、角色与进阶（**仅列出当前存档已解锁项**） | `{"run_mode": "coach\|full_auto\|co_pilot\|combat_only\|ooc_only", "game_mode": "standard", "combat_mode": "smart", "character": "<已解锁角色>", "ascension": "MAX", "model": "<实际模型版本>"}` |
 | `USER_IN_COMBAT` | `--mode ooc_only` 下处于战斗或战斗内弹窗（脚本零战斗操作，等玩家手动打完） | 玩家打完战斗后重新运行 `step --mode ooc_only`，或注入 `{"decision": "resume"}` |
 
-### 2.3 `OUT_OF_COMBAT_DECISION`（全 13 类局外、弹窗与菜单屏幕）
+### 2.3 `OUT_OF_COMBAT_DECISION`（全 14 类局外、弹窗与菜单屏幕）
 
 | `screen_type` | `state_context` 核心字段 | 合法 `inject` 载荷格式 |
 | :--- | :--- | :--- |
+| `rewards` | 仅当 Coach 模式下药水栏已满（或持 `Belt Buckle` 且 0 药水）且场上存在药水掉落时挂起（`decision_focus: "potion_replacement"`）；遗物、金币与空位药水均由脚本严格按「**先遗物 → 再金币 → 空位药水**」自动拾取 | `{"action": "replace_potion", "discard_slot": 0, "index": 0}` / `{"action": "skip_potion"}` |
 | `card_reward` | `cards`, `can_skip`, `can_reroll`, `can_sacrifice`, `deck_profile`, `route_context`（含 `upcoming_pool_profile`）, `actuarial_advisory` | `{"decision": "pick", "index": 0}` / `{"decision": "skip"}` / `{"decision": "reroll"}` / `{"decision": "sacrifice"}` |
 | `shop` | `shop_manifest`（金库、全商品与价格、前方路线/`upcoming_pool_profile` 与精算提示） | `{"shop_plan": [{"action": "use_potion", "slot": 0}, {"action": "buy_relic", "index": 0}, {"action": "remove_card", "index": 8, "target_card_id": "CLUMSY"}, {"action": "buy_potion", "index": 5, "replace_slot": 0}, {"action": "leave_shop"}]}` |
 | `fake_merchant` | 特供商品列表与价格 | `{"index": 0}` / `{"action": "use_potion", "slot": 0}` / `{"decision": "leave_shop"}` |

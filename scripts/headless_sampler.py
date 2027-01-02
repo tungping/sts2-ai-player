@@ -1332,6 +1332,7 @@ def choose_card_select_indices(
     if in_combat:
         import sts2_auto.state as sts_state
         from sts2_auto.core.combat_engine import (
+            _is_exhaust_pile_replay_card_ce,
             get_card_energy_cost,
             get_card_star_cost,
             get_enemy_status_amount,
@@ -1344,29 +1345,7 @@ def choose_card_select_indices(
         )
 
         use_v2 = os.environ.get("STS2_CARD_SELECT_V2", "1") != "0"
-
-        # 3a. Free-cost selection (Touch of Insanity / Liquid Memories / etc.): pick highest-cost impactful card!
-        if sts_state.run_history.pop("pending_combat_free_select", False):
-            def _free_sel_score(c: Dict[str, Any]) -> Tuple[int, float]:
-                cid = c["id"]
-                ctype = str(c.get("type") or "")
-                if is_status_or_curse_id(cid, ctype):
-                    return (-10, -1000.0)
-                raw_c = c.get("cost", 0)
-                c_cost = 2 if str(raw_c).upper() == "X" else (int(raw_c) if isinstance(raw_c, (int, float)) else 0)
-                if c_cost <= 0:
-                    return (0, -100.0)
-                base_val = float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
-                if cid.startswith("STRIKE_") or cid.startswith("DEFEND_"):
-                    base_val -= 45.0
-                if ctype == "Power":
-                    base_val += 30.0
-                return (c_cost, base_val)
-
-            scored = sorted(cards, key=_free_sel_score, reverse=True)
-            k = max(min_sel, min(max_sel, 1))
-            return "select_cards", [int(c["index"]) for c in scored[:k]]
-
+        _was_free_select = bool(sts_state.run_history.pop("pending_combat_free_select", False))
         trig = norm_id(last_played_card_id)
         cand_ids = [c["id"] for c in cards]
         hand_overlap = sum(1 for cid in cand_ids if cid in last_hand_ids)
@@ -1473,6 +1452,36 @@ def choose_card_select_indices(
 
         cs_state = {"player": _lc_player, "battle": _lc_battle, "unblocked": _live_unblocked} if use_v2 else (last_combat_adapted_state or {"player": player, "battle": {}})
 
+        # sts2.dll ground truth: Knowledge Demon's Curse of Knowledge calls FromChooseACardScreen(canSkip=false).
+        _KD_CURSE_IDS = frozenset({"DISINTEGRATION", "MIND_ROT", "SLOTH", "LETHARGY", "WASTE_AWAY", "HIGH_COST"})
+        if any(c.get("id") in _KD_CURSE_IDS for c in cards):
+            min_sel = max(1, min_sel)
+
+        def _finalize_cs(heur_act: str, heur_indices: List[int]) -> Tuple[str, List[int]]:
+            return heur_act, heur_indices
+
+        # 3a. Free-cost selection (Touch of Insanity / Liquid Memories / etc.): pick highest-cost impactful card!
+        if _was_free_select:
+            def _free_sel_score(c: Dict[str, Any]) -> Tuple[int, float]:
+                cid = c["id"]
+                ctype = str(c.get("type") or "")
+                if is_status_or_curse_id(cid, ctype):
+                    return (-10, -1000.0)
+                raw_c = c.get("cost", 0)
+                c_cost = 2 if str(raw_c).upper() == "X" else (int(raw_c) if isinstance(raw_c, (int, float)) else 0)
+                if c_cost <= 0:
+                    return (0, -100.0)
+                base_val = float(evaluate_card(c, deck=deck, character=character, include_duplicate_penalty=False))
+                if cid.startswith("STRIKE_") or cid.startswith("DEFEND_"):
+                    base_val -= 45.0
+                if ctype == "Power":
+                    base_val += 30.0
+                return (c_cost, base_val)
+
+            scored = sorted(cards, key=_free_sel_score, reverse=True)
+            k = max(min_sel, min(max_sel, 1))
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:k]])
+
         if use_v2 and trig in _UPGRADE_IN_HAND_TRIGGER_CARDS:
             def _upg_hand_score(c: Dict[str, Any]) -> Tuple[int, float]:
                 if is_status_or_curse_id(c["id"], c.get("type", "")):
@@ -1485,7 +1494,7 @@ def choose_card_select_indices(
 
             scored = sorted(cards, key=_upg_hand_score, reverse=True)
             k = max(min_sel, min(max_sel, 1))
-            return "select_cards", [int(c["index"]) for c in scored[:k]]
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:k]])
 
         if use_v2 and trig in _REPLAY_ENCHANT_IN_HAND_TRIGGER_CARDS:
             def _transfigure_score(c: Dict[str, Any]) -> float:
@@ -1508,7 +1517,7 @@ def choose_card_select_indices(
 
             scored = sorted(cards, key=_transfigure_score, reverse=True)
             k = max(min_sel, min(max_sel, 1))
-            return "select_cards", [int(c["index"]) for c in scored[:k]]
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:k]])
 
         if use_v2 and trig in _COPY_OR_REPLAY_IN_HAND_TRIGGER_CARDS:
             is_free_replay = (trig == "DECISIONS_DECISIONS")
@@ -1526,7 +1535,7 @@ def choose_card_select_indices(
                 reverse=True,
             )
             k = max(min_sel, min(max_sel, 1))
-            return "select_cards", [int(c["index"]) for c in scored[:k]]
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:k]])
 
         if trig in _RETAIN_TRIGGER_CARDS:
             scored = sorted(
@@ -1535,7 +1544,7 @@ def choose_card_select_indices(
                 reverse=True,
             )
             chosen = [int(c["index"]) for c in scored[:max_sel]]
-            return ("select_cards", chosen) if chosen else ("skip_select", [])
+            return _finalize_cs("select_cards", chosen) if chosen else _finalize_cs("skip_select", [])
 
         if use_v2 and trig in _HAND_TO_DRAW_PILE_TRIGGER_CARDS:
             def _hand_to_draw_score(c: Dict[str, Any]) -> float:
@@ -1565,7 +1574,7 @@ def choose_card_select_indices(
 
             scored = sorted(cards, key=_hand_to_draw_score, reverse=True)
             k = max(min_sel, min(max_sel, 1))
-            return "select_cards", [int(c["index"]) for c in scored[:k]]
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:k]])
 
         if trig in _TRANSFORM_TRIGGER_CARDS or _sot_intent == "transform":
             def _tr_prio(c: Dict[str, Any]) -> float:
@@ -1595,8 +1604,8 @@ def choose_card_select_indices(
             scored = sorted(cards, key=_tr_prio)
             if min_sel == 0:
                 chosen = [int(c["index"]) for c in scored if _tr_prio(c) < 60.0][:max_sel]
-                return ("select_cards", chosen) if chosen else ("skip_select", [])
-            return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
+                return _finalize_cs("select_cards", chosen) if chosen else _finalize_cs("skip_select", [])
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:min_sel]])
 
         if trig in _EXHAUST_TRIGGER_CARDS or _sot_intent == "exhaust":
             def _ex_prio(c: Dict[str, Any]) -> float:
@@ -1604,7 +1613,7 @@ def choose_card_select_indices(
                 ctype = str(c.get("type") or "")
                 desc = str(c.get("description") or "").lower()
                 replay_protect = get_card_replay_count(c) * 150.0 + get_card_enchantment_bonus(c)
-                if "HOWL_FROM_BEYOND" in cid or ("exhaust pile" in desc and "play" in desc):
+                if _is_exhaust_pile_replay_card_ce(c):
                     return -6000.0
                 if cid in ("BECKON", "TOXIC", "BURN", "DECAY", "REGRET", "INFECTION", "WITHER"):
                     return -5500.0 if _live_hp <= 12 else -4500.0
@@ -1623,8 +1632,8 @@ def choose_card_select_indices(
             scored = sorted(cards, key=_ex_prio)
             if min_sel == 0:
                 chosen = [int(c["index"]) for c in scored if _ex_prio(c) < 0][:max_sel]
-                return ("select_cards", chosen) if chosen else ("skip_select", [])
-            return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
+                return _finalize_cs("select_cards", chosen) if chosen else _finalize_cs("skip_select", [])
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:min_sel]])
 
         _is_opening_optional_discard = (not trig and min_sel == 0 and max_sel >= len(cards))
         _fallback_hand_discard = (
@@ -1705,8 +1714,8 @@ def choose_card_select_indices(
             if min_sel == 0:
                 # Gambling Chip / optional discard: discard Sly cards, statuses/curses, and basic Strikes
                 chosen = [int(c["index"]) for c in scored if _discard_prio(c) <= -250.0][:max_sel]
-                return ("select_cards", chosen) if chosen else ("skip_select", [])
-            return "select_cards", [int(c["index"]) for c in scored[:min_sel]]
+                return _finalize_cs("select_cards", chosen) if chosen else _finalize_cs("skip_select", [])
+            return _finalize_cs("select_cards", [int(c["index"]) for c in scored[:min_sel]])
 
         # Otherwise: discover / potion / fetch from draw or discard pile -> pick highest combat score
         if use_v2:
@@ -1736,10 +1745,10 @@ def choose_card_select_indices(
                     c, cs_state, deck=deck, character=character, is_to_draw_pile=is_to_draw, free_play=is_free_play
                 ) > -350.0
             ][:max_sel]
-            return ("select_cards", chosen) if chosen else ("skip_select", [])
+            return _finalize_cs("select_cards", chosen) if chosen else _finalize_cs("skip_select", [])
         k = max(min_sel, 1) if max_sel >= 1 else 0
         chosen = [int(c["index"]) for c in scored[:k]]
-        return ("select_cards", chosen) if chosen else ("skip_select", [])
+        return _finalize_cs("select_cards", chosen) if chosen else _finalize_cs("skip_select", [])
 
     # 4. Out-of-Combat Event / Relic Card Selection
     # Heuristic: if candidate list is mostly deck cards (or large), decide whether it's likely

@@ -874,6 +874,39 @@ def diff_card_upgrade(
     if base_sieve["atomic"]["x_times"] != upg_sieve["atomic"]["x_times"]:
         leap_notes.append("Alters X-times mechanic")
 
+    # Detect X -> X+1 trigger upgrade (e.g. Multi-Cast: "Evoke your rightmost Orb X times." -> "X+1 times.")
+    if re.search(r"\bx\s+times\b", b_desc) and re.search(r"\bx\s*\+\s*1\s+times\b", u_desc):
+        if "evoke" in b_desc and "evoke_count" not in atomic_diffs:
+            atomic_diffs["evoke_count"] = 1
+        leap_notes.append("Expands X times to X+1 times")
+
+    # Fallback numeric deltas inside conditional / passive clauses (e.g. Bone Shards Osty dmg/block, Countdown Doom)
+    if not atomic_diffs:
+        _fallback_num_pats = [
+            ("osty_damage", re.compile(r"\b(?:osty|he)\s+deals?\s+(\d+)\s+damage\b", re.I)),
+            ("damage", re.compile(r"\bdeals?\s+(\d+)\s+damage\b", re.I)),
+            ("block", re.compile(r"\bgains?\s+(\d+)\s+block\b", re.I)),
+            ("doom", re.compile(r"\bapply\s+(\d+)\s+doom\b", re.I)),
+            ("poison", re.compile(r"\bapply\s+(\d+)\s+poison\b", re.I)),
+            ("weak", re.compile(r"\bapply\s+(\d+)\s+weak\b", re.I)),
+            ("vulnerable", re.compile(r"\bapply\s+(\d+)\s+vulnerable\b", re.I)),
+            ("strength", re.compile(r"\bgains?\s+(\d+)\s+strength\b", re.I)),
+            ("dexterity", re.compile(r"\bgains?\s+(\d+)\s+dexterity\b", re.I)),
+            ("plating", re.compile(r"\bgains?\s+(\d+)\s+plating\b", re.I)),
+            ("focus", re.compile(r"\bgains?\s+(\d+)\s+focus\b", re.I)),
+            ("forge", re.compile(r"\bforge\s+(\d+)\b", re.I)),
+            ("summon", re.compile(r"\bsummon\s+(\d+)\b", re.I)),
+        ]
+        for _fname, _fpat in _fallback_num_pats:
+            if _fname == "damage" and "osty_damage" in atomic_diffs:
+                continue
+            bm = _fpat.search(b_desc)
+            um = _fpat.search(u_desc)
+            if bm and um:
+                _fd = int(um.group(1)) - int(bm.group(1))
+                if _fd != 0:
+                    atomic_diffs[_fname] = _fd
+
     if upg_sieve["atomic"]["replay"] > base_sieve["atomic"]["replay"]:
         leap_notes.append(f"Gains Replay {upg_sieve['atomic']['replay']}")
 

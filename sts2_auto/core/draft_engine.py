@@ -1,3 +1,4 @@
+import os
 import re
 from ..config import is_status_or_curse_id
 from ..state import run_history, get_current_deck, get_wiki_card
@@ -1630,6 +1631,21 @@ def evaluate_card(c, deck=None, character="", relics=None, include_duplicate_pen
             or (ctype == "Power" and any("FROZEN_EGG" in r for r in _egg_rids))
         ):
             score += 5.5
+
+    # === PHASE 3B: STS2 v0.115.0 DRAFT/SYNERGY OOC RELICS ===
+    if relics and os.environ.get("STS2_PHASE3_MECH_V1", "1") != "0":
+        _p3_rids = {
+            str((r.get("id") or r.get("relic_id") or r.get("name")) if isinstance(r, dict) else r).upper().replace("RELIC.", "").strip()
+            for r in (relics or [])
+        }
+        if ctype == "Attack" and c.get("is_upgraded") and any("MINIATURE_CANNON" in r for r in _p3_rids):
+            score += 8.0
+        if ctype == "Attack" and (c.get("enchantment") or c.get("enchantment_id")) and any("MYSTIC_LIGHTER" in r for r in _p3_rids):
+            score += 14.0
+        if any("FRESNEL_LENS" in r for r in _p3_rids) and ("block" in desc.lower() and "gain" in desc.lower()):
+            score += 10.0
+        if any("LUCKY_FYSH" in r for r in _p3_rids) and arch.get("total_cards", 0) <= 28:
+            score += 4.0
 
     # === DIMENSION 2: POWER STARTUP DENSITY CAP (Unlocked by Power Relics / Synergies) ===
     if ctype == "Power":

@@ -170,7 +170,7 @@ def _is_fake_snecko_eye_reward(it):
     return False
 
 
-def handle_rewards(state, api_post_fn=None):
+def handle_rewards(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
     rewards = state.get("rewards", {})
@@ -191,6 +191,51 @@ def handle_rewards(state, api_post_fn=None):
         run_history["last_claimed_card_items_count"] = None
         run_history["rerolled_pack_sigs"] = []
         run_history["sacrificed_pack_sigs"] = []
+
+    # Check injected Coach decision for potion replacement / skip on rewards screen
+    inj_rew = consume_ooc_decision(
+        state,
+        session_cache,
+        ("rewards", "out_of_combat"),
+        ("reward_decision", "potion_reward_decision"),
+    )
+    if inj_rew is not None:
+        r_act = (
+            str(inj_rew.get("action") or inj_rew.get("decision") or "").strip().lower()
+            if isinstance(inj_rew, dict)
+            else str(inj_rew).strip().lower()
+        )
+        if r_act in ("skip", "skip_potion", "decline", "pass"):
+            run_history["skipped_potion_on_floor"] = cur_floor
+            log("Coach skipped potion reward on rewards screen")
+        elif r_act in ("claim", "claim_reward", "take", "replace", "replace_potion", "discard_and_claim"):
+            rep_slot = None
+            rew_idx = None
+            if isinstance(inj_rew, dict):
+                rep_slot = inj_rew.get("replace_slot")
+                if rep_slot is None:
+                    rep_slot = inj_rew.get("discard_slot")
+                rew_idx = inj_rew.get("index")
+                if rew_idx is None:
+                    rew_idx = inj_rew.get("reward_index")
+            if rew_idx is None:
+                pot_it = next((it for it in items if it.get("type") == "potion"), None)
+                if pot_it is not None:
+                    rew_idx = pot_it.get("index", 0)
+            if rep_slot is not None:
+                d_res = api_post({"action": "discard_potion", "slot": int(rep_slot)})
+                log(f"Coach discarded potion slot {int(rep_slot)} for reward -> {d_res.get('status')}")
+                if _should_sleep:
+                    time.sleep(0.4)
+                if isinstance(d_res, dict) and d_res.get("status") == "error":
+                    return
+            if rew_idx is not None:
+                res = api_post({"action": "claim_reward", "index": int(rew_idx)})
+                log(f"Coach claimed reward (idx {int(rew_idx)}) -> {res.get('status')}")
+                if _should_sleep:
+                    time.sleep(0.6)
+                return
+        skipped_pot_floor = run_history.get("skipped_potion_on_floor", -1)
 
     # 1. First evaluate special_card rewards (Thieving Hopper stolen card return)
     deck = get_current_deck(state)
@@ -250,6 +295,8 @@ def handle_rewards(state, api_post_fn=None):
     skipped_card_cnt = max(0, int(run_history.get("skipped_card_rewards_count", 0)))
 
     non_card_claimable = []
+    coach_potion_candidates = []
+    has_belt_buckle_empty = bool(player_has_relic(player, "BELT_BUCKLE") and len(potions) == 0)
     for it in items:
         itype = it.get("type")
         if itype in ["card", "special_card"]:
@@ -263,19 +310,28 @@ def handle_rewards(state, api_post_fn=None):
             if player_has_relic(player, "SOZU"):
                 log("Intentionally skipped potion reward due to SOZU relic")
                 continue
-            if potions_full:
-                new_q = evaluate_potion_quality(it, character)
-                worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character)) if potions else None
-                worst_q = evaluate_potion_quality(worst_pot, character) if worst_pot else 100
-                has_frond = player_has_relic(player, "DELICATE_FROND")
-                if worst_pot and ((new_q >= worst_q + (5 if has_frond else 12) and worst_q < (85 if has_frond else 80))):
-                    it["_replace_slot"] = worst_pot.get("slot", 0)
-                    it["_replace_log"] = f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name') or it.get('name')}' (q={new_q})"
-                    non_card_claimable.append(it)
-                else:
-                    run_history["skipped_potion_on_floor"] = cur_floor
-                continue
+            if potions_full or (yield_for_agent and has_belt_buckle_empty):
+                if yield_for_agent:
+                    coach_potion_candidates.append(it)
+                    continue
+                if potions_full:
+                    new_q = evaluate_potion_quality(it, character)
+                    worst_pot = min(potions, key=lambda p: evaluate_potion_quality(p, character)) if potions else None
+                    worst_q = evaluate_potion_quality(worst_pot, character) if worst_pot else 100
+                    has_frond = player_has_relic(player, "DELICATE_FROND")
+                    if worst_pot and ((new_q >= worst_q + (5 if has_frond else 12) and worst_q < (85 if has_frond else 80))):
+                        it["_replace_slot"] = worst_pot.get("slot", 0)
+                        it["_replace_log"] = f"Replaced low-tier potion '{worst_pot.get('name')}' (q={worst_q}) for '{it.get('potion_name') or it.get('name')}' (q={new_q})"
+                        non_card_claimable.append(it)
+                    else:
+                        run_history["skipped_potion_on_floor"] = cur_floor
+                    continue
         non_card_claimable.append(it)
+
+    # Strict claiming order: Relics FIRST (so Bowler Hat / Dragon Fruit trigger on room Gold!),
+    # then Gold, then open-slot Potions, then any other non-card reward (e.g. card_removal).
+    _reward_order = {"relic": 0, "gold": 1, "potion": 2}
+    non_card_claimable.sort(key=lambda x: (_reward_order.get(str(x.get("type") or ""), 3), int(x.get("index") or 0)))
 
     if non_card_claimable:
         item = non_card_claimable[0]
@@ -294,6 +350,22 @@ def handle_rewards(state, api_post_fn=None):
         if _should_sleep:
             time.sleep(0.6)
         return
+
+    if yield_for_agent and coach_potion_candidates:
+        pot_it = coach_potion_candidates[0]
+        return {
+            "status": "YIELD_FOR_AGENT",
+            "yield_type": "OUT_OF_COMBAT_DECISION",
+            "screen_type": "rewards",
+            "decision_focus": "potion_replacement",
+            "reward_potion": pot_it,
+            "held_potions": list(potions),
+            "max_potion_slots": int(max_potions),
+            "potions_full": bool(potions_full),
+            "has_belt_buckle_empty": bool(has_belt_buckle_empty),
+            "items": items,
+            "actuarial_advisory": safe_advisory(state),
+        }
 
     unvisited_card_items = card_items[skipped_card_cnt:]
     if unvisited_card_items:
@@ -2083,6 +2155,32 @@ def _execute_card_select_request(
     return False
 
 
+_FREE_PLAY_SELECT_TRIGGERS = frozenset({
+    "ATTACK_POTION",
+    "SKILL_POTION",
+    "POWER_POTION",
+    "COLORLESS_POTION",
+    "LIQUID_MEMORIES",
+    "TOUCH_OF_INSANITY",
+    "ABUNDANCE",
+    "DISCOVERY",
+    "SPLASH",
+})
+
+
+def _get_active_combat_trigger(state):
+    """Return the active in-combat card/potion trigger ID if it occurred in the current round."""
+    trig = str(run_history.get("last_combat_trigger_id") or "").upper().replace("CARD.", "").replace("POTION.", "").strip()
+    if not trig:
+        return ""
+    trig_round = int(run_history.get("last_combat_trigger_round") or 0)
+    battle = (state.get("battle") if isinstance(state, dict) else None) or {}
+    cur_round = int(battle.get("round") or 0)
+    if trig_round > 0 and cur_round > 0 and trig_round != cur_round:
+        return ""
+    return trig
+
+
 def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -2091,13 +2189,16 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
     if not cards:
         api_post({"action": "confirm_selection"})
         consume_ooc_binding(session_cache, "card_select_pending")
+        run_history["last_combat_trigger_id"] = ""
         if _should_sleep:
             time.sleep(0.5)
         return
 
     prompt = (card_select.get("prompt") or "").lower()
+    _active_trig = _get_active_combat_trigger(state)
     is_free_play_select = (
         bool(run_history.pop("pending_combat_free_select", False))
+        or (_active_trig in _FREE_PLAY_SELECT_TRIGGERS)
         or ("free to play" in prompt)
         or ("free" in prompt and ("play" in prompt or "turn" in prompt))
         or ("costs 0" in prompt)
@@ -2581,8 +2682,11 @@ def handle_card_select(state, api_post_fn=None, yield_for_agent=False, session_c
         api_post({"action": "confirm_selection"})
         log("Confirmed card selection")
         run_history["pending_enchant_type"] = None
+        run_history["last_combat_trigger_id"] = ""
         if _should_sleep:
             time.sleep(0.8)
+    elif screen_type == "choose" and ok:
+        run_history["last_combat_trigger_id"] = ""
 
 
 def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
@@ -2672,11 +2776,16 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
             return
 
     def _is_exhaust_pile_replay_card(c):
+        """Returns True ONLY for cards that auto-play themselves from the Exhaust Pile (Howl from Beyond / Bombardment), NOT Eidolon or Knife Trap."""
         if not isinstance(c, dict):
             return False
-        cid_e = str(c.get("id") or "").upper()
+        cid_e = str(c.get("id") or "").upper().replace("CARD.", "").strip()
+        if cid_e in ("HOWL_FROM_BEYOND", "BOMBARDMENT"):
+            return True
+        if cid_e in ("EIDOLON", "KNIFE_TRAP"):
+            return False
         desc_e = str(c.get("description") or "").lower()
-        return ("HOWL_FROM_BEYOND" in cid_e) or ("exhaust pile" in desc_e and "play" in desc_e)
+        return "if this is in your exhaust pile, play it" in desc_e
 
     if yield_for_agent and cards:
         if is_multi_select and len(cards) >= 2:
@@ -2766,13 +2875,19 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
     if cards:
         deck = get_current_deck(state)
         character = state.get("player", {}).get("character", run_history.get("character", ""))
+        _active_hand_trig = _get_active_combat_trigger(state)
         selected_targets = None
         if mode == "upgrade_select" or "upgrade" in prompt:
             unupgraded = [c for c in cards if is_card_upgradable(c)]
             pool = unupgraded if unupgraded else cards
             target = max(pool, key=lambda c: evaluate_card_upgrade(c, deck=deck, character=character))
-        elif any(w in prompt for w in ["exhaust", "discard", "recycle", "transform", "replace"]) or _is_turn_transform_prompt(prompt) or "transform" in mode:
-            is_discard = ("discard" in prompt) or ("replace" in prompt)
+        elif (
+            any(w in prompt for w in ["exhaust", "discard", "recycle", "transform", "replace"])
+            or _is_turn_transform_prompt(prompt)
+            or "transform" in mode
+            or _active_hand_trig in ("GAMBLERS_BREW", "ASHWATER")
+        ):
+            is_discard = ("discard" in prompt) or ("replace" in prompt) or (_active_hand_trig == "GAMBLERS_BREW")
 
             battle = state.get("battle", {})
             player_st = state.get("player", {})
@@ -3048,7 +3163,11 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                     target = None
                 else:
                     target = best_c
-        elif any(w in prompt for w in ("make free", "free", "cost 0", "0 cost")):
+        elif (
+            any(w in prompt for w in ("make free", "free", "cost 0", "0 cost"))
+            or _active_hand_trig == "TOUCH_OF_INSANITY"
+            or bool(run_history.pop("pending_combat_free_select", False))
+        ):
             def _make_free_score(c):
                 if is_status_or_curse_id(c):
                     return -5000.0
@@ -3097,6 +3216,7 @@ def handle_hand_select(state, api_post_fn=None, yield_for_agent=False, session_c
                 time.sleep(0.4)
 
     api_post({"action": "combat_confirm_selection"})
+    run_history["last_combat_trigger_id"] = ""
     log("Confirmed hand selection")
     if _should_sleep:
         time.sleep(0.5)

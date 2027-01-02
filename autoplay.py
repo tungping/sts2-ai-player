@@ -2175,7 +2175,7 @@ def dispatch_state(
             session_cache=session_cache,
         )
     elif stype == "rewards":
-        res = handle_rewards(state, api_post_fn=api_post_fn)
+        res = handle_rewards(state, api_post_fn=api_post_fn, yield_for_agent=yield_for_agent, session_cache=session_cache)
     elif stype == "card_reward":
         res = handle_card_reward(
             state,
@@ -3151,6 +3151,8 @@ def _infer_ooc_decision_key(
             return "event"
         if "target_card_ids" in payload or "indices" in payload or "target_card_id" in payload:
             return "card_select"
+        if dec in ("replace_potion", "skip_potion", "discard_and_claim", "claim_reward") or "discard_slot" in payload or "replace_slot" in payload:
+            return "rewards"
         if dec in ("reroll", "reroll_card_reward", "sacrifice", "sacrifice_card_reward", "paels_wing", "pick", "skip", "skip_card_reward"):
             return "card_reward"
     return "out_of_combat"
@@ -3457,6 +3459,7 @@ def normalize_and_apply_injection(
         ooc_action_decisions = {
             "smith", "rest", "upgrade", "cook", "dig", "lift", "kindle", "clone", "hatch", "evolve", "restore",
             "pick", "skip", "reroll", "sacrifice", "leave", "leave_shop", "proceed", "confirm", "ack", "continue",
+            "replace_potion", "skip_potion", "discard_and_claim", "claim_reward",
         }
         dec_token = str(data.get("decision") or data.get("action") or "").strip().lower()
         if target_yield_type == "COMBAT_JIT_PRICING":

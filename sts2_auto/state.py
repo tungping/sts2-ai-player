@@ -67,6 +67,10 @@ run_history = {
     "target_game_mode": "",
     "target_character": "",
     "game_version": "",
+    "last_alive_hp": None,
+    "pending_combat_free_select": None,
+    "last_combat_trigger_id": "",
+    "last_combat_trigger_round": 0,
     "seen_architect": False,
 }
 
@@ -341,6 +345,8 @@ def reset_run_history(preserve_config: bool = False):
         "game_version": saved_game_version if preserve_config else "",
         "last_alive_hp": None,
         "pending_combat_free_select": None,
+        "last_combat_trigger_id": "",
+        "last_combat_trigger_round": 0,
         "_fruit_juice_failed_floor": -1,
         "_frond_ooc_failed_floor": -1,
     })

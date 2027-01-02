@@ -1267,6 +1267,14 @@ def estimate_card_block(card, current_energy=3, player=None, alive_enemies=None,
                 if get_player_status_amount(player, "FRAIL") > 0:
                     v = int(v * 0.75)
             return max(0, v) * replay_mult
+    # Phase 3a (sts2.dll Adroit.cs): Adroit enchantment grants `Amount` Block (ValueProp.Move) on play
+    # even on Attacks / non-Block cards when extra card text isn't interpolated into `description`.
+    if os.environ.get("STS2_PHASE3_MECH_V1", "1") != "0" and "ADROIT" in _extract_card_enchantment(card):
+        _adr_amt = _get_card_enchantment_amount(card, default=0)
+        if _adr_amt > 0:
+            _dex_a = get_player_status_amount(player, "DEXTERITY") if player else 0
+            _frail_a = 0.75 if (player and get_player_status_amount(player, "FRAIL") > 0) else 1.0
+            return max(0, int((_adr_amt + _dex_a) * _frail_a)) * replay_mult
     return 0
 
 _ORB_KIND_CACHE: Dict[str, str] = {}
@@ -3387,6 +3395,46 @@ def _solve_lethal_knapsack_impl(
 
     dfs(0, energy, stars, already_vuln, False, False, 0, 0, 0, base_poison, base_accel, base_doom, False, None, 0, 0, 0, 0, init_orbs, init_osty_alive, 0, 0, 0, 0, False, init_arrows, init_impaled, False, 0, pen_nib_init_knap, False, kusa_init_knap, max_cards_to_play, init_melodies, 0, curl_up_blk, 0, init_flutter, init_vc_ready_knap, target_has_crab_rage, 0, init_artifact_knap, 0, init_slow_knap, init_slippery_knap, 1, init_dislike_knap)
     return (best_tuple[0] < 999 and best_first is not None), best_first, best_dmg, best_spent_e, best_atk_hits
+_LIVE_MODAL_CARD_IDS = frozenset({
+    "PHOTON_CUT", "GLIMMER", "THINKING_AHEAD",
+    "HEADBUTT", "HOLOGRAM", "WAH_KI", "COSMIC_INDIFFERENCE", "FOREGONE_CONCLUSION",
+    "SNAP", "BEGONE", "ARMAMENTS", "TRUE_GRIT", "BURNING_PACT", "CLEANSE",
+    "BRAND", "PURITY", "SURVIVOR", "PREPARED", "ACROBATICS", "DAGGER_THROW",
+    "HIDDEN_DAGGERS", "NIGHTMARE", "DECISIONS_DECISIONS", "TRANSFIGURE",
+    "DUAL_WIELD", "ABUNDANCE", "DISCOVERY", "SPLASH", "WISH", "NEOWS_FURY",
+    "DREDGE", "GRAVEBLAST", "SEEKER_STRIKE",
+})
+
+
+def _wait_for_live_turn_end(before_state, timeout=1.2, poll_interval=0.06, api_get_fn=None):
+    """Wait after live `end_turn` -> ok until round advances, play phase closes, or screen changes (Bug H)."""
+    if not isinstance(before_state, dict):
+        time.sleep(0.8)
+        return
+    if api_get_fn is None:
+        from ..state import api_get as api_get_fn
+    b_prev = before_state.get("battle") if isinstance(before_state.get("battle"), dict) else before_state
+    prev_round = b_prev.get("round", before_state.get("round"))
+    prev_stype = before_state.get("state_type", b_prev.get("state_type"))
+    started = time.monotonic()
+    time.sleep(0.12)
+    while time.monotonic() - started < float(timeout):
+        try:
+            cur = api_get_fn()
+        except Exception:
+            cur = None
+        if isinstance(cur, dict):
+            b_cur = cur.get("battle") if isinstance(cur.get("battle"), dict) else cur
+            cur_stype = cur.get("state_type", b_cur.get("state_type"))
+            cur_round = b_cur.get("round", cur.get("round"))
+            cur_play = b_cur.get("is_play_phase", cur.get("is_play_phase"))
+            if cur_stype != prev_stype or cur_round != prev_round or cur_play is False:
+                return
+        rem = float(timeout) - (time.monotonic() - started)
+        if rem > 0:
+            time.sleep(min(float(poll_interval), rem))
+
+
 def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=None, timeout=0.95, poll_interval=0.06, api_get_fn=None, target_id=None):
     if not isinstance(before_state, dict):
         time.sleep(0.4)
@@ -3503,7 +3551,19 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
     is_aoe = action_kind == "play_card" and (
         (card_or_pot or {}).get("target_type") == "AllEnemies" or "all enemies" in desc_low
     )
-    expects_modal = any(k in desc_low for k in ("discard", "choose", "select"))
+    _norm_cid_w = _norm_card_id(cid_up)
+    expects_modal = (
+        any(
+            k in desc_low
+            for k in (
+                "discard", "choose", "select",
+                "put a card", "on top of your draw", "from your hand",
+                "from your discard", "from your draw", "retain a card",
+                "exhaust a card", "transform a card", "upgrade a card",
+            )
+        )
+        or (_norm_cid_w in _LIVE_MODAL_CARD_IDS)
+    )
     m_hand_add = None
     if (
         action_kind == "play_card"
@@ -3525,6 +3585,10 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
     else:
         expected_add_needed = 0
     expects_draw = (not expects_modal) and (not expects_hand_add) and ("draw" in desc_low or "add " in desc_low)
+    _m_draw_n = re.search(r"\bdraw\s+(\d+)\s+cards?\b", desc_low) if expects_draw else None
+    _expects_multi_draw = bool(expects_draw and ((_m_draw_n and int(_m_draw_n.group(1)) >= 2) or _norm_cid_w in ("SOUL", "BACKFLIP", "SKIM", "SCRAWL", "ACROBATICS", "ADRENALINE")))
+    _last_hand_fp = None
+    _hand_stable_polls = 0
     target_key = target_id if (target_id is not None and target_id != "" and target_id in prev_enemies_by_id) else None
     expects_attack_hit = (
         action_kind == "play_card"
@@ -3538,7 +3602,7 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
             ("THORN" in sid or "SPIKE" in sid) and amt > 0
             for sid, amt in prev_enemies_by_id[target_key][3]
         )
-    wait_timeout = max(float(timeout), 1.05) if (is_aoe or expects_hand_add or expects_energy_gain) else float(timeout)
+    wait_timeout = max(float(timeout), 1.05) if (is_aoe or expects_hand_add or expects_energy_gain or expects_modal) else float(timeout)
     started = time.monotonic()
     time.sleep(0.10)
     while time.monotonic() - started < wait_timeout:
@@ -3555,13 +3619,21 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
             prev_draw_cnt = (prev["draw_pile_count"], prev["draw_pile_len"])
             prev_discard_cnt = (prev["discard_pile_count"], prev["discard_pile_len"])
             cur_hand_counts = _hand_id_counts(current["hand"])
+            if current["hand"] == _last_hand_fp:
+                _hand_stable_polls += 1
+            else:
+                _last_hand_fp = current["hand"]
+                _hand_stable_polls = 1
             modal_ready = modal_opened or stype_changed or elapsed >= 0.85
+            _draw_changed = (
+                cur_draw_cnt != prev_draw_cnt
+                or cur_discard_cnt != prev_discard_cnt
+                or len(current["hand"]) != len(prev["hand"])
+            )
             draw_ready = (
                 modal_opened
                 or stype_changed
-                or cur_draw_cnt != prev_draw_cnt
-                or cur_discard_cnt != prev_discard_cnt
-                or len(current["hand"]) != len(prev["hand"])
+                or (_draw_changed and ((not _expects_multi_draw) or _hand_stable_polls >= 2 or elapsed >= 0.45))
             )
             if expects_hand_add:
                 if expected_add_needed <= 0 or len(current["hand"]) >= 10:
@@ -3667,6 +3739,24 @@ def _wait_for_live_state_after_action(before_state, action_kind, card_or_pot=Non
             time.sleep(min(float(poll_interval), remaining))
 
 
+_POTION_FREE_SELECT_IDS = frozenset({
+    "ATTACK_POTION",
+    "SKILL_POTION",
+    "POWER_POTION",
+    "COLORLESS_POTION",
+    "LIQUID_MEMORIES",
+    "TOUCH_OF_INSANITY",
+})
+
+
+def _record_combat_trigger(trigger_id, state=None):
+    tid = _norm_card_id(trigger_id)
+    run_history["last_combat_trigger_id"] = tid
+    src = state if isinstance(state, dict) else (run_history.get("last_combat_state") or {})
+    battle = src.get("battle") if isinstance(src, dict) else {}
+    run_history["last_combat_trigger_round"] = int((battle or {}).get("round") or 0)
+
+
 def _play_card_safely_core(card, target_id=None, api_post_fn=None):
     api_post = api_post_fn or _default_api_post
     _should_sleep = api_post is _default_api_post
@@ -3683,6 +3773,7 @@ def _play_card_safely_core(card, target_id=None, api_post_fn=None):
             pass
     res = api_post(payload)
     if res.get("status") == "ok":
+        _record_combat_trigger(card.get("id") or card.get("name"), before_state)
         has_tgt = target_id is not None and target_id != "" and card.get("target_type") == "AnyEnemy"
         log(f"Played {card.get('type')}: {card['name']}{f' on {target_id}' if has_tgt else ''} -> ok")
         if _should_sleep:
@@ -4104,6 +4195,63 @@ def _card_has_goopy_enchant(card: Dict[str, Any]) -> bool:
         return True
     return "goopy" in str(card.get("name") or "").lower()
 
+
+
+def _get_card_enchantment_amount(card: Dict[str, Any], default: int = 1) -> int:
+    """Extract numeric enchantment amount (e.g. Swift 1, Sown 1, Adroit 4, Momentum 5)."""
+    if not isinstance(card, dict):
+        return int(default)
+    for k in ("enchantment_amount", "enchant_amount"):
+        if card.get(k) is not None:
+            try:
+                v = int(card[k])
+                if v > 0:
+                    return v
+            except (TypeError, ValueError):
+                pass
+    enc = card.get("enchantment")
+    if isinstance(enc, dict) and enc.get("amount") is not None:
+        try:
+            v = int(enc["amount"])
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    if isinstance(enc, str):
+        m = re.search(r"(\d+)\s*$", enc.strip())
+        if m and int(m.group(1)) > 0:
+            return int(m.group(1))
+    return int(default)
+
+
+def _resolve_void_form_base_costs(card: Dict[str, Any], sim_energy: int) -> Tuple[int, int]:
+    """Restore canonical Energy & Star costs after VoidFormPower's free plays expire mid-turn (Bug G)."""
+    bc = card.get("base_cost")
+    bs = card.get("base_star_cost")
+    is_upg = bool(card.get("is_upgraded") or "+" in str(card.get("name") or ""))
+    if bc is None or bs is None:
+        try:
+            wc = get_wiki_card(card.get("id") or "", card.get("name") or "")
+        except Exception:
+            wc = None
+        if isinstance(wc, dict):
+            sub = (wc.get("upgraded") if is_upg and isinstance(wc.get("upgraded"), dict) else wc.get("base")) or wc
+            if bc is None:
+                bc = sub.get("cost") if sub.get("cost") is not None else wc.get("cost")
+            if bs is None:
+                bs = sub.get("star_cost") if sub.get("star_cost") is not None else wc.get("star_cost")
+    if str(bc or "").strip().upper() == "X":
+        e_cost = max(0, int(sim_energy))
+    else:
+        try:
+            e_cost = max(0, int(bc)) if bc is not None else max(0, get_card_energy_cost(card, sim_energy))
+        except (TypeError, ValueError):
+            e_cost = max(0, get_card_energy_cost(card, sim_energy))
+    try:
+        s_cost = max(0, int(bs)) if bs is not None else max(0, get_card_star_cost(card))
+    except (TypeError, ValueError):
+        s_cost = max(0, get_card_star_cost(card))
+    return e_cost, s_cost
 
 
 def _extract_card_enchantment(card: Dict[str, Any]) -> str:
@@ -6573,12 +6721,18 @@ def _decide_combat_potions(
             if session_cache is not None and _pot_from_cache:
                 session_cache.consume_combat_decision("potion", _pot_from_cache)
             res = api_post_fn(_use_payload)
-            _cp_id = str((_chosen_pot or {}).get("id") or "").upper()
+            _cp_id = _norm_card_id((_chosen_pot or {}).get("id") or (_chosen_pot or {}).get("name"))
             _cp_desc = str((_chosen_pot or {}).get("description") or "").lower()
-            if isinstance(res, dict) and res.get("status") == "ok" and (
-                "LIQUID_MEMORIES" in _cp_id or "free to play" in _cp_desc or "costs 0" in _cp_desc or "cost 0" in _cp_desc
-            ):
-                run_history["pending_combat_free_select"] = True
+            if isinstance(res, dict) and res.get("status") == "ok":
+                _record_combat_trigger(_cp_id, state)
+                if (
+                    _cp_id in _POTION_FREE_SELECT_IDS
+                    or "LIQUID_MEMORIES" in _cp_id
+                    or "free to play" in _cp_desc
+                    or "costs 0" in _cp_desc
+                    or "cost 0" in _cp_desc
+                ):
+                    run_history["pending_combat_free_select"] = True
             _csnap = run_history.get("combat_entry_snapshot")
             if isinstance(_csnap, dict):
                 _csnap["used_potion"] = True
@@ -6864,9 +7018,16 @@ def _decide_combat_potions(
                 res = api_post_fn(payload)
                 if isinstance(res, dict) and res.get("status") == "ok":
                     _sync_potion_use_to_snapshot(_dpot["slot"], _dpot)
-                    _dp_id = str(_dpot.get("id") or "").upper()
+                    _dp_id = _norm_card_id(_dpot.get("id") or _dpot.get("name"))
                     _dp_desc = str(_dpot.get("description") or "").lower()
-                    if "LIQUID_MEMORIES" in _dp_id or "free to play" in _dp_desc or "costs 0" in _dp_desc or "cost 0" in _dp_desc:
+                    _record_combat_trigger(_dp_id, state)
+                    if (
+                        _dp_id in _POTION_FREE_SELECT_IDS
+                        or "LIQUID_MEMORIES" in _dp_id
+                        or "free to play" in _dp_desc
+                        or "costs 0" in _dp_desc
+                        or "cost 0" in _dp_desc
+                    ):
                         run_history["pending_combat_free_select"] = True
                     log(f"Combat Potion used [ΔBeam]: {_dpot.get('name')} ({_dreason}) -> ok")
                     if _should_sleep:
@@ -7301,8 +7462,15 @@ def _decide_combat_potions(
             res = api_post_fn(payload)
             if res.get("status") == "ok":
                 _sync_potion_use_to_snapshot(pot["slot"], pot)
-                _p_id = str(pot.get("id") or "").upper()
-                if "LIQUID_MEMORIES" in _p_id or "free to play" in pdesc or "costs 0" in pdesc or "cost 0" in pdesc:
+                _p_id = _norm_card_id(pot.get("id") or pot.get("name"))
+                _record_combat_trigger(_p_id, state)
+                if (
+                    _p_id in _POTION_FREE_SELECT_IDS
+                    or "LIQUID_MEMORIES" in _p_id
+                    or "free to play" in pdesc
+                    or "costs 0" in pdesc
+                    or "cost 0" in pdesc
+                ):
                     run_history["pending_combat_free_select"] = True
                 log(f"Combat Potion used: {pot.get('name')} (q={pot_q}) -> ok")
                 if _should_sleep:
@@ -7628,6 +7796,9 @@ def _expand_sim_beam_candidates(
     weak_mult_bs = 0.60 if has_krane_bs else 0.75
     relic_hooks_on = bool(ctx.get("relic_hooks_on", True))
     p0_on = bool(ctx.get("p0_mechanics_on", True))
+    phase3_on = bool(ctx.get("phase3_mech_on", True))
+    has_smoggy_bs = bool(ctx.get("has_smoggy", False))
+    init_vf_free_rem_bs = int(ctx.get("init_vf_free_rem", 0))
     is_final_boss_bs = bool(ctx.get("is_final_boss", False))
     has_eidolon_in_hand_bs = p0_on and bool(ctx.get("has_eidolon_in_hand", False))
     init_hand_skills_cnt = int(ctx.get("init_hand_skills_cnt", 0))
@@ -7688,6 +7859,9 @@ def _expand_sim_beam_candidates(
                 c_star_cost,
                 is_upg,
                 c_ench,
+                _get_card_enchantment_amount(card, default=0),
+                str(card.get("enchantment_status") or ""),
+                str(card.get("affliction") or ""),
                 c_tgt,
                 c_replay,
                 c_cost_turn,
@@ -7699,21 +7873,38 @@ def _expand_sim_beam_candidates(
                 continue
             seen_sigs_in_node.add(c_sig)
 
-        c_cost = get_card_energy_cost(card, sim["energy"])
-        if norm_cid_pre == "CODA":
-            c_cost = max(0, c_cost - 2 * int(sim.get("new_melodies_cnt") or 0))
-        elif (norm_cid_pre == "CHO_LIMBS" or "if you have a wah or ki" in desc_low) and (sim.get("melodies", frozenset()) & {"WAH", "KI"}) and not (init_melodies_bs & {"WAH", "KI"}):
-            c_cost = max(0, c_cost - 2)
-        elif norm_cid_pre == "PINPOINT" or ("costs 1 less" in desc_low and "for each skill played this turn" in desc_low):
-            c_cost = max(0, c_cost - int(sim.get("skills_played_this_turn") or 0))
-        elif norm_cid_pre == "FLATTEN" and int(sim.get("osty_attacks_this_turn") or 0) > 0:
+        # Bug B (sts2.dll SmoggyPower.cs): Playing a Skill afflicts all Skills with Smog (BlockedByHook).
+        _c_aff_up = str(card.get("affliction") or "").upper().replace("AFFLICTION.", "").strip()
+        if _c_aff_up == "SMOG":
+            continue
+        if has_smoggy_bs and ctype == "Skill" and sim.get("smoggy_skill_locked", False):
+            continue
+
+        # Bug G (sts2.dll VoidFormPower.cs): First `Amount` plays per turn are 0 Energy & 0 Stars;
+        # once `vf_free_rem` reaches 0 mid-turn, restore canonical base costs instead of treating all cards as 0-cost!
+        _vf_rem_now = int(sim.get("vf_free_rem") or 0)
+        if _vf_rem_now > 0:
             c_cost = 0
-        elif p0_on and norm_cid_pre == "BANSHEES_CRY" and int(sim.get("ethereals_played_delta") or 0) > 0:
-            c_cost = max(0, c_cost - 2 * int(sim.get("ethereals_played_delta") or 0))
-        if str(card.get("cost", "")).upper() != "X":
-            _atk_disc_c = int(sim.get("atk_cost_delta") or 0) if ctype == "Attack" else 0
-            c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"] + _atk_disc_c)
-        s_cost = sim["stars"] if _is_x_star_card(card) else get_card_star_cost(card)
+            s_cost = 0
+        else:
+            if init_vf_free_rem_bs > 0 and get_card_energy_cost(card, sim["energy"]) == 0 and get_card_star_cost(card) == 0:
+                c_cost, s_cost = _resolve_void_form_base_costs(card, sim["energy"])
+            else:
+                c_cost = get_card_energy_cost(card, sim["energy"])
+                s_cost = sim["stars"] if _is_x_star_card(card) else get_card_star_cost(card)
+            if norm_cid_pre == "CODA":
+                c_cost = max(0, c_cost - 2 * int(sim.get("new_melodies_cnt") or 0))
+            elif (norm_cid_pre == "CHO_LIMBS" or "if you have a wah or ki" in desc_low) and (sim.get("melodies", frozenset()) & {"WAH", "KI"}) and not (init_melodies_bs & {"WAH", "KI"}):
+                c_cost = max(0, c_cost - 2)
+            elif norm_cid_pre == "PINPOINT" or ("costs 1 less" in desc_low and "for each skill played this turn" in desc_low):
+                c_cost = max(0, c_cost - int(sim.get("skills_played_this_turn") or 0))
+            elif norm_cid_pre == "FLATTEN" and int(sim.get("osty_attacks_this_turn") or 0) > 0:
+                c_cost = 0
+            elif p0_on and norm_cid_pre == "BANSHEES_CRY" and int(sim.get("ethereals_played_delta") or 0) > 0:
+                c_cost = max(0, c_cost - 2 * int(sim.get("ethereals_played_delta") or 0))
+            if str(card.get("cost", "")).upper() != "X":
+                _atk_disc_c = int(sim.get("atk_cost_delta") or 0) if ctype == "Attack" else 0
+                c_cost = 0 if sim["free_hand"] else max(0, c_cost + sim["turn_cost_delta"] + _atk_disc_c)
         if c_cost > sim["energy"] or s_cost > sim["stars"]:
             continue
         if _is_x_cost_card(card) and _card_effective_x_yield(card, sim["energy"], player) <= 0:
@@ -8507,10 +8698,23 @@ def _expand_sim_beam_candidates(
             if p0_on and _card_has_keyword(card, "ethereal"):
                 new_ethereals_played_delta += replay_mult
             # Enchantment: Corrupted (+50% dmg baked in; sts2.dll OnPlay deals 2 unblockable HP loss)
-            if p0_on and "CORRUPTED" in _extract_card_enchantment(card):
+            _card_enc_id = _extract_card_enchantment(card)
+            if p0_on and "CORRUPTED" in _card_enc_id:
                 new_self_hp += 2 * replay_mult
                 if hp + new_heal_gained - (new_self_hp + new_self_dmg_unblk) <= 0:
                     continue
+            # Phase 3a Enchantments (sts2.dll Sown.cs & Momentum.cs):
+            if phase3_on and _card_enc_id:
+                if "SOWN" in _card_enc_id and str(card.get("enchantment_status") or "").lower() != "disabled":
+                    _sown_amt = _get_card_enchantment_amount(card, default=1)
+                    if _sown_amt > 0:
+                        rem_e += _sown_amt
+                        util += 5.0 * _sown_amt
+                if "MOMENTUM" in _card_enc_id and ctype == "Attack":
+                    _mom_amt = _get_card_enchantment_amount(card, default=0)
+                    _rem_en_hp_m = sum(int(e.get("hp") or 0) for e in new_enemies if not e.get("is_minion") and int(e.get("hp") or 0) > 0)
+                    if _mom_amt > 0 and _rem_en_hp_m > 25:
+                        util += min(15.0, 2.2 * _mom_amt) * replay_mult
             # P0 utility / meta-value cards (One-Two Punch, Apparition, Not Yet, Alchemize, The Hanged Man, The World)
             if p0_on:
                 if norm_cid == "ONE_TWO_PUNCH":
@@ -10376,7 +10580,11 @@ def _expand_sim_beam_candidates(
             if is_passive_draw_bs and not _is_swift_enc:
                 sieve_draw_cnt = 0
             if _is_swift_enc:
-                sieve_draw_cnt = max(sieve_draw_cnt, 2)
+                if phase3_on:
+                    if str(card.get("enchantment_status") or "").lower() != "disabled":
+                        sieve_draw_cnt = max(sieve_draw_cnt, _get_card_enchantment_amount(card, default=1))
+                else:
+                    sieve_draw_cnt = max(sieve_draw_cnt, 2)
                 if len(sim["trace"]) == 0:
                     util += 6.0
             if norm_cid == "STEADY_CADENCE" or "draw 1 card for each melody" in desc_low:
@@ -11517,6 +11725,8 @@ def _expand_sim_beam_candidates(
                 "gigantification_charges": new_gig_charges,
                 "gigantification_consumed": new_gig_consumed,
                 "cards_played_this_turn": new_cards_played_bs,
+                "smoggy_skill_locked": bool(sim.get("smoggy_skill_locked", False) or (has_smoggy_bs and ctype == "Skill")),
+                "vf_free_rem": max(0, _vf_rem_now - 1),
                 "permafrost_ready": new_permafrost_ready,
                 "tuning_fork_cnt": new_tuning_fork_cnt,
                 "iron_club_cnt": new_iron_club_cnt,
@@ -12143,6 +12353,8 @@ def _beam_search_best_turn_action_impl(
             bool(sim.get("gigantification_consumed", False)),
             bool(sim.get("armaments_upg", False)),
             bool(sim.get("retain_hand", False)),
+            bool(sim.get("smoggy_skill_locked", False)),
+            int(sim.get("vf_free_rem", 0)),
             int(sim.get("hand_count", 0)) if (has_shiv_gen_in_hand or ctx.get("has_precise_cut_in_hand", False)) else 0,
             orb_sig,
             sim["played_ids_tuple"],
@@ -12225,6 +12437,21 @@ def _beam_search_best_turn_action_impl(
     )
 
     _p0_init_on = bool(ctx.get("p0_mechanics_on", True))
+    _phase3_init_on = os.environ.get("STS2_PHASE3_MECH_V1", "1") != "0"
+    _has_smoggy_init = bool(player and get_player_status_amount(player, "SMOGGY") > 0)
+    _init_smoggy_locked = bool(
+        _has_smoggy_init
+        and any(
+            c.get("type") == "Skill"
+            and (
+                str(c.get("affliction") or "").upper().replace("AFFLICTION.", "").strip() == "SMOG"
+                or c.get("can_play") is False
+            )
+            for c in hand
+        )
+    )
+    _vf_amt_init = get_player_status_amount(player, "VOID_FORM") if player else 0
+    _init_vf_free_rem = max(0, _vf_amt_init - init_cards_played_bs) if _vf_amt_init > 0 else 0
     _init_exh_eths = _get_exhaust_playable_ethereals(player) if (_p0_init_on and ctx.get("has_eidolon_in_hand")) else ()
 
     init_sim = {
@@ -12363,6 +12590,8 @@ def _beam_search_best_turn_action_impl(
         "bounce_returned": 0,
         "armaments_upg": False,
         "cards_played_this_turn": init_cards_played_bs,
+        "smoggy_skill_locked": _init_smoggy_locked,
+        "vf_free_rem": _init_vf_free_rem,
         "permafrost_ready": permafrost_init_ready,
         "tuning_fork_cnt": tuning_fork_init,
         "iron_club_cnt": iron_club_init,
@@ -12481,6 +12710,9 @@ def _beam_search_best_turn_action_impl(
         "begone_skip": begone_skip,
         "init_unblk": init_unblk,
         "is_final_boss": _is_final_boss_meta,
+        "phase3_mech_on": _phase3_init_on,
+        "has_smoggy": _has_smoggy_init,
+        "init_vf_free_rem": _init_vf_free_rem,
     })
 
     card_fast_meta = []
@@ -12509,6 +12741,9 @@ def _beam_search_best_turn_action_impl(
             c_star_cost,
             c_is_upg,
             c_ench,
+            _get_card_enchantment_amount(c, default=0),
+            str(c.get("enchantment_status") or ""),
+            str(c.get("affliction") or ""),
             c_tgt,
             c_replay,
             c_cost_turn,
@@ -12963,6 +13198,77 @@ def _beam_search_best_turn_action_impl(
                                 _rr_flipped = False
                                 _rr_idx = 0
                                 _rr_vetoed_by = "conqueror"
+                    # Bug A + Bug E: Deterministic R30 Low-HP Survival, BURROWED Stun, and Hallway OOD Guardrails
+                    if _rr_flipped and _rr_os.environ.get("STS2_R30_SAFETY_GUARD_V1", "0") == "1":
+                        _c0_nd = _rr_nodes[0]
+                        _ck_nd = _rr_nodes[_rr_idx]
+                        _u0 = int(_c0_nd.get("_unblk") or 0)
+                        _uk = int(_ck_nd.get("_unblk") or 0)
+                        _du = _uk - _u0
+                        _hp_g = max(1, int(_rr_hp_before or 1))
+                        _c0_kills_g = sum(1 for _en in (_c0_nd.get("enemies") or ()) if not _en.get("is_minion") and int(_en.get("hp") or 0) <= 0)
+                        _ck_kills_g = sum(1 for _en in (_ck_nd.get("enemies") or ()) if not _en.get("is_minion") and int(_en.get("hp") or 0) <= 0)
+                        _ck_is_et_g = (_ck_nd.get("first_card") is None)
+                        _is_eb_room_g = (_rr_room in ("elite", "boss")) or (_cs_room_meta in ("elite", "boss"))
+                        # Guard 1 (All rooms): Critical low-HP survival veto — never trade a safe survival line
+                        # (>=10 HP and >=45% remaining HP) for a near-death line (<=8 HP or eating >=65% HP)
+                        # unless the override kills strictly more non-minion enemies!
+                        if (
+                            not _ck_is_et_g
+                            and _du >= 6
+                            and _ck_kills_g <= _c0_kills_g
+                            and ((_hp_g - _uk) <= 8 or _uk >= int(_hp_g * 0.65))
+                            and (_hp_g - _u0) >= max(10, int(_hp_g * 0.45))
+                        ):
+                            _rr_flipped = False
+                            _rr_idx = 0
+                            _rr_vetoed_by = "low_hp_survival"
+                        # Guard 2 (BURROWED): Never throw away a 0-unblocked armor-break stun line for >=4 unblocked dmg!
+                        elif (
+                            not _ck_is_et_g
+                            and _u0 == 0
+                            and _uk >= 4
+                            and _ck_kills_g <= _c0_kills_g
+                            and any(enemy_has_status(hen, "BURROWED") for hen in (alive_enemies or ()))
+                        ):
+                            _rr_flipped = False
+                            _rr_idx = 0
+                            _rr_vetoed_by = "burrowed_stun"
+                        # Guard 3 (Hallway Monsters — OOD for Elite/Boss-trained R30, never vetoes EndTurn gate):
+                        # Veto strictly Pareto-dominated overrides (worse unblk AND no gain in dmg/kills/powers/debuffs/draw/scaling)
+                        # and moderate-confidence free-HP throws (u0 == 0 -> uk >= 6 with pred < 1.5).
+                        elif (not _is_eb_room_g) and (not _ck_is_et_g) and _du > 0 and _ck_kills_g <= _c0_kills_g:
+                            def _nd_tot_dmg(nd):
+                                return sum(
+                                    max(0, (int(en.get("init_hp") or 0) + int(en.get("init_block") or 0)) - (max(0, int(en.get("hp") or 0)) + max(0, int(en.get("block") or 0))))
+                                    for en in (nd.get("enemies") or ())
+                                    if not en.get("is_minion")
+                                )
+                            def _nd_debuffs(nd):
+                                return sum(
+                                    int(en.get("poison") or 0) + int(en.get("doom") or 0) + int(en.get("vuln") or 0) + int(en.get("weak") or 0)
+                                    for en in (nd.get("enemies") or ())
+                                    if not en.get("is_minion")
+                                )
+                            def _nd_has_extra_value(ck, c0):
+                                if ck.get("has_drawn") and not c0.get("has_drawn"):
+                                    return True
+                                if int(ck.get("pw_plays") or 0) > int(c0.get("pw_plays") or 0):
+                                    return True
+                                for _fk in ("str", "dex", "focus", "osty_bonus", "osty_hp", "forge_bonus", "stars", "next_turn_energy", "plating_delta", "buffer_delta"):
+                                    if int(ck.get(_fk) or 0) > int(c0.get(_fk) or 0):
+                                        return True
+                                if len(ck.get("orbs") or ()) > len(c0.get("orbs") or ()):
+                                    return True
+                                return _nd_debuffs(ck) > _nd_debuffs(c0)
+                            if _nd_tot_dmg(_ck_nd) <= _nd_tot_dmg(_c0_nd) and not _nd_has_extra_value(_ck_nd, _c0_nd):
+                                _rr_flipped = False
+                                _rr_idx = 0
+                                _rr_vetoed_by = "hallway_dominated"
+                            elif _u0 == 0 and _uk >= 6 and float(_rr_pred) < 1.5 and not _nd_has_extra_value(_ck_nd, _c0_nd):
+                                _rr_flipped = False
+                                _rr_idx = 0
+                                _rr_vetoed_by = "hallway_free_hp"
                     _rr_overrode_cv = bool(_rr_flipped and isinstance(_cv_diag, dict))
                     _rr_chose_et = bool(_rr_flipped and _rr_nodes[_rr_idx].get("first_card") is None)
                     _crn_diag = {
@@ -13804,7 +14110,7 @@ def _handle_combat_stage4_fallback(
     res = api_post_fn({"action": "end_turn"})
     log_fn(f"Ending turn -> {res.get('status')}")
     if should_sleep:
-        time.sleep(0.8)
+        _wait_for_live_turn_end(run_history.get("last_combat_state"))
 
 
 
@@ -14084,7 +14390,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         log("*** All enemies will die to Passive Orbs / Powers / Poison before attacking! Ending turn ***")
         res = api_post({"action": "end_turn"})
         if _should_sleep:
-            time.sleep(0.8)
+            _wait_for_live_turn_end(state)
         return
 
     alive_non_thorns = [e for e in alive_enemies if get_enemy_thorns(e) == 0]
@@ -14600,7 +14906,7 @@ def handle_combat(state, api_post_fn=None, session_cache=None, yield_for_agent=F
         res = api_post({"action": "end_turn"})
         log(f"Ending turn -> {res.get('status')}")
         if _should_sleep:
-            time.sleep(0.8)
+            _wait_for_live_turn_end(state)
         return
 
     if _handle_combat_stage3_fallback(

@@ -1,3 +1,4 @@
+import os
 import time
 import re
 from ..config import is_status_or_curse_id
@@ -338,6 +339,27 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
     except Exception:
         rg_map_risks = None
 
+    _p3_map_on = os.environ.get("STS2_PHASE3_MECH_V1", "1") != "0"
+    _has_meal_ticket = _p3_map_on and player_has_relic(player, "MEAL_TICKET")
+    _has_active_maw_bank_map = _p3_map_on and any(
+        isinstance(r, dict)
+        and "MAW_BANK" in str(r.get("id") or r.get("relic_id") or r.get("name") or "").upper().replace(" ", "_")
+        and not r.get("used_up")
+        and str(r.get("status") or "").lower() != "disabled"
+        for r in (player.get("relics") or [])
+    )
+    _has_planisphere = _p3_map_on and player_has_relic(player, "PLANISPHERE")
+    _has_juzu = _p3_map_on and player_has_relic(player, "JUZU_BRACELET")
+    _has_prayer_wheel = _p3_map_on and player_has_relic(player, "PRAYER_WHEEL")
+    _has_elite_combat_relic = _p3_map_on and (
+        player_has_relic(player, "SLING_OF_COURAGE") or player_has_relic(player, "TORMENTOUS_COLLAR")
+    )
+    _has_elite_reward_relic = _p3_map_on and (
+        player_has_relic(player, "WHITE_STAR")
+        or player_has_relic(player, "BLACK_STAR")
+        or player_has_relic(player, "SWORD_OF_STONE")
+    )
+
     def base_node_score(ntype, row_val, is_lookahead=False):
         if ntype == "Boss":
             return 0 if is_lookahead else 1000
@@ -360,19 +382,27 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
                 return 210 if not is_lookahead else 140
             # Shop is a 0-damage combat-avoidance floor, Curse purge stop, potion stop, and early deck-power spike!
             safety_bonus = 35 if hp_pct < 0.58 else (18 if hp_pct < 0.70 else 0)
+            if _has_meal_ticket:
+                safety_bonus += (42 if hp_pct < 0.55 else (26 if hp_pct < 0.72 else 8))
             if rg_map_risks is not None and rg_map_risks["monster"]["lethal_prob"] >= 0.10 and gold >= 50:
                 safety_bonus += 28
             hungry_bonus = 18 if (gold >= shop_hungry_gold and deck_power <= 3 and not is_lookahead) else 0
             curse_purge_bonus = 50 if (has_removable_curse and gold >= 80) else 0
+            # Maw Bank (sts2.dll): +12 Gold per room until buying in a Shop -> avoid early low-gold shops
+            maw_pen = (
+                (-35 if not is_lookahead else -20)
+                if (_has_active_maw_bank_map and gold < 200 and hp_pct >= 0.60 and not has_removable_curse and cur_floor < 30)
+                else 0
+            )
             if gold >= 200:
-                return 105 + safety_bonus + hungry_bonus + curse_purge_bonus
+                return 105 + safety_bonus + hungry_bonus + curse_purge_bonus + maw_pen
             if gold >= 140:
-                return 88 + safety_bonus + hungry_bonus + curse_purge_bonus
+                return 88 + safety_bonus + hungry_bonus + curse_purge_bonus + maw_pen
             if gold >= 95:
-                return 70 + safety_bonus + hungry_bonus + curse_purge_bonus
+                return 70 + safety_bonus + hungry_bonus + curse_purge_bonus + maw_pen
             if gold >= 50:
-                return 55 + safety_bonus + curse_purge_bonus
-            return 68 if hp_pct < 0.55 else 20
+                return 55 + safety_bonus + curse_purge_bonus + maw_pen
+            return (68 if hp_pct < 0.55 else 20) + (_has_meal_ticket * (25 if hp_pct < 0.72 else 0)) + maw_pen
         if ntype == "Treasure":
             return 85
         if ntype == "Elite":
@@ -390,37 +420,48 @@ def handle_map(state, api_post_fn=None, yield_for_agent=False, session_cache=Non
                     rg_el_adj -= (sf_hp - el_rem90) * 6.0
                 if el_let > 0.08:
                     rg_el_adj -= (el_let - 0.08) * 300.0
+            _el_relic_bonus = (16 if _has_elite_combat_relic else 0) + (24 if _has_elite_reward_relic else 0)
+            _eff_ready_el = ready_for_elite or (_has_elite_combat_relic and hp_pct >= (elite_min_hp_pct - 0.08) and deck_power >= 2)
             if is_lookahead:
-                base_el = 35 if ready_for_elite else (-45 if hp_pct >= 0.65 else -95)
-                if rg_map_risks is not None and ready_for_elite and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
+                base_el = (35 + _el_relic_bonus * 0.5) if _eff_ready_el else (-45 if hp_pct >= 0.65 else -95)
+                if rg_map_risks is not None and _eff_ready_el and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
                     base_el += 15
                 return base_el + rg_el_adj * 0.5
-            if row_val <= 5 or hp_pct < (elite_min_hp_pct - 0.04) or not ready_for_elite:
+            if row_val <= 5 or hp_pct < (elite_min_hp_pct - (0.08 if _has_elite_combat_relic else 0.04)) or not _eff_ready_el:
                 return -180
-            if row_val >= 13 and (hp_pct < 0.82 or deck_power < 5):
+            if row_val >= 13 and (hp_pct < (0.76 if _has_elite_combat_relic else 0.82) or deck_power < 5):
                 return -90
-            base_el = 92 if (hp_pct >= 0.80 and good_potions >= 1) else 76
+            base_el = (92 if (hp_pct >= 0.80 and good_potions >= 1) else 76) + _el_relic_bonus
             if rg_map_risks is not None and rg_map_risks["elite"]["lethal_prob"] < 0.08 and rg_map_risks["elite"]["rem_hp_p90"] >= 18:
                 base_el += 20
             return base_el + rg_el_adj
         if ntype == "Unknown":
+            _unk_p3_adj = 0
+            if _has_planisphere:
+                _unk_p3_adj += (30 if hp_pct < 0.70 else 18)
+            if _has_juzu:
+                if hp_pct < 0.60:
+                    _unk_p3_adj += 20
+                elif deck_power < 3 and hp_pct >= 0.75 and row_val <= 7:
+                    _unk_p3_adj -= 10
             if row_val <= 2:
-                return 54
+                return 54 + _unk_p3_adj
             biome_adj = -6 if is_underdocks else 8
             if hp_pct < 0.58:
-                return 84 + biome_adj
+                return 84 + biome_adj + _unk_p3_adj
             if hp_pct < 0.75:
-                return 68 + biome_adj
-            return 62 + biome_adj
+                return 68 + biome_adj + _unk_p3_adj
+            return 62 + biome_adj + _unk_p3_adj
         if ntype == "Monster":
+            _mon_p3_adj = (18 if not is_lookahead else 10) if (_has_prayer_wheel and hp_pct >= 0.65) else 0
             if row_val <= 2:
-                return 72
+                return 72 + _mon_p3_adj
             dev_bonus = 12 if (deck_power < 3 and row_val <= 7 and hp_pct >= 0.65) else 0
             if hp_pct < 0.52:
                 return 25
             if hp_pct < 0.70:
-                return 48 + dev_bonus
-            return 58 + dev_bonus
+                return 48 + dev_bonus + _mon_p3_adj
+            return 58 + dev_bonus + _mon_p3_adj
         return 10
 
     memo_path = {}
@@ -1209,7 +1250,7 @@ def _resolve_shop_potion_step(state, step):
 
     return _find_foul_potion_slot(state)
 
-def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
+def evaluate_shop_relic(it, deck=None, held_relics=None, character="", hp_pct=None, act=None, potions=None, max_potions=3):
     rid = (it.get("relic_id") or it.get("id") or "").upper()
     rdesc = (it.get("relic_description") or it.get("description") or "").lower()
     if _is_fake_snecko_eye(it):
@@ -1228,6 +1269,41 @@ def evaluate_shop_relic(it, deck=None, held_relics=None, character=""):
         if deck_x_cnt >= 1:
             return 115.0
         return -50.0
+
+    # Phase 3b (sts2.dll verified Shop Relics): context-aware valuation
+    if os.environ.get("STS2_PHASE3_MECH_V1", "1") != "0":
+        _eff_act = int(act) if act is not None else int(run_history.get("act") or 1)
+        _eff_hp_pct = float(hp_pct) if hp_pct is not None else 0.75
+        _held_ids = {
+            str((r.get("id") or r.get("relic_id") or r.get("name")) if isinstance(r, dict) else r).upper().replace("RELIC.", "").strip()
+            for r in (held_relics or ())
+        }
+        if "LEES_WAFFLE" in rid:
+            return 125.0 if _eff_hp_pct < 0.55 else (98.0 if _eff_hp_pct < 0.72 else 76.0)
+        if "SLING_OF_COURAGE" in rid:
+            return 94.0 if _eff_act <= 2 else 72.0
+        if "WING_CHARM" in rid:
+            return 92.0 if _eff_act <= 2 else 66.0
+        if "LAVA_LAMP" in rid:
+            return 88.0 if _eff_act <= 2 else 64.0
+        if "DRAGON_FRUIT" in rid:
+            return 90.0 if _eff_act <= 2 else 64.0
+        if "MYSTIC_LIGHTER" in rid:
+            _enc_atks = sum(1 for c in (deck or ()) if isinstance(c, dict) and str(c.get("type") or "") == "Attack" and (c.get("enchantment") or c.get("enchantment_id")))
+            return 100.0 if _enc_atks >= 2 else (86.0 if _enc_atks >= 1 else 62.0)
+        if "BELT_BUCKLE" in rid:
+            return 90.0 if (not potions or len(potions) == 0) else 76.0
+        if "ORRERY" in rid:
+            return 90.0 if _eff_act <= 2 else 78.0
+        if "DOLLYS_MIRROR" in rid:
+            return 92.0 if len(deck or ()) >= 8 else 78.0
+        if "CAULDRON" in rid:
+            _open_slots = max(0, int(max_potions or 3) - len(potions or ()))
+            if "SOZU" in _held_ids or "BELT_BUCKLE" in _held_ids or _open_slots <= 0:
+                return 25.0
+            return 86.0 if _open_slots >= 2 else 70.0
+        if any(k in rid for k in ("PUNCH_DAGGER", "GNARLED_HAMMER", "KIFUDA", "ROYAL_STAMP")):
+            return 88.0
 
     if any(k in rid for k in [
         "VAJRA", "ODDLY_SMOOTH_STONE", "ANCHOR", "BAG_OF_PREPARATION", "LANTERN",
@@ -1699,8 +1775,19 @@ def handle_shop(state, api_post_fn=None, yield_for_agent=False, session_cache=No
     scored_cards.sort(key=lambda x: x[0], reverse=True)
 
     scored_relics = []
+    _shop_act_v = int((state.get("run") or {}).get("act") or run_history.get("act") or 1)
+    _shop_hp_pct_v = (int(player.get("hp", 50)) / max(1, int(player.get("max_hp", 80))))
     for it in raw_aff_relics:
-        rsc = evaluate_shop_relic(it, deck=deck, held_relics=player.get("relics", []), character=character)
+        rsc = evaluate_shop_relic(
+            it,
+            deck=deck,
+            held_relics=player.get("relics", []),
+            character=character,
+            hp_pct=_shop_hp_pct_v,
+            act=_shop_act_v,
+            potions=player.get("potions", []),
+            max_potions=player.get("max_potion_slots", 3),
+        )
         if not _is_fake_snecko_eye(it) and not _is_miniature_tent_item(it):
             r_adj = rg_shop_relic_adj.get(it.get("index"))
             if isinstance(r_adj, dict):

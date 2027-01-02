@@ -11,8 +11,13 @@ from .core.event_engine import (
 )
 
 
-def handle_rewards(state, api_post_fn=None):
-    return _ee.handle_rewards(state, api_post_fn=api_post_fn or api_post)
+def handle_rewards(state, api_post_fn=None, yield_for_agent=False, session_cache=None):
+    return _ee.handle_rewards(
+        state,
+        api_post_fn=api_post_fn or api_post,
+        yield_for_agent=yield_for_agent,
+        session_cache=session_cache,
+    )
 
 
 def _trigger_card_reward_alternative(card_reward, option_id, api_post_fn=None):

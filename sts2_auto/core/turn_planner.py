@@ -786,8 +786,16 @@ class CombatSequenceExecutor:
                     combat_mode,
                     interrupt_reason="ACTION_REJECTED",
                 )
-            pot_id_up = str(chosen_pot.get("id") or "").upper()
-            if "LIQUID_MEMORIES" in pot_id_up or "free to play" in pdesc_low or "costs 0" in pdesc_low or "cost 0" in pdesc_low:
+            pot_id_up = str(chosen_pot.get("id") or "").upper().replace("POTION.", "").strip()
+            run_history["last_combat_trigger_id"] = pot_id_up
+            run_history["last_combat_trigger_round"] = int((battle or {}).get("round") or 0)
+            if (
+                pot_id_up in ("ATTACK_POTION", "SKILL_POTION", "POWER_POTION", "COLORLESS_POTION", "LIQUID_MEMORIES", "TOUCH_OF_INSANITY")
+                or "LIQUID_MEMORIES" in pot_id_up
+                or "free to play" in pdesc_low
+                or "costs 0" in pdesc_low
+                or "cost 0" in pdesc_low
+            ):
                 run_history["pending_combat_free_select"] = True
             if step.get("target_card_id") or step.get("target_card_ids") or (step.get("target_card_index") is not None):
                 if session_cache is not None and hasattr(session_cache, "set_combat_decision"):
@@ -1264,6 +1272,8 @@ class CombatSequenceExecutor:
                     combat_mode,
                     interrupt_reason="ACTION_REJECTED",
                 )
+            run_history["last_combat_trigger_id"] = norm_cid
+            run_history["last_combat_trigger_round"] = int((battle or {}).get("round") or 0)
 
             if step.get("target_card_id") or step.get("target_card_ids") or (step.get("target_card_index") is not None):
                 if session_cache is not None and hasattr(session_cache, "set_combat_decision"):

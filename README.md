@@ -68,7 +68,7 @@ python3 autoplay.py watch-ooc --model "<your-model-version>"
 
 #### 五档运行模式（`--mode`）
 
-- `coach`（默认）：日常战斗标量与常规选牌直接推进；遇到先古遗物、高自残/重塑牌库事件、`Tinker Time` 或预算 $\ge 200$ 金币的商店时，在报文 `escalation_hint.should_consider_asking_user` 标为 `true` 提示向玩家请示。
+- `coach`（默认）：日常战斗标量与常规选牌直接推进；战后 `rewards` 界面按「**先遗物 → 再金币 → 有空位自动拾取药水**」顺序自动拾取（遇 `Sozu` 自动跳过；药水栏满位或持 `Belt Buckle` 且 0 药水时挂起 `potion_replacement` 交 Coach 决定替换/跳过）；遇到先古遗物、高自残/重塑牌库事件、`Tinker Time` 或预算 $\ge 200$ 金币的商店时，在报文 `escalation_hint.should_consider_asking_user` 标为 `true` 提示向玩家请示。
 - `full_auto`：`escalation_hint.should_consider_asking_user` 恒为 `false`，全程全自动推演。
 - `co_pilot`：所有局外构筑节点均标为 `true`，全程与玩家协同拍板（仍通过 CLI 注入代点）。
 - `combat_only`：用户直接在游戏内负责全部局外决策（地图、战后选牌/遗物/药水、`proceed`、营火、商店、事件、主菜单与结算退出）；脚本与 AI **仅负责战斗与战斗内弹窗**（`rewards` 仅自动拾取纯金币，局外静默无冗余建议）。也可直接运行 `python3 autoplay.py watch` 作为纯终端常驻自动战斗伴侣。
@@ -163,7 +163,7 @@ python3 -u autoplay.py 10
 │   └── colab_train_combat_value.py          # LightGBM 剩余战损/致死率 V_theta(s) 训练与扁平 JSON 树导出器
 ├── docs/
 │   └── experiments.md                       # 历史实验与消融归档日志（自 README 拆出，原文保留）
-├── tests/                                   # 离线全链路回归测试套件（804 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
+├── tests/                                   # 离线全链路回归测试套件（813 项；5 项因归档非战斗 ML 权重跳过，严格隔离）
 │   ├── sts1_compliance.py                   # STS1 词条静态合规扫描器（扫描 autoplay.py/README.md/sts2_auto/scripts/tests/mod/.agents/skills 的 .py/.cs/.md/.json/.sh/.ipynb）
 │   ├── test_fix15_blind_spots.py            # FIX-15：核心盲区覆盖（契约/漂移/损坏缓存/守护容错）
 │   ├── test_audit_fixes.py / test_audit_step3.py / test_audit_step4.py / test_audit_recent_fixes.py # 核心审查回归套件
@@ -174,7 +174,7 @@ python3 -u autoplay.py 10
 │   ├── test_handover_regent_fixes.py        # Regent v0.115.0 实机 7 项 Bug 回归（Ravenous/Crash Landing Debris & Forge/Shriek+Kusarigama/The Gambit/Parry+Sovereign Blade/Bombardment & Beat Down & Pyramid/Heirloom Hammer+is_colorless）
 │   ├── test_handover_silent_fixes.py        # Silent A10 v0.115.0 实机 17 项 Bug 回归（The Hunt Harvest/Swift Power/Constrict EOT/Abundance+/Dex+Toric Toughness/Minion & Illusion & Weak/Fan of Knives+/0E re-yield/Burst+/Backflip/Sandpit/Wish/Ice Cream/Survivor/Nightmare/Wither draw risk）
 │   ├── test_v0114_and_potion_fixes.py       # v0.114.0/v0.115.0 战斗算牌、毒杀防溢出、遗物/事件与药水门禁回归
-│   ├── test_relic_hooks_v1.py / test_potion_dbeam_v1.py / test_p0_mechanics_v1.py # Phase 1a 13 遗物联动（10 项）、Phase 1b ΔBeam 药水引擎（10 项）与 Phase 1c P0 机制+永久成长（15 项）回归
+│   ├── test_relic_hooks_v1.py / test_potion_dbeam_v1.py / test_p0_mechanics_v1.py / test_live_bugfixes_and_phase3.py # Phase 1a–1c、实机 Bug 修复、Coach 奖励拾取与 Phase 3a/3b 回归
 │   └── test_v28_bugfixes.py / test_v29_bugfixes.py / test_v210_bugfixes.py
 ├── handover.md                              # 本地现场定位与 Bug 交接记录（.gitignore 忽略）
 ├── strategy_params.json                     # 运行时宏观参数（.gitignore 忽略）
@@ -201,7 +201,7 @@ python3 -u autoplay.py 10
 
 | 模块 | 默认状态 | 权重文件状态 | 备注 |
 | --- | :---: | :---: | --- |
-| `crn_reranker`（R30 `r30_et_tau18`：全房型排卡 + E/B `EndTurn` 门控） | **开启** | 在库（`crn_reranker_v0.115.0.json.gz`，`29.20 MB` / `27.84 MiB`，无损解压 `80.12 MB`） | 排卡复用 `R29 v4` 四分量（`eb_only=False` 全房型启用）；门控叠加 `v5 d96_L4 (0.4) + v5 d128_L4 (0.6)`（`zero_beam=True, mode="score", tau=1.8, end_turn_gate.eb_only=True, top_k=10`）；配手术式多怪 Knapsack 延后（`STS2_DEFER_PARTIAL_KNAPSACK=1`）、多阶段复活护栏（`STS2_PREEMPT_RESPAWN_GUARD=1`）、STS2 `v0.115.0` 全量选牌对齐（`STS2_CARD_SELECT_V2=1`）与精筛 13 枚确定性遗物联动钩子（`STS2_RELIC_HOOKS_V1=1`），冻结 `1,080` OOS **`796/1080 (73.70%, 27.83)`** / `379` 盲测 **`311/379 (82.06%, 23.06)`** / `1,459` 唯一 **`1,107/1,459 (75.87%, 26.59)`**（普通怪 **`524/524 = 100.0%`**, 相对 `818182c` **`+2w [2W/0L]`** 零回退）；gz SHA-256 `bd6b5c13...f1c1` / JSON SHA-256 `f237b92e...e2ae` |
+| `crn_reranker`（R30 `r30_et_tau18`：全房型排卡 + E/B `EndTurn` 门控） | **开启** | 在库（`crn_reranker_v0.115.0.json.gz`，`29.20 MB` / `27.84 MiB`，无损解压 `80.12 MB`） | 排卡复用 `R29 v4` 四分量（`eb_only=False` 全房型启用）；门控叠加 `v5 d96_L4 (0.4) + v5 d128_L4 (0.6)`（`zero_beam=True, mode="score", tau=1.8, end_turn_gate.eb_only=True, top_k=10`）；配手术式多怪 Knapsack 延后（`STS2_DEFER_PARTIAL_KNAPSACK=1`）、多阶段复活护栏（`STS2_PREEMPT_RESPAWN_GUARD=1`）、STS2 `v0.115.0` 全量选牌对齐（`STS2_CARD_SELECT_V2=1`）、精筛 13 枚确定性遗物联动钩子（`STS2_RELIC_HOOKS_V1=1`）、Phase 1c P0 机制与 Phase 3a/3b 附魔/局外遗物（`STS2_PHASE3_MECH_V1=1`），冻结 `1,080` OOS **`797/1,080 (73.80%, 27.66)`** / `379` 盲测 **`311/379 (82.06%, 22.87)`** / `1,459` 唯一 **`1,108/1,459 (75.94%, 26.42)`**（普通怪 **`524/524 = 100.0%`**，纯净 `n=1,052` 对 `SpireNet v2.2` 收窄至 **`-14w [-1.33 pp]`**），`648` 真实药水快照 **`550/648 (84.88%, 20.93)`**；gz SHA-256 `bd6b5c13...f1c1` / JSON SHA-256 `f237b92e...e2ae` |
 | `combat_value`（6 职业 67 维） | 关闭 | 在库（`combat_value_v0.115.0_*.json`） | 仅 `STS2_COMBAT_VALUE_ENABLED=1` 启用 |
 | `risk_gate` / `synergy_head` / `advantage_head` / `draft_ranker` / `ancient_ranker` | 关闭 | 已移出仓库 | 缺失时自动软降级省略对应字段 |
 
@@ -213,8 +213,8 @@ python3 -u autoplay.py 10
 | 分类 | 变量 | 默认 | 说明 |
 | --- | --- | :---: | --- |
 | CRN 重排 | `STS2_CRN_RERANKER_ENABLED` / `STS2_CRN_RERANKER_PATH` / `STS2_CRN_RERANKER_ELITE_BOSS_ONLY` / `STS2_CRN_FA_ROLLOUT` | `1` / 默认 `.json.gz` / `0` / `0` | 开关默认 R30 v5、指定权重、强制仅限 E/B、可选 rollout |
-| 战斗护栏与选牌 | `STS2_DEFER_PARTIAL_KNAPSACK` / `STS2_PREEMPT_RESPAWN_GUARD` / `STS2_CARD_SELECT_V2` / `STS2_RELIC_HOOKS_V1` / `STS2_POTION_DBEAM_V1` / `STS2_P0_MECHANICS_V1` | `1` / `1` / `1` / `1` / `1` / `1` | 手术式多怪 Knapsack 延后（`0`/`1`/`2`）、复活/分裂防伪终结抢占、STS2 `v0.115.0` 全量上下文选牌、13 枚确定性遗物-卡牌联动钩子、ΔBeam 战斗药水与跨层保留价引擎、Phase 1c P0 机制/附魔/永久成长与局外收益建模 |
-| Beam 实验开关 | `STS2_BEAM_ENRAGE_SCALING` / `STS2_BEAM_WITHERING_PRESENCE` / `STS2_BEAM_VITAL_SPARK_PENALTY` | `0` / `0` / `0` | 默认关闭；用于 A/B 验证 Boss/精英反过牌惩罚（`TEST_SUBJECT` / `AEONGLASS` / `INFESTED_PRISMS`） |
+| 战斗护栏与选牌 | `STS2_DEFER_PARTIAL_KNAPSACK` / `STS2_PREEMPT_RESPAWN_GUARD` / `STS2_CARD_SELECT_V2` / `STS2_RELIC_HOOKS_V1` / `STS2_POTION_DBEAM_V1` / `STS2_P0_MECHANICS_V1` / `STS2_PHASE3_MECH_V1` | `1` / `1` / `1` / `1` / `1` / `1` / `1` | 手术式多怪 Knapsack 延后（`0`/`1`/`2`）、复活/分裂防伪终结抢占、STS2 `v0.115.0` 全量上下文选牌、13 枚确定性遗物-卡牌联动钩子、ΔBeam 战斗药水与跨层保留价引擎、Phase 1c P0 机制/永久成长、Phase 3a/3b 附魔（`Adroit`/`Sown`/`Momentum`/`Swift`）与局外遗物建模 |
+| Beam 实验开关 | `STS2_BEAM_ENRAGE_SCALING` / `STS2_BEAM_WITHERING_PRESENCE` / `STS2_BEAM_VITAL_SPARK_PENALTY` / `STS2_R30_SAFETY_GUARD_V1` | `0` / `0` / `0` / `0` | 默认关闭；用于 A/B 验证 Boss/精英反过牌惩罚及可选 R30 护栏（`STS2_R30_SAFETY_GUARD_V1` 在 `1,459` 战回退 `-3w`，已按门禁关闭） |
 | 可选 ML 头 | `STS2_COMBAT_VALUE_ENABLED`（及 `BLEND_WEIGHT`/`DEATH_WEIGHT`/`UNBLK_WEIGHT`/`HORIZON_MIN_HP`/`ROOM_SCOPE`）、`STS2_RISK_GATE_ENABLED`、`STS2_SYNERGY_HEAD_ENABLED`/`STS2_SYNERGY_SCALE`、`STS2_ADV_HEAD_ENABLED`/`STS2_ADV_CHARS`/`STS2_ADV_MIN_FLOOR`/`STS2_ADV_MODEL_PATH`/`STS2_ADV_SCALE`、`STS2_DRAFT_RANKER_ENABLED`/`STS2_DRAFT_RANKER_SCHEDULE`/`STS2_DRAFT_RANKER_ALPHA`、`STS2_ANCIENT_RANKER_ENABLED`/`STS2_ANCIENT_RANKER_ALPHA` | 均关闭 | 仅外部挂载对应权重时生效 |
 | 运行与测试 | `STS2_AI_MODEL`、`STS2_GAME_VERSION`、`STS2_STEAM_PATH`、`STS2_SESSION_CACHE_PATH`、`STS2_TELEMETRY_ENABLED`/`DIR`、`STS2_LOG_WRITE_FILES`、`STS2_DOTNET_BIN`、`STS2_STRATEGY_PARAMS_PATH`/`STS2_PARAMS_DIR`/`STS2_SHARED_KNOWLEDGE_PATH`/`STS2_TEST_ISOLATION` | 自动探测 | 模型/版本覆盖与测试路径隔离 |
 
@@ -226,7 +226,7 @@ python3 tests/sts1_compliance.py
 python3 -m unittest discover -s tests
 ```
 
-全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~12s`（804 项）且不污染工作区文件。
+全套回归测试严格离线隔离（通过 `tempfile` 临时缓存，无真实 API 网络请求与阻塞 `sleep`），运行总耗时约 `~13s`（813 项）且不污染工作区文件。
 
 ---
 
