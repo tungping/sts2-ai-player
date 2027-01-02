@@ -29,6 +29,7 @@ _DEFAULT_ARTIFACT = os.path.join(
 )
 
 _CACHE: Dict[str, Optional[Any]] = {}
+_WARNED_NO_NUMPY: bool = False
 
 CHAR_MAP: Dict[str, float] = {
     "IRONCLAD": 0.0,
@@ -1229,4 +1230,18 @@ def load_active_crn_reranker() -> Optional[Any]:
             pass
         model = None
     _CACHE[path] = model
+    if model is not None:
+        global _WARNED_NO_NUMPY
+        if not _WARNED_NO_NUMPY:
+            try:
+                from . import crn_set_attn as _csa
+                if getattr(_csa, "_np", None) is None:
+                    _WARNED_NO_NUMPY = True
+                    from ..state import log
+                    log(
+                        "[CRN Reranker] Current Python lacks numpy; Elite/Boss R30 runs on slow "
+                        "pure-Python fallback (~1.3s/step). Install numpy or use project .venv for ~10x speedup."
+                    )
+            except Exception:
+                pass
     return model

@@ -11,7 +11,7 @@
 
 ## 1. 环境依赖与前置条件
 
-1. **Python 环境**：Python 3.9+（仅使用标准库，零第三方依赖）。
+1. **Python 环境**：Python 3.9+（核心引擎仅使用标准库，零硬依赖）。可选安装 `numpy`（或在项目根目录创建带 `numpy` 的 `.venv`）可将精英/Boss 战默认 R30 神经网络重排器提速约 `~10×`（`~1.3s → ~0.13s/步`）；当当前 `python3` 缺少 `numpy` 且存在 `.venv` 时，`autoplay.py` 会在进入战斗 CLI 时自动切换至 `.venv` 运行（设 `STS2_NO_VENV_REEXEC=1` 可关闭）。
 2. **游戏与模组**：
    - 启动《杀戮尖塔 2》（macOS Steam 版，当前支持基线 `v0.115.0`），并加载 **STS2 MCP Mod**（`STS2_MCP.dll`）。
    - 游戏启动后会在本地监听单人模式、档案与百科 REST API：

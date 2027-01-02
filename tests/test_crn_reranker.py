@@ -440,6 +440,81 @@ class TestCrnReranker(unittest.TestCase):
                 self.assertIsInstance(mdl, cr.CrnPairwiseReranker)
                 self.assertEqual(mdl.weights, (0.5,))
 
+    def test_autoplay_maybe_reexec_into_project_venv(self):
+        import tempfile
+        import autoplay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, ".venv", "bin")
+            os.makedirs(bin_dir, exist_ok=True)
+            fake_py = os.path.join(bin_dir, "python")
+            with open(fake_py, "w", encoding="utf-8") as fp:
+                fp.write("#!/bin/sh\n")
+            os.chmod(fake_py, 0o755)
+
+            called = []
+            env_clean = {k: v for k, v in os.environ.items() if k not in ("STS2_NO_VENV_REEXEC", "_STS2_VENV_REEXECED", "STS2_CRN_RERANKER_ENABLED")}
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                with mock.patch.object(autoplay.importlib.util, "find_spec", return_value=None):
+                    # Skips non-combat commands like status
+                    self.assertFalse(
+                        autoplay._maybe_reexec_into_project_venv(["status"], project_root=tmp, execv_fn=lambda p, a: called.append((p, a)))
+                    )
+                    self.assertEqual(called, [])
+                    # Re-execs for watch when numpy is absent
+                    self.assertTrue(
+                        autoplay._maybe_reexec_into_project_venv(["watch", "--model", "Test"], project_root=tmp, execv_fn=lambda p, a: called.append((p, a)))
+                    )
+                    self.assertEqual(len(called), 1)
+                    self.assertEqual(called[0][0], fake_py)
+                    self.assertEqual(called[0][1][2:], ["watch", "--model", "Test"])
+                    # Guard env var prevents re-exec loops
+                    self.assertFalse(
+                        autoplay._maybe_reexec_into_project_venv(["watch"], project_root=tmp, execv_fn=lambda p, a: called.append((p, a)))
+                    )
+
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                with mock.patch.object(autoplay.importlib.util, "find_spec", return_value=object()):
+                    # Skips when numpy is already available
+                    self.assertFalse(
+                        autoplay._maybe_reexec_into_project_venv(["watch"], project_root=tmp, execv_fn=lambda p, a: called.append((p, a)))
+                    )
+
+    def test_load_active_warns_once_when_numpy_missing(self):
+        import json
+        import tempfile
+        from sts2_auto.core import crn_set_attn as csa
+        from sts2_auto import state as st_mod
+
+        art = {
+            "schema": "crn_pairwise_ridge_v1",
+            "feature_names": ["bs_diff"],
+            "mu": [0.0],
+            "sd": [1.0],
+            "weights": [0.5],
+            "bias": 0.0,
+            "tau": 0.1,
+            "eb_only": True,
+            "top_k": 3,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p_json = os.path.join(tmp, "m.json")
+            with open(p_json, "w", encoding="utf-8") as fp:
+                json.dump(art, fp)
+            logs = []
+            with (
+                mock.patch.dict(os.environ, {"STS2_CRN_RERANKER_ENABLED": "1", "STS2_CRN_RERANKER_PATH": p_json}),
+                mock.patch.object(cr, "_CACHE", {}),
+                mock.patch.object(cr, "_WARNED_NO_NUMPY", False),
+                mock.patch.object(csa, "_np", None),
+                mock.patch.object(st_mod, "log", side_effect=logs.append),
+            ):
+                self.assertIsNotNone(cr.load_active_crn_reranker())
+                cr._CACHE.clear()
+                self.assertIsNotNone(cr.load_active_crn_reranker())
+            no_np_logs = [x for x in logs if "lacks numpy" in x]
+            self.assertEqual(len(no_np_logs), 1, logs)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -4619,5 +4620,41 @@ def main(
     return 0
 
 
+def _maybe_reexec_into_project_venv(
+    raw_argv: Optional[List[str]] = None,
+    *,
+    project_root: Optional[str] = None,
+    execv_fn: Optional[Callable[[str, List[str]], Any]] = None,
+) -> bool:
+    """Re-exec CLI into `<repo>/.venv` when current Python lacks `numpy` and CRN reranker is enabled.
+
+    Keeps `python3 autoplay.py watch/step` on the ~10x faster numpy BLAS path for Elite/Boss R30
+    without requiring manual venv activation or modifying system-wide Python.
+    """
+    if os.environ.get("STS2_NO_VENV_REEXEC") == "1" or os.environ.get("_STS2_VENV_REEXECED") == "1":
+        return False
+    if os.environ.get("STS2_CRN_RERANKER_ENABLED", "1") != "1":
+        return False
+    args_list = list(sys.argv[1:] if raw_argv is None else raw_argv)
+    if args_list and args_list[0] in ("status", "quit", "-h", "--help"):
+        return False
+    if importlib.util.find_spec("numpy") is not None:
+        return False
+    root = project_root or os.path.dirname(os.path.abspath(__file__))
+    venv_py = (
+        os.path.join(root, ".venv", "Scripts", "python.exe")
+        if os.name == "nt"
+        else os.path.join(root, ".venv", "bin", "python")
+    )
+    if not (os.path.isfile(venv_py) and os.access(venv_py, os.X_OK)):
+        return False
+    if os.path.abspath(venv_py) == os.path.abspath(sys.executable):
+        return False
+    os.environ["_STS2_VENV_REEXECED"] = "1"
+    (execv_fn or os.execv)(venv_py, [venv_py, os.path.abspath(__file__), *args_list])
+    return True
+
+
 if __name__ == "__main__":
+    _maybe_reexec_into_project_venv()
     sys.exit(main())
